@@ -7,10 +7,12 @@ import { writableStore } from "../../cloud/src/store.ts";
 import {
   listV3Decisions,
   listV3Notes,
+  memorySearchIndexCacheStats,
   searchV3Notes,
 } from "../../cloud/src/v3-memory-reads.ts";
 import {
   blockedV3Issues,
+  issueReadIndexCacheStats,
   listMcpV3Issues,
   listV3Issues,
   readyV3Issues,
@@ -20,6 +22,7 @@ import { commandV3 } from "../../cloud/src/v3-commands.ts";
 import {
   provisionV3,
   recoverV3,
+  releaseV3ImageMemory,
   type V3Image,
 } from "../../cloud/src/v3-store.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
@@ -607,3 +610,220 @@ test("corrupt updatedAt on a filtered-out row does not change refusal parity", (
     fx.close();
   }
 }, 30_000);
+
+test("rolled-back write, stale image, and releaseV3ImageMemory never serve stale index entries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-v3-idx-rollback-"));
+  const dbPath = join(dir, "cloud.sqlite");
+  const seal = sealOf({ V3_SEAL_KEY: newKey() }, "project-idx-rollback");
+  const verify = {
+    admit: () => {
+      throw new Error("unexpected lease admission");
+    },
+    sealed: () => {},
+  };
+  const actor = { kind: "agent" as const, id: "tester" };
+  const conn = createTestSql(dbPath);
+  try {
+    const now = 1_800_000_000_000;
+    provisionV3(conn.db, seal, false, verify);
+    const image = recovered(conn.db, seal);
+    const hostAt = (time: number) => ({
+      project: "a",
+      device: "laptop",
+      prefix: "work",
+      principal: ["token", "token-id", "laptop"] as ["token", string, string],
+      expiresAt: time + 3_600_000,
+      now: time,
+    });
+    expect(
+      commandV3(
+        conn.db,
+        seal,
+        image,
+        JSON.stringify({
+          op: "issue.create",
+          requestId: "rb-1",
+          input: { title: "Committed issue" },
+          context: { actor },
+        }),
+        hostAt(now),
+      ).status,
+    ).toBe(200);
+    expect(
+      commandV3(
+        conn.db,
+        seal,
+        image,
+        JSON.stringify({
+          op: "memory.add",
+          requestId: "rb-2",
+          input: { text: "Committed rollback_probe note", tags: ["fact"] },
+          context: { actor },
+        }),
+        hostAt(now + 10),
+      ).status,
+    ).toBe(200);
+    expect(
+      listV3Issues(
+        conn.db,
+        image,
+        { order: "updated", limit: 10 },
+        now + 20,
+        "work",
+      ).items.map((item) => item.id),
+    ).toEqual(["work-1"]);
+    expect(
+      searchV3Notes(conn.db, image, {
+        query: "rollback_probe",
+        limit: 10,
+      }).hits.map((hit) => hit.id),
+    ).toEqual(["note-1"]);
+
+    const failingDb: SqlDatabase = {
+      ...conn.db,
+      transaction: <T>(fn: () => T) =>
+        conn.db.transaction(() => {
+          return fn();
+        }),
+      run: (sql, params) => {
+        if (sql.includes("cloud_v3_commits"))
+          throw new Error("simulated commit rollback");
+        return conn.db.run(sql, params);
+      },
+    };
+    expect(() =>
+      commandV3(
+        failingDb,
+        seal,
+        image,
+        JSON.stringify({
+          op: "issue.create",
+          requestId: "rb-3",
+          input: { title: "Rolled back issue" },
+          context: { actor },
+        }),
+        hostAt(now + 30),
+      ),
+    ).toThrow("simulated commit rollback");
+    expect(image.stale).toBe(true);
+    expect(
+      listV3Issues(
+        conn.db,
+        image,
+        { order: "updated", limit: 10 },
+        now + 40,
+        "work",
+      ).items.map((item) => item.id),
+    ).toEqual(["work-1"]);
+
+    const afterRollback = recoverV3(conn.db, seal, verify);
+    expect(
+      listV3Issues(
+        conn.db,
+        afterRollback,
+        { order: "updated", limit: 10 },
+        now + 50,
+        "work",
+      ).items.map((item) => item.id),
+    ).toEqual(["work-1"]);
+    expect(
+      searchV3Notes(conn.db, afterRollback, {
+        query: "rollback_probe",
+        limit: 10,
+      }).hits.map((hit) => hit.id),
+    ).toEqual(["note-1"]);
+
+    releaseV3ImageMemory(afterRollback);
+    expect(
+      listV3Issues(
+        conn.db,
+        afterRollback,
+        { order: "updated", limit: 10 },
+        now + 60,
+        "work",
+      ).items,
+    ).toEqual([]);
+    expect(
+      searchV3Notes(conn.db, afterRollback, {
+        query: "rollback_probe",
+        limit: 10,
+      }).hits,
+    ).toEqual([]);
+  } finally {
+    conn.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("multi-project worker cache enforces hard memory budgets and preserves exact reads on eviction", () => {
+  const now = 1_800_000_000_000;
+  const issueProjects: ReturnType<typeof syntheticIssueImage>[] = [];
+  const memoryProjects: ReturnType<typeof syntheticMemoryImage>[] = [];
+  try {
+    for (let i = 0; i < 12; i++) {
+      const fx = syntheticIssueImage(2000, now + i * 1000);
+      issueProjects.push(fx);
+      const res = listV3Issues(
+        fx.db,
+        fx.image,
+        { order: "updated", limit: 5 },
+        now + i * 1000,
+        "work",
+      );
+      expect(res.items).toHaveLength(5);
+    }
+    const issueStats = issueReadIndexCacheStats();
+    expect(issueStats.bytes).toBeLessThanOrEqual(issueStats.budgetBytes);
+    expect(issueStats.count).toBeLessThan(issueProjects.length);
+    const firstIssue = issueProjects[0]!;
+    const uncachedIssue = cloneImage(firstIssue.image);
+    uncachedIssue.stale = true;
+    expect(
+      listV3Issues(
+        firstIssue.db,
+        firstIssue.image,
+        { order: "updated", limit: 10 },
+        now,
+        "work",
+      ),
+    ).toEqual(
+      listV3Issues(
+        firstIssue.db,
+        uncachedIssue,
+        { order: "updated", limit: 10 },
+        now,
+        "work",
+      ),
+    );
+
+    for (let i = 0; i < 16; i++) {
+      const fx = syntheticMemoryImage(2500, 100);
+      memoryProjects.push(fx);
+      const res = searchV3Notes(fx.db, fx.image, {
+        query: "quantum_flux_capacitor",
+        limit: 5,
+      });
+      expect(res.hits).toHaveLength(2);
+    }
+    const memStats = memorySearchIndexCacheStats();
+    expect(memStats.bytes).toBeLessThanOrEqual(memStats.budgetBytes);
+    expect(memStats.count).toBeLessThan(memoryProjects.length);
+    const firstMem = memoryProjects[0]!;
+    const uncachedMem = cloneImage(firstMem.image);
+    uncachedMem.stale = true;
+    expect(
+      searchV3Notes(firstMem.db, firstMem.image, {
+        query: "quantum_flux_capacitor",
+        limit: 5,
+      }),
+    ).toEqual(
+      searchV3Notes(firstMem.db, uncachedMem, {
+        query: "quantum_flux_capacitor",
+        limit: 5,
+      }),
+    );
+  } finally {
+    for (const fx of issueProjects) fx.close();
+    for (const fx of memoryProjects) fx.close();
+  }
+}, 60_000);

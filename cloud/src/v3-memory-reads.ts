@@ -52,6 +52,80 @@ function sameMemoryStamp(stamp: MemoryStamp, image: store.V3Image): boolean {
   );
 }
 
+const MEMORY_INDEX_CACHE_BUDGET_BYTES = 8 * 1024 * 1024;
+const MEMORY_KEY_CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
+
+interface BoundedImageCache<T> {
+  get(image: store.V3Image): T | undefined;
+  set(image: store.V3Image, value: T, bytes: number): boolean;
+  bytes(): number;
+  count(): number;
+}
+
+function createBoundedImageCache<T>(budgetBytes: number): BoundedImageCache<T> {
+  const byImage = new WeakMap<
+    store.V3Image,
+    { readonly value: T; readonly bytes: number; readonly token: symbol }
+  >();
+  const lru = new Map<
+    symbol,
+    { readonly ref: WeakRef<store.V3Image>; readonly bytes: number }
+  >();
+  let totalBytes = 0;
+
+  const sweep = () => {
+    for (const [token, slot] of lru) {
+      if (slot.ref.deref() !== undefined) continue;
+      lru.delete(token);
+      totalBytes -= slot.bytes;
+    }
+  };
+
+  return {
+    get(image) {
+      const entry = byImage.get(image);
+      if (entry === undefined) return undefined;
+      const slot = lru.get(entry.token);
+      if (slot !== undefined) {
+        lru.delete(entry.token);
+        lru.set(entry.token, slot);
+      }
+      return entry.value;
+    },
+    set(image, value, bytes) {
+      const prev = byImage.get(image);
+      if (prev !== undefined) {
+        byImage.delete(image);
+        if (lru.delete(prev.token)) totalBytes -= prev.bytes;
+      }
+      if (bytes > budgetBytes) return false;
+      sweep();
+      while (totalBytes + bytes > budgetBytes && lru.size > 0) {
+        const oldest = lru.entries().next().value;
+        if (oldest === undefined) break;
+        const [oldToken, oldSlot] = oldest;
+        lru.delete(oldToken);
+        totalBytes -= oldSlot.bytes;
+        const oldImage = oldSlot.ref.deref();
+        if (oldImage !== undefined) byImage.delete(oldImage);
+      }
+      const token = Symbol();
+      byImage.set(image, { value, bytes, token });
+      lru.set(token, { ref: new WeakRef(image), bytes });
+      totalBytes += bytes;
+      return true;
+    },
+    bytes() {
+      sweep();
+      return totalBytes;
+    },
+    count() {
+      sweep();
+      return lru.size;
+    },
+  };
+}
+
 interface NumberedKey {
   readonly number: number;
   readonly key: string;
@@ -61,18 +135,23 @@ interface MemoryKeyIndex {
   noteKeysDesc?: readonly NumberedKey[];
   decisionKeysAsc?: readonly NumberedKey[];
 }
-interface IndexedNote {
-  readonly note: NoteValue;
-  readonly haystack: string;
+interface IndexedNoteMeta {
+  readonly key: string;
+  readonly scope: string | undefined;
+  readonly tags: readonly string[];
 }
 interface MemorySearchIndex {
   readonly stamp: MemoryStamp;
-  readonly entries: readonly IndexedNote[];
+  readonly entries: readonly IndexedNoteMeta[];
   readonly postings: ReadonlyMap<string, Int32Array>;
 }
 
-const memoryKeyIndexes = new WeakMap<store.V3Image, MemoryKeyIndex>();
-const memorySearchIndexes = new WeakMap<store.V3Image, MemorySearchIndex>();
+const memoryKeyIndexes = createBoundedImageCache<MemoryKeyIndex>(
+  MEMORY_KEY_CACHE_BUDGET_BYTES,
+);
+const memorySearchIndexes = createBoundedImageCache<MemorySearchIndex>(
+  MEMORY_INDEX_CACHE_BUDGET_BYTES,
+);
 
 function memoryKeyIndex(image: store.V3Image): MemoryKeyIndex {
   const cacheable = canUseMemoryCache(image);
@@ -80,7 +159,9 @@ function memoryKeyIndex(image: store.V3Image): MemoryKeyIndex {
   if (existing !== undefined && sameMemoryStamp(existing.stamp, image))
     return existing;
   const created: MemoryKeyIndex = { stamp: memoryStampOf(image) };
-  if (cacheable) memoryKeyIndexes.set(image, created);
+  if (cacheable) {
+    memoryKeyIndexes.set(image, created, 128 + image.entries.memory.size * 80);
+  }
   return created;
 }
 
@@ -153,45 +234,77 @@ function firstAtOrAboveAsc(
   return low;
 }
 
+function indexFieldBigrams(
+  text: string,
+  seen: Set<string>,
+  lists: Map<string, number[]>,
+  docIndex: number,
+): void {
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  for (const word of words) {
+    if (word.length < 2) continue;
+    for (let j = 0; j + 1 < word.length; j++) {
+      const gram = word.slice(j, j + 2);
+      if (seen.has(gram)) continue;
+      seen.add(gram);
+      const list = lists.get(gram);
+      if (list === undefined) lists.set(gram, [docIndex]);
+      else list.push(docIndex);
+    }
+  }
+}
+
+function readCheckedNote(
+  db: SqlDatabase,
+  image: store.V3Image,
+  key: string,
+): NoteValue {
+  const value = store.readV3Value(db, image, "memory", key);
+  if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
+    throw store.unavailable();
+  return value as unknown as NoteValue;
+}
+
 function buildMemorySearchIndex(
   db: SqlDatabase,
   image: store.V3Image,
-): MemorySearchIndex {
-  const raw: { note: NoteValue; number: number }[] = [];
+): { readonly index: MemorySearchIndex; readonly bytes: number } {
+  const raw: { key: string; note: NoteValue; number: number }[] = [];
   for (const key of image.entries.memory.keys()) {
     if (!key.startsWith("note-")) continue;
-    const value = store.readV3Value(db, image, "memory", key);
-    if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
-      throw store.unavailable();
-    const note = value as unknown as NoteValue;
-    raw.push({ note, number: noteNumber(note.id) ?? 0 });
+    const note = readCheckedNote(db, image, key);
+    raw.push({ key, note, number: noteNumber(note.id) ?? 0 });
   }
   if (raw.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Memory search is over its read budget");
   raw.sort((a, b) => b.number - a.number);
-  const entries: IndexedNote[] = [];
+  const entries: IndexedNoteMeta[] = [];
   const lists = new Map<string, number[]>();
   const seen = new Set<string>();
+  let entryBytes = 256 + raw.length * 144;
   for (let i = 0; i < raw.length; i++) {
-    const note = raw[i]!.note;
-    const haystack = [note.text, note.scope ?? "", ...note.tags]
-      .join(" ")
-      .toLowerCase();
-    entries.push({ note, haystack });
+    const { key, note } = raw[i]!;
+    entries.push({ key, scope: note.scope, tags: note.tags });
+    entryBytes += key.length * 2 + (note.scope?.length ?? 0) * 2;
     seen.clear();
-    for (let j = 0; j + 1 < haystack.length; j++) {
-      const gram = haystack.slice(j, j + 2);
-      if (seen.has(gram)) continue;
-      seen.add(gram);
-      const list = lists.get(gram);
-      if (list === undefined) lists.set(gram, [i]);
-      else list.push(i);
+    indexFieldBigrams(note.text, seen, lists, i);
+    if (note.scope !== undefined) indexFieldBigrams(note.scope, seen, lists, i);
+    for (const tag of note.tags) {
+      entryBytes += 32 + tag.length * 2;
+      indexFieldBigrams(tag, seen, lists, i);
     }
   }
   const postings = new Map<string, Int32Array>();
-  for (const [gram, indices] of lists)
-    postings.set(gram, Int32Array.from(indices));
-  return { stamp: memoryStampOf(image), entries, postings };
+  let postingBytes = lists.size * 96;
+  for (const [gram, indices] of lists) {
+    const packed = Int32Array.from(indices);
+    postings.set(gram, packed);
+    postingBytes += packed.byteLength;
+  }
+  return {
+    index: { stamp: memoryStampOf(image), entries, postings },
+    bytes: entryBytes + postingBytes,
+  };
 }
 
 function memorySearchIndex(
@@ -202,9 +315,21 @@ function memorySearchIndex(
   const existing = cacheable ? memorySearchIndexes.get(image) : undefined;
   if (existing !== undefined && sameMemoryStamp(existing.stamp, image))
     return existing;
-  const built = buildMemorySearchIndex(db, image);
-  if (cacheable) memorySearchIndexes.set(image, built);
-  return built;
+  const { index, bytes } = buildMemorySearchIndex(db, image);
+  if (cacheable) memorySearchIndexes.set(image, index, bytes);
+  return index;
+}
+
+export function memorySearchIndexCacheStats(): {
+  readonly bytes: number;
+  readonly count: number;
+  readonly budgetBytes: number;
+} {
+  return {
+    bytes: memorySearchIndexes.bytes(),
+    count: memorySearchIndexes.count(),
+    budgetBytes: MEMORY_INDEX_CACHE_BUDGET_BYTES,
+  };
 }
 
 const terms = (query: string): string[] => [
@@ -215,6 +340,13 @@ const terms = (query: string): string[] => [
       .filter((term) => term.length > 1),
   ),
 ];
+
+function noteMatchesTerm(note: NoteValue, term: string): boolean {
+  if (note.text.toLowerCase().includes(term)) return true;
+  if (note.scope !== undefined && note.scope.toLowerCase().includes(term))
+    return true;
+  return note.tags.some((t) => t.toLowerCase().includes(term));
+}
 
 export function searchV3Notes(
   db: SqlDatabase,
@@ -245,6 +377,15 @@ export function searchV3Notes(
   const tag = input.tag;
   const index = memorySearchIndex(db, image);
   const scores = new Map<number, number>();
+  const loaded = new Map<number, NoteValue>();
+  const loadNote = (idx: number): NoteValue => {
+    let note = loaded.get(idx);
+    if (note === undefined) {
+      note = readCheckedNote(db, image, index.entries[idx]!.key);
+      loaded.set(idx, note);
+    }
+    return note;
+  };
   for (const term of wanted) {
     let best: Int32Array | undefined;
     for (let j = 0; j + 1 < term.length; j++) {
@@ -260,11 +401,11 @@ export function searchV3Notes(
       const idx = best[k]!;
       const entry = index.entries[idx]!;
       if (
-        (scope !== undefined && entry.note.scope !== scope) ||
-        (tag !== undefined && !entry.note.tags.includes(tag))
+        (scope !== undefined && entry.scope !== scope) ||
+        (tag !== undefined && !entry.tags.includes(tag))
       )
         continue;
-      if (!entry.haystack.includes(term)) continue;
+      if (!noteMatchesTerm(loadNote(idx), term)) continue;
       scores.set(idx, (scores.get(idx) ?? 0) + 1);
     }
   }
@@ -273,7 +414,7 @@ export function searchV3Notes(
   );
   const page = ranked.slice(0, limit);
   const result = {
-    hits: page.map(([idx, score]) => ({ ...index.entries[idx]!.note, score })),
+    hits: page.map(([idx, score]) => ({ ...loadNote(idx), score })),
     truncated: ranked.length > limit,
   };
   if (encoder.encode(JSON.stringify(result)).length > MAX_SHOW_RESPONSE_BYTES)

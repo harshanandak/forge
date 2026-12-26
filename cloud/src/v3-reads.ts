@@ -212,6 +212,80 @@ function sameStamp(stamp: ImageStamp, image: store.V3Image): boolean {
     stamp.tailBytes === image.tailBytes
   );
 }
+
+const READ_INDEX_CACHE_BUDGET_BYTES = 8 * 1024 * 1024;
+
+interface BoundedImageCache<T> {
+  get(image: store.V3Image): T | undefined;
+  set(image: store.V3Image, value: T, bytes: number): boolean;
+  bytes(): number;
+  count(): number;
+}
+
+function createBoundedImageCache<T>(budgetBytes: number): BoundedImageCache<T> {
+  const byImage = new WeakMap<
+    store.V3Image,
+    { readonly value: T; readonly bytes: number; readonly token: symbol }
+  >();
+  const lru = new Map<
+    symbol,
+    { readonly ref: WeakRef<store.V3Image>; readonly bytes: number }
+  >();
+  let totalBytes = 0;
+
+  const sweep = () => {
+    for (const [token, slot] of lru) {
+      if (slot.ref.deref() !== undefined) continue;
+      lru.delete(token);
+      totalBytes -= slot.bytes;
+    }
+  };
+
+  return {
+    get(image) {
+      const entry = byImage.get(image);
+      if (entry === undefined) return undefined;
+      const slot = lru.get(entry.token);
+      if (slot !== undefined) {
+        lru.delete(entry.token);
+        lru.set(entry.token, slot);
+      }
+      return entry.value;
+    },
+    set(image, value, bytes) {
+      const prev = byImage.get(image);
+      if (prev !== undefined) {
+        byImage.delete(image);
+        if (lru.delete(prev.token)) totalBytes -= prev.bytes;
+      }
+      if (bytes > budgetBytes) return false;
+      sweep();
+      while (totalBytes + bytes > budgetBytes && lru.size > 0) {
+        const oldest = lru.entries().next().value;
+        if (oldest === undefined) break;
+        const [oldToken, oldSlot] = oldest;
+        lru.delete(oldToken);
+        totalBytes -= oldSlot.bytes;
+        const oldImage = oldSlot.ref.deref();
+        if (oldImage !== undefined) byImage.delete(oldImage);
+      }
+      const token = Symbol();
+      byImage.set(image, { value, bytes, token });
+      lru.set(token, { ref: new WeakRef(image), bytes });
+      totalBytes += bytes;
+      return true;
+    },
+    bytes() {
+      sweep();
+      return totalBytes;
+    },
+    count() {
+      sweep();
+      return lru.size;
+    },
+  };
+}
+
 interface IssueSlotIndex {
   readonly root: store.V3Image["root"];
   readonly head: number;
@@ -220,8 +294,14 @@ interface IssueSlotIndex {
   readonly invalid: ReadonlySet<string>;
 }
 
-const commentIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
-const linkIndexes = new WeakMap<store.V3Image, IssueSlotIndex>();
+const commentIndexes = createBoundedImageCache<IssueSlotIndex>(2 * 1024 * 1024);
+const linkIndexes = createBoundedImageCache<IssueSlotIndex>(2 * 1024 * 1024);
+
+function slotIndexBytes(index: IssueSlotIndex): number {
+  let bytes = 128 + index.byIssue.size * 96 + index.invalid.size * 48;
+  for (const list of index.byIssue.values()) bytes += list.length * 8;
+  return bytes;
+}
 
 function buildSlotIndex(
   entries: ReadonlyMap<string, unknown>,
@@ -251,7 +331,7 @@ function buildSlotIndex(
 }
 
 function indexedNumbers(
-  cache: WeakMap<store.V3Image, IssueSlotIndex>,
+  cache: BoundedImageCache<IssueSlotIndex>,
   image: store.V3Image,
   entries: ReadonlyMap<string, unknown>,
   tag: "c" | "l",
@@ -266,7 +346,7 @@ function indexedNumbers(
     index.size !== entries.size
   ) {
     index = buildSlotIndex(entries, image.root, image.head, tag);
-    if (cacheable) cache.set(image, index);
+    if (cacheable) cache.set(image, index, slotIndexBytes(index));
   }
   if (index.invalid.has(number)) throw store.unavailable();
   return index.byIssue.get(number) ?? [];
@@ -506,7 +586,21 @@ const rank = (order: readonly string[], issue: Stored): number => {
   return at === -1 ? order.length : at;
 };
 
-const encodeCursor = (row: Row, order: ListOrder, updatedAt: number): string =>
+type IndexedRow = {
+  id: string;
+  key: string;
+  numericId: number;
+  revision: number;
+  stored: Stored;
+  size: number;
+  updatedAt: string | undefined;
+};
+
+const encodeCursor = (
+  row: IndexedRow,
+  order: ListOrder,
+  updatedAt: number,
+): string =>
   order === "updated"
     ? `u:${updatedAt}:${row.numericId}`
     : `i:${row.numericId}`;
@@ -540,8 +634,30 @@ export function rowUpdatedAt(
   return updatedAt;
 }
 
+function indexedUpdatedAt(
+  db: SqlDatabase,
+  image: store.V3Image,
+  row: IndexedRow,
+): string {
+  if (row.updatedAt !== undefined) return row.updatedAt;
+  const fromSlot = image.entries.record.get(row.key)?.updatedAt;
+  let updatedAt: unknown;
+  if (fromSlot !== undefined) {
+    updatedAt = fromSlot;
+  } else if (row.revision === 1) {
+    updatedAt = row.stored.createdAt;
+  } else {
+    const touch = touches(db, image).get(row.key);
+    if (touch?.revision !== row.revision) throw store.unavailable();
+    updatedAt = touch.updatedAt;
+  }
+  if (typeof updatedAt !== "string") throw invalid();
+  row.updatedAt = updatedAt;
+  return updatedAt;
+}
+
 interface StampedRow {
-  readonly row: Row;
+  readonly row: IndexedRow;
   readonly at: number;
 }
 interface UpdatedOrder {
@@ -550,36 +666,89 @@ interface UpdatedOrder {
 }
 interface IssueReadIndex {
   readonly stamp: ImageStamp;
-  readonly rows: readonly Row[];
+  readonly rows: readonly IndexedRow[];
   readonly statusById: ReadonlyMap<string, string>;
-  openRows?: readonly Row[];
-  byId?: readonly Row[];
-  openById?: readonly Row[];
+  openRows?: readonly IndexedRow[];
+  byId?: readonly IndexedRow[];
+  openById?: readonly IndexedRow[];
   byUpdated?: UpdatedOrder;
   openByUpdated?: UpdatedOrder;
 }
 
-const issueReadIndexes = new WeakMap<store.V3Image, IssueReadIndex>();
+const issueReadIndexes = createBoundedImageCache<IssueReadIndex>(
+  READ_INDEX_CACHE_BUDGET_BYTES,
+);
+
+function issueIndexBytes(rows: readonly IndexedRow[]): number {
+  let bytes = 256 + rows.length * 440;
+  for (const row of rows) {
+    for (const label of row.stored.labels) bytes += 32 + label.length * 2;
+    for (const dep of row.stored.dependsOn) bytes += 32 + dep.length * 2;
+  }
+  return bytes;
+}
+
+function scanIndexedRows(db: SqlDatabase, image: store.V3Image): IndexedRow[] {
+  const rows: IndexedRow[] = [];
+  for (const key of [...image.entries.record.keys()].sort()) {
+    const slot = image.entries.record.get(key);
+    if (slot === undefined || "deleted" in slot) continue;
+    if (!recordNumber(key)) throw store.unavailable();
+    const value = store.readV3Value(db, image, "record", key);
+    if (value === undefined) continue;
+    if (!isObject(value) || slot.revision === undefined) throw invalid();
+    const id = `work-${key.slice(1)}`;
+    const size =
+      "length" in slot
+        ? slot.length
+        : encoder.encode(canonicalJson(value)).length;
+    rows.push({
+      id,
+      key,
+      numericId: Number(key.slice(1)),
+      revision: slot.revision,
+      stored: storedOf(id, value),
+      size,
+      updatedAt: undefined,
+    });
+  }
+  return rows;
+}
 
 function issueReadIndex(db: SqlDatabase, image: store.V3Image): IssueReadIndex {
   const cacheable = canUseCache(image);
   const existing = cacheable ? issueReadIndexes.get(image) : undefined;
   if (existing !== undefined && sameStamp(existing.stamp, image))
     return existing;
-  const rows = scanV3Records(db, image);
+  const rows = scanIndexedRows(db, image);
   const statusById = new Map(rows.map((row) => [row.id, row.stored.status]));
   const built: IssueReadIndex = { stamp: stampOf(image), rows, statusById };
-  if (cacheable) issueReadIndexes.set(image, built);
+  if (cacheable) issueReadIndexes.set(image, built, issueIndexBytes(rows));
   return built;
 }
 
-function openRowsOf(index: IssueReadIndex): readonly Row[] {
+export function issueReadIndexCacheStats(): {
+  readonly bytes: number;
+  readonly count: number;
+  readonly budgetBytes: number;
+} {
+  return {
+    bytes: issueReadIndexes.bytes(),
+    count: issueReadIndexes.count(),
+    budgetBytes: READ_INDEX_CACHE_BUDGET_BYTES,
+  };
+}
+
+function openRowsOf(index: IssueReadIndex): readonly IndexedRow[] {
   return (index.openRows ??= index.rows.filter(
     (row) => row.stored.status === "open",
   ));
 }
 
-function byIdOf(index: IssueReadIndex, onlyOpen: boolean): readonly Row[] {
+function byIdOf(
+  index: IssueReadIndex,
+  onlyOpen: boolean,
+): readonly IndexedRow[] {
   if (onlyOpen)
     return (index.openById ??= openRowsOf(index).toSorted(
       (a, b) => a.numericId - b.numericId,
@@ -592,13 +761,13 @@ function byIdOf(index: IssueReadIndex, onlyOpen: boolean): readonly Row[] {
 function buildUpdatedOrder(
   db: SqlDatabase,
   image: store.V3Image,
-  source: readonly Row[],
+  source: readonly IndexedRow[],
 ): UpdatedOrder {
   const stamped: StampedRow[] = [];
   for (const row of source) {
     let at: number;
     try {
-      at = Date.parse(rowUpdatedAt(db, image, row));
+      at = Date.parse(indexedUpdatedAt(db, image, row));
     } catch {
       return { rows: [], hasInvalid: true };
     }
@@ -624,7 +793,7 @@ function byUpdatedOf(
   return (index.byUpdated ??= buildUpdatedOrder(db, image, index.rows));
 }
 
-function firstAfterId(sorted: readonly Row[], id: number): number {
+function firstAfterId(sorted: readonly IndexedRow[], id: number): number {
   let low = 0;
   let high = sorted.length;
   while (low < high) {
@@ -717,7 +886,7 @@ function list(
       Date.parse(String(held.expiresAt)) <= now
     );
   };
-  const matches = (row: Row): boolean => {
+  const matches = (row: IndexedRow): boolean => {
     const { id, stored: v } = row;
     return (
       (by.parent === undefined || v.parent === parent) &&
@@ -744,7 +913,7 @@ function list(
           cursor?.order === "updated"
             ? firstAfterUpdated(ordered.rows, cursor.updatedAt, cursor.id)
             : 0;
-        const picked: Row[] = [];
+        const picked: IndexedRow[] = [];
         for (let i = start; i < ordered.rows.length; i++) {
           const row = ordered.rows[i]!.row;
           if (!matches(row)) continue;
@@ -755,7 +924,7 @@ function list(
       }
       const source = onlyOpen ? openRowsOf(index) : index.rows;
       const stamped = source.filter(matches).map((row) => {
-        const at = Date.parse(rowUpdatedAt(db, image, row));
+        const at = Date.parse(indexedUpdatedAt(db, image, row));
         if (!Number.isFinite(at)) throw invalid();
         return { row, at };
       });
@@ -774,7 +943,7 @@ function list(
       const sorted = byIdOf(index, onlyOpen);
       const start =
         cursor?.order === "id" ? firstAfterId(sorted, cursor.id) : 0;
-      const picked: Row[] = [];
+      const picked: IndexedRow[] = [];
       for (let i = start; i < sorted.length; i++) {
         const row = sorted[i]!;
         if (!matches(row)) continue;
@@ -784,7 +953,7 @@ function list(
       return picked;
     }
     const source = onlyOpen ? openRowsOf(index) : index.rows;
-    const picked: Row[] = [];
+    const picked: IndexedRow[] = [];
     for (const row of source) {
       if (!matches(row)) continue;
       picked.push(row);
@@ -807,18 +976,20 @@ function list(
           last,
           listOrder,
           listOrder === "updated"
-            ? Date.parse(rowUpdatedAt(db, image, last))
+            ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
       : undefined;
   return {
     items: page.map((row) => {
+      const value = store.readV3Value(db, image, "record", row.key);
+      if (!isObject(value)) throw invalid();
       const record = {
         namespace: "forge/work",
         key: `issue:${row.id}`,
-        value: row.value,
+        value,
         revision: row.revision,
-        updatedAt: rowUpdatedAt(db, image, row),
+        updatedAt: indexedUpdatedAt(db, image, row),
       };
       const itemLease = lease(row.id);
       const item = shownItem(record, row.id, itemLease, now, prefix);
