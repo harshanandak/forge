@@ -1310,7 +1310,9 @@ test("integration: projects pages expose only identities and reachability withou
 }, 60_000);
 
 for (const failure of ["corrupt", "locked", "unreadable"]) {
-  test.skipIf(failure === "unreadable" && process.getuid?.() === 0)(
+  const chmodHasNoEffect =
+    process.platform === "win32" || process.getuid?.() === 0;
+  test.skipIf(failure === "unreadable" && chmodHasNoEffect)(
     `integration: projects isolate a ${failure} store`,
     async () => {
       const here = await openHarness(["memory"], POLICY, { project: "zeta" });
