@@ -3132,74 +3132,33 @@ async function assemble(
               throw new ForgeFailure(foregroundRequired);
             if (bound.context.variant !== "project")
               refuse("CONTEXT_MISSING", "Project setup requires a project");
-            const { runUp } = await loadUp();
-            const strings = (v: unknown) =>
-              Array.isArray(v)
-                ? v.filter((x): x is string => typeof x === "string")
-                : [];
-            const runOp = (op: string, opInput: Record<string, unknown>) =>
-              direct.invoke(
-                callScope(),
-                { ...request, op, input: opInput, dryRun: false },
-                false,
-                false,
-                undefined,
-                signal,
-                undefined,
-                false,
-                {},
-              );
+            const { executeUp } = await loadUp();
             const binding = cloudBindingMod ?? (await loadCloudBinding());
-            const result = await runUp(
+            const result = await executeUp(
               {
-                showConfig: async () => {
-                  const shown = await runOp("config.show", {});
-                  const v = record(shown.result);
-                  if (!shown.ok && v?.configured !== true)
-                    throw new ForgeFailure(shown.error);
-                  const problems = strings(v?.problems);
-                  return {
-                    configured: v?.configured === true,
-                    valid: shown.ok && v?.valid !== false,
-                    problems: problems.length
-                      ? problems
-                      : shown.ok
-                        ? []
-                        : [shown.error.message],
-                  };
-                },
-                detect: () => void callScope().config.detect(),
-                importTemplate: async (template) => {
-                  const res = await runOp("template.import", { template });
-                  if (!res.ok) throw new ForgeFailure(res.error);
-                },
-                manifestExists: () => projectManifestExists(manifestRoot),
-                readManifest: () => readProjectManifest(manifestRoot),
-                approveAndInitManifest: async (name) => {
-                  const ask = (p: string) =>
-                    `Create ${PROJECT_MANIFEST} with a new random project id for ${p}. The id is never changed by init.`;
-                  await approve(
-                    request,
-                    ask(manifestRoot),
-                    ask(quoteDisplayText(manifestRoot)),
-                  );
-                  checkCancellation(signal);
-                  return initProjectManifest(manifestRoot, name);
+                manifestRoot,
+                stateRoot,
+                runOp: (op, opInput) =>
+                  direct.invoke(
+                    callScope(),
+                    { ...request, op, input: opInput, dryRun: false },
+                    false,
+                    false,
+                    undefined,
+                    signal,
+                    undefined,
+                    false,
+                    {},
+                  ),
+                approve: async (ask, displayAsk) => {
+                  await approve(request, ask, displayAsk);
                 },
                 isCloudBound: () =>
                   binding.cloudBinding(root, location, undefined, stateRoot)
                     .kind === "bound",
-                localStoreExists: () =>
-                  existsSync(join(stateRoot, ".forge", "state.sqlite")),
                 checkLocalStore: async () => {
-                  try {
-                    const lease = await projectState.acquire(false, signal);
-                    await lease.close();
-                    return undefined;
-                  } catch (e) {
-                    if (e instanceof ForgeFailure) return e.error.message;
-                    throw e;
-                  }
+                  const lease = await projectState.acquire(false, signal);
+                  await lease.close();
                 },
                 hasSkillsTargets: () => {
                   const fresh = callScope();
@@ -3216,48 +3175,10 @@ async function assemble(
                       ),
                   );
                 },
-                syncSkills: async () => {
-                  const res = await runOp("skills.sync", {});
-                  return {
-                    ok: res.ok,
-                    detail: res.ok ? "skills synced" : res.error.message,
-                  };
-                },
-                reconcile: async () => {
-                  const res = await runOp("block.reconcile", {});
-                  if (!res.ok)
-                    return {
-                      ready: false,
-                      blocks: [
-                        { status: "invalid", next: ["forge block reconcile"] },
-                      ],
-                    };
-                  const v = record(res.result);
-                  const blocks = Array.isArray(v?.blocks)
-                    ? v.blocks.map((item) => {
-                        const row = record(item);
-                        return {
-                          status:
-                            typeof row?.status === "string"
-                              ? row.status
-                              : "invalid",
-                          next: strings(row?.next),
-                        };
-                      })
-                    : [];
-                  return { ready: v?.ready === true, blocks };
-                },
+                checkCancelled: () => checkCancellation(signal),
               },
-              {
-                ...(typeof input.template === "string"
-                  ? { template: input.template }
-                  : {}),
-                ...(typeof input.name === "string" ? { name: input.name } : {}),
-                ...(request.dryRun === true || input.dryRun === true
-                  ? { dryRun: true }
-                  : {}),
-                ...(input.check === true ? { check: true } : {}),
-              },
+              input,
+              request.dryRun,
             );
             return { ...success(request.op, result), warnings: call.warnings };
           }

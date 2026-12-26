@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isUpCommand } from "../src/assembly/up-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -8,24 +9,6 @@ export function consumeDirectRequest(request: object): boolean {
 }
 
 let guard: EarlyExitGuard | undefined;
-
-function isUpCommand(argv: readonly string[]): boolean {
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token === undefined) continue;
-    if (token === "--") {
-      const next = argv[i + 1];
-      return next === "up" || next === "project.up";
-    }
-    if (token === "--input") {
-      i += 1;
-      continue;
-    }
-    if (token.startsWith("-")) continue;
-    return token === "up" || token === "project.up";
-  }
-  return false;
-}
 
 async function main(): Promise<void> {
   let argv = process.argv.slice(2);

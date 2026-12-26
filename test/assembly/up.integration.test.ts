@@ -16,7 +16,12 @@ import {
   projectManifestExists,
   readProjectManifest,
 } from "../../src/assembly/project-manifest.ts";
-import { runUp, type UpDeps } from "../../src/assembly/up.ts";
+import { isUpCommand } from "../../src/assembly/up-command.ts";
+import { buildUpDeps, runUp, type UpDeps } from "../../src/assembly/up.ts";
+import {
+  ForgeFailure,
+  foregroundRequired,
+} from "../../src/contract/failure.ts";
 import { fakeProcess } from "../adapters/process/fake-process.ts";
 
 setDefaultTimeout(30_000);
@@ -39,7 +44,6 @@ function makeDeps(root: string, overrides: Partial<UpDeps> = {}): UpDeps {
         valid: true,
         problems: [],
       }),
-    detect: () => {},
     importTemplate: (template) => {
       mkdirSync(join(root, ".forge"), { recursive: true });
       writeFileSync(
@@ -50,8 +54,8 @@ function makeDeps(root: string, overrides: Partial<UpDeps> = {}): UpDeps {
     },
     manifestExists: () => projectManifestExists(root),
     readManifest: () => readProjectManifest(root),
-    approveAndInitManifest: (name) =>
-      Promise.resolve(initProjectManifest(root, name)),
+    approveManifest: () => Promise.resolve(),
+    initManifest: (name) => initProjectManifest(root, name),
     isCloudBound: () => existsSync(join(root, ".forge", "cloud.json")),
     localStoreExists: () => existsSync(join(root, ".forge", "state.sqlite")),
     checkLocalStore: () => Promise.resolve(undefined),
@@ -121,6 +125,117 @@ test("forge up --dry-run plans setup steps without creating .forge files", async
   }
 });
 
+test("forge up asks approval before writing anything so refusal leaves no files", async () => {
+  const repo = tempRepo();
+  try {
+    let thrown: unknown;
+    try {
+      await runUp(
+        makeDeps(repo.root, {
+          approveManifest: () =>
+            Promise.reject(
+              new ForgeFailure({
+                code: "APPROVAL_REQUIRED",
+                message: "Owner approval required",
+                retry: "never",
+              }),
+            ),
+        }),
+        { name: "demo-app" },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(existsSync(join(repo.root, ".forge", "config.yaml"))).toBe(false);
+    expect(existsSync(join(repo.root, PROJECT_MANIFEST))).toBe(false);
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
+  } finally {
+    repo.close();
+  }
+});
+
+test("forge up reports a busy or unreadable store error without suggesting reinit", async () => {
+  const repo = tempRepo();
+  try {
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    const deps = buildUpDeps({
+      manifestRoot: repo.root,
+      stateRoot: repo.root,
+      runOp: (op) =>
+        Promise.resolve(
+          op === "config.show"
+            ? {
+                ok: true,
+                op,
+                status: "OK",
+                result: { configured: true, valid: true, problems: [] },
+                warnings: [],
+              }
+            : {
+                ok: true,
+                op,
+                status: "OK",
+                result: { ready: true, blocks: [] },
+                warnings: [],
+              },
+        ),
+      approve: () => Promise.resolve(),
+      isCloudBound: () => false,
+      checkLocalStore: () =>
+        Promise.reject(
+          new ForgeFailure({
+            code: "STORE_BUSY",
+            message: "SQLITE_BUSY: database is locked by another process",
+            repair: "Close the other Forge process, or run forge store reinit.",
+            retry: "safe",
+          }),
+        ),
+      hasSkillsTargets: () => false,
+      checkCancelled: () => {},
+    });
+    initProjectManifest(repo.root);
+    const result = await runUp(deps, {});
+    expect(result.ready).toBe(false);
+    expect(result.steps.find((s) => s.id === "storage")).toEqual({
+      id: "storage",
+      status: "needs_action",
+      detail: "SQLITE_BUSY: database is locked by another process",
+    });
+    expect(result.next).toEqual([]);
+  } finally {
+    repo.close();
+  }
+});
+
+test("forge up reports the real block reconcile failure message", async () => {
+  const repo = tempRepo();
+  try {
+    const result = await runUp(
+      makeDeps(repo.root, {
+        reconcile: () =>
+          Promise.resolve({
+            ready: false,
+            error: "trust database is unreadable",
+            blocks: [],
+          }),
+      }),
+      {},
+    );
+    expect(result.ready).toBe(false);
+    expect(result.steps.find((s) => s.id === "blocks")).toEqual({
+      id: "blocks",
+      status: "needs_action",
+      detail: "trust database is unreadable",
+    });
+    expect(result.next).toEqual([]);
+  } finally {
+    repo.close();
+  }
+});
+
 test("forge up preserves existing config and reports custom blocks needing admission in next", async () => {
   const repo = tempRepo();
   try {
@@ -182,6 +297,23 @@ test("forge up refuses to create a local store on a cloud-bound project", async 
   }
 });
 
+test("isUpCommand handles plain up, leading flags, --input values, --, and other commands", () => {
+  expect(isUpCommand(["up"])).toBe(true);
+  expect(isUpCommand(["project.up"])).toBe(true);
+  expect(isUpCommand(["--check", "up"])).toBe(true);
+  expect(isUpCommand(["--dry-run", "--input", '{"name":"x"}', "up"])).toBe(
+    true,
+  );
+  expect(isUpCommand(["--input=up", "status"])).toBe(false);
+  expect(isUpCommand(["--input", "up", "status"])).toBe(false);
+  expect(isUpCommand(["--", "up"])).toBe(true);
+  expect(isUpCommand(["--", "project.up"])).toBe(true);
+  expect(isUpCommand(["--", "issue", "up"])).toBe(false);
+  expect(isUpCommand(["issue", "create", "up"])).toBe(false);
+  expect(isUpCommand(["catalog", "describe", "up"])).toBe(false);
+  expect(isUpCommand([])).toBe(false);
+});
+
 test("forge up refuses invalid existing config and non-foreground catalog calls", async () => {
   const repo = tempRepo();
   try {
@@ -234,7 +366,7 @@ test("forge up refuses invalid existing config and non-foreground catalog calls"
       });
       expect(refused).toMatchObject({
         ok: false,
-        error: { code: "FOREGROUND_REQUIRED" },
+        error: { code: "UNAVAILABLE", message: foregroundRequired.message },
       });
     } finally {
       await assembly.close();
