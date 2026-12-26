@@ -1,3 +1,6 @@
+import { isDoctorCommand } from "../../src/assembly/doctor-command.ts";
+import { daemonEndpoint } from "../../src/assembly/daemon-protocol.ts";
+import { daemonLaunchMarkerPath } from "../../src/assembly/daemon-files.ts";
 import { doctor } from "../../src/assembly/doctor.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
@@ -6,6 +9,7 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   readFileSync,
   symlinkSync,
   realpathSync,
@@ -18,6 +22,14 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+
+test("doctor routing skips input values and recognizes only the command", () => {
+  expect(isDoctorCommand(["--input", "{}", "doctor"])).toBe(true);
+  expect(isDoctorCommand(["--input={}", "doctor"])).toBe(true);
+  expect(isDoctorCommand(["--json", "doctor"])).toBe(true);
+  expect(isDoctorCommand(["doctor.check"])).toBe(true);
+  expect(isDoctorCommand(["--input", "doctor", "issue"])).toBe(false);
+});
 
 test("doctor exits after its MCP probe without writing project or device state", () => {
   const root = mkdtempSync(
@@ -105,12 +117,17 @@ test("doctor preserves every initialized project and device file byte for byte",
           ];
         });
     const before = snapshot();
-    const result = run(["doctor"]);
-    expect(snapshot()).toEqual(before);
-    expect(result).toMatchObject({
-      op: "doctor.check",
-      result: { checks: { mcp: { status: "pass" } } },
-    });
+    const { keyPath } = daemonEndpoint(env.FORGE_DEVICE_ROOT!);
+    for (const args of [["doctor"], ["--input", "{}", "doctor"]]) {
+      const result = run(args);
+      expect(existsSync(daemonLaunchMarkerPath(keyPath))).toBe(false);
+      expect(existsSync(keyPath)).toBe(false);
+      expect(snapshot()).toEqual(before);
+      expect(result).toMatchObject({
+        op: "doctor.check",
+        result: { checks: { mcp: { status: "pass" } } },
+      });
+    }
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
