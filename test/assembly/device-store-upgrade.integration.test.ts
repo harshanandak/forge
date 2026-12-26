@@ -130,7 +130,7 @@ test("a failed command leaves a device store with pending migrations untouched",
   const current = await f.call(unknown);
   expect(counts(f.records)[1]).toBeGreaterThan(events!);
   expect(failed).toEqual(current);
-  expect(failed.exit).toBe(1);
+  expect(failed.exit).toBe(3);
   expect(failed.result).toMatchObject({
     ok: false,
     error: { code: "UNKNOWN_COMMAND" },
@@ -189,7 +189,7 @@ test("an upgrade that fails after its backup keeps neither", async () => {
   await f.old();
   query(f.records, (db) => db.run("UPDATE state_usage SET rows=rows+1"));
   const before = readFileSync(f.records);
-  expect((await f.call(add("Must not be saved"))).exit).toBe(1);
+  expect((await f.call(add("Must not be saved"))).exit).toBe(6);
   expect(readFileSync(f.records).equals(before)).toBe(true);
   expect(f.extras()).toEqual([]);
 });
