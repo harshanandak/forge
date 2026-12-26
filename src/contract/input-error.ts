@@ -104,7 +104,7 @@ export function inputError(
   schema: SchemaObject = {},
   positions: readonly string[] = [],
   source?: string,
-  showReceived = source !== undefined,
+  showReceived: boolean = source !== undefined,
 ): ForgeError {
   const shown = showReceived
     ? problems
