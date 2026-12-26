@@ -164,7 +164,7 @@ These practices are omitted on purpose:
 
 ## Verification status
 
-Checks ran in unprivileged Linux user and network namespaces with nftables 1.1.3 and OpenSSH 10.0p1.
+Checks ran in unprivileged Linux user and network namespaces with nftables 1.1.3 and OpenSSH 10.0p2.
 
 - `nft -c -f forge-vps.nft` passed. Two consecutive `nft -f forge-vps.nft` loads succeeded. A separate table created beforehand remained present after each load and after `nft delete table inet forge_vps`.
 - Three veth pairs connected a forwarding namespace to one public client and two simulated containers. A separate NAT table translated TCP ports 8080 and 9090 to the same backend on port 80. With only 8080 in the TCP set, HTTP HEAD returned 200 on 8080 and timed out on 9090 over both IPv4 and IPv6. Both simulated containers reached each other in both directions, and one reached the public peer over both protocols.
