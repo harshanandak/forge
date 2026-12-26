@@ -74,7 +74,7 @@ async function readStamp(sourcePath: string | undefined) {
     db = (await loadBinding())(sourcePath, true);
     const row = one(
       db,
-      "SELECT identity, CAST(generation AS TEXT) AS generation, (SELECT CAST(sequence AS TEXT) FROM state_namespace_watermarks WHERE namespace='forge/memory') AS seq, EXISTS(SELECT 1 FROM state_records WHERE namespace='forge/memory' AND key >= 'note/' AND key < 'note0') AS has_notes FROM state_store_generation WHERE id=1",
+      "SELECT identity, (SELECT CAST(sequence AS TEXT) FROM state_namespace_watermarks WHERE namespace='forge/memory') AS seq, EXISTS(SELECT 1 FROM state_records WHERE namespace='forge/memory' AND key >= 'note/' AND key < 'note0') AS has_notes FROM state_store_generation WHERE id=1",
     );
     if (!row) return undefined;
     return {
