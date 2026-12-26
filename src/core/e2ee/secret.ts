@@ -1,3 +1,6 @@
+import { timingSafeEqual } from "node:crypto";
+import { ForgeFailure } from "../../contract/failure.ts";
+import { isObject } from "../config/pointer.ts";
 import { wrapKey, unwrapKey, type WrappedKey } from "./envelope.ts";
 type Device = { readonly id: string; readonly key: Uint8Array };
 export type SecretEnvelopeV1 = {
@@ -8,41 +11,60 @@ export type SecretEnvelopeV1 = {
   readonly ciphertext: WrappedKey;
 };
 export type SecretValue = { use<T>(consume: (bytes: Uint8Array) => T): T };
-function check(ok: boolean): asserts ok {
-  if (!ok) throw new Error("Invalid secret envelope");
+function check(ok: unknown): asserts ok {
+  if (!ok)
+    throw new ForgeFailure({
+      code: "SECRET_ENVELOPE_INVALID",
+      message: "Invalid secret envelope",
+      retry: "never",
+    });
 }
-function context(id: string, epoch: number) {
-  check(Boolean(id) && Number.isSafeInteger(epoch) && epoch > 0);
-  return ["forge.secret.v1", id, epoch];
+const text = (id: string) => typeof id === "string" && id.trim() !== "";
+function context(id: string, n: number) {
+  check(text(id) && Number.isSafeInteger(n) && n > 0);
+  return ["forge.secret.v1", id, n];
+}
+function device(d: Device) {
+  check(d && text(d.id) && d.key instanceof Uint8Array && d.key.length === 32);
+}
+function members(ds: readonly Device[]) {
+  check(Array.isArray(ds) && ds.length);
+  const ids = new Set<string>();
+  for (const d of ds) {
+    device(d);
+    check(!ids.has(d.id));
+    ids.add(d.id);
+  }
+}
+async function encrypt(
+  id: string,
+  n: number,
+  wrappedDeks: SecretEnvelopeV1["wrappedDeks"],
+  dek: Uint8Array,
+  value: Uint8Array,
+): Promise<SecretEnvelopeV1> {
+  const ciphertext = await wrapKey(
+    dek,
+    [...context(id, n), ...Object.keys(wrappedDeks).sort()],
+    value,
+  );
+  return { v: 1, secretId: id, keyEpoch: n, wrappedDeks, ciphertext };
 }
 async function create(
   id: string,
-  epoch: number,
+  n: number,
   value: Uint8Array,
-  devices: readonly Device[],
+  ds: readonly Device[],
 ): Promise<SecretEnvelopeV1> {
-  const binding = context(id, epoch);
-  check(
-    devices.length > 0 &&
-      new Set(devices.map((d) => d.id)).size === devices.length,
-  );
+  const binding = context(id, n);
+  check(value instanceof Uint8Array);
+  members(ds);
   const dek = crypto.getRandomValues(new Uint8Array(32));
   try {
     const wraps = new Map<string, WrappedKey>();
-    for (const device of devices) {
-      check(Boolean(device.id));
-      wraps.set(
-        device.id,
-        await wrapKey(device.key, [...binding, device.id], dek),
-      );
-    }
-    return {
-      v: 1,
-      secretId: id,
-      keyEpoch: epoch,
-      wrappedDeks: Object.fromEntries(wraps),
-      ciphertext: await wrapKey(dek, binding, value),
-    };
+    for (const d of ds)
+      wraps.set(d.id, await wrapKey(d.key, [...binding, d.id], dek));
+    return await encrypt(id, n, Object.fromEntries(wraps), dek, value);
   } finally {
     dek.fill(0);
   }
@@ -50,20 +72,46 @@ async function create(
 export function sealSecret(
   id: string,
   value: Uint8Array,
-  devices: readonly Device[],
+  ds: readonly Device[],
 ): Promise<SecretEnvelopeV1> {
-  return create(id, 1, value, devices);
+  return create(id, 1, value, ds);
 }
 async function read<T>(
   e: SecretEnvelopeV1,
   d: Device,
+  id: string,
+  n: number,
+  exact: boolean,
   consume: (dek: Uint8Array, value: Uint8Array) => Promise<T>,
 ) {
-  check(e.v === 1 && Object.hasOwn(e.wrappedDeks, d.id));
-  const binding = context(e.secretId, e.keyEpoch);
-  const dek = await unwrapKey(d.key, [...binding, d.id], e.wrappedDeks[d.id]);
+  device(d);
+  context(id, n);
+  check(
+    isObject(e) &&
+      Reflect.ownKeys(e).length === 5 &&
+      ["v", "secretId", "keyEpoch", "wrappedDeks", "ciphertext"].every((k) =>
+        Object.hasOwn(e, k),
+      ) &&
+      e.v === 1 &&
+      e.secretId === id &&
+      (exact ? e.keyEpoch === n : e.keyEpoch >= n),
+  );
+  const binding = context(id, e.keyEpoch);
+  const wraps = e.wrappedDeks;
+  check(isObject(wraps) && Object.hasOwn(wraps, d.id));
+  const ids = Object.keys(wraps).sort();
+  check(ids.length === Reflect.ownKeys(wraps).length && ids.every(text));
+  for (const w of Object.values(wraps))
+    check(
+      isObject(w) &&
+        w.v === 1 &&
+        w.alg === "A256GCM" &&
+        Object.keys(w).length === 5 &&
+        [w.iv, w.ct, w.salt].every(text),
+    );
+  const dek = await unwrapKey(d.key, [...binding, d.id], wraps[d.id]);
   try {
-    const value = await unwrapKey(dek, binding, e.ciphertext);
+    const value = await unwrapKey(dek, [...binding, ...ids], e.ciphertext);
     try {
       return await consume(dek, value);
     } finally {
@@ -73,16 +121,38 @@ async function read<T>(
     dek.fill(0);
   }
 }
+export function consumeCopy<T>(
+  stored: Uint8Array,
+  consume: (bytes: Uint8Array) => T,
+): T {
+  const copy = new Uint8Array(stored);
+  try {
+    const result = consume(copy);
+    if (typeof (result as { then?: unknown } | null)?.then === "function") {
+      void Promise.resolve(result).catch(() => undefined);
+      throw new Error();
+    }
+    return result;
+  } catch {
+    throw new ForgeFailure({
+      code: "SECRET_CONSUMER_FAILED",
+      message: "Secret consumer failed",
+      retry: "never",
+    });
+  } finally {
+    copy.fill(0);
+  }
+}
 export function openSecret(
   e: SecretEnvelopeV1,
   d: Device,
+  id: string,
+  minEpoch: number,
 ): Promise<SecretValue> {
-  return read(e, d, (_, value) => {
+  return read(e, d, id, minEpoch, false, (_, value) => {
     const stored = value.slice();
-    return Promise.resolve({
-      use<T>(consume: (bytes: Uint8Array) => T) {
-        return consume(stored.slice());
-      },
+    return Promise.resolve<SecretValue>({
+      use: (fn) => consumeCopy(stored, fn),
     });
   });
 }
@@ -90,31 +160,45 @@ export function addDevice(
   e: SecretEnvelopeV1,
   d: Device,
   next: Device,
+  id: string,
+  n: number,
 ): Promise<SecretEnvelopeV1> {
-  return read(e, d, async (dek) => {
-    check(Boolean(next.id) && !Object.hasOwn(e.wrappedDeks, next.id));
-    const wrap = await wrapKey(
-      next.key,
-      [...context(e.secretId, e.keyEpoch), next.id],
-      dek,
-    );
-    return { ...e, wrappedDeks: { ...e.wrappedDeks, [next.id]: wrap } };
+  return read(e, d, id, n, true, async (dek, value) => {
+    device(next);
+    check(!Object.hasOwn(e.wrappedDeks, next.id));
+    const wrap = await wrapKey(next.key, [...context(id, n), next.id], dek);
+    return encrypt(id, n, { ...e.wrappedDeks, [next.id]: wrap }, dek, value);
   });
 }
 export function removeDevice(
   e: SecretEnvelopeV1,
   d: Device,
-  id: string,
+  removed: string,
   remaining: readonly Device[],
+  id: string,
+  n: number,
 ): Promise<SecretEnvelopeV1> {
-  return read(e, d, (_, value) => {
+  return read(e, d, id, n, true, async (dek, value) => {
+    members(remaining);
+    const wraps = e.wrappedDeks;
     check(
-      Object.hasOwn(e.wrappedDeks, id) &&
-        remaining.length === Object.keys(e.wrappedDeks).length - 1 &&
-        remaining.every(
-          (r) => r.id !== id && Object.hasOwn(e.wrappedDeks, r.id),
-        ),
+      text(removed) &&
+        Object.hasOwn(wraps, removed) &&
+        remaining.length === Object.keys(wraps).length - 1,
     );
-    return create(e.secretId, e.keyEpoch + 1, value, remaining);
+    for (const r of remaining) {
+      check(r.id !== removed && Object.hasOwn(wraps, r.id));
+      const other = await unwrapKey(
+        r.key,
+        [...context(id, n), r.id],
+        wraps[r.id],
+      );
+      try {
+        check(other.length === dek.length && timingSafeEqual(other, dek));
+      } finally {
+        other.fill(0);
+      }
+    }
+    return create(id, n + 1, value, remaining);
   });
 }
