@@ -83,7 +83,7 @@ function profile(dir: string, name: string, blocks: string[]) {
   return {
     cwd,
     env,
-    home,
+    deviceRoot: env.FORGE_DEVICE_ROOT,
     run,
     call,
     issue: (verb: string, input: object = {}) =>
@@ -310,12 +310,12 @@ for (const scenario of [
         } else {
           const stale = args("comment", { id, body: "stale" });
           await fault(stale, "drop");
-          const file = readdirSync(a.home, {
+          const file = readdirSync(a.deviceRoot, {
             recursive: true,
             encoding: "utf8",
           }).find((p) => p.endsWith("pending-writes.json"))!;
           expect(file).toBeDefined();
-          const path = join(a.home, file);
+          const path = join(a.deviceRoot, file);
           const raw = readFileSync(path, "utf8");
           expect(raw).not.toContain("stale");
           writeFileSync(
@@ -360,13 +360,13 @@ for (const scenario of [
     30000,
   );
 
-function readPending(home: string): string {
-  const pendingFile = readdirSync(home, {
+function readPending(deviceRoot: string): string {
+  const pendingFile = readdirSync(deviceRoot, {
     recursive: true,
     encoding: "utf8",
   }).find((p) => p.endsWith("pending-writes.json"));
   expect(pendingFile).toBeDefined();
-  return readFileSync(join(home, pendingFile!), "utf8");
+  return readFileSync(join(deviceRoot, pendingFile!), "utf8");
 }
 
 async function withLoopbackHost(
@@ -538,7 +538,7 @@ for (const refused of [
           ok: false,
           error: { code: refused.code },
         });
-        expect(readPending(a.home)).toBe("[]");
+        expect(readPending(a.deviceRoot)).toBe("[]");
         const second = await a.run(argv);
         expect(second).toMatchObject({
           ok: true,
@@ -579,7 +579,7 @@ test("a cloud issue comment on a missing issue returns NOT_FOUND twice and clear
         error: { code: "NOT_FOUND" },
       });
       expect(!reply.ok && reply.error.message).not.toContain("unknown");
-      expect(readPending(a.home)).toBe("[]");
+      expect(readPending(a.deviceRoot)).toBe("[]");
     }
   });
 }, 30000);
