@@ -7,6 +7,7 @@ import {
   objectKeyOf,
   readPortableObject,
 } from "../../cloud/src/v3-restore.ts";
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
 import { portableObjectStore } from "../../cloud/src/portable-object-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
@@ -506,6 +507,33 @@ test(
     } finally {
       f.db.close();
     }
+  },
+  timeout,
+);
+
+test(
+  "R2 restore without dependency edits keeps reader version 2",
+  async () => {
+    const r2 = fakeR2();
+    const source = await populatedR2(r2, "Ordinary issue");
+    using _source = source.db;
+    const { pin, r2Key } = await exportedObject(source);
+    const target = guardFixture(r2Env(r2), {
+      key: String(source.env.V3_SEAL_KEY),
+      id: source.seal().scope,
+    });
+    using _target = target.db;
+    expect(
+      await target.send("restore", {
+        format: "forge-cloud-portable-r2/1",
+        pin,
+        r2Key,
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(checkStoredFormat(target.storage)).toEqual({
+      ok: true,
+      requiredVersion: 2,
+    });
   },
   timeout,
 );

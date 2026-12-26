@@ -2732,6 +2732,58 @@ test(
   timeout,
 );
 
+test(
+  "ordinary v3 issue writes and page restore keep reader version 2",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const id = "forge-1";
+    const context = update.context;
+    const expected = { ok: true, requiredVersion: 2 } as const;
+    for (const command of [
+      create,
+      {
+        op: "issue.claim",
+        requestId: "claim",
+        input: { id, ttlSeconds: 60 },
+        context: holder,
+      },
+      update,
+      {
+        op: "issue.comment",
+        requestId: "comment",
+        input: { id, body: "Progress" },
+        context: { actor },
+      },
+      {
+        op: "issue.close",
+        requestId: "close",
+        input: { id, withoutReceipt: "manual close" },
+        context,
+      },
+      { op: "issue.release", requestId: "release", input: { id }, context },
+    ]) {
+      expect((await send(f, command)).status, command.op).toBe(200);
+      expect(checkStoredFormat(f.storage), command.op).toEqual(expected);
+    }
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    const portable = portableOf(f);
+    const target = guardFixture(env);
+    using _target = target.db;
+    const upload = portableUpload(target, portable);
+    for (const page of portable.pages.keys())
+      expect((await upload(page)).status).toBe(200);
+    expect(checkStoredFormat(target.storage)).toEqual(expected);
+  },
+  timeout,
+);
+
 for (const scenario of ["commit", "rollback", "restore", "refused"] as const)
   test(
     `dependency format on ${scenario}`,
