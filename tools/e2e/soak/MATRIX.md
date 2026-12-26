@@ -27,4 +27,4 @@ Data policy: Throwaway local repos and local loopback servers (`tools/e2e/handof
 - **Hosted Cloudflare Worker / R2 sync / live OAuth**: Not tested per data policy (no hosted services, no R2, no real sync account). Local `tools/e2e/handoff/serve.ts` runs `cloud/src/project.ts` over `bun:sqlite`, and `src/serve/server.ts` tests self-hosted HTTP + WebSocket sync.
 - **Concrete node-mesh network transports (`lan-mdns`, `tailscale`, `iroh-quic`, `ssh-opentunnel`, `cf-do-relay`)**: `origin/main` defines priorities and `openMesh`/`signMeshProof` contracts only; zero production transport adapter implementations exist in `src/` or `cloud/`. Real cross-machine transport stress is covered via SSH port forwarding to localhost servers.
 - **Stage 1 device access / device approval outside fixtures**: Not enabled per policy.
-- **Fourth machine (`boxes-forge`)**: Reserved only if a case requires a fourth machine; initial load probe showed load average `6.76` (shared builder host).
+- **Fourth remote machine**: Reserved only if a case requires a fourth machine; initial load probe showed load average `6.76` (shared builder host).
