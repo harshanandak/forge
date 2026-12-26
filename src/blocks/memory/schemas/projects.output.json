@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "projects": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "hint": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "required": ["id", "name", "current", "reachable"],
+        "additionalProperties": false
+      }
+    },
+    "next": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": ["projects"],
+  "additionalProperties": false
+}

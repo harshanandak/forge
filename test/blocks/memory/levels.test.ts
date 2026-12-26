@@ -1227,3 +1227,71 @@ test("integration: existing project identity keeps registration, manifest confli
     await peer.close();
   }
 }, 60_000);
+
+test("integration: projects pages expose only identities and reachability without updating the registry", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const on = { deviceRoot: here.deviceRoot, project: "app" };
+  const first = await openHarness(["memory"], POLICY, on);
+  try {
+    const own = await add(here, "local note", "project");
+    const one = await add(first, "other note", "project");
+    const db = join(here.deviceRoot, "records.sqlite");
+    const before = await stateRows(db, "forge/core-projects");
+    const result = done(await here.call("memory.projects", {}, agent));
+    expect(result).toEqual({
+      projects: [
+        {
+          id: one.id.split("/")[1],
+          name: "app",
+          current: false,
+          reachable: true,
+        },
+        {
+          id: own.id.split("/")[1],
+          name: "zeta",
+          current: true,
+          reachable: true,
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/[/\\]/);
+    expect(await stateRows(db, "forge/core-projects")).toEqual(before);
+    const second = await openHarness(["memory"], POLICY, on);
+    const two = await add(second, "missing note", "project").finally(() =>
+      second.close(),
+    );
+    expect(existsSync(second.root)).toBe(false);
+    const ids = [one.id.split("/")[1], two.id.split("/")[1]].sort();
+    for (const [cursor, id] of ids.entries()) {
+      expect(
+        done(await here.call("memory.projects", { cursor, limit: 1 }, agent)),
+      ).toEqual({
+        projects: [
+          {
+            id,
+            name: "app",
+            current: false,
+            reachable: id === one.id.split("/")[1],
+            hint: "Multiple projects share this name. Use the project id.",
+          },
+        ],
+        next: cursor + 1,
+      });
+    }
+    expect(
+      done(await here.call("memory.projects", { cursor: 2, limit: 1 }, agent)),
+    ).toEqual({
+      projects: [
+        {
+          id: own.id.split("/")[1],
+          name: "zeta",
+          current: true,
+          reachable: true,
+        },
+      ],
+    });
+  } finally {
+    await first.close();
+    await here.close();
+  }
+}, 60_000);

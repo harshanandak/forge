@@ -8,6 +8,16 @@
   "files": ["schemas/defs.json"],
   "configSchema": "schemas/config.json",
   "operations": {
+    "memory.projects": {
+      "input": "schemas/projects.input.json",
+      "output": "schemas/projects.output.json",
+      "context": "device",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.scope": {
       "input": "schemas/scope.input.json",
       "output": "schemas/scope.output.json",

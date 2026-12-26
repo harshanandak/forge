@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "d5c9142aa40f0ee3dfebef600ad18dc5c413f420a464a4e859fda6693b56e724",
+      "68a223d80568b840b27f36a876df20c3dba3bbd3eaf06168ebe2414579452c11",
     );
   } finally {
     removeQuietly(root);
@@ -212,7 +212,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "3e20fc85801da0304fdd07e09354b8b4f58fd443e7e920aece78ce5d3087192f",
+      "be47a566c77399c96d04f5562536cec1910cbe6c2e162a0a569b1f8d01a2a1e4",
     );
   } finally {
     removeQuietly(root);
@@ -486,7 +486,7 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "e8cea51bc0a845feab89d77ecd0a6d4dfa841d5c6b44644467f8c86390642566",
+    "cb38a20a0a759417a6cce7d50f0f85dcd7c0a76832cc009715f8ac63aa2e10d5",
   ],
   [
     "compact",
@@ -535,6 +535,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_forget",
   "memory_list",
   "memory_move",
+  "memory_projects",
   "memory_proposals",
   "memory_propose-forget",
   "memory_reject",
@@ -652,7 +653,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "645b35af9af1ab323c3ace25fbf21c6184b5d59e6f8d19679911cf3f26583604",
+      "757d54e447f54d0b79aaaee92f03ea5797f42d634453dc4604987933bf7c0009",
     );
 
     const listed = (json: string) =>

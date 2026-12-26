@@ -1712,7 +1712,40 @@ async function decide(
   return { results };
 }
 
+async function listProjects({
+  input = {},
+  services: { levels },
+}: {
+  input?: { limit?: number; cursor?: number };
+  services: Services;
+}) {
+  const all = await levels.projects();
+  all.sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : a.id.localeCompare(b.id),
+  );
+  const start = input.cursor ?? 0;
+  const end = start + (input.limit ?? 8);
+  const current = (await levels.project())?.identity.id;
+  const projects = [];
+  for (let i = start; i < Math.min(end, all.length); i++) {
+    const { id, name } = all[i]!;
+    const duplicate = all[i - 1]?.name === name || all[i + 1]?.name === name;
+    const peer = await levels.peer(id);
+    projects.push({
+      id,
+      name,
+      current: id === current,
+      reachable: peer.status === "found",
+      ...(duplicate && {
+        hint: "Multiple projects share this name. Use the project id.",
+      }),
+    });
+  }
+  return { projects, ...(end < all.length && { next: end }) };
+}
+
 module.exports = {
+  "memory.projects": listProjects,
   "memory.scope": ({
     config = {},
     services,

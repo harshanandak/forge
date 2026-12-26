@@ -1,6 +1,12 @@
 {
   "schemaVersion": "forge.docs/1",
   "operations": {
+    "memory.projects": {
+      "title": "List registered memory projects",
+      "summary": "Find project ids and names for cross-project memory searches on this device.",
+      "description": "Lists registered projects by name then id. Pass next as cursor to continue. Limit defaults to 8 and cannot exceed 8. The current project has current set to true. A missing or replaced store has reachable set to false. Use the id in projects when names repeat. Reads never update registrations. After a move, write project memory from the new folder to refresh its registration.",
+      "examples": [{ "input": {} }]
+    },
     "memory.scope": {
       "title": "Resolve the memory scope",
       "summary": "Print the scope used by rules and new device notes, without creating a store.",
