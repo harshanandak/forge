@@ -2221,7 +2221,9 @@ test("a sent note timeout keeps reconcile_first with a recovery warning", async 
 test("shared forget suggests the configured memory noun", () =>
   pair(serveHost, async (a, b) => {
     const id = await added(a, note);
-    const config = JSON.parse(CONFIG);
+    const config = JSON.parse(CONFIG) as {
+      blocks: { memory: { rename?: { memory: string } } };
+    };
     config.blocks.memory.rename = { memory: "notes" };
     writeFileSync(
       join(b.root, ".forge", "config.yaml"),
