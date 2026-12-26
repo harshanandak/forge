@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { scopeRequestId } from "../src/issue-request-id.ts";
+import { bucketCountOf, bucketOf } from "../src/v3-store.ts";
 
 interface V3Measurement {
   operation: string;
@@ -37,6 +39,7 @@ const v3Core = [
   "issue.claim.replay",
   "checkpoint.bucket-doubling",
   "checkpoint.ordinary",
+  "worst.checkpoint",
 ];
 
 if (process.argv[2] === "report") {
@@ -314,127 +317,214 @@ if (process.argv[2] === "report") {
     const bearer = { authorization: `Bearer ${token}` };
 
     await measure("checkpoint.bucket-doubling", "test-v3/checkpoint", {});
-    const made = (await measure(
-      "issue.create",
-      "command",
-      {
-        requestId: `cost-${++sequence}`,
-        op: "issue.create",
-        input: { title: "Measured create" },
-        context: { actor },
+    const view = await fetch(`${v3Base}/p/${v3Project}/test-v3`, {
+      headers: {
+        "x-conformance-project": v3Project,
+        "x-conformance-v3": "1",
       },
-      bearer,
-    )) as { id: string };
-    assert.equal(typeof made.id, "string");
-    const setup = await call(
-      "command",
-      {
-        requestId: `cost-${++sequence}`,
-        op: "issue.claim",
-        input: { id: created[0], ttlSeconds: 600 },
-        context: { actor, session: { id: "v3-cost-session" } },
-      },
-      bearer,
-    );
-    assert.equal(setup.response.status, 200);
-    assert.equal(setup.reply.ok, true);
-    const held = setup.reply.result as { generation: number };
-    const revised = (await measure(
-      "issue.update",
-      "command",
-      {
-        requestId: `cost-${++sequence}`,
-        op: "issue.update",
-        input: { id: created[0], expectRevision: 1, title: "Measured update" },
-        context: {
-          actor,
-          session: { id: "v3-cost-session" },
-          leaseGeneration: held.generation,
-        },
-      },
-      bearer,
-    )) as { revision: number };
-    assert.equal(revised.revision, 2);
-    const granted = (await measure(
-      "issue.claim",
-      "command",
-      {
-        requestId: `cost-${++sequence}`,
-        op: "issue.claim",
-        input: { id: created[1], ttlSeconds: 600 },
-        context: { actor, session: { id: "v3-cost-session" } },
-      },
-      bearer,
-    )) as { generation: number };
-    assert.equal(granted.generation, 1);
-    const replayed = await call(
-      "command",
-      {
-        requestId: `cost-${sequence}`,
-        op: "issue.claim",
-        input: { id: created[1], ttlSeconds: 600 },
-        context: { actor, session: { id: "v3-cost-session" } },
-      },
-      bearer,
-    );
-    assert.equal(replayed.response.status, 200);
-    assert.equal(replayed.reply.ok, true);
-    assert.deepEqual(replayed.reply.result, granted);
-    record(
-      "issue.claim.replay",
-      replayed.response,
-      replayed.reply,
-      replayed.wallMs,
-    );
-
-    const owner = {
-      "X-Forge-Owner": device,
-      "X-Forge-Owner-Expires": String(Date.now() + 3_600_000),
+      signal: AbortSignal.timeout(120_000),
+    });
+    assert.equal(view.status, 200);
+    const root = (await view.json()) as {
+      value: Parameters<typeof bucketCountOf>[0];
     };
-    const holder = { actor, session: { id: "v3-cost-raw" } };
-    const subject = `v3-cost-raw-${size}`;
-    const rawClaim = await call(
-      "test-v3/claim",
-      {
-        subject,
-        holder,
-        ttlMs: 600_000,
-        requestId: `cost-${++sequence}`,
-      },
-      owner,
-    );
-    const lease = record(
-      "claim",
-      rawClaim.response,
-      rawClaim.reply,
-      rawClaim.wallMs,
-    ) as { generation: number };
-    assert.ok(Number.isSafeInteger(lease.generation));
-    const renewed = (await measure(
-      "renew",
-      "test-v3/renew",
-      {
-        subject,
-        holder,
-        generation: lease.generation,
-        ttlMs: 1_500_000,
-        requestId: `cost-${++sequence}`,
-      },
-      owner,
-    )) as { generation: number };
-    assert.ok(Number.isSafeInteger(renewed.generation));
-    await measure(
-      "release",
-      "test-v3/release",
-      {
-        subject,
-        holder,
-        generation: renewed.generation,
-        requestId: `cost-${sequence + 1}`,
-      },
-      owner,
-    );
-    await measure("checkpoint.ordinary", "test-v3/checkpoint", {});
+    const buckets = bucketCountOf(root.value);
+    const tokenId = (issued.reply.value as { id: string }).id;
+    assert.equal(typeof tokenId, "string");
+    const used = new Set([created[2]!]);
+    const ordinaryBuckets = Math.min(13, Math.max(1, buckets - 1));
+    const worstBuckets = Math.min(15, buckets);
+    async function workload(number: number, limit: number, prefix: string) {
+      const fallback = bucketOf("record", `r${number}`, buckets);
+      const touched = new Set([fallback]);
+      function reserve(...ordinals: number[]) {
+        const next = new Set([...touched, ...ordinals]);
+        if (next.size !== Math.min(limit, touched.size + ordinals.length))
+          return false;
+        for (const ordinal of ordinals) touched.add(ordinal);
+        return true;
+      }
+      function issue(update: boolean) {
+        const id = created.find(
+          (key, index) =>
+            !used.has(key) &&
+            reserve(
+              bucketOf("lease", `issue:${key}`, buckets),
+              ...(update ? [bucketOf("record", `r${index + 1}`, buckets)] : []),
+            ),
+        );
+        assert.ok(id);
+        used.add(id);
+        return id;
+      }
+      const first = issue(true);
+      const second = issue(false);
+      const subject = created
+        .map((id) => `v3-cost-raw-${number}-${id}`)
+        .find((key) => reserve(bucketOf("lease", key, buckets)));
+      assert.ok(subject);
+      const targets = Array.from({ length: buckets }, (_, i) => i)
+        .filter((i) => !touched.has(i))
+        .slice(0, limit - touched.size);
+      function choose(family: "command" | "lease", claim = false) {
+        const outcome = targets.shift() ?? fallback;
+        const witness = claim ? (targets.shift() ?? fallback) : undefined;
+        const tag = ++sequence;
+        for (let i = 0; i < 100_000; i++) {
+          const raw = `cost-${tag}-${i}`;
+          const scoped = scopeRequestId(
+            family,
+            family === "command"
+              ? ["token", tokenId, device]
+              : ["owner", device, device],
+            raw,
+          );
+          if (
+            bucketOf("outcome", scoped, buckets) === outcome &&
+            (witness === undefined ||
+              bucketOf("witness", scoped, buckets) === witness)
+          )
+            return raw;
+        }
+        assert.fail(
+          `No request id for ${family} buckets ${outcome}/${witness}`,
+        );
+      }
+      const made = (await measure(
+        prefix + "issue.create",
+        "command",
+        {
+          requestId: choose("command"),
+          op: "issue.create",
+          input: { title: "Measured create" },
+          context: { actor },
+        },
+        bearer,
+      )) as { id: string };
+      assert.equal(typeof made.id, "string");
+      assert.equal(made.id, `work-${number}`);
+      const setup = await call(
+        "command",
+        {
+          requestId: choose("command", true),
+          op: "issue.claim",
+          input: { id: first, ttlSeconds: 600 },
+          context: { actor, session: { id: "v3-cost-session" } },
+        },
+        bearer,
+      );
+      assert.equal(setup.response.status, 200);
+      assert.equal(setup.reply.ok, true);
+      const held = setup.reply.result as { generation: number };
+      const revised = (await measure(
+        prefix + "issue.update",
+        "command",
+        {
+          requestId: choose("command"),
+          op: "issue.update",
+          input: { id: first, expectRevision: 1, title: "Measured update" },
+          context: {
+            actor,
+            session: { id: "v3-cost-session" },
+            leaseGeneration: held.generation,
+          },
+        },
+        bearer,
+      )) as { revision: number };
+      assert.equal(revised.revision, 2);
+      const claimId = choose("command", true);
+      const granted = (await measure(
+        prefix + "issue.claim",
+        "command",
+        {
+          requestId: claimId,
+          op: "issue.claim",
+          input: { id: second, ttlSeconds: 600 },
+          context: { actor, session: { id: "v3-cost-session" } },
+        },
+        bearer,
+      )) as { generation: number };
+      assert.equal(granted.generation, 1);
+      const replayed = await call(
+        "command",
+        {
+          requestId: claimId,
+          op: "issue.claim",
+          input: { id: second, ttlSeconds: 600 },
+          context: { actor, session: { id: "v3-cost-session" } },
+        },
+        bearer,
+      );
+      assert.equal(replayed.response.status, 200);
+      assert.equal(replayed.reply.ok, true);
+      assert.deepEqual(replayed.reply.result, granted);
+      record(
+        prefix + "issue.claim.replay",
+        replayed.response,
+        replayed.reply,
+        replayed.wallMs,
+      );
+
+      const owner = {
+        "X-Forge-Owner": device,
+        "X-Forge-Owner-Expires": String(Date.now() + 3_600_000),
+      };
+      const holder = { actor, session: { id: "v3-cost-raw" } };
+      const rawClaim = await call(
+        "test-v3/claim",
+        {
+          subject,
+          holder,
+          ttlMs: 600_000,
+          requestId: choose("lease", true),
+        },
+        owner,
+      );
+      const lease = record(
+        prefix + "claim",
+        rawClaim.response,
+        rawClaim.reply,
+        rawClaim.wallMs,
+      ) as { generation: number };
+      assert.ok(Number.isSafeInteger(lease.generation));
+      const renewed = (await measure(
+        prefix + "renew",
+        "test-v3/renew",
+        {
+          subject,
+          holder,
+          generation: lease.generation,
+          ttlMs: 1_500_000,
+          requestId: choose("lease"),
+        },
+        owner,
+      )) as { generation: number };
+      assert.ok(Number.isSafeInteger(renewed.generation));
+      await measure(
+        prefix + "release",
+        "test-v3/release",
+        {
+          subject,
+          holder,
+          generation: renewed.generation,
+          requestId: choose("lease"),
+        },
+        owner,
+      );
+      assert.equal(targets.length, 0);
+      await measure(
+        prefix ? "worst.checkpoint" : "checkpoint.ordinary",
+        "test-v3/checkpoint",
+        {},
+      );
+      const row = results.at(-1)!;
+      return row.sqlWrites + row.kvWrites;
+    }
+    const ordinary = await workload(size + 1, ordinaryBuckets, "");
+    const worst = await workload(size + 2, worstBuckets, "worst.");
+    const writesPerBucket = 2 * 2;
+    const fixedWrites = ordinary - writesPerBucket * ordinaryBuckets;
+    assert.equal(worst, fixedWrites + writesPerBucket * worstBuckets);
   }
   if (phase === "r2") {
     const exportReply = await postEmpty(v3Project, "export");
