@@ -282,6 +282,7 @@ export function laneRunFixtures() {
    const round=prior.filter(a=>a.args[a.args.indexOf('-m')+1]==='tester').length;
    const verdict=role==='tester'?(mode==='auto-missing'?'No verdict.':mode==='auto-fail'||(mode==='auto-chain'&&round===1)?'Verdict: FAIL':'Verdict: PASS'):role==='reviewer'?((mode==='auto-act'||mode==='auto-handoff')?'Verdict: ACT':mode==='auto-review-missing'?'No verdict.':'Verdict: CLEAN'):'Committed.';
    let reply=verdict+'\nFixture reply.';
+   if(mode==='auto-p0'&&role==='reviewer')reply='Verdict: ACT\nP0: restore loses all notes.';
    if(mode==='auto-empty-'+role)reply='';
    if(mode==='auto-handoff'&&role==='tester'&&round>1){
     const review=prior.find(a=>a.args[a.args.indexOf('-m')+1]==='reviewer');

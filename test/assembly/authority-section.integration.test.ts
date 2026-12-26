@@ -135,18 +135,13 @@ for (const reinit of [true, false])
     const probe = (path: string) => {
       if (path === target) raced = login(s);
     };
-    const { linkDurable, createPrivateFile } = files;
-    const boundary = reinit
-      ? spyOn(files, "linkDurable").mockImplementation((from, to, fs) => {
-          probe(to);
-          linkDurable(from, to, fs);
-        })
-      : spyOn(files, "createPrivateFile").mockImplementation(
-          (path, flags, fs) => {
-            probe(path);
-            return createPrivateFile(path, flags, fs);
-          },
-        );
+    const { linkDurable } = files;
+    const boundary = spyOn(files, "linkDurable").mockImplementation(
+      (...args) => {
+        probe(args[1]);
+        linkDurable(...args);
+      },
+    );
     try {
       const result = reinit
         ? await call("store.reinit", {})

@@ -1,3 +1,4 @@
+import { closeWithoutSidecars } from "./closed-wal.fixture.ts";
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
@@ -40,9 +41,32 @@ test("a WAL store opens after its last connection closes", async () => {
   f.db.exec("PRAGMA journal_mode=WAL");
   f.db.exec("UPDATE state_retention SET sequence=43");
   expect(fs.existsSync(f.path + "-wal")).toBe(true);
-  f.db.close(true);
+  closeWithoutSidecars(f.path, f.db);
   expect(fs.readdirSync(f.root)).toEqual(["store.sqlite"]);
   expect(await f.read()).toBe(43);
+}, 10000);
+
+test("a closed store with retained WAL and SHM reads and copies its last commit", async () => {
+  using f = fixture();
+  f.db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+  f.db.exec("UPDATE state_retention SET sequence=43");
+  const files = [f.path, f.path + "-wal", f.path + "-shm"];
+  const snapshot = files.map((file) => [file, fs.readFileSync(file)] as const);
+  f.db.close(true);
+  for (const [file, bytes] of snapshot) fs.writeFileSync(file, bytes);
+  expect(await f.read()).toBe(43);
+  const opened = await createSqliteStore(f.root).open({
+    path: f.path,
+    readOnly: true,
+  });
+  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  try {
+    expect(
+      opened.handle.value.get("SELECT sequence FROM state_retention")?.sequence,
+    ).toBe(43n);
+  } finally {
+    await opened.handle.close();
+  }
 }, 10000);
 
 test.skipIf(process.platform === "win32").each(["DELETE", "WAL"])(
@@ -122,7 +146,7 @@ test.each(["counter", "lock"])(
 test("copy refuses a concurrent same-size closed-WAL commit with restored timestamps", async () => {
   using f = fixture();
   f.db.exec("PRAGMA journal_mode=WAL; UPDATE state_retention SET sequence=42");
-  f.db.close(true);
+  closeWithoutSidecars(f.path, f.db);
   expect(fs.existsSync(f.path + "-wal")).toBe(false);
   const instant = new Date("2026-01-01T00:00:00.000Z");
   fs.utimesSync(f.path, instant, instant);
@@ -141,7 +165,7 @@ test("copy refuses a concurrent same-size closed-WAL commit with restored timest
         try {
           writer.exec("UPDATE state_retention SET sequence=43");
         } finally {
-          writer.close(true);
+          closeWithoutSidecars(f.path, writer);
         }
         expect(fs.existsSync(f.path + "-wal")).toBe(false);
         fs.utimesSync(f.path, instant, instant);

@@ -44,7 +44,7 @@ Rules:
   builds before the lead authorizes publication.
 - Never bypass hooks, validation, lint, tests or security gates. Never force-push
   or rebase a pushed branch. Use the configured commit identity, no co-authors.
-- Fix only reproduced P1 bugs breaking the intended case or losing data. Keep
+- Fix only reproduced P0 and P1 bugs breaking the intended case or losing data. Keep
   the slice small; prefer narrowing or deleting code to adding machinery.
 - Before filing unrelated findings, search open issue titles for the same symptom;
   comment on an existing issue rather than duplicating it. Do not fix them here.

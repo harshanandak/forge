@@ -27,9 +27,8 @@ type Reply = import("../../src/assembly/daemon-protocol.ts").DaemonReply;
 const built = (path: string) =>
   new URL(`../../dist/src/assembly/${path}`, import.meta.url).href;
 const protocol = (await import(built("daemon-protocol.js"))) as Protocol;
-const { publishDaemonKey, startDaemonServer } = (await import(
-  built("daemon-server.js")
-)) as Server;
+const { daemonStartFailure, publishDaemonKey, startDaemonServer } =
+  (await import(built("daemon-server.js"))) as Server;
 const { createForgeEngine } = (await import(built("engine.js"))) as Engine;
 const { daemonCliCall, readDaemonKey, requestDaemon } = (await import(
   built("daemon-client.js")
@@ -495,7 +494,17 @@ test.each([
   120_000,
 );
 
-test("integration: a daemon that cannot open its device folder says so without naming the path", () => {
+test("unrelated missing files do not suggest creating a device folder", () => {
+  expect(
+    daemonStartFailure(
+      Object.assign(new Error("missing file"), { code: "ENOENT" }),
+    ),
+  ).toBe(
+    "Check that the Forge device folder exists and is private to your account.",
+  );
+}, 30_000);
+
+test("integration: a daemon leaves a missing device folder absent and explains how to create it", () => {
   const { root } = fixture();
   const result = spawnSync(node, [resolve("dist/bin/forge-daemon.js")], {
     env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "missing") },
@@ -505,8 +514,9 @@ test("integration: a daemon that cannot open its device folder says so without n
   });
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(1);
-  expect(result.stderr).toMatch(
-    /^forge-daemon: could not start(?: \([A-Z_]+\))?\. Check that the Forge device folder exists and is private to your account\.\n$/,
+  expect(existsSync(join(root, "missing"))).toBe(false);
+  expect(result.stderr).toBe(
+    `forge-daemon: could not start. The device folder is missing. Let Forge create it by saving a note, then start the daemon. In PowerShell or sh, run: echo '{"text":"Device initialized","level":"device"}' | forge memory add --input -\n`,
   );
   expect(result.stderr).not.toContain(root);
 }, 30_000);

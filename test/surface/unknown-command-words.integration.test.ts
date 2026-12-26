@@ -15,7 +15,8 @@ import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
 
 setDefaultTimeout(30_000);
 
-const WORD = "placeholder-word";
+const WORD = "private-client-name";
+const HELP = "Run forge --help to list commands.";
 const work = { work: { source: { builtin: "forge/work" } } };
 
 async function reports(device: string) {
@@ -31,6 +32,22 @@ function refusal(envelope: ResultEnvelope | undefined) {
   expect(validateResultEnvelope(envelope).ok).toBe(true);
   expect(envelope.error.code).toBe("UNKNOWN_COMMAND");
   return envelope.error;
+}
+
+for (const args of [["memroy"], ["mcp", "install"]]) {
+  test(`CLI points to help for ${args.join(" ")}`, async () => {
+    using f = reportFixture();
+    f.configure(work);
+    await f.withAssembly(async ({ cli }) => {
+      for (const format of ["--text", "--json"]) {
+        const reply = await cli([...args, format]);
+        expect(reply.exitCode).toBe(3);
+        expect(refusal(reply.envelope).hint).toBe(HELP);
+        expect(reply.stdout).toContain(HELP);
+        expect(reply.stdout).not.toContain(args.at(-1)!);
+      }
+    });
+  });
 }
 
 test("an unregistered word is neither printed nor stored by the CLI, as noun or verb", async () => {
@@ -57,9 +74,11 @@ test("an unregistered word is neither printed nor stored by the CLI, as noun or 
         expect(refusal(reply.envelope)).toEqual({
           code: "UNKNOWN_COMMAND",
           message,
+          hint: HELP,
           retry: "never",
         });
         expect(reply.stdout).toContain(message);
+        expect(reply.stdout).toContain(HELP);
         expect(reply.stdout).not.toContain(WORD);
       }
     for (const args of [[WORD], ["issue", WORD]]) {
@@ -97,7 +116,7 @@ test("an unregistered word is not returned by MCP catalog.call or catalog.descri
         [`issue.${WORD}`, "Unknown issue command"],
       ] as const) {
         const reply = await handlers.callTool(tool, { op });
-        expect(refusal(reply).message).toBe(message);
+        expect(refusal(reply)).toMatchObject({ message, hint: HELP });
         expect(JSON.stringify(reply)).not.toContain(WORD);
       }
     expect(reported).toHaveLength(2);
@@ -117,6 +136,7 @@ test("a typo keeps its catalog suggestion and a registered name may be shown", a
   await f.withAssembly(async ({ cli }) => {
     const typo = await cli(["issue", "lsit"]);
     expect(refusal(typo.envelope).suggest).toContain("issue.list");
+    expect(typo.stdout).toContain(HELP);
     expect(typo.stdout).not.toContain("lsit");
   });
   const hidden = await dispatch(
@@ -154,7 +174,7 @@ test("a command whose built-in block is off names the block and keeps its code a
     expect(refusal((await cli(["issue", "list"])).envelope).hint).toMatchObject(
       { template: "delivery" },
     );
-    expect(refusal((await cli([WORD])).envelope)).not.toHaveProperty("hint");
+    expect(refusal((await cli([WORD])).envelope)).toHaveProperty("hint", HELP);
   });
 });
 
