@@ -98,7 +98,7 @@ function read(path: string, options: ReadOptions) {
 
 export function folderArtifactStore(
   folder: string,
-  platform = process.platform,
+  platform: NodeJS.Platform = process.platform,
 ): ArtifactStore {
   if (process.platform === "win32" || platform === "win32") {
     const refuse = () =>
