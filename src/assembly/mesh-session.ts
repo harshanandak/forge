@@ -58,11 +58,15 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     closing = true;
   }
   function fail() {
+    if (!failed && !cleaned) {
+      clearTimeout(timer);
+      timer = setTimeout(expire, ms);
+    }
     failed = true;
     closing = true;
     ready.reject(error);
     proof.reject(error);
-    if (sig.aborted || req?.aborted) {
+    if (sig.aborted || (!answered && req?.aborted)) {
       closed.reject(error);
       cleanup();
     }
@@ -70,7 +74,7 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     raw.destroy();
   }
   function expire() {
-    if (id && answered) {
+    if (id && answered && !failed) {
       closing = true;
       cleanup();
       socket?.destroy();
@@ -145,7 +149,12 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     socket = s;
     s.on("error", fail);
     try {
-      if (closing || s.isSessionReused() || s.getProtocol() !== "TLSv1.3")
+      if (
+        closing ||
+        s.isSessionReused() ||
+        s.getProtocol() !== "TLSv1.3" ||
+        (!id && !s.getPeerX509Certificate())
+      )
         return fail();
       const key = s.exportKeyingMaterial(32, "EXPORTER-Channel-Binding", zero);
       if (key.length !== 32) return fail();
