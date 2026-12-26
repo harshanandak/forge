@@ -1051,6 +1051,7 @@ export class Project {
     this.#maintenanceAt = undefined;
     try {
       const { next } = await maintainV3({
+        image: this.#v3Image,
         db: writableStore(this.#storage),
         seal: this.#seal(),
         storage: this.#storage,

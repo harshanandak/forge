@@ -60,7 +60,11 @@ import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
-import { guardedCheckpoint, maintainV3 } from "./v3-maintenance.ts";
+import {
+  guardedCheckpoint,
+  maintainV3,
+  needsBucketGrowth,
+} from "./v3-maintenance.ts";
 import {
   createPresence,
   PRESENCE_MAX_ENTRIES,
@@ -654,7 +658,8 @@ async function checkpointDb(
   db: SqlDatabase,
   seal: Seal,
   state: HostState,
-): Promise<unknown> {
+  minimumBuckets?: number,
+) {
   const beforeHead = state.image?.head;
   return guardedCheckpoint(state.storage, () =>
     checkpointV3(
@@ -671,6 +676,11 @@ async function checkpointDb(
         adoptRecoveredImage(state, image, beforeHead);
       },
       Project.admitLeaseRequest,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      minimumBuckets,
     ),
   );
 }
@@ -687,10 +697,9 @@ async function maintain(
       db,
       seal,
       storage: state.storage,
-      checkpoint: async () => {
-        await checkpointDb(db, seal, state);
-        return { more: false };
-      },
+      image: state.image,
+      checkpoint: (options) =>
+        checkpointDb(db, seal, state, options?.minimumBuckets),
       now,
     });
   } catch {
@@ -755,7 +764,7 @@ async function afterWrite(
 ): Promise<void> {
   if (image !== undefined && context !== undefined)
     recordPush(state, image, head, context, emitPush);
-  if (image !== undefined && image.head !== head)
+  if (image !== undefined && (image.head !== head || needsBucketGrowth(image)))
     await maintain(db, seal, state, now);
 }
 

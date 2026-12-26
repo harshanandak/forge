@@ -1449,3 +1449,33 @@ test("serve hold is admin-only and validates the exact action body", async () =>
     await h.close();
   }
 }, 30_000);
+
+test("serve accepts a MiB of comment history across checkpoints", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (await post(h.url, "/p/proj/provision", { token: h.adminToken })).status,
+    ).toBe(200);
+    const { token } = await adminDevice(h);
+    const created = await resultOf(
+      await command(h, token, createCall("history-create")),
+    );
+    expect(created.status).toBe(200);
+    const { id } = created.body.result as { id: string };
+    for (let index = 0; index < 64; index++) {
+      const reply = await resultOf(
+        await command(h, token, {
+          ...createCall("history-" + index),
+          op: "issue.comment",
+          input: { id, body: String(index).padEnd(16384, "x") },
+        }),
+      );
+      expect(
+        reply.status,
+        JSON.stringify({ index, error: reply.body.error }),
+      ).toBe(200);
+    }
+  } finally {
+    await h.close();
+  }
+}, 30000);

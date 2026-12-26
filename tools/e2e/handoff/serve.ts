@@ -409,8 +409,8 @@ export async function inspectComments(
   return comments;
 }
 
-async function inspect(project: Project, request: Request): Promise<Response> {
-  const issue = parseInspect(await request.text());
+async function inspect(project: Project, text: string): Promise<Response> {
+  const issue = parseInspect(text);
   if (issue instanceof Response) return issue;
   const input = { id: issue };
   const headResult = await internalRead(project, "cloud.head-show", input);
@@ -437,13 +437,27 @@ async function inspect(project: Project, request: Request): Promise<Response> {
   });
 }
 
-async function command(project: Project, request: Request): Promise<Response> {
-  const length = Number(request.headers.get("content-length"));
-  if (Number.isFinite(length) && length > MAX_COMMAND_BYTES)
-    return refusal(413, "INPUT_INVALID", "body is over 524288 bytes");
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_COMMAND_BYTES)
-    return refusal(413, "INPUT_INVALID", "body is over 524288 bytes");
+async function readBody(request: Request): Promise<string | Response> {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    if (!(chunk.value instanceof Uint8Array))
+      throw new TypeError("Expected body bytes");
+    size += chunk.value.byteLength;
+    if (size <= MAX_COMMAND_BYTES)
+      text += decoder.decode(chunk.value, { stream: true });
+  }
+  return size > MAX_COMMAND_BYTES
+    ? refusal(413, "INPUT_INVALID", "body is over 524288 bytes")
+    : text + decoder.decode();
+}
+
+async function command(project: Project, text: string): Promise<Response> {
   const parsed = parseBody(text);
   if (parsed instanceof Response) return parsed;
   const op = TOOL_OPS.get(parsed.tool) ?? parsed.tool;
@@ -491,8 +505,7 @@ export async function startHandoffServer(
       hostname,
       port,
       development: false,
-      maxRequestBodySize: MAX_COMMAND_BYTES + 4096,
-      fetch(request, server) {
+      async fetch(request, server) {
         const remote = server.requestIP(request);
         if (remote?.address !== LOOPBACK)
           return refusal(
@@ -505,9 +518,12 @@ export async function startHandoffServer(
           return refusal(404, "NOT_FOUND", "Not found");
         if (request.method !== "POST")
           return refusal(405, "INPUT_INVALID", "POST is required");
-        return pathname === "/inspect"
-          ? inspect(project, request)
-          : command(project, request);
+        const text = await readBody(request);
+        if (text instanceof Response) return text;
+        if (pathname === "/inspect") return inspect(project, text);
+        const response = await command(project, text);
+        await project.alarm();
+        return response;
       },
       error() {
         return refusal(500, "INTERNAL", "Server error");
