@@ -596,7 +596,7 @@ for (const mode of ["CLI", "MCP"])
         const root = process.env.FORGE_DEVICE_ROOT;
         const write = process.stdout.write;
         process.stdout.write = function(chunk, ...rest) {
-          if (String(chunk).includes('"ok":true')) {
+          if (Buffer.from(chunk).toString().includes('"ok":true')) {
             const file = readdirSync(root, {recursive:true}).find(p => p.endsWith("pending-writes.json"));
             if (file) {
               const path = join(root, file);
