@@ -1451,6 +1451,52 @@ test("record fixture refuses a commit carrying a read query", async () => {
   expect(r.calls).toHaveLength(0);
 });
 
+test("legacy lease capacity and unsafe storage diagnostics remain actionable", async () => {
+  for (const message of [
+    "x".repeat(2001),
+    "bad\nline",
+    "fct_" + "a".repeat(16) + "." + "b".repeat(43),
+    "",
+  ]) {
+    const { client } = wired(
+      JSON.stringify({
+        ok: false,
+        error: { code: "STORAGE_LIMIT_EXCEEDED", message, retry: "never" },
+      }),
+      503,
+    );
+    expect(
+      (await failureOf(() => client.command(cmd, () => true))).error.message,
+    ).toBe("Project storage limit exceeded");
+  }
+  const { client } = wired(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: "STORAGE_LIMIT_EXCEEDED",
+        message: "This project's history is full: leases 17 of 16.",
+        retry: "never",
+        observed: {
+          dimension: "leases",
+          usedBytes: 17,
+          limitBytes: 16,
+          buckets: 32,
+          fillBytes: 131072,
+        },
+      },
+    }),
+    503,
+  );
+  expect(
+    (await failureOf(() => client.command(cmd, () => true))).error,
+  ).toEqual({
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message:
+      "Too many live claims (limit 16). Release one with forge issue release <id> and retry.",
+    retry: "reconcile_first",
+  });
+}, 30000);
+
 test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async () => {
   const { client, bodies } = wired(
     JSON.stringify({
@@ -1466,7 +1512,7 @@ test("a bare serve refusal maps STORAGE_LIMIT_EXCEEDED through a command", async
   const failed = await failureOf(() => client.command(cmd, () => true));
   expect(failed.error).toEqual({
     code: "STORAGE_LIMIT_EXCEEDED",
-    message: "Project storage limit exceeded",
+    message: "SERVER-WORDS",
     retry: "never",
   });
   expect(exit(failed)).toBe(1);
@@ -1494,7 +1540,7 @@ for (const [code, retry, message] of [
     "safe",
     "Durable Object daily quota exhausted; retry after 00:00 UTC",
   ],
-  ["STORAGE_LIMIT_EXCEEDED", "never", "Project storage limit exceeded"],
+  ["STORAGE_LIMIT_EXCEEDED", "never", "SERVER-WORDS"],
 ] as const) {
   for (const route of [
     "command",

@@ -183,7 +183,7 @@ function cloudExchange(
       reasonId?: CloudRefusalReasonId;
       retryAfter?: number;
     } & RefusalDetails;
-    const storage = storageRefusal(bad.code, bad.storage);
+    const storage = storageRefusal(bad.code, bad.storage, bad.storageMessage);
     if (storage) throw new Refusal(storage);
     const { code, reasonId, retryAfter } = bad;
     const pr =
