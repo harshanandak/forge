@@ -6,9 +6,18 @@ import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
 type Binding = string | number | null | ArrayBuffer;
 
 const databaseStores = new WeakMap<SqlDatabase, object>();
+const rawStores = new WeakMap<object, object>();
+
+export function registerRawStorage(wrapper: object, raw: object): void {
+  rawStores.set(wrapper, raw);
+}
+
+export function canonicalStorage(storage: object): object {
+  return rawStores.get(storage) ?? storage;
+}
 
 export function registerRowStore(storage: object, db: SqlDatabase): void {
-  databaseStores.set(db, storage);
+  databaseStores.set(db, canonicalStorage(storage));
 }
 
 export function inheritRowStore(target: object, source: object): void {
@@ -34,6 +43,7 @@ export interface DurableSockets {
 export interface DurableState {
   readonly storage: DurableStorage;
   readonly testV3?: boolean;
+  readonly formatVersion?: number;
   readonly id?: { readonly name?: string; toString(): string };
   readonly sockets?: DurableSockets;
   readonly socketPair?: () => readonly [DurableSocket, DurableSocket];

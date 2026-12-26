@@ -274,7 +274,7 @@ test("auto chains builder, failed tester, fixer and passing tester to ready", ()
   expect(f.attempts()[2]!.prompt).toContain(
     String(firstTest.reply).replaceAll("\\", "/"),
   );
-  expect(f.attempts()[2]!.prompt).toContain("fix every P1");
+  expect(f.attempts()[2]!.prompt).toContain("fix every P0 and P1");
   expect(f.attempts()[2]!.prompt).toContain(
     "Re-run the tester's acceptance commands and repros in a temp project, excluding test-suite commands.",
   );
@@ -436,6 +436,21 @@ for (const mode of ["auto-act", "auto-clean", "auto-review-missing"])
     expect(f.auto().code).toBe(0);
     expect(f.roles()).toHaveLength(mode === "auto-clean" ? 2 : 4);
   });
+
+test("auto routes a P0-only review to a fixer responsible for that severity", () => {
+  const f = autoFixture("auto-p0");
+  change(f, ["tools/changed.ts"]);
+  const result = f.auto();
+  expect(f.roles()).toEqual(["tester", "reviewer", "fixer", "tester"]);
+  const report = String(result.lines[1]!.reply);
+  const path = report.replaceAll("\\", "/");
+  const finding = readFileSync(report, "utf8").split("\n")[1]!;
+  expect(finding).toStartWith("P0:");
+  const prompt = f.attempts()[2]!.prompt;
+  const instruction = prompt.split("\n").find((line) => line.includes(path));
+  expect(instruction).toContain(finding.split(":")[0]);
+  expect(result.lines.at(-1)?.outcome).toBe("ready");
+});
 
 test("auto hands reviewer findings to the final tester before accepting PASS", () => {
   const f = autoFixture("auto-handoff");

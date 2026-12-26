@@ -22,12 +22,12 @@ What to do:
 1. Run `git -C <worktree> status --short` (it must be clean) and read `git -C <worktree> diff origin/main...HEAD` in full.
 2. Run lint, format check, typecheck and build only. If Bun lacks the linter, prepend FORGE_CANARY_BUN_DIR to PATH for that command; never run `bun upgrade`. CI runs the repo guards and suites.
 3. Run the spec's acceptance commands against the branch build in a temp project, excluding test-suite commands, which run in CI. Compare each result row by row with the brief's acceptance table: status, exit, eligibility and unchanged behaviour.
-4. Try to break it. Wrong and missing inputs, boundary values, a fresh process reading state back, two sessions at once, Windows paths and PowerShell 5.1 quoting, POSIX shells (a test fixture must never remove PATH folders; system folders hold sh, git and npm), skill byte caps (4,096 bytes rendered) and any rule a trimmed skill no longer states, and anything else the spec promises. For each bug, keep the exact command that shows it.
+4. Try to break it. Wrong and missing inputs, boundary values, a fresh process reading state back, two sessions at once, Windows paths and PowerShell 5.1 quoting, POSIX shells (a test fixture must never remove PATH folders; system folders hold sh, git and npm), skill byte caps (check the lintSkill default and any tighter limit in the delivery template tests) and any rule a trimmed skill no longer states, and anything else the spec promises. For each bug, keep the exact command that shows it.
 5. Check the diff against the spec: every promised item is present, nothing out of scope was added, and the change follows the PR-size and review-round rules in `CODING_STANDARDS.md`, Documents and reviews.
 
 Write your report as plain Markdown, under 150 lines:
 
-- First line: `Verdict: PASS` (no P1 found) or `Verdict: FAIL`.
+- First line: `Verdict: PASS` (no P0 or P1 found) or `Verdict: FAIL`.
 - Findings, most severe first. Grade each against the slice's stated scope and how likely it is in real use (owner rule, 2026-10-28). P1 only when ordinary use breaks (a command or flow the spec or a normal user runs gives a wrong result or a false refusal), a spec item is missing, a check fails, a merged behaviour regresses, or a secret can leak through an ordinary command. P2 = real but needs an unusual input or setup. P3 = deliberate evasion, malformed input, or a case that fails safe. Each finding has: severity, likelihood in one line (who would hit it and how), file:line, what happens, the exact repro command with an output excerpt, and a one-line suggested fix.
 - Known open issues are not findings: if a failure matches one (for example forge-396 Windows packed timeouts, forge-504 the PowerShell 5.1 help-examples timeout, forge-423 PowerShell JSON quoting in skill examples), list it once under "Known" with the issue id.
 - Checks run: each command with its exit code and duration, then anything you did not run and why.

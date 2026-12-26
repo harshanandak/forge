@@ -659,6 +659,54 @@ test("rejects a matrix prefix that overlaps with Quick", () => {
   );
 }, 1000);
 
+test("reads the edited PR title gate expression as its two exact names", () => {
+  const editedTitleTemplate =
+    "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}";
+  const workflow = [
+    "jobs:",
+    "  gate:",
+    `    name: ${editedTitleTemplate}`,
+    "  ci-gate:",
+    "    needs: [gate]",
+  ].join("\n");
+  expect(neededJobNames(workflow, true)).toEqual([editedTitleTemplate]);
+  for (const name of [
+    "Edited PR title",
+    "CI Gate",
+    "Edited PR title extra",
+    "CI Gate extra",
+  ]) {
+    const decision = decideRerun(
+      { ...run, jobs: [named(name), { ...unacquired, name: "Other" }] },
+      current,
+      [editedTitleTemplate],
+    );
+    expect(decision.rerun).toBe(true);
+    expect(decision.scope).toBe(
+      name === "Edited PR title" || name === "CI Gate" ? "failed" : "all",
+    );
+  }
+  for (const overlap of ["Edited PR${{ matrix.os }}", "CI G${{ matrix.os }}"]) {
+    const overlapping = `${workflow}\n  other:\n    name: ${overlap}\n`;
+    expect(() => neededJobNames(overlapping, true)).toThrow(
+      "Head CI workflow has ambiguous job name prefixes",
+    );
+  }
+}, 1000);
+
+test("rejects an unknown conditional job name expression as ambiguous", () => {
+  const unknown =
+    "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Other title' || 'CI Gate' }}";
+  const workflow = ciWorkflow.replace(
+    "    name: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}",
+    `    name: ${unknown}`,
+  );
+  expect(workflow).not.toBe(ciWorkflow);
+  expect(() => neededJobNames(workflow, true)).toThrow(
+    "Head CI workflow has ambiguous job name prefixes",
+  );
+}, 1000);
+
 test("outputs rerun=true and scope=all for a job missing from the real ci.yml", () => {
   const lines = output([...noVerify, gate]);
   expect(lines).toContain("rerun=true");

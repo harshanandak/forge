@@ -442,7 +442,7 @@ async function issueAndCheckRow(f: Fixture) {
     expect(f.values.has(key)).toBe(false);
   expect(
     tableNames(f).filter((name) => /^(state_|domain_cloud_)/.test(name)),
-  ).toEqual([]);
+  ).toEqual(["domain_cloud_pragma"]);
   expect(core(f)).toBe(before);
   expect(f.alarms).toEqual([tokenRows(f)[0]!.expires_at + 7 * 24 * HOUR]);
   expect(effects().sqlWriteAttempts).toBe(2);
@@ -3582,9 +3582,9 @@ browserCase(
     expect(kept.html).toContain(`name="csrf" value="${csrf}"`);
     const invalid = await readPromotionPage(client, "not-an-id", jar);
     expect(invalid.html).toContain('name="id" value=""');
-    expect(tableNames(f).some((name) => name.startsWith("domain_cloud_"))).toBe(
-      false,
-    );
+    expect(
+      tableNames(f).filter((name) => name.startsWith("domain_cloud_")),
+    ).toEqual(["domain_cloud_pragma"]);
     expect(effects()).toEqual(noWrites);
   },
 );

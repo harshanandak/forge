@@ -327,9 +327,23 @@ export function linkDurable(
   from: string,
   to: string,
   fs?: DirectorySyncPort,
+  onSyncFailure?: () => void,
 ): void {
   linkSync(from, to);
-  syncParentDirectory(to, fs);
+  syncAfterChange(to, fs, onSyncFailure);
+}
+
+function syncAfterChange(
+  path: string,
+  fs?: DirectorySyncPort,
+  onSyncFailure?: () => void,
+): void {
+  try {
+    syncParentDirectory(path, fs);
+  } catch (error) {
+    if (!onSyncFailure) throw error;
+    onSyncFailure();
+  }
 }
 
 export function removeDurable(
@@ -337,10 +351,11 @@ export function removeDurable(
   options?: { recursive?: boolean; force?: boolean },
   fs?: DirectorySyncPort,
   primary?: unknown,
+  onSyncFailure?: () => void,
 ): void {
   try {
     rmSync(path, options);
-    syncParentDirectory(path, fs);
+    syncAfterChange(path, fs, onSyncFailure);
   } catch (error) {
     if (!(primary instanceof Error)) throw error;
     Object.defineProperty(primary, "cause", {

@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "level": {
+      "enum": ["device", "project"],
+      "description": "On a connected project, use project to read shared decisions. Otherwise read only local records."
+    },
     "status": {
       "type": "string",
       "enum": ["proposed", "adopted", "superseded"]

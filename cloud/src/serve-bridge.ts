@@ -593,7 +593,11 @@ function adoptRecoveredImage(
 }
 
 function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
-  if (state.image === undefined || state.image.stale)
+  if (
+    state.image === undefined ||
+    state.image.stale ||
+    durableHeadOf(db, state.image) !== state.image.head
+  )
     return adoptRecoveredImage(state, recoverV3(db, seal, checkFor(db)));
   return state.image;
 }

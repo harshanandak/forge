@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { runLocalCli } from "../local-cli.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -172,6 +173,71 @@ test("healthy child project uses its own scope and alias for rules and default d
     }
   }
 }, 120_000);
+
+test("attach recovers only matching device notes when project config breaks", async () => {
+  const place = fixture();
+  try {
+    place.config("blocks:\n  memory: {}\n");
+    for (const [level, scope, text] of [
+      ["device", "general", "shared heron"],
+      ["device", "elsewhere", "foreign heron"],
+      ["project", "general", "local heron"],
+    ]) {
+      await place.local([
+        "memory",
+        "add",
+        "--input",
+        JSON.stringify({ level, scope, text, tags: ["on:bird"] }),
+      ]);
+    }
+    const input = { labels: ["bird"] };
+    const args = ["memory", "attach", "--input", JSON.stringify(input)];
+    const healthy = await place.local(args);
+    expect(healthy.stdout).toContain("local heron");
+    expect(healthy.envelope.warnings).toEqual([]);
+    place.config("blocks: [");
+    const cli = await place.local(args);
+    expect(cli.stdout).toContain("shared heron");
+    expect(cli.stdout).not.toMatch(/foreign heron|local heron|project\/note-/);
+    expect(cli.envelope).toMatchObject({
+      warnings: [{ code: "PROJECT_CONFIG_UNAVAILABLE" }],
+      result: { receipt: { selected: [{ scope: "general" }] } },
+    });
+    const { createAssembly, localCall } = await import("#built-assembly");
+    const assembly = await createAssembly({
+      root: place.root,
+      deviceRoot: place.deviceRoot,
+    });
+    try {
+      const mcp = createMcpHandlers(assembly.catalog, {}, localCall(assembly));
+      expect(await mcp.callTool("memory_attach", input)).toEqual(cli.envelope);
+    } finally {
+      await assembly.close();
+    }
+  } finally {
+    place.close();
+  }
+}, 30_000);
+
+test("other device reads recover without granting project access", async () => {
+  const place = fixture();
+  try {
+    place.config("blocks: [");
+    for (const verb of ["list", "proposals"]) {
+      const args = verb === "proposals" ? [] : ["--level", "device"];
+      const result = await place.local(["memory", verb, ...args]);
+      expect(result.envelope.warnings).toMatchObject([
+        { code: "PROJECT_CONFIG_UNAVAILABLE" },
+      ]);
+      if (verb !== "proposals")
+        expect(
+          place.call(["memory", verb, "--level", "project"]).status,
+        ).not.toBe(0);
+    }
+  } finally {
+    place.close();
+  }
+}, 30_000);
 
 test("memory recovery warnings name the config and safe kind without exposing config values on either stream", () => {
   const place = fixture();

@@ -711,7 +711,7 @@ test("CI finishes a running main verification and cancels only superseded runs",
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || (github.event.action == 'edited' && github.event.changes.base.ref.from == '') && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
     "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",

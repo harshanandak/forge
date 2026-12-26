@@ -182,7 +182,11 @@ test.skipIf(posix)(
     try {
       mkdirSync(child);
       native.protect(child, `D:P(A;OICI;FA;;;${native.sid})`);
-      for (const rights of ["FW", "0x40", "0x100"]) {
+      for (const [rights, reason] of [
+        ["FW", "write to the folder"],
+        ["0x40", "delete child entries"],
+        ["0x100", "change folder attributes"],
+      ] as const) {
         native.protect(
           f.work,
           `D:P(A;OICI;FA;;;${native.sid})(A;;${rights};;;AU)`,
@@ -190,7 +194,7 @@ test.skipIf(posix)(
         expectRefused(
           f.invoke(add, device),
           f.work,
-          `Device record store refused an unsafe Windows ancestor: ${join("..", "..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+          `Device record store refused an unsafe Windows ancestor: ${join("..", "..", "..")} (relative to the device root). Other accounts can ${reason}; Choose a folder outside Git work trees, such as one in your user folder, where only you, Administrators and SYSTEM can change each parent. Check each parent with icacls <folder>`,
         );
         expect(existsSync(missing)).toBe(false);
       }
@@ -437,7 +441,7 @@ test.skipIf(posix)(
       expectRefused(
         f.invoke(add, join(`${drive}\\`, "device")),
         f.work,
-        `Device record store refused an unsafe Windows ancestor: ${join("..", "..")} (relative to the device root); Use a private local device directory outside Git work trees`,
+        `Device record store refused an unsafe Windows ancestor: ${join("..", "..")} (relative to the device root). Other accounts can write to the folder; Choose a folder outside Git work trees, such as one in your user folder, where only you, Administrators and SYSTEM can change each parent. Check each parent with icacls <folder>`,
       );
       expect(existsSync(join(target, "device"))).toBe(false);
     } finally {

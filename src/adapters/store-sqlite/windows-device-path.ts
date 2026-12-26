@@ -1,8 +1,32 @@
 import { deviceDirectoryFs } from "./file-ops.ts";
-import { basename, dirname, join, relative, isAbsolute } from "node:path";
-import type { DeviceDirectory, PrivateFileGuard } from "./private-files.ts";
+import { basename, dirname, join, relative, sep } from "node:path";
+import {
+  accessReasons,
+  type DeviceDirectory,
+  type PrivateFileGuard,
+} from "./private-files.ts";
 
-export class UnsafeDeviceAncestor extends Error {}
+export class UnsafeDeviceAncestor extends Error {
+  readonly remedy =
+    "Choose a folder outside Git work trees, such as one in your user folder, where only you, Administrators and SYSTEM can change each parent. Check each parent with icacls <folder>";
+  readonly levels: number;
+  readonly reason: keyof typeof accessReasons;
+  constructor(levels: number, reason: keyof typeof accessReasons) {
+    super();
+    this.levels = levels;
+    this.reason = reason;
+    this.message = this.description();
+  }
+  description(): string {
+    const location = Array.from({ length: this.levels }, () => "..").join(sep);
+    return (
+      "Device record store refused an unsafe Windows ancestor: " +
+      location +
+      " (relative to the device root). " +
+      accessReasons[this.reason]
+    );
+  }
+}
 
 type Chain =
   | { kind: "existing"; closest: string; missing: string[] }
@@ -31,6 +55,24 @@ export function prepareWindowsDevicePath(
   const refuse = (): never => {
     throw new Error("Device directory unavailable");
   };
+
+  const checkParent = (
+    parent: string,
+    deviceRoot: string,
+    volume: boolean,
+    exists: boolean,
+  ) => {
+    let reason: keyof typeof accessReasons = "unknown";
+    if (
+      held.get(parent)!.safe(volume, exists, (value) => {
+        reason = value;
+      })
+    )
+      return;
+    const parts = relative(deviceRoot, parent).split(sep);
+    if (parts.some((part) => part !== "..")) return refuse();
+    throw new UnsafeDeviceAncestor(parts.length, reason);
+  };
   const scan = (path: string, deviceRoot = root): Chain => {
     const chain = [path];
     while (dirname(chain[0]!) !== chain[0]) chain.unshift(dirname(chain[0]!));
@@ -55,13 +97,7 @@ export function prepareWindowsDevicePath(
       )
         return { kind: "refused" };
       const parent = chain[index - 1];
-      if (parent && !held.get(parent)!.safe(index === 1, true)) {
-        const location = relative(deviceRoot, parent) || ".";
-        if (isAbsolute(location)) return refuse();
-        throw new UnsafeDeviceAncestor(
-          `Device record store refused an unsafe Windows ancestor: ${location} (relative to the device root)`,
-        );
-      }
+      if (parent) checkParent(parent, deviceRoot, index === 1, true);
       closest = directory;
     }
     return { kind: "existing", closest: path, missing: [] };
@@ -83,11 +119,13 @@ export function prepareWindowsDevicePath(
     );
     if (canonical.kind !== "existing") return refuse();
     let parent = real;
-    if (
-      requested.missing.length &&
-      !held.get(parent)!.safe(dirname(parent) === parent, false)
-    )
-      return refuse();
+    if (requested.missing.length)
+      checkParent(
+        parent,
+        join(real, ...requested.missing.map((path) => basename(path))),
+        dirname(parent) === parent,
+        false,
+      );
     for (const missing of requested.missing) {
       if (readOnly)
         return {
