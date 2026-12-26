@@ -1,6 +1,12 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  readdirSync,
+  unlinkSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
@@ -734,4 +740,35 @@ test("explicit local disable overrides the mint environment", async () => {
     if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
     else process.env.FORGE_BINDING_PROJECTS = previous;
   }
+});
+
+test("list leaves a stopped WAL project without lock or SQLite side files", async () => {
+  await withTempDir(async (dataDir) => {
+    const args = { dataDir, project: "proj" };
+    await invoke("serve.init", { dataDir });
+    await invoke("serve.register", args);
+    await invoke("serve.device-mint", {
+      ...args,
+      device: "d",
+      session: "s",
+      ttlMs: 60000,
+    });
+    unlinkSync(join(dataDir, "serve.lock.sqlite"));
+    const before = readdirSync(dataDir);
+    expect(
+      resultOf(await invoke("serve.device-list", args)).devices,
+    ).toHaveLength(1);
+    expect(readdirSync(dataDir)).toEqual(before);
+  });
+});
+test("revoke refuses an absent data directory without creating it", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "absent");
+    expect(
+      await codeOf(() =>
+        invoke("serve.device-revoke", { dataDir, project: "proj", id: "abcd" }),
+      ),
+    ).toBe("INPUT_INVALID");
+    expect(existsSync(dataDir)).toBeFalse();
+  });
 });

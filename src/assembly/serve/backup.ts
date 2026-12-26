@@ -22,7 +22,10 @@ import {
   renameDurable,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";
+import {
+  loadBinding,
+  acquireSqliteLock,
+} from "../../adapters/store-sqlite/index.ts";
 import type { SqlDatabase } from "../../ports/store.ts";
 import { fail } from "../../serve/errors.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
@@ -103,6 +106,29 @@ async function acquireServeLock(
         ? "Serve data directory is in use by a running server or another Serve command; stop it before backup or restore"
         : "Serve data directory is in use by a backup or restore; try again after it finishes",
     );
+  }
+}
+
+export async function acquireServeListingLock(
+  dataDir: string,
+): Promise<ServeLockHandle> {
+  const path = join(dataDir, LOCK_FILE);
+  if (!pathExists(path)) return { release: () => undefined };
+  const db = (await loadBinding())(path, true);
+  try {
+    db.exec("BEGIN");
+    const probe = db.prepare("PRAGMA schema_version");
+    try {
+      probe.get();
+    } finally {
+      probe.finalize?.();
+    }
+    return { release: () => db.close() };
+  } catch (error) {
+    db.close();
+    if (isLockBusy(error))
+      throw fail("INPUT_CONFLICT", "Serve backup or restore is in progress");
+    throw error;
   }
 }
 

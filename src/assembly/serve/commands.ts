@@ -24,6 +24,7 @@ import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
+  acquireServeListingLock,
   backupServeData,
   restoreServeData,
   type OpenServeDatabase,
@@ -274,6 +275,16 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
   }
 }
 
+async function listingDatabase(path: string) {
+  const live = existsSync(path + "-wal");
+  if (live && !existsSync(path + "-shm"))
+    refuse(
+      "UNAVAILABLE",
+      "Cannot list a WAL database without its shared memory file",
+    );
+  return wrapBinding((await loadBinding(!live))(path, true));
+}
+
 const handler =
   (execute: Execute): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -291,17 +302,18 @@ const handler =
     if (
       (listing ||
         op === "serve.device-approve" ||
-        op === "serve.device-deny") &&
+        op === "serve.device-deny" ||
+        op === "serve.device-revoke") &&
       !existsSync(join(dataDir, "serve-meta.sqlite"))
     )
       refuse("INPUT_INVALID", "Run forge serve init first");
-    const lock = await acquireServeSharedLock(dataDir);
+    const lock = await (
+      listing ? acquireServeListingLock : acquireServeSharedLock
+    )(dataDir);
     let meta: OpenMeta;
     try {
       if (listing) {
-        const db = wrapBinding(
-          (await loadBinding())(join(dataDir, "serve-meta.sqlite"), true),
-        );
+        const db = await listingDatabase(join(dataDir, "serve-meta.sqlite"));
         try {
           meta = {
             registry: new Registry(db, true),
@@ -378,7 +390,7 @@ const deviceAdmin = (approve: boolean | "deny") =>
     if (!approve && record) {
       if (!existsSync(record.path)) return { pending: [], devices: [] };
       const seal = meta.registry.sealFor(project);
-      const db = wrapBinding((await loadBinding())(record.path, true));
+      const db = await listingDatabase(record.path);
       try {
         return {
           pending: bridge.pending(db, seal, Date.now()),
