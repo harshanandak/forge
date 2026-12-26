@@ -202,6 +202,8 @@ function upgradeStatus(
 
 async function harness(options?: {
   events?: string[];
+  afterSend?: () => void;
+  pushes?: Set<Parameters<Harness["sync"]["onPush"]>[0]>;
   timers?: ServeTimers;
   syncHeartbeatMs?: number;
   syncSocketCap?: number;
@@ -226,7 +228,10 @@ async function harness(options?: {
           get readyState() {
             return socket.readyState;
           },
-          send: (data) => socket.send(data),
+          send: (data) => {
+            socket.send(data);
+            options?.afterSend?.();
+          },
           close: (code, reason) => socket.close(code, reason),
           terminate: () => socket.terminate(),
           ping: () => {
@@ -255,7 +260,17 @@ async function harness(options?: {
       return host.handler(call);
     },
     tokens: host.tokens,
-    sync: host.sync,
+    sync: {
+      ...host.sync,
+      onPush(listener) {
+        options?.pushes?.add(listener);
+        const remove = host.sync.onPush(listener);
+        return () => {
+          options?.pushes?.delete(listener);
+          remove();
+        };
+      },
+    },
     sockets,
     ...(options?.timers === undefined ? {} : { timers: options.timers }),
     ...(options?.syncHeartbeatMs === undefined
@@ -625,6 +640,42 @@ test("shutdown closes sync sockets before project databases", async () => {
     await h.close().catch(() => undefined);
   }
 }, 30_000);
+
+test("revocation after a queued frame stops the rest of a split push", async () => {
+  const pushes = new Set<Parameters<Harness["sync"]["onPush"]>[0]>();
+  let revoke: (() => void) | undefined;
+  const h = await harness({ pushes, afterSend: () => revoke?.() });
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const client = connectClient(h.wsUrl, device.token);
+    await client.opened;
+    const { db, seal } = await h.projectHandle();
+    const writer = await createServeV3Host();
+    revoke = () => {
+      revoke = undefined;
+      writer.tokens.revoke(db, seal, device.id, Date.now());
+    };
+    for (const push of pushes)
+      push({
+        db,
+        project: "proj",
+        epoch: "epoch",
+        head: 2,
+        issues: Array.from({ length: 600 }, (_, i) => "proj-" + (i + 1)),
+      });
+    expect(
+      await Promise.race([
+        client.closed.then((event) => event.code),
+        sleep(1000),
+      ]),
+    ).toBe(4401);
+    expect(client.messages).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+  expect(pushes.size).toBe(0);
+}, 30000);
 
 test("idle sync sockets own no timers beyond the single sweep interval", async () => {
   let intervals = 0;

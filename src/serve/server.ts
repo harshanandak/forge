@@ -403,7 +403,24 @@ export function createServeServer(options: ServeOptions): ServeServer {
     } catch {
       return;
     }
-    for (const text of frames) sendText(record, text);
+    for (const text of frames) {
+      if (record.closed || record.socket.readyState !== 1) return;
+      let state: string;
+      try {
+        const now = nowOf();
+        state = record.expiresAt <= now ? "expired" : tokenStateOf(record, now);
+      } catch {
+        state = "revoked";
+      }
+      if (state !== "live") {
+        closeSyncSocket(
+          record.socket,
+          state === "expired" ? "expired" : "revoked",
+        );
+        return;
+      }
+      sendText(record, text);
+    }
   };
 
   const allSyncRecords = (): SyncRecord[] => [
@@ -495,14 +512,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
     unsubscribePush = syncService.onPush((push) => {
       const records = syncRecords.get(push.project);
       if (records === undefined) return;
-      const now = nowOf();
       for (const record of [...records]) {
         if (record.closed || record.socket.readyState !== 1) continue;
         if (push.db !== record.db) continue;
-        if (record.expiresAt <= now) {
-          closeSyncSocket(record.socket, "expired");
-          continue;
-        }
         sendChanged(record, push.epoch, push.head, push.issues);
       }
     });

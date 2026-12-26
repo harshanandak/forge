@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
+import WebSocket from "ws";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -36,6 +37,7 @@ function profile(dir: string, name: string, blocks: string[]) {
     SystemRoot: process.env.SystemRoot,
     HOME: home,
     USERPROFILE: join(dir, name + "-profile"),
+    XDG_CONFIG_HOME: join(dir, name + "-config"),
     FORGE_HOME: join(dir, name + "-forge"),
     FORGE_DEVICE_ROOT: join(dir, name + "-device"),
     FORGE_DEVICE_ID: name,
@@ -80,6 +82,26 @@ function profile(dir: string, name: string, blocks: string[]) {
   };
 }
 
+function observe(origin: string, token: string) {
+  const socket = new WebSocket(
+    origin.replace("http:", "ws:") + "/p/" + project + "/sync",
+    {
+      headers: { authorization: "Bearer " + token },
+    },
+  );
+  let changes = 0;
+  socket.on("message", () => {
+    changes += 1;
+  });
+  const closed = once(socket, "close");
+  return {
+    socket,
+    changes: () => changes,
+    closed,
+    opened: once(socket, "open"),
+  };
+}
+
 test("standalone revocation releases a lease without interrupting another client", async () => {
   const dir = mkdtempSync(join(homedir(), "forge-sync-"));
   let host: ChildProcess | undefined;
@@ -118,6 +140,7 @@ test("standalone revocation releases a lease without interrupting another client
       );
     }
     await start();
+    const observers = [];
     let tokenId = "";
     for (const c of [a, b]) {
       const minted = await admin(
@@ -134,6 +157,9 @@ test("standalone revocation releases a lease without interrupting another client
       );
       if (typeof minted["token"] !== "string")
         throw new Error("Missing device credential");
+      const observer = observe(origin, minted["token"]);
+      observers.push(observer);
+      await observer.opened;
       if (c === b) tokenId = String(minted["id"]);
       await c.call(
         ["remote", "connect", origin, "--token-stdin", "--project", project],
@@ -144,8 +170,29 @@ test("standalone revocation releases a lease without interrupting another client
     const other = String((await b.issue("create", { title: "Second" }))["id"]);
     await b.issue("claim", { id: other });
     await a.issue("claim", { id });
+    const kept = observers[0]!;
+    const removed = observers[1]!;
+    await until(
+      "both devices receive changes",
+      () =>
+        Promise.resolve(
+          kept.changes() > 0 && removed.changes() === kept.changes(),
+        ),
+      2000,
+    );
+    const before = kept.changes();
     await admin("device", "revoke", "--project", project, "--id", tokenId);
     await a.issue("update", { id, title: "Changed", expectRevision: 1 });
+    await until(
+      "remaining device receives update",
+      () => Promise.resolve(kept.changes() > before),
+      2000,
+    );
+    expect((await removed.closed)[0]).toBe(4401);
+    expect(removed.changes()).toBe(before);
+    expect(kept.socket.readyState).toBe(WebSocket.OPEN);
+    kept.socket.close();
+    await kept.closed;
     const denied = await b.run(["issue", "create", "--title", "Denied"]);
     expect(denied.ok ? "accepted" : denied.error.code).toBe("AUTH_REVOKED");
     await a.issue("claim", { id: other });
