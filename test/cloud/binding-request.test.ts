@@ -1,3 +1,5 @@
+import { canonicalBinding } from "../../src/contract/scope-binding.ts";
+import { setSystemTime } from "bun:test";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
 import { rememberEnrollment } from "../../src/assembly/device-proof.ts";
@@ -167,10 +169,16 @@ for (const org of ["personal", "work", "removed", "disabled"])
         f.send("holder?subject=state", undefined, h);
       const denied = async (h: Record<string, string>) => {
         const before = f.snapshot();
-        expect(await holder(h)).toEqual({
-          status: 403,
-          body: { error: "Sign in again with forge auth login." },
-        });
+        for (const response of [
+          await holder(h),
+          await f.send("command", { op: "work.orient" }, h),
+          await f.send("state/read", {}, h),
+          await f.send("claim", { subject: "state" }, h),
+        ])
+          expect(response).toEqual({
+            status: 403,
+            body: { error: "Sign in again with forge auth login." },
+          });
         expect(f.snapshot()).toEqual(before);
       };
 
@@ -222,7 +230,41 @@ for (const org of ["personal", "work", "removed", "disabled"])
         expect(requests).toEqual(["/p/a/holder", "/p/a/holder"]);
         return;
       }
-      await denied(await proof("invented"));
+      await denied({ Authorization: headers({}).Authorization });
+      await denied(await proof(crypto.randomUUID()));
+      const issued = await challenge();
+      try {
+        setSystemTime(Date.now() + 30001);
+        await denied(await proof(issued));
+      } finally {
+        setSystemTime();
+      }
+      const now = Math.floor(Date.now() / 1000);
+      for (const binding of [
+        { ...signed.binding, project: "b" },
+        { ...signed.binding, iat: now - 3600, exp: now - 1 },
+      ]) {
+        const signature = Array.from(
+          new Uint8Array(
+            await crypto.subtle.sign(
+              "Ed25519",
+              issuer.privateKey,
+              canonicalBinding(binding),
+            ),
+          ),
+        );
+        const h = headers({ binding, signature });
+        expect(await f.send("bindingchallenge", {}, h)).toEqual({
+          status: 403,
+          body: { error: "Sign in again with forge auth login." },
+        });
+        await denied(h);
+      }
+      const tampered = headers({
+        binding: { ...signed.binding, deviceId: "other" },
+      });
+      expect((await f.send("bindingchallenge", {}, tampered)).status).toBe(403);
+      await denied(tampered);
       expect(await clientFor(true).holder("state")).toBeNull();
       const valid = await proof(await challenge());
       expect((await holder(valid)).status).toBe(200);
