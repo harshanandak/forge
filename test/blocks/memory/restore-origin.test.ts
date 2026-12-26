@@ -1,0 +1,179 @@
+import { expect, test } from "bun:test";
+import {
+  done,
+  loadEntry,
+  memoryState,
+  openHarness,
+  ownerApproval,
+} from "./lib.ts";
+
+const timeout = 30_000;
+const approval = { by: "agent", reason: "Restore a backup" };
+const sourceId = "0123456789abcdef";
+const targetId = "fedcba9876543210";
+const origin = "device/note-1";
+
+type Page = { truncated: boolean; next?: number; notes: { id: string }[] };
+
+function fixture(projectId: string) {
+  const project = memoryState();
+  const identity = { id: projectId, name: "alpha" };
+  const state = memoryState(undefined, {
+    inProject: true,
+    defaultScope: "alpha",
+    project: () => Promise.resolve({ identity, projectId, state: project }),
+  });
+  const entry = loadEntry("memory");
+  const services = { state, levels: state };
+  const call = async (op: string, input: object) =>
+    await entry[op]!({ input, services });
+  const add = (text: string, level = "device") =>
+    call("memory.add", { text, level, scope: "alpha" });
+  const move = (id: string) =>
+    call("memory.move", { id, to: "project", expectRevision: 1 });
+  const exported = async (after?: number) =>
+    (await call("memory.export", {
+      level: "project",
+      ...(after === undefined ? {} : { after }),
+    })) as Page;
+  const show = (number: number) =>
+    call("memory.show", { id: `project/${projectId}/note-${number}` });
+  return { state, project, call, add, move, exported, show };
+}
+
+async function movedNote() {
+  const source = fixture(sourceId);
+  await source.add("moved note");
+  await source.move(origin);
+  return source;
+}
+
+test(
+  "the catalog keeps a moved note's origin through export and restore into another project",
+  { timeout },
+  async () => {
+    const source = await openHarness(["memory"]);
+    const target = await openHarness(["memory"]);
+    try {
+      const note = { level: "device", scope: "alpha", text: "moved note" };
+      done(await source.call("memory.add", note));
+      const move = { id: origin, to: "project", expectRevision: 1 };
+      const { to } = done(await source.call("memory.move", move)) as {
+        to: string;
+      };
+      const before = done(await source.call("memory.show", { id: to }));
+      expect(before).toMatchObject({ note: { from: origin } });
+      const page = done(
+        await source.call("memory.export", { level: "project" }),
+      ) as Page;
+      const input = { ...page, approval };
+      expect(done(await target.call("memory.restore", input))).toMatchObject({
+        added: 1,
+        conflicts: [],
+      });
+      const { notes } = done(
+        await target.call("memory.export", { level: "project" }),
+      ) as Page;
+      const { id } = notes[0]!;
+      expect(id).not.toBe(to);
+      expect(done(await target.call("memory.show", { id }))).toMatchObject({
+        note: { from: origin },
+      });
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  },
+);
+
+test(
+  "restoring a moved note twice into an empty store of its project adds it once with its origin",
+  { timeout },
+  async () => {
+    const page = await (await movedNote()).exported();
+    const target = fixture(sourceId);
+    const input = { ...page, approval };
+    expect(await target.call("memory.restore", input)).toEqual({
+      added: 1,
+      skipped: 0,
+      conflicts: [],
+    });
+    expect(await target.show(1)).toMatchObject({ note: { from: origin } });
+    expect(await target.call("memory.restore", input)).toEqual({
+      added: 0,
+      skipped: 1,
+      conflicts: [],
+    });
+    expect((await target.exported()).notes).toMatchObject([{ from: origin }]);
+  },
+);
+
+test(
+  "a moved note on a later page keeps its origin in another project",
+  { timeout },
+  async () => {
+    const source = fixture(sourceId);
+    for (let number = 1; number <= 25; number += 1)
+      await source.add(`filler ${number}`, "project");
+    await source.add("moved note");
+    await source.move(origin);
+    const first = await source.exported();
+    expect(first.truncated).toBe(true);
+    const second = await source.exported(first.next);
+    const target = fixture(targetId);
+    const { restoreId } = (await target.call("memory.restore", {
+      ...first,
+      approval,
+    })) as { restoreId: string };
+    await target.call("memory.restore", {
+      ...second,
+      restoreId,
+      approval: ownerApproval,
+    });
+    expect(await target.show(26)).toMatchObject({ note: { from: origin } });
+  },
+);
+
+test(
+  "a restored origin does not finish a later move of an unrelated note with that id",
+  { timeout },
+  async () => {
+    const page = await (await movedNote()).exported();
+    const target = fixture(targetId);
+    await target.call("memory.restore", { ...page, approval });
+    await target.add("unrelated note");
+    const to = `project/${targetId}/note-2`;
+    expect(await target.move(origin)).toMatchObject({ status: "moved", to });
+    expect(await target.show(1)).toMatchObject({
+      note: { from: origin, text: { text: "moved note" } },
+    });
+    expect(await target.show(2)).toMatchObject({
+      note: { from: origin, text: { text: "unrelated note" } },
+    });
+  },
+);
+
+test(
+  "a bundle with an origin that is not a note reference is refused whole",
+  { timeout },
+  async () => {
+    const page = await (await movedNote()).exported();
+    for (const from of ["elsewhere", "project/short/note-1", "device/note-0"]) {
+      const target = fixture(targetId);
+      const notes = page.notes.map((note) => ({ ...note, from }));
+      await expect(
+        target.call("memory.restore", { ...page, notes, approval }),
+      ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+      expect(target.project.counts.puttedRecords).toBe(0);
+    }
+  },
+);
+
+test(
+  "a note that was never moved exports no origin field",
+  { timeout },
+  async () => {
+    const source = fixture(sourceId);
+    await source.add("plain note", "project");
+    expect((await source.exported()).notes[0]).not.toHaveProperty("from");
+  },
+);

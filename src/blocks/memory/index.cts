@@ -3625,6 +3625,7 @@ module.exports = {
         tags: [...note.value.tags],
         ...exportRelations(note),
         links: qualifiedLinks(note.value.links),
+        ...(note.value.from === undefined ? {} : { from: note.value.from }),
         text: {
           kind: "untrusted" as const,
           source: `memory:${note.id}`,
@@ -3671,6 +3672,7 @@ module.exports = {
         tags: readonly string[];
         links: readonly string[];
         replaces?: readonly string[];
+        from?: string;
         text: { text: string };
         status?: "proposed" | "rejected" | "withdrawn";
         proposal?: RestoredProposal;
@@ -3692,6 +3694,8 @@ module.exports = {
           "INPUT_INVALID",
           `Note ${note.id} carries an invalid date: ${note.date}`,
         );
+      if (note.from !== undefined && !parseRef(note.from)?.number)
+        fail("INPUT_INVALID", `Note ${note.id} carries an invalid origin`);
       const ref = parseRef(note.id);
       const replacements = new Set<number>();
       if ((note.replaces?.length ?? 0) > 8)
@@ -3931,6 +3935,7 @@ module.exports = {
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
             links: relinked(note.links, number),
+            ...(note.from === undefined ? {} : { from: qualified(note.from) }),
             ...(replaces.length ? { replaces } : {}),
             restored: { id: restoreId, sourceId, pending: pendingLinks },
             previous: [],

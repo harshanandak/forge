@@ -76,6 +76,7 @@
               },
               "replaces": { "$ref": "defs.json#/$defs/Replaces" },
               "replacedBy": { "$ref": "defs.json#/$defs/ReplacedBy" },
+              "from": { "$ref": "defs.json#/$defs/Note/properties/from" },
               "text": {
                 "$ref": "defs.json#/$defs/Untrusted"
               }
@@ -166,6 +167,7 @@
               },
               "replaces": { "$ref": "defs.json#/$defs/Replaces" },
               "replacedBy": { "$ref": "defs.json#/$defs/ReplacedBy" },
+              "from": { "$ref": "defs.json#/$defs/Note/properties/from" },
               "text": {
                 "$ref": "defs.json#/$defs/Untrusted"
               },
