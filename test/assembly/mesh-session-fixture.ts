@@ -32,7 +32,9 @@ export function adapter(
       if (!address || typeof address === "string")
         throw new Error("missing address");
       port = address.port;
-      return probeTcp(host, port, signal, ms);
+      const ready = await probeTcp(host, port, signal, ms);
+      if (!ready) server.close();
+      return ready;
     },
     async connect(_, signal) {
       if (tcp) {

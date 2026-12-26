@@ -67,6 +67,10 @@ for (const tcp of [true, false])
       );
     }
 released = 0;
+function raw() {
+  const [a, b] = duplexPair();
+  return { a, b };
+}
 function fake(answer: (socket: TLSSocket, nonce: Buffer) => void) {
   const [a, b] = duplexPair();
   const server = createServer(meshCertificate(), (socket) => {
@@ -341,6 +345,18 @@ for (const legacy of [true, false]) {
   await assert.rejects(channel.prove(nonce, signal));
   b.destroy();
 }
+{
+  const pair = fake((socket, challenge) => {
+    socket.end(
+      response(signMeshProof(binding(socket), "hub", privateKey, challenge)),
+      () => pair.b.destroy(),
+    );
+  });
+  const channel = await pair.open();
+  const proof = await channel.prove(nonce, signal);
+  assert.equal((proof as Uint8Array).length, 64);
+  await channel.close();
+}
 for (const kind of ["version", "reuse", "shortExport"] as const) {
   for (const side of ["client", "server"] as const) {
     const patch =
@@ -351,17 +367,19 @@ for (const kind of ["version", "reuse", "shortExport"] as const) {
           : replace(TLSSocket.prototype, "exportKeyingMaterial", () =>
               Buffer.alloc(16),
             );
-    const [a, b] = duplexPair();
-    const serverDone = acceptMeshSession(b, "hub", privateKey, signal, ms);
-    const clientOpen = createMeshSession(a, signal, ms);
-    void clientOpen.catch(() => undefined);
-    if (side === "server") await assert.rejects(serverDone);
-    else {
-      await assert.rejects(clientOpen);
-      await serverDone.catch(() => undefined);
-    }
-    await clientOpen.catch(() => undefined);
-    await serverDone.catch(() => undefined);
+    const { a, b } = side === "client" ? fake(() => undefined) : raw();
+    if (side === "server")
+      connect({ socket: a, rejectUnauthorized: false }).on(
+        "error",
+        () => undefined,
+      );
+    const call =
+      side === "server"
+        ? acceptMeshSession(b, "hub", privateKey, signal, 60_000)
+        : createMeshSession(a, signal, 60_000);
+    await assert.rejects(
+      Promise.race([call, delay(ms, undefined, { ref: false })]),
+    );
     assert(side === "server" ? b.destroyed : a.destroyed);
     patch();
     a.destroy();
