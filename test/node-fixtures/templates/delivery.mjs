@@ -105,7 +105,7 @@ function project(files) {
     writeFileSync(join(root, ".forge/config.yaml"), "blocks: {}\n");
     const revision = cli(["config", "show"]).result.revision;
     const inactive = cli(["issue", "list"], 3);
-    assert.equal(inactive.error.message, "Unknown operation: issue.list");
+    assert.equal(inactive.error.message, "Unknown command");
     assert.equal(
       inactive.error.hint.command,
       `forge template import delivery --expect-revision ${revision}`,

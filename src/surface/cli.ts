@@ -9,6 +9,7 @@ import {
   notifyReportFailure,
   record,
   success,
+  unknownCommand,
   visible,
   withRetrySchema,
   type CallOptions,
@@ -426,25 +427,23 @@ export async function runCli(
       const direct = entries.some(
         (c) => c.op === op && c.declaration.cli !== undefined,
       );
-      const message = `Unknown operation: ${op}`;
-      const result = direct
-        ? failure("UNKNOWN_COMMAND", message)
+      const unknown = direct ? unknownCommand(catalog, op) : undefined;
+      const result = unknown
+        ? failure("UNKNOWN_COMMAND", unknown.message)
         : await dispatch(
             catalog,
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
           );
-      const knownNoun =
-        direct && entries.some((c) => c.op.startsWith(`${op.split(".")[0]}.`));
-      if (direct)
+      if (unknown)
         notifyReportFailure(
           { ...options, ...(dryRun === undefined ? {} : { dryRun }) },
           {
-            op: knownNoun ? op : "unknown",
+            op: unknown.op,
             code: "UNKNOWN_COMMAND",
             kind: "missing",
-            message: knownNoun ? message : "Unknown operation",
+            message: unknown.message,
           },
         );
       return respond(result, text);

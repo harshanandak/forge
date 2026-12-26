@@ -141,7 +141,7 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
     from: "...localCommandOptions(assembly, catalog),",
     to: "...localCommandOptions(assembly, { list: () => [], invoke: catalog.invoke }),",
     mode: "all",
-    evidence: "Unknown operation: config.show",
+    evidence: "Unknown command",
   },
   {
     file: "src/assembly/state-client.js",

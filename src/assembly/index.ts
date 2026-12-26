@@ -2365,6 +2365,63 @@ async function assemble(
       reconcileWith: "config.show",
     };
   }
+  function declarationIn(
+    sources: readonly BlockSource[],
+    rename: BlockInstance["rename"],
+    op: string,
+    cli: boolean,
+  ): { matches: boolean; readable: boolean } {
+    let readable = false;
+    const matches = sources.some((source) => {
+      const manifest = readDeclaredManifest(root, source);
+      if (manifest === undefined) return false;
+      readable = true;
+      return declaredCommands(manifest, rename, cli).includes(op);
+    });
+    return { matches, readable };
+  }
+  function* configuredOrExcludedDeclarations(
+    current: ReturnType<typeof snapshot>,
+    op: string,
+    cli: boolean,
+  ) {
+    const names = new Set([
+      ...current.show.instances
+        .filter((instance) => instance.enabled)
+        .map((instance) => instance.name),
+      ...current.show.excluded.flatMap(({ pointer }) => {
+        const [, area, name] = pointer.split("/");
+        return area === "blocks" && name !== undefined ? [name] : [];
+      }),
+      ...(!current.show.valid &&
+      (current.show.excluded.length === 0 ||
+        current.show.excluded.some(
+          ({ pointer }) => pointer === "" || pointer === "/blocks",
+        ))
+        ? Object.keys(firstPartyBlocks).map((id) => id.slice("forge/".length))
+        : []),
+    ]);
+    for (const name of names) {
+      const instance = current.document.blocks[name];
+      const source = instance?.source;
+      const sources: BlockSource[] = source === undefined ? [] : [source];
+      if (
+        source === undefined ||
+        ("builtin" in source && firstPartyBlocks[source.builtin] === undefined)
+      )
+        for (const noun of new Set([
+          name,
+          ...Object.keys(instance?.rename ?? {}),
+        ]))
+          if (firstPartyBlocks[`forge/${noun}`] !== undefined)
+            sources.push({ builtin: `forge/${noun}` });
+      yield {
+        name,
+        instance,
+        ...declarationIn(sources, instance?.rename, op, cli),
+      };
+    }
+  }
   const createCatalog = (
     mcp: boolean,
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
@@ -2485,6 +2542,21 @@ async function assemble(
         return undefined;
       }
     },
+    declaresOperation(op) {
+      if (op === REPORT_OP) return true;
+      const call = diagnostic?.call ?? callScope();
+      const current =
+        diagnostic?.current ?? (mcp ? mcpSnapshot(call) : snapshot(call));
+      return (
+        Object.keys(firstPartyBlocks).some(
+          (builtin) =>
+            declarationIn([{ builtin }], undefined, op, !mcp).matches,
+        ) ||
+        [...configuredOrExcludedDeclarations(current, op, !mcp)].some(
+          ({ matches }) => matches,
+        )
+      );
+    },
     unavailable: () => snapshot(callScope()).unavailable,
     diagnose(op) {
       const parsed = parseOperationName(op);
@@ -2518,8 +2590,6 @@ async function assemble(
           "Fix .forge/config.yaml before using the default report command.",
           ...current.show.problems,
         ]);
-      // Invalid YAML can hide the whole composition; otherwise only inspect
-      // configured or excluded instances, preserving their local noun renames.
       const report = current.unavailable.find(
         ({ name, source }) =>
           "builtin" in source &&
@@ -2530,48 +2600,14 @@ async function assemble(
       );
       if (report)
         return configError([report.reason, report.remedy], report.error.code);
-      const names = new Set([
-        ...current.show.instances
-          .filter((instance) => instance.enabled)
-          .map((instance) => instance.name),
-        ...current.show.excluded.flatMap(({ pointer }) => {
-          const [, area, name] = pointer.split("/");
-          return area === "blocks" && name !== undefined ? [name] : [];
-        }),
-        ...(!current.show.valid &&
-        (current.show.excluded.length === 0 ||
-          current.show.excluded.some(
-            ({ pointer }) => pointer === "" || pointer === "/blocks",
-          ))
-          ? Object.keys(firstPartyBlocks).map((id) => id.slice("forge/".length))
-          : []),
-      ]);
       const reserved = current.reportReservations.get(parsed.noun);
       let declared: string | undefined;
-      for (const name of names) {
-        const instance = current.document.blocks[name];
-        const source = instance?.source;
-        const sources: BlockSource[] = source === undefined ? [] : [source];
-        if (
-          source === undefined ||
-          ("builtin" in source &&
-            firstPartyBlocks[source.builtin] === undefined)
-        )
-          for (const noun of new Set([
-            name,
-            ...Object.keys(instance?.rename ?? {}),
-          ]))
-            if (firstPartyBlocks[`forge/${noun}`] !== undefined)
-              sources.push({ builtin: `forge/${noun}` });
-        let readable = false;
-        const matches = sources.some((source) => {
-          const manifest = readDeclaredManifest(root, source);
-          if (manifest === undefined) return false;
-          readable = true;
-          return declaredCommands(manifest, instance?.rename, !mcp).includes(
-            op,
-          );
-        });
+      for (const {
+        name,
+        instance,
+        matches,
+        readable,
+      } of configuredOrExcludedDeclarations(current, op, !mcp)) {
         if (matches) declared ??= name;
         if (reserved?.has(name) && instance && (matches || !readable)) {
           try {
