@@ -2002,6 +2002,14 @@ export class Project {
     if (!wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
     const parts = await tokenParts(presented);
+    if (!this.#hasV3Root() && !(await this.#isProvisioned()))
+      throw fail("AUTH_INVALID", "Token is not valid");
+    if (!this.#hasV3Root()) {
+      const view = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
+      if (view === undefined) throw fail("AUTH_INVALID", "Token is not valid");
+      authorize(view, parts, Date.now(), this.#auditKey());
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
+    }
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());

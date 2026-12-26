@@ -15,6 +15,11 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import {
+  issueToken,
+  TOKEN_APPROVER_MIGRATION,
+  TOKEN_MIGRATION,
+} from "../../cloud/src/tokens.ts";
 import { SYNC_HISTORY_CAP } from "../../cloud/src/v3-push.ts";
 import { leaseV3, readV3Root } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
@@ -280,9 +285,24 @@ test("sync refuses an unselected project or a project without a v3 root", async 
   expect((await connect(f, issued.token)).status).toBe(409);
   f.restart(true);
   const empty = guardFixture(env);
-  const refusal = await connect(empty, issued.token);
-  expect(refusal.status).toBe(401);
-  expect(await failureCode(refusal)).toBe("AUTH_INVALID");
+  empty.values.set("provisioned", true);
+  const db = writableStore(empty.storage);
+  for (const migration of [TOKEN_MIGRATION, TOKEN_APPROVER_MIGRATION])
+    for (const statement of migration.statements) db.exec(statement);
+  const device = await issueToken(
+    db,
+    {
+      device: "laptop",
+      session: "fixture",
+      agent: "agent",
+      harness: "cli",
+      ttlMs,
+    },
+    time,
+  );
+  const refusal = await connect(empty, String(device.token));
+  expect(refusal.status).toBe(409);
+  expect(await failureCode(refusal)).toBe("INPUT_CONFLICT");
   expect(f.socketHub.open()).toEqual([]);
   expect(empty.socketHub.open()).toEqual([]);
 });
