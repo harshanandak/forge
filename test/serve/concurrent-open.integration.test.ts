@@ -80,6 +80,7 @@ test("device mints started together on a new project all succeed after its datab
     expect(await serve("register", "--project", "proj")).toBe("OK");
     const holder = makeDatabase(join(dir, "data", "proj.sqlite"));
     try {
+      holder.exec("PRAGMA busy_timeout=5000");
       holder.exec("BEGIN IMMEDIATE");
       let running = true;
       const mints = Promise.all(
