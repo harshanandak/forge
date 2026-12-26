@@ -594,7 +594,7 @@ export async function selectCloud(
       pending = credential
         ? await Promise.race([
             pendingWrite(
-              openCloudFiles(home, security),
+              openCloudFiles(location, security),
               [key, declared, request.input],
               request.context,
               credential,
