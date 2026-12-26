@@ -363,7 +363,10 @@ const snapshotOf = (
   }
 };
 
-const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
+const idleCheckpointAt = (
+  snapshot: Snapshot | undefined,
+  now: number,
+): number | null => {
   if (
     snapshot === undefined ||
     snapshot.activation ||
@@ -371,7 +374,7 @@ const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
     snapshot.newestCommitTime === null
   )
     return null;
-  return snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
+  return Math.min(snapshot.newestCommitTime, now) + V3_IDLE_CHECKPOINT_MS;
 };
 
 const checkpointIsDue = (
@@ -379,7 +382,7 @@ const checkpointIsDue = (
   now: number,
 ): boolean => {
   if (snapshot === undefined || snapshot.activation) return false;
-  const idleAt = idleCheckpointAt(snapshot);
+  const idleAt = idleCheckpointAt(snapshot, now);
   return (
     snapshot.growthPending ||
     snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
@@ -393,7 +396,7 @@ const checkpointDuty: Duty = {
   due: ({ snapshot, now }) => checkpointIsDue(snapshot, now),
   blocked: ({ storage }) => checkpointRunning(storage),
   nextAt: ({ snapshot, now }) => {
-    const idleAt = idleCheckpointAt(snapshot);
+    const idleAt = idleCheckpointAt(snapshot, now);
     return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
   },
   run: async (context) => {

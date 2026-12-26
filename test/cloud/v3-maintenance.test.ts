@@ -341,6 +341,22 @@ test(
 );
 
 test(
+  "a future commit schedules the next checkpoint within one idle window",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    setSystemTime(T0);
+    await provision(f);
+    const alarm = controlAlarm(f);
+    await appendRows(f, 1, 1, undefined, T0 + 86_400_000);
+    alarm.fire();
+    await f.alarm();
+    expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+  },
+  timeout,
+);
+
+test(
   "a small tail before the idle window does not checkpoint and stays armed at the newest commit deadline",
   async () => {
     const f = guardFixture(env);
