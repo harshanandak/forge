@@ -120,6 +120,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     retained: "",
     origin: "",
     hostname: "",
+    sshCommand: "",
     ignored: "",
     indexEntries: "",
     truncateIndex: false,
@@ -242,6 +243,7 @@ async function fixture(seedLink = true, pullUrl = url) {
         }
         if (args.includes("remote.origin.url") || args[1] === "get-url")
           stdout = flags.origin;
+        else if (args.includes("core.sshCommand")) stdout = flags.sshCommand;
         else if (args[0] === "-G") stdout = "hostname " + flags.hostname;
         else if (args[0] === "pr") {
           if (args[2] === pullUrl) flags.duringReceiptCheck?.();
@@ -1636,7 +1638,7 @@ test("SSH alias closes against the resolved PR repository", async () => {
     f.flags.origin = "ssh://git@github-work/example/repo.git";
     f.flags.hostname = "github.com";
     expect(await f.close()).toMatchObject({ removed: true });
-    expect(f.flags.calls).toContainEqual(["-G", "github-work"]);
+    expect(f.flags.calls).toContainEqual(["-G", "-l", "git", "github-work"]);
   } finally {
     await f.dispose();
   }
@@ -1653,6 +1655,19 @@ for (const host of ["github.com", "github-work"])
       await f.dispose();
     }
   }, 30000);
+
+test("a custom Git SSH command keeps the remote's own host", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github.com:example/repo.git";
+    f.flags.sshCommand = "ssh -F other-config";
+    f.flags.hostname = "other.example";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls.some((args) => args[0] === "-G")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
 
 test("SSH alias pointing elsewhere refuses cleanup", async () => {
   const f = await fixture();

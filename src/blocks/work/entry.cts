@@ -6265,19 +6265,32 @@ const operations: Operations<WorkOperations> = {
         const host = pin.split("/")[0]!;
         const validHost = /^[a-z0-9_][a-z0-9_.-]*$/i;
         if (!validHost.test(host)) return pin;
+        const user = /^(?:ssh:\/\/)?([^/@\s]+)@/.exec(origin.trim())?.[1];
+        if (user !== undefined && !validHost.test(user)) return pin;
+        const customSsh = await run(
+          ["config", "--get", "core.sshCommand"],
+          checkout,
+          false,
+          true,
+        );
+        if (customSsh !== "") return pin;
         const remaining = deadline - clock();
         if (remaining <= 0) return pin;
         try {
           const ssh = executor.resolve("ssh", env);
           if (ssh.kind !== "resolved") return pin;
-          const result = await executor.run(ssh, ["-G", host], {
-            cwd: checkout,
-            env,
-            signal,
-            timeoutMs: Math.min(2000, remaining),
-            maxOutputBytes: 65536,
-            sensitive: true,
-          });
+          const result = await executor.run(
+            ssh,
+            ["-G", ...(user === undefined ? [] : ["-l", user]), host],
+            {
+              cwd: checkout,
+              env,
+              signal,
+              timeoutMs: Math.min(2000, remaining),
+              maxOutputBytes: 65536,
+              sensitive: true,
+            },
+          );
           if (result.exitCode !== 0 || result.truncated || result.timedOut)
             return pin;
           const lines = result.stdout
