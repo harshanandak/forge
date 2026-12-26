@@ -1,4 +1,4 @@
-import type { KeyObject } from "node:crypto";
+import { createPublicKey, sign, type KeyObject } from "node:crypto";
 export const priorities = {
   "lan-mdns": 10,
   tailscale: 20,
@@ -12,16 +12,55 @@ export type MeshTarget =
 export interface MeshChannel {
   encrypted: boolean;
   binding: string;
-  prove(challenge: Uint8Array, signal: AbortSignal): Promise<unknown>;
-  close(): void;
+  prove(nonce: Uint8Array, signal: AbortSignal): Promise<unknown>;
+  close(): void | Promise<void>;
 }
 export interface TransportAdapter<C extends MeshChannel = MeshChannel> {
   readonly kind: keyof typeof priorities;
-  readonly priority: number;
   probe(
     target: MeshTarget,
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<boolean>;
   connect(target: MeshTarget, signal: AbortSignal): Promise<C | undefined>;
+}
+
+type Peer = Exclude<MeshTarget, { role: "relay" }>;
+export function meshTranscript(
+  peer: Peer,
+  binding: string,
+  nonce: Uint8Array,
+): Buffer {
+  return Buffer.from(
+    JSON.stringify([
+      "forge-mesh-v1",
+      peer.role,
+      binding,
+      peer.publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+      Buffer.from(nonce).toString("base64"),
+    ]),
+  );
+}
+export function signMeshProof(
+  channel: Pick<MeshChannel, "binding">,
+  role: Peer["role"],
+  privateKey: KeyObject,
+  nonce: Uint8Array,
+): Buffer {
+  if (
+    nonce.length !== 32 ||
+    !channel.binding.trim() ||
+    (role !== "hub" && role !== "worker") ||
+    privateKey.asymmetricKeyType !== "ed25519"
+  )
+    throw new Error("Invalid mesh proof inputs");
+  return sign(
+    null,
+    meshTranscript(
+      { role, publicKey: createPublicKey(privateKey) },
+      channel.binding,
+      nonce,
+    ),
+    privateKey,
+  );
 }
