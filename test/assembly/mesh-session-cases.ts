@@ -448,6 +448,18 @@ for (let i = 0; i < 20; i++) {
   b.destroy();
 }
 {
+  const [a, b] = duplexPair();
+  const control = new AbortController();
+  const done = acceptMeshSession(b, "hub", privateKey, signal, ms);
+  const channel = await createMeshSession(a, control.signal, ms);
+  await channel.prove(nonce, control.signal);
+  control.abort();
+  assert(a.destroyed);
+  await assert.rejects(Promise.resolve(channel.close()));
+  await done.catch(() => undefined);
+  b.destroy();
+}
+{
   assert.equal(clampMs(0), 1);
   assert.equal(clampMs(-5), 1);
   assert.equal(clampMs(Number.NaN), 1);
