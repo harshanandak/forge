@@ -34,7 +34,7 @@ export function invalidTelemetry(): never {
     retry: "never",
   });
 }
-export function natural(n: number) {
+export function natural(n: number): boolean {
   return Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0);
 }
 export function nextTelemetrySeq(last: number, now: number): number {
