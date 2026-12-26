@@ -390,6 +390,14 @@ export async function selectCloud(
   const memory = isMemory
     ? memoryCall(declared, request.input, flight.config, bound)
     : undefined;
+  if (memory?.emptyDecisionPage)
+    return {
+      ok: true,
+      op: request.op,
+      status: "OK",
+      result: { decisions: [], truncated: false },
+      warnings: [],
+    };
   let device: string | undefined;
   try {
     device =

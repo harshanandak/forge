@@ -137,6 +137,7 @@ export function memoryCall(
   { identity, project: name }: Pick<BoundProject, "identity" | "project">,
 ): {
   readonly input: unknown;
+  readonly emptyDecisionPage?: boolean;
   answer(value: unknown): Json;
   failed(error: unknown): unknown;
 } {
@@ -157,6 +158,8 @@ export function memoryCall(
       );
     return {
       input: search,
+      emptyDecisionPage:
+        declared === "decision.list" && search.status === "superseded",
       answer(value) {
         if (!isObject(value)) throw refused("Invalid shared decision reply.");
         if (declared === "decision.propose") {
