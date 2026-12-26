@@ -1,4 +1,5 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -330,4 +331,79 @@ test("inspection reads every page of a long comment history and refuses a malfor
   const refused = new Response(null, { status: 503 });
   pages.set("p3", refused);
   expect(await inspectComments(read, "forge-1")).toBe(refused);
+});
+
+test("handoff checkpoints comment history and reads it after restart", async () => {
+  const dir = stateDir("history");
+  let server = await startHandoffServer({ stateDir: dir });
+  try {
+    const { id } = resultOf<Created>(
+      await command(server, "issue_create", { title: "History" }),
+    );
+    for (let index = 0; index < 32; index++) {
+      resultOf(
+        await command(server, "issue_comment", {
+          id,
+          body: String(index).padEnd(16384, "x"),
+        }),
+      );
+    }
+    await server.close();
+    server = await startHandoffServer({ stateDir: dir });
+    const inspected = await fetch(server.url + "/inspect", {
+      method: "POST",
+      body: JSON.stringify({ issue: id }),
+    });
+    expect(inspected.status).toBe(200);
+    const page = (await inspected.json()) as { comments: { body: string }[] };
+    expect(page.comments).toHaveLength(32);
+    expect(page.comments.map((comment) => comment.body)).toContain(
+      "0".padEnd(16384, "x"),
+    );
+    resultOf(
+      await command(server, "issue_comment", { id, body: "After restart" }),
+    );
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handoff reads leave the database alone when maintenance is due", async () => {
+  const dir = stateDir("reads");
+  const server = await startHandoffServer({ stateDir: dir });
+  const watcher = new Database(join(dir, "project.sqlite"), { readonly: true });
+  const version = () => watcher.query("PRAGMA data_version").get();
+  try {
+    const { id } = resultOf<Created>(
+      await command(server, "issue_create", { title: "Idle" }),
+    );
+    setSystemTime(new Date(Date.now() + 120_000));
+    const before = version();
+    resultOf(await command(server, "issue_show", { id }));
+    resultOf(await command(server, "issue_list", {}));
+    expect(version()).toEqual(before);
+    resultOf(await command(server, "issue_comment", { id, body: "Write" }));
+    expect(version()).not.toEqual(before);
+  } finally {
+    setSystemTime();
+    watcher.close();
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handoff returns a structured 413 above the transport cutoff", async () => {
+  const dir = stateDir("oversize");
+  const server = await startHandoffServer({ stateDir: dir });
+  try {
+    const reply = await command(server, "issue_create", {
+      title: "x".repeat(1024 * 1024),
+    });
+    expect(reply.status).toBe(413);
+    expect((reply.body as Failure).error.code).toBe("INPUT_INVALID");
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
