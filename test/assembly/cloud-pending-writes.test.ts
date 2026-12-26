@@ -66,6 +66,7 @@ test("a full journal replaces only the oldest expired write", async () => {
       pendingWrite(files, "new", "actor", entry(now), "new", now, warnings);
     const rows = Array.from({ length: 128 }, (_, i) => ({
       key: String(i),
+      retainUnknown: false,
       created: now - i,
       expires: now + 1,
     }));
@@ -136,3 +137,57 @@ test("an exhausted device lock disables recovery without refusing the write", as
     s.close();
   }
 }, 10000);
+
+for (const mode of ["mixed", "protected", "legacy"]) {
+  test(`full journal preserves unknown issue writes under ${mode} pressure`, async () => {
+    const s = sandbox();
+    try {
+      const files = openCloudFiles(s.home);
+      const path = "pending-writes.json";
+      const now = Date.now();
+      const login = entry(now);
+      const warnings: Warning[] = [];
+      const add = (key: string, time: number, retain = true) =>
+        pendingWrite(
+          files,
+          key,
+          "actor",
+          login,
+          key,
+          time,
+          warnings,
+          undefined,
+          retain,
+        );
+      let sends = 0;
+      const comment = async (time: number) => {
+        await add("comment", time);
+        sends++;
+      };
+      await comment(now);
+      await add("note", now + 1, mode !== "mixed");
+      const rows = JSON.parse(files.read(path)!) as Record<string, unknown>[];
+      for (let i = 2; i < 128; i++)
+        rows.push({ ...rows[0], key: String(i), requestId: String(i) });
+      if (mode === "legacy")
+        for (const row of rows) delete row["retainUnknown"];
+      files.write(path, JSON.stringify(rows));
+      const later = Date.parse(login.expiresAt);
+      const next = await add("distinct", later);
+      await expect(comment(later)).rejects.toMatchObject({
+        error: { code: "INPUT_CONFLICT" },
+      });
+      expect(sends).toBe(1);
+      if (mode === "mixed") {
+        expect(next?.requestId).toBe("distinct");
+        expect(files.read(path)).not.toContain('"note"');
+      } else {
+        expect(next).toBeUndefined();
+        expect(warnings[0]?.code).toBe("WRITE_RECOVERY_OFF");
+        expect(files.read(path)).toBe(JSON.stringify(rows));
+      }
+    } finally {
+      s.close();
+    }
+  });
+}
