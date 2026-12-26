@@ -313,3 +313,58 @@ test.each(["raw", "typed"] as const)(
   },
   timeout,
 );
+
+const heldRefusal = {
+  code: "INPUT_CONFLICT",
+  message: "The project is held for migration",
+};
+
+test.each(["raw", "typed"] as const)(
+  "a migration hold answers an early %s renew from the stored expiry and refuses a later one, writing nothing",
+  async (kind) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const claimed = await claim(kind, f);
+    expect(claimed.status).toBe(200);
+    const persisted = grantedExpiry(kind, claimed);
+    expect(persisted).toBe(new Date(t0 + leaseMs).toISOString());
+    expect((await f.send("hold", { action: "hold" })).status).toBe(200);
+    const effects = f.observeEffects();
+    setSystemTime(t0 + leaseMs / 4);
+    const early = await renew(kind, f, "held-early");
+    expect(early.status).toBe(200);
+    expect(grantedExpiry(kind, early)).toBe(persisted);
+    const stranger = { actor, session: { id: "stranger" } };
+    const foreign = await renew(kind, f, "foreign", leaseMs, 1, stranger);
+    expect(foreign.status).toBe(409);
+    setSystemTime(t0 + leaseMs / 2 + 1);
+    const later = await renew(kind, f, "held-later");
+    expect(later.status).toBe(409);
+    expect(errorOf(later)).toMatchObject(heldRefusal);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test.each(["raw", "typed"] as const)(
+  "an early %s renew leaves its request id free until a renew is recorded under it",
+  async (kind) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    expect((await claim(kind, f)).status).toBe(200);
+    const at = t0 + leaseMs / 4;
+    setSystemTime(at);
+    expect((await renew(kind, f, "reused")).status).toBe(200);
+    const recorded = await renew(kind, f, "reused", 2 * leaseMs);
+    expect(recorded.status).toBe(200);
+    expect(grantedExpiry(kind, recorded)).toBe(
+      new Date(at + 2 * leaseMs).toISOString(),
+    );
+    const changed = await renew(kind, f, "reused");
+    expect(changed.status).toBe(409);
+    expect(errorOf(changed)?.code).toBe("INPUT_CONFLICT");
+  },
+  timeout,
+);
