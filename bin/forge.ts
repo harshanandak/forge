@@ -73,7 +73,8 @@ async function main(): Promise<void> {
     );
   const { runLocalCommand, dispatchLocalCommand, localCommandResult } =
     await import("../src/assembly/command.ts");
-  if (argv[0] === "--mcp" || argv[0] === "--hook") {
+  const hook = argv[0] === "--hook";
+  if (argv[0] === "--mcp") {
     let outputFailureCode: number | undefined;
     const exitCode = await runLocalCommand(argv, (code) => {
       outputFailureCode = code;
@@ -90,11 +91,14 @@ async function main(): Promise<void> {
       let invokedDevice = false;
       const status = await dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
-        list: (op) => [...deviceCommands, ...assembly.catalog.list(op)],
+        list: (op) =>
+          hook
+            ? assembly.catalog.list(op)
+            : [...deviceCommands, ...assembly.catalog.list(op)],
         invoke(request, signal, invoked) {
           if (deviceCommands.some((entry) => entry.op === request.op))
             invokedDevice = true;
-          directRequests.add(request);
+          if (!hook || !invokedDevice) directRequests.add(request);
           guard?.invoking(request.op, () =>
             assembly.catalog
               .list(request.op)
@@ -103,7 +107,7 @@ async function main(): Promise<void> {
           return assembly.catalog.invoke(request, signal, invoked);
         },
       });
-      if (status !== 0 && !invokedDevice) {
+      if (!hook && status !== 0 && !invokedDevice) {
         await failedDevice(argv);
       }
       return status;
