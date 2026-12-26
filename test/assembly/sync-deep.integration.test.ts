@@ -1,7 +1,14 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  readdirSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -158,29 +165,58 @@ test("deep sync", async () => {
         ),
       );
     const area = process.env["AREA"] ?? "race";
+    function cached(title: string, revision: number) {
+      const folder = join(b.home, ".forge", "cache", "cloud");
+      const files = readdirSync(folder).filter((f) => f.endsWith(".sqlite"));
+      expect(files).toHaveLength(1);
+      const db = new Database(join(folder, files[0]!), { readonly: true });
+      try {
+        expect(
+          db
+            .query(
+              "SELECT json_extract(result,'$.title') AS title, json_extract(result,'$.revision') AS revision FROM replies WHERE op='issue.show' AND json_extract(result,'$.id')=?",
+            )
+            .all(id),
+        ).toEqual([{ title, revision }]);
+      } finally {
+        db.close();
+      }
+    }
     if (area === "skew") {
-      for (const hours of [-48, 48]) {
+      let revision = 1;
+      for (const minutes of [-5, 5, -1440, 1440]) {
         const hook = join(dir, "clock.cjs");
         writeFileSync(
           hook,
-          `const Real=Date;global.Date=class extends Real{static now(){return Real.now()+${hours * 3600000}}constructor(...a){super(...(a.length?a:[global.Date.now()]))}}`,
+          `const Real=Date;global.Date=class extends Real{static now(){return Real.now()+${minutes * 60000}}constructor(...a){super(...(a.length?a:[global.Date.now()]))}}`,
         );
         const env: NodeJS.ProcessEnv = b.env;
-        env["NODE_OPTIONS"] = "--require=" + hook;
-        const reply = await b.run([
-          "issue",
-          "create",
-          "--title",
-          "clock" + hours,
-        ]);
-        delete env["NODE_OPTIONS"];
-        const rows = (await a.issue("list"))["items"] as { title: string }[];
-        console.log(
-          hours,
-          reply.ok ? "ok" : [reply.error.code, reply.error.message],
-          rows.filter((x) => x.title === "clock" + hours).length,
+        env.NODE_OPTIONS = "--require=" + hook;
+        const title = "clock" + minutes;
+        const claim = await b.run(["issue", "claim", "--id", id]);
+        console.log(minutes, claim.ok ? "claimed" : claim.error.code);
+        if (!claim.ok) continue;
+        const competing = await a.run(["issue", "claim", "--id", id]);
+        expect(competing.ok).toBe(false);
+        await b.issue("update", { id, title, expectRevision: revision++ });
+        await b.issue("comment", { id, body: title });
+        await b.issue("renew", { id });
+        await b.issue("release", { id });
+        expect(await b.issue("show", { id })).toMatchObject({
+          title,
+          revision,
+        });
+        cached(title, revision);
+        expect(await a.issue("show", { id })).toMatchObject({
+          title,
+          revision,
+        });
+        expect((await b.issue("comments", { id }))["records"]).toEqual(
+          (await a.issue("comments", { id }))["records"],
         );
+        delete env.NODE_OPTIONS;
       }
+      expect(revision).toBe(5);
     }
     if (area === "expire") {
       await Bun.sleep(3200);
@@ -283,6 +319,11 @@ require("node:module").syncBuiltinESMExports()`,
     }
     if (area === "gap") {
       await b.issue("show", { id });
+      cached("seed", 1);
+      await stop();
+      expect((await b.run(["issue", "comments", "--id", id])).ok).toBe(false);
+      await start();
+      await a.issue("comment", { id, body: "while away" });
       await a.issue("claim", { id });
       await a.issue("update", { id, title: "changed", expectRevision: 1 });
       const note = await a.call([
@@ -291,20 +332,55 @@ require("node:module").syncBuiltinESMExports()`,
         "--input",
         JSON.stringify({ level: "project", text: "marigold" }),
       ]);
-      console.log(Object.keys(note));
+
       const forgotten = await a.run([
         "memory",
         "forget",
         "--input",
-        JSON.stringify({ id: note["id"] }),
+        JSON.stringify({
+          id: note["id"],
+          approval: { by: "agent", reason: "discard fixture" },
+        }),
       ]);
-      console.log("forget", forgotten.ok ? "ok" : forgotten.error.code);
+      console.log(
+        "forget",
+        forgotten.ok
+          ? (forgotten.result as { status: string }).status
+          : [forgotten.error.code, forgotten.error.message],
+      );
+      if (
+        !forgotten.ok ||
+        (forgotten.result as { status: string }).status !== "forgotten"
+      )
+        await a.call([
+          "memory",
+          "propose-forget",
+          "--input",
+          JSON.stringify({ id: note["id"], source: "shared" }),
+        ]);
       await a.issue("close", { id, reason: "done", withoutReceipt: "fixture" });
       for (let i = 0; i < 8; i++) await create(a, "away" + i);
       expect(await b.issue("show", { id })).toMatchObject({
         title: "changed",
         status: "closed",
       });
+      const current = await a.issue("show", { id });
+      for (const verb of ["list", "comments", "show"]) {
+        const input = verb === "list" ? {} : { id };
+        expect(await b.issue(verb, input)).toEqual(await a.issue(verb, input));
+        cached("changed", Number(current["revision"]));
+      }
+      const search = [
+        "memory",
+        "search",
+        "--level",
+        "project",
+        "--query",
+        "marigold",
+      ];
+      expect((await b.call(search))["hits"]).toEqual(
+        (await a.call(search))["hits"],
+      );
       expect((await b.issue("list"))["items"]).toHaveLength(9);
     }
     if (area === "restore") {
@@ -327,7 +403,17 @@ require("node:module").syncBuiltinESMExports()`,
       await admin("restore", "--from", out);
       await start();
       const missing = await b.run(["issue", "show", "--id", newer]);
-      console.log("rollback", missing.ok ? "ok" : missing.error.code);
+      console.log(
+        "rollback",
+        missing.ok ? missing.warnings.map((w) => w.code) : missing.error.code,
+      );
+      await Bun.sleep(2100);
+      const authoritative = await b.run(["issue", "show", "--id", newer]);
+      console.log(
+        "after cache expiry",
+        authoritative.ok ? "ok" : authoritative.error.code,
+      );
+      expect(authoritative.ok).toBe(false);
       const next = await create(b, "after");
       console.log(newer, next);
       expect(await a.issue("show", { id: next })).toMatchObject({
@@ -341,6 +427,17 @@ require("node:module").syncBuiltinESMExports()`,
         JSON.stringify({ id: newer, title: "stale", expectRevision: 1 }),
       ]);
       console.log("old lease", stale.ok ? "accepted" : stale.error.code);
+      expect(stale.ok).toBe(false);
+      await a.issue("claim", { id: next });
+      await a.issue("update", {
+        id: next,
+        title: "continued",
+        expectRevision: 1,
+      });
+      expect(await b.issue("show", { id: next })).toMatchObject({
+        title: "continued",
+        revision: 2,
+      });
     }
     if (area === "auth") {
       await admin(
