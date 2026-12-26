@@ -8,7 +8,7 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../src/ports/store.ts";
-import { rowStoreOf } from "./store.ts";
+import { canonicalStorage, rowStoreOf } from "./store.ts";
 import {
   activeDekBinding,
   hasDekRow,
@@ -44,26 +44,27 @@ const storageCiphers = new WeakMap<object, RowCipher | null>();
 const resealedStores = new WeakSet<object>();
 
 export function storageRowsResealed(storage: object): boolean {
-  return resealedStores.has(storage);
+  return resealedStores.has(canonicalStorage(storage));
 }
 
 export function markStorageRowsResealed(storage: object): void {
-  resealedStores.add(storage);
+  resealedStores.add(canonicalStorage(storage));
 }
 
 export function bindStorageRowCipher(
   storage: object,
   cipher: RowCipher | null | undefined,
 ): void {
-  if (cipher === null) resealedStores.delete(storage);
-  if (cipher === undefined) storageCiphers.delete(storage);
-  else storageCiphers.set(storage, cipher);
+  const key = canonicalStorage(storage);
+  if (cipher === null) resealedStores.delete(key);
+  if (cipher === undefined) storageCiphers.delete(key);
+  else storageCiphers.set(key, cipher);
 }
 
 export function storageRowCipher(
   storage: object,
 ): RowCipher | null | undefined {
-  return storageCiphers.get(storage);
+  return storageCiphers.get(canonicalStorage(storage));
 }
 
 export const rowCipherExpired = (cipher: RowCipher): boolean =>
