@@ -53,6 +53,9 @@ table inet forge_vps {
       nd-neighbor-advert
     } accept
 
+    ip6 saddr fe80::/10 udp dport 546 accept
+    ip6 saddr fe80::/10 ip6 hoplimit 1 icmpv6 type { 130, 131, 132, 143 } accept
+
     tcp dport $ssh_port accept
 
     # Optional: replace the line above to restrict SSH to trusted prefixes.
@@ -69,6 +72,8 @@ table inet forge_vps {
 
     ct state established,related accept
     ct state invalid drop
+
+    iifname != $wan_if oifname != $wan_if accept
 
     # Allow outbound traffic from container bridges to the public interface.
     iifname != $wan_if oifname $wan_if accept
