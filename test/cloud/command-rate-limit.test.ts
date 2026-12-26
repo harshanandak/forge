@@ -52,9 +52,13 @@ function makeV2Fixture(commandRateLimit?: CommandRateLimitOptions) {
         return { toArray: () => rows as Record<string, unknown>[] };
       },
     },
-    ...transactionalKv(kv, (body) => db.transaction(body)(), () => {
-      kvWrites += 1;
-    }),
+    ...transactionalKv(
+      kv,
+      (body) => db.transaction(body)(),
+      () => {
+        kvWrites += 1;
+      },
+    ),
     get: (key) => Promise.resolve(kv.get(key)),
     delete: (key) => {
       kvWrites += 1;
