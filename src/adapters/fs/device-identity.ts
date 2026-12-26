@@ -166,7 +166,7 @@ function isPlainObjectJson(text: string): boolean {
     return false;
   }
 }
-export type DeviceFilesDirectory = "accounts" | "cloud";
+export type DeviceFilesDirectory = "accounts" | "cloud" | "device-access";
 export function createDeviceFiles(
   home: PrivateLocation,
   security?: {
@@ -178,7 +178,7 @@ export function createDeviceFiles(
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
-  const strict = folder === "cloud";
+  const strict = folder !== "accounts";
   const permissions = (): never => {
     throw new ForgeFailure({
       code: "ACCOUNT_INTEGRITY",
@@ -227,6 +227,12 @@ export function createDeviceFiles(
     }
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
+    if (
+      folder === "device-access" &&
+      !owned &&
+      (foreign(st) || (st.mode & 0o022) !== 0)
+    )
+      refuse();
     if (owned) {
       if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
@@ -449,7 +455,7 @@ export function createDeviceFiles(
     },
     appendAudit(line) {
       if (
-        strict ||
+        folder === "cloud" ||
         /[\r\n]/.test(line) ||
         Buffer.byteLength(line, "utf8") + 1 > DEVICE_FILE_LIMIT
       )
@@ -522,4 +528,25 @@ export function createDeviceFiles(
       return { path: canonical, size: st.size, mtimeMs: st.mtimeMs };
     },
   };
+}
+export function deviceSource(path: URL | string): Uint8Array {
+  return readFileSync(path);
+}
+
+export function protectedFolders(paths: readonly string[]): string[] {
+  return paths.flatMap((path) => {
+    const absolute = resolve(path);
+    let current = absolute;
+    while (true) {
+      try {
+        lstatSync(current);
+        break;
+      } catch (error) {
+        if (code(error) !== "ENOENT" || dirname(current) === current)
+          throw error;
+        current = dirname(current);
+      }
+    }
+    return [absolute, join(realpathSync(current), relative(current, absolute))];
+  });
 }

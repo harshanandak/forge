@@ -164,6 +164,31 @@ if (process.platform !== "linux") {
     }
   }, 10000);
 
+  test("a repeated directory entry during rename counts once", async () => {
+    await exercise(async (dir, folder) => {
+      writeFileSync(join(dir, "plain"), "text");
+      const original = linuxDeviceFs.opendir;
+      const open = spyOn(linuxDeviceFs, "opendir").mockImplementation(
+        (path) => {
+          const stream = original(path);
+          const entry = stream.readSync();
+          let remaining = 2;
+          stream.readSync = () => (remaining-- > 0 ? entry : null);
+          return stream;
+        },
+      );
+      try {
+        expect(await folder.list(1)).toEqual({
+          ok: true,
+          value: [{ name: "plain", value: "file" }],
+          truncated: false,
+        });
+      } finally {
+        open.mockRestore();
+      }
+    });
+  }, 10000);
+
   test("unknown entries require a verified regular file without following links", async () => {
     await exercise(async (dir, folder) => {
       writeFileSync(join(dir, "plain"), "text");
@@ -198,6 +223,36 @@ if (process.platform !== "linux") {
         open.mockRestore();
       }
     });
+  }, 10000);
+
+  test("replacement, rename or symlink after open never changes the bytes returned", async () => {
+    for (const action of ["replace", "rename", "link"])
+      await exercise(async (dir, folder) => {
+        const path = join(dir, "sample"),
+          other = join(dir, "other");
+        writeFileSync(path, "original");
+        writeFileSync(other, "different");
+        const original = linuxDeviceFs.openChild;
+        const open = spyOn(linuxDeviceFs, "openChild").mockImplementationOnce(
+          (target) => {
+            const fd = original(target);
+            renameSync(path, join(dir, "moved"));
+            if (action === "replace") renameSync(other, path);
+            if (action === "link") symlinkSync(other, path);
+            return fd;
+          },
+        );
+        try {
+          const result = await folder.read("sample", 64);
+          expect(open).toHaveBeenCalled();
+          if (result.ok)
+            expect(new TextDecoder().decode(result.value.value)).toBe(
+              "original",
+            );
+        } finally {
+          open.mockRestore();
+        }
+      });
   }, 10000);
 
   test("reads resolve each name after a swap during listing", async () => {
@@ -579,8 +634,7 @@ if (process.platform !== "linux") {
         " ".repeat(MAX_DEVICE_READ_BYTES - fake.length) + fake,
         " ".repeat(MAX_DEVICE_READ_BYTES + 1),
         marker + "reader@example.invalid",
-        "reader@example.invalid",
-        "212-555-0100",
+        "ghp_" + "Ab3d".repeat(9) + "@example.test",
         "a\0b",
         Buffer.from([0xff]),
         Buffer.from([0xe2, 0x82]),
@@ -595,6 +649,8 @@ if (process.platform !== "linux") {
     await exercise(async (dir, folder) => {
       for (const data of [
         "",
+        "reader@example.invalid",
+        "212-555-0100",
         "plain caf\u00e9",
         " ".repeat(MAX_DEVICE_READ_BYTES - 3) + "\u20ac",
       ]) {
