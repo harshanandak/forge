@@ -1,13 +1,13 @@
 {
   "type": "object",
-  "required": ["path", "reloads", "lastDigest", "cleanedUp", "events"],
+  "required": ["path", "reloads", "lastDigest", "events"],
   "properties": {
     "path": { "type": "string" },
     "reloads": { "type": "integer", "minimum": 0 },
     "lastDigest": { "type": ["string", "null"] },
-    "cleanedUp": { "type": "boolean" },
     "events": {
       "type": "array",
+      "maxItems": 20,
       "items": {
         "type": "object",
         "required": ["event", "reload", "ok", "elapsedMs"],

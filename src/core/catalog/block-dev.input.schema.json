@@ -7,7 +7,8 @@
     "input": { "type": "object" },
     "watch": { "type": "boolean" },
     "debounceMs": { "type": "integer", "minimum": 50, "maximum": 5000 },
-    "maxReloads": { "type": "integer", "minimum": 1 }
+    "maxReloads": { "type": "integer", "minimum": 1 },
+    "approval": {}
   },
   "additionalProperties": false
 }

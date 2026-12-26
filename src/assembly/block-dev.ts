@@ -1,12 +1,13 @@
-import { mkdtempSync, rmSync, watch, type FSWatcher } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpathSync, watch, type FSWatcher } from "node:fs";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
+import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
 import { blockCapture, resolveBlock, sourceFor } from "./capture.ts";
+
+const MAX_EVENTS = 20;
 
 export interface BlockDevInput {
   readonly path: string;
@@ -31,15 +32,18 @@ export interface BlockDevResult {
   readonly path: string;
   readonly reloads: number;
   readonly lastDigest: string | null;
-  readonly cleanedUp: boolean;
   readonly events: readonly BlockDevEvent[];
 }
 
 export interface BlockDevHooks {
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: BlockDevEvent) => void;
-  readonly onDevRoot?: (devRoot: string) => void;
   readonly onWatcher?: (watcher: FSWatcher) => void;
+  readonly approve?: (
+    folder: string,
+    ask: string,
+    displayAsk: string,
+  ) => Promise<void>;
 }
 
 function toForgeError(error: unknown): ForgeError {
@@ -49,6 +53,20 @@ function toForgeError(error: unknown): ForgeError {
     message: error instanceof Error ? error.message : String(error),
     retry: "never",
   };
+}
+
+function checkSchema(
+  captured: CapturedBlock,
+  schemaPath: string,
+  value: unknown,
+  code: "INPUT_INVALID" | "OUTPUT_INVALID",
+): void {
+  const problems = captured.problems(schemaPath, value, true);
+  if (problems.length > 0)
+    refuse(
+      code,
+      problems.map((p) => `${p.pointer || "/"}: ${p.message}`).join("; "),
+    );
 }
 
 async function runOperation(
@@ -65,12 +83,7 @@ async function runOperation(
       "GRANT_REQUIRED",
       `Dev mode grants no effects (${declaration.effects.join(", ")}); use block add, block admit, and config grant to run privileged operations`,
     );
-  const inputProblems = captured.problems(declaration.input, input, true);
-  if (inputProblems.length > 0)
-    refuse(
-      "INPUT_INVALID",
-      inputProblems.map((p) => `${p.pointer || "/"}: ${p.message}`).join("; "),
-    );
+  checkSchema(captured, declaration.input, input, "INPUT_INVALID");
   const opened = await nodeRunIsolation.open();
   if (!opened.ok) refuse("UNAVAILABLE", opened.unavailable.reason);
   const timeoutMs = declaration.timeoutMs ?? 5000;
@@ -100,14 +113,7 @@ async function runOperation(
     });
     const output: unknown =
       typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
-    const outputProblems = captured.problems(declaration.output, output, true);
-    if (outputProblems.length > 0)
-      refuse(
-        "OUTPUT_INVALID",
-        outputProblems
-          .map((p) => `${p.pointer || "/"}: ${p.message}`)
-          .join("; "),
-      );
+    checkSchema(captured, declaration.output, output, "OUTPUT_INVALID");
     return output;
   } finally {
     await opened.handle.close();
@@ -120,11 +126,20 @@ export async function runBlockDev(
   hooks: BlockDevHooks = {},
 ): Promise<BlockDevResult> {
   const folder = resolveBlock(root, sourceFor(input.path));
-  const shouldWatch = input.watch !== false;
+  let resolved = folder;
+  try {
+    resolved = realpathSync.native(folder);
+  } catch {
+    resolved = folder;
+  }
+  if (input.op !== undefined) {
+    const ask = (f: (text: string) => string) =>
+      `Run block code in ${f(resolved)} with your own permissions, now and after each change, for operation ${f(input.op!)}. Dev mode keeps no state and writes no admission record.`;
+    if (hooks.approve === undefined) refuse("APPROVAL_REQUIRED", ask(String));
+    await hooks.approve(resolved, ask(String), ask(quoteDisplayText));
+  }
   const debounceMs = input.debounceMs ?? 150;
   const maxReloads = input.maxReloads;
-  const devRoot = mkdtempSync(join(tmpdir(), "forge-block-dev-"));
-  hooks.onDevRoot?.(devRoot);
   const events: BlockDevEvent[] = [];
   let lastDigest: string | null = null;
   let lastFailed = false;
@@ -135,23 +150,26 @@ export async function runBlockDev(
   let inflight: Promise<void> = Promise.resolve();
   let inflightController: AbortController | undefined;
   let finishWait: (() => void) | undefined;
-  const donePromise = new Promise<void>((resolve) => {
-    finishWait = resolve;
-  });
+  const donePromise = new Promise<void>((r) => (finishWait = r));
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    if (debounce !== undefined) {
-      clearTimeout(debounce);
-      debounce = undefined;
-    }
+    if (debounce !== undefined) clearTimeout(debounce);
+    debounce = undefined;
     watcher?.close();
     watcher = undefined;
     inflightController?.abort(new Error("Dev session stopped"));
     finishWait?.();
   };
+  const buildResult = (): BlockDevResult => ({
+    path: input.path,
+    reloads,
+    lastDigest,
+    events,
+  });
   const emit = (event: BlockDevEvent): void => {
     events.push(event);
+    if (events.length > MAX_EVENTS) events.shift();
     hooks.onEvent?.(event);
   };
   const runCycle = async (dedupe: boolean): Promise<void> => {
@@ -209,16 +227,14 @@ export async function runBlockDev(
   const queueCycle = (dedupe: boolean): void => {
     inflight = inflight.then(() => runCycle(dedupe));
   };
-  const onAbort = (): void => stop();
-  const onSigint = (): void => stop();
-  const onSigterm = (): void => stop();
+  const onStop = (): void => stop();
   if (hooks.signal?.aborted) stop();
-  hooks.signal?.addEventListener("abort", onAbort, { once: true });
-  process.once("SIGINT", onSigint);
-  process.once("SIGTERM", onSigterm);
+  hooks.signal?.addEventListener("abort", onStop, { once: true });
+  process.once("SIGINT", onStop);
+  process.once("SIGTERM", onStop);
   try {
     await runCycle(false);
-    if (!shouldWatch || stopped) return buildResult();
+    if (input.watch === false || stopped) return buildResult();
     watcher = watch(folder, { recursive: true }, () => {
       if (stopped) return;
       if (debounce !== undefined) clearTimeout(debounce);
@@ -228,19 +244,14 @@ export async function runBlockDev(
       }, debounceMs);
     });
     hooks.onWatcher?.(watcher);
-    watcher.on("error", () => stop());
+    watcher.on("error", onStop);
     await donePromise;
   } finally {
     stop();
     await inflight;
-    hooks.signal?.removeEventListener("abort", onAbort);
-    process.removeListener("SIGINT", onSigint);
-    process.removeListener("SIGTERM", onSigterm);
-    rmSync(devRoot, { recursive: true, force: true });
+    hooks.signal?.removeEventListener("abort", onStop);
+    process.removeListener("SIGINT", onStop);
+    process.removeListener("SIGTERM", onStop);
   }
   return buildResult();
-
-  function buildResult(): BlockDevResult {
-    return { path: input.path, reloads, lastDigest, cleanedUp: true, events };
-  }
 }

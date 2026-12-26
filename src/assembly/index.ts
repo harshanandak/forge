@@ -3418,11 +3418,21 @@ async function assemble(
               },
               {
                 ...(signal === undefined ? {} : { signal }),
+                approve: async (_folder, ask, displayAsk) => {
+                  await approve(request, ask, displayAsk);
+                },
                 onEvent: (event) => {
                   process.stderr.write(`${JSON.stringify(event)}\n`);
                 },
               },
             );
+            const last = result.events.at(-1);
+            if (input.watch === false && last !== undefined && !last.ok)
+              return {
+                ...failure(request.op, new ForgeFailure(last.error!)),
+                result,
+                warnings: call.warnings,
+              };
             return { ...success(request.op, result), warnings: call.warnings };
           }
           if (request.op === "block.new") {

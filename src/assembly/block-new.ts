@@ -159,7 +159,10 @@ export function createBlockScaffold(
       operation,
       digest: captured.digest,
       files: written.files,
-      next: [`forge block check ${displayPath}`],
+      next: [
+        `forge block dev ${displayPath}`,
+        `forge block check ${displayPath}`,
+      ],
     };
   } catch (error) {
     written.rollback();
