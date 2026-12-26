@@ -10,6 +10,7 @@ import {
 } from "node:path";
 import {
   adoptPrivateFile,
+  canonicalPath,
   copyPrivateFile,
   directoryEntries,
   ensurePrivateDirectory,
@@ -39,6 +40,7 @@ export interface ServeBackupResult {
 }
 
 export interface ServeRestoreResult {
+  readonly backupTime: string;
   readonly dataDir: string;
   readonly files: readonly string[];
   readonly projects: readonly string[];
@@ -51,6 +53,16 @@ interface ManifestEntry {
 }
 
 const REGISTRY_FILE = "serve-meta.sqlite";
+const RESTORE_PREFIX = ".serve-restore-";
+
+function requireCompleteRestore(entries: readonly string[]): void {
+  if (entries.some((name) => name.startsWith(RESTORE_PREFIX)))
+    throw fail(
+      "INPUT_CONFLICT",
+      "Restore is incomplete. Restore again into a clean, empty directory.",
+    );
+}
+
 const LOCK_FILE = "serve.lock.sqlite";
 const PROJECT_FILE = /^([a-z0-9][a-z0-9._-]{0,63})\.sqlite$/;
 
@@ -64,6 +76,13 @@ const insidePath = (parent: string, child: string): boolean => {
     (!offset.startsWith(".." + sep) && offset !== ".." && !isAbsolute(offset))
   );
 };
+
+function resolvedDestination(path: string): string {
+  let ancestor = path;
+  while (!pathExists(ancestor) && dirname(ancestor) !== ancestor)
+    ancestor = dirname(ancestor);
+  return resolve(canonicalPath(ancestor), relative(ancestor, path));
+}
 
 export interface ServeLockHandle {
   release(): void;
@@ -94,7 +113,14 @@ async function acquireServeLock(
 ): Promise<ServeLockHandle> {
   ensurePrivateDirectory(dataDir);
   try {
-    return await acquireSqliteLock(join(dataDir, LOCK_FILE), mode);
+    const lock = await acquireSqliteLock(join(dataDir, LOCK_FILE), mode);
+    try {
+      requireCompleteRestore(directoryEntries(dataDir));
+      return lock;
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
   } catch (error) {
     if (!isLockBusy(error)) throw error;
     throw fail(
@@ -155,13 +181,23 @@ function manifestFileProject(name: string): string | undefined {
   return match !== undefined && isServeProjectName(match) ? match : undefined;
 }
 
-function parseManifest(raw: unknown): readonly ManifestEntry[] {
+function parseManifest(raw: unknown): {
+  files: readonly ManifestEntry[];
+  backupTime: string;
+} {
   function invalid(): never {
     throw fail("INPUT_INVALID", "Backup manifest is invalid");
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) invalid();
   const record = raw as Record<string, unknown>;
   if (record.version !== 1 || !Array.isArray(record.files)) invalid();
+  const time = record.createdAt;
+  if (
+    typeof time !== "number" ||
+    !Number.isSafeInteger(time) ||
+    !Number.isFinite(new Date(time).getTime())
+  )
+    invalid();
   const files: ManifestEntry[] = [];
   const names = new Set<string>();
   for (const entry of record.files as unknown[]) {
@@ -185,7 +221,7 @@ function parseManifest(raw: unknown): readonly ManifestEntry[] {
     files.push({ name, sha256, bytes });
   }
   if (files.length === 0 || !names.has(REGISTRY_FILE)) invalid();
-  return files;
+  return { files, backupTime: new Date(time).toISOString() };
 }
 
 export async function backupServeData(input: {
@@ -203,6 +239,7 @@ export async function backupServeData(input: {
     );
   if (!pathIsDirectory(dataDir))
     throw fail("INPUT_INVALID", "Serve data directory does not exist");
+  requireCompleteRestore(directoryEntries(dataDir));
   const registryPath = join(dataDir, REGISTRY_FILE);
   if (!pathExists(registryPath))
     throw fail("INPUT_INVALID", "Serve data directory is not initialized");
@@ -273,16 +310,23 @@ export async function restoreServeData(input: {
 }): Promise<ServeRestoreResult> {
   const fromDir = resolve(input.fromDir);
   const dataDir = resolve(input.dataDir);
-  if (insidePath(fromDir, dataDir) || insidePath(dataDir, fromDir))
+  if (!pathIsDirectory(fromDir))
+    throw fail("INPUT_INVALID", "Backup directory does not exist");
+  const source = canonicalPath(fromDir);
+  const destination = resolvedDestination(dataDir);
+  if (
+    insidePath(fromDir, dataDir) ||
+    insidePath(dataDir, fromDir) ||
+    insidePath(source, destination) ||
+    insidePath(destination, source)
+  )
     throw fail(
       "INPUT_INVALID",
       "Restore destination must be outside the backup directory",
     );
-  if (!pathIsDirectory(fromDir))
-    throw fail("INPUT_INVALID", "Backup directory does not exist");
-  let files: readonly ManifestEntry[];
+  let manifest: ReturnType<typeof parseManifest>;
   try {
-    files = parseManifest(
+    manifest = parseManifest(
       JSON.parse(
         readFileBytes(join(fromDir, "manifest.json")).toString("utf8"),
       ) as unknown,
@@ -291,21 +335,24 @@ export async function restoreServeData(input: {
     if ((error as { code?: unknown }).code === "INPUT_INVALID") throw error;
     throw fail("INPUT_INVALID", "Backup manifest is invalid");
   }
+  const { files, backupTime } = manifest;
   if (pathExists(dataDir)) {
     if (!pathIsDirectory(dataDir))
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
-    if (!onlyLockEntries(directoryEntries(dataDir)))
+    const entries = directoryEntries(dataDir);
+    requireCompleteRestore(entries);
+    if (!onlyLockEntries(entries))
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
   }
   ensurePrivateDirectory(dataDir);
   const lock = await acquireServeExclusiveLock(dataDir);
   let staging: string | undefined;
-  const moved: string[] = [];
+  let publishing = false;
   const handles: { close(): void }[] = [];
   try {
     if (!onlyLockEntries(directoryEntries(dataDir)))
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
-    staging = makePrivateTempDirectory(join(dataDir, ".serve-restore-"));
+    staging = makePrivateTempDirectory(join(dataDir, RESTORE_PREFIX));
     for (const entry of files) {
       try {
         copyPrivateFile(join(fromDir, entry.name), join(staging, entry.name));
@@ -373,29 +420,22 @@ export async function restoreServeData(input: {
     registryHandle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     registryHandle.close();
     handles.pop();
-    for (const entry of files) {
-      moved.push(entry.name);
-      renameDurable(join(staging, entry.name), join(dataDir, entry.name));
+    publishing = true;
+    for (const { name } of files) {
+      if (name !== REGISTRY_FILE)
+        renameDurable(join(staging, name), join(dataDir, name));
     }
+    renameDurable(join(staging, REGISTRY_FILE), join(dataDir, REGISTRY_FILE));
     removeDurable(staging, { recursive: true, force: true });
-    staging = undefined;
     return {
       dataDir,
+      backupTime,
       files: files.map((entry) => entry.name),
       projects: projectIds,
     };
-  } catch (error) {
-    closeHandles(handles);
-    for (const name of moved) {
-      try {
-        removeDurable(join(dataDir, name), { force: true });
-      } catch {
-        continue;
-      }
-    }
-    throw error;
   } finally {
-    discardStaging(staging);
+    closeHandles(handles);
+    if (!publishing) discardStaging(staging);
     lock.release();
   }
 }

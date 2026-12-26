@@ -51,6 +51,17 @@ built in a private staging directory and atomically renamed to `--out`;
 every file is `0600` and `manifest.json` records the SHA-256 and size
 of each file.
 
+Restore reports the backup time in UTC. Changes made after the backup are
+lost. Issue, comment, note and decision numbers used since then may be
+given to different work, so older references can point to the wrong item.
+Refresh clients. Check writes sent just before the restore before sending
+them again.
+
+Restore checks all databases before moving any of them and moves the
+registry last. If interrupted, restore again into a clean, empty directory.
+Startup and admin commands refuse an incomplete restore. Leave the backup
+unchanged and use it for the retry.
+
 Restore refuses a non-empty `--data-dir` (apart from a pre-existing
 `serve.lock.sqlite` from an earlier attempt, rechecked after the
 exclusive lock is taken), verifies every manifest

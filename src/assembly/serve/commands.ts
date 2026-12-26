@@ -522,15 +522,20 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.restore",
-    offlineHandler(async (args) => {
+    offlineHandler(async (args, warnings) => {
       const host = await createServeV3Host();
       try {
-        return await restoreServeData({
+        const { backupTime, ...result } = await restoreServeData({
           fromDir: stringArg(args, "from"),
           dataDir: stringArg(args, "dataDir"),
           openDatabase: openDatabaseAt,
           rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
         });
+        warnings.push({
+          code: "RESTORE_ROLLBACK",
+          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.`,
+        });
+        return result;
       } finally {
         await host.close();
       }
