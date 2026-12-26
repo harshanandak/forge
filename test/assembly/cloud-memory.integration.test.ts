@@ -1730,7 +1730,7 @@ test("unreachable and expired decision reads never return empty success", () =>
       ok: false,
       error: {
         code: "AUTH_REQUIRED",
-        message: expect.stringContaining("login"),
+        message: "No usable cloud credential is stored; run forge auth login.",
       },
     });
     expect(m.calls).toHaveLength(1);
@@ -1738,7 +1738,7 @@ test("unreachable and expired decision reads never return empty success", () =>
 
 test("a server-expired decision login keeps the authentication error", () =>
   lone(
-    async () => {
+    fx.network(() => {
       return fx.json(
         {
           ok: false,
@@ -1748,7 +1748,7 @@ test("a server-expired decision login keeps the authentication error", () =>
         },
         401,
       );
-    },
+    }).fetch,
     async (m) => {
       expect(await m.call("decision.list", projectLevel)).toMatchObject({
         ok: false,
