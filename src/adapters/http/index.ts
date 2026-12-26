@@ -8,6 +8,7 @@ import {
   checkedCloudRefusalReason,
   type CloudRefusalReasonId,
 } from "../../blocks/work/cloud-refusal.ts";
+import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { parseRestoreJson } from "../../core/state/restore-json.ts";
@@ -506,7 +507,12 @@ function decodeCommand(
   const { reasonId: wireReasonId, ...errorDetails } = error ?? {};
   const details = refusalDetails(code, call, errorDetails, token);
   if (details === undefined) throw bad();
-  const reasonId = checkedCloudRefusalReason(wireReasonId, code, op);
+  const reasonId = checkedCloudRefusalReason(
+    wireReasonId,
+    code,
+    op,
+    isIntentRequest(call.requestId),
+  );
   const refused = {
     kind: "refused" as const,
     code,
