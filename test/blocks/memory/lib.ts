@@ -511,6 +511,7 @@ export function memoryState(
     caller: "agent",
     inProject: false,
     project: () => Promise.resolve(undefined),
+    projects: () => Promise.resolve([]),
     peer: (ref: string) => Promise.resolve({ status: "not_found", ref }),
     ...levels,
     counts,

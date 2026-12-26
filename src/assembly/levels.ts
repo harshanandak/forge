@@ -19,7 +19,7 @@ import type { OwnedHandle } from "../ports/lifetime.ts";
 import { refuse } from "../core/trust/index.ts";
 import { createStateClient } from "./state-client.ts";
 import { createLocalAsyncStateClient } from "./async-state-client.ts";
-import { LocalState } from "./state.ts";
+import { LocalState, StateUnavailable } from "./state.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import { PROJECT_ID_PATTERN, readProjectManifest } from "./project-manifest.ts";
 
@@ -33,6 +33,20 @@ const REGISTRY_END = "project/\u{10FFFF}";
 /** Safety ceilings, not policy: a name lookup reads one page; one call opens few other stores. */
 const REGISTRY_PAGE = 1000;
 const MAX_PEERS = 8;
+
+function unreachableStore(error: unknown) {
+  if (error instanceof StateUnavailable) return true;
+  if (!(error instanceof Error)) return false;
+  const { code, errcode } = error as { code?: string; errcode?: number };
+  return (
+    /^(EACCES|EPERM|ENOENT|EIO|SQLITE_(BUSY|LOCKED|NOTADB|CORRUPT|IOERR|CANTOPEN|READONLY)(_[A-Z]+)?)$/.test(
+      code ?? "",
+    ) ||
+    (code === "ERR_SQLITE_ERROR" &&
+      typeof errcode === "number" &&
+      [5, 6, 8, 10, 11, 14, 26].includes(errcode & 255))
+  );
+}
 const PROJECT_ID = /^[0-9a-f]{16}$/;
 
 export interface ProjectIdentity {
@@ -87,8 +101,9 @@ export interface StoreLevels {
    * the project has no identity yet.
    */
   project(options?: ProjectStoreOptions): Promise<ProjectStore | undefined>;
+  projects(): Promise<ProjectIdentity[]>;
   /** Another project on this device, read-only. */
-  peer(ref: string): Promise<PeerLookup>;
+  peer(ref: string, probe?: boolean): Promise<PeerLookup>;
 }
 
 export const ASYNC_PROJECT_STATE = "forge.project-state@2.0.0";
@@ -566,7 +581,33 @@ export function openLevels(options: {
       own = openOwn();
       return own;
     },
-    async peer(ref: string): Promise<PeerLookup> {
+    async projects() {
+      const device = await deviceOwner();
+      const projects: ProjectIdentity[] = [];
+      let from = REGISTRY_PREFIX;
+      while (device) {
+        signal?.throwIfAborted();
+        const page = device.listRange(REGISTRY_NAMESPACE, {
+          from,
+          to: REGISTRY_END,
+          limit: REGISTRY_PAGE,
+        });
+        for (const record of page) {
+          const id = record.key.slice(REGISTRY_PREFIX.length);
+          const entry = registered(record.value);
+          if (
+            PROJECT_ID.test(id) &&
+            entry &&
+            /^[A-Za-z0-9._-]{1,64}$/.test(entry.name)
+          )
+            projects.push({ id, name: entry.name });
+        }
+        if (page.length < REGISTRY_PAGE) break;
+        from = `${page.at(-1)!.key}\0`;
+      }
+      return projects;
+    },
+    async peer(ref: string, probe?: boolean): Promise<PeerLookup> {
       const found = await lookup(ref);
       if (found.status !== "registered") return found;
       if (peers.length >= MAX_PEERS)
@@ -576,11 +617,22 @@ export function openLevels(options: {
         );
       const state = new LocalState(join(found.root, ".forge", "state.sqlite"));
       peers.push(state);
-      const lease = await state.acquire(false, signal);
-      handles.push(lease);
-      // A folder that moved, or now holds a different project, is not the one the caller named.
-      if (identityOf(lease.value) !== found.identity.id)
+      let lease;
+      try {
+        lease = await state.acquire(
+          false,
+          signal,
+          undefined,
+          probe ? 100 : undefined,
+        );
+        handles.push(lease);
+        if (identityOf(lease.value) !== found.identity.id)
+          return { status: "unavailable", identity: found.identity };
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!probe || !unreachableStore(error)) throw error;
         return { status: "unavailable", identity: found.identity };
+      }
       options.onStorePath?.(
         `project/${found.identity.id}`,
         join(found.root, ".forge", "state.sqlite"),
