@@ -232,7 +232,9 @@ function registerSkills(server: Server, provider: SkillResourceProvider): void {
 }
 
 /** SDK owns framing, negotiation, era-specific wire codecs and connection cleanup. */
-export function createMcpTransport(): McpTransportPort {
+export function createMcpTransport(
+  bind?: (uri: string | undefined, reason: string) => void,
+): McpTransportPort {
   return {
     open: (options) => {
       try {
@@ -265,7 +267,7 @@ export function createMcpTransport(): McpTransportPort {
           options.onOutputError?.();
         });
         const handle = serveStdio(
-          () => {
+          ({ era }) => {
             const instructions = options.instructions?.();
             const server = new Server(
               { name: options.serverName, version: options.serverVersion },
@@ -282,6 +284,49 @@ export function createMcpTransport(): McpTransportPort {
                 ...(instructions === undefined ? {} : { instructions }),
               },
             );
+            if (bind) {
+              if (era === "modern")
+                bind(
+                  undefined,
+                  "Start Forge from the project folder for 2026-07-28.",
+                );
+              else {
+                let requested = false;
+                const requestRoots = async () => {
+                  if (requested || closed) return;
+                  requested = true;
+                  if (!server.getClientCapabilities()?.roots)
+                    return bind(undefined, "Client has no roots capability.");
+                  try {
+                    const { roots } = await server.listRoots(
+                      {},
+                      { timeout: 2000 },
+                    );
+                    if (!closed)
+                      bind(
+                        roots.length === 1 ? roots[0]?.uri : undefined,
+                        roots.length === 0
+                          ? "Client returned no roots."
+                          : roots.length > 1
+                            ? "Client returned multiple roots."
+                            : "Root must be a local file:// directory.",
+                      );
+                  } catch {
+                    if (!closed)
+                      bind(undefined, "roots/list failed or timed out.");
+                  }
+                };
+                server.oninitialized = () => void requestRoots();
+                server.setNotificationHandler(
+                  "notifications/roots/list_changed",
+                  () => {
+                    process.stderr.write(
+                      "Forge MCP: Roots changed. Restart the server to switch projects.\n",
+                    );
+                  },
+                );
+              }
+            }
             if (
               options.skills !== undefined ||
               options.contextDocs !== undefined
