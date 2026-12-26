@@ -145,7 +145,24 @@ export async function doctor(
   checks.filesystems = {
     status: !unix ? unavailable : valid ? "pass" : unfinished,
   };
-  const usage = [root, device].map(
+  const locate = `
+    const fs = require("node:fs");
+    const [project, device] = process.argv.slice(1);
+    let parent = device;
+    while (!fs.lstatSync(parent, {throwIfNoEntry:false}))
+      parent = require("node:path").dirname(parent);
+    for (const path of [project, parent]) {
+      if (!fs.statSync(path).isDirectory()) throw Error();
+      process.stdout.write(fs.realpathSync.native(path) + String.fromCharCode(0));
+    }
+  `;
+  const locations = valid
+    ? await read(process.execPath, ["-e", locate, root, device])
+    : undefined;
+  const paths = locations?.split("\0") ?? [];
+  if (paths.pop() !== "" || !paths.every((path) => path.startsWith("/")))
+    paths.length = 0;
+  const usage = paths.map(
     (path) =>
       mounts?.find(
         (m) =>
@@ -155,7 +172,7 @@ export async function doctor(
   checks.disk = {
     status: !unix
       ? unavailable
-      : !valid || usage.includes(undefined)
+      : usage.length !== 2 || usage.includes(undefined)
         ? unfinished
         : usage.some((n) => n! >= 95)
           ? "failed"

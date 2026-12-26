@@ -35,7 +35,7 @@ async function probe(
       time += options.elapsed ?? 0;
       const stdout =
         args[0] === "-e"
-          ? JSON.stringify(["/project", "/device"])
+          ? "/project\0/device\0"
           : path.endsWith("/df")
             ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100 90 10 94% /\ndev 100 95 5 " +
               (options.used === "-" ? "-" : (options.used ?? 94) + "%") +
