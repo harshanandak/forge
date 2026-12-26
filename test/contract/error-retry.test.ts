@@ -363,6 +363,22 @@ test("every declared operation checks refused input, missing context and uncerta
     }
 }, 10000);
 
+test("every refusal has a next command with or without an operation", () => {
+  for (const code of Object.keys(allowed)) {
+    for (const context of [undefined, request("sample.read", {}, {})]) {
+      const result = displayEnvelope(
+        failureEnvelope(
+          context,
+          new ForgeFailure({ code, message: "refused", retry: "never" }),
+          false,
+        ),
+      );
+      if (result.ok) throw Error(code);
+      expect(result.error.repair, code).toContain("forge ");
+    }
+  }
+}, 5000);
+
 test("missing generation must be supplied before a held operation", () => {
   const result = decideLease(undefined, {
     subject: "issue:work-1",

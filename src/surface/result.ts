@@ -46,6 +46,11 @@ export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
     ...envelope,
     error: {
       ...displayMessage(envelope.error),
+      repair:
+        envelope.error.repair?.trim() ||
+        (envelope.error.retry === "reconcile_first"
+          ? "Check whether the change took effect before retrying. Run forge --help to find available commands."
+          : "Run forge --help to list commands and find help for this operation."),
       disposition: {
         retry: envelope.error.retry === "safe" ? "safe" : "unsafe",
       },
