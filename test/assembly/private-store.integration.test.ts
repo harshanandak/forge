@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,6 +17,8 @@ import {
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { excludeStore } from "../../src/assembly/store-exclude.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 
@@ -31,7 +34,7 @@ const script = fileURLToPath(
   new URL("../node-fixtures/state/private-store.mjs", import.meta.url),
 );
 
-function fixture() {
+function fixture(exclude?: () => Promise<void>, project = true) {
   const root = mkdtempSync(join(tmpdir(), "forge-first-"));
   const folder = join(root, ".forge");
   const path = join(folder, "state.sqlite");
@@ -54,7 +57,7 @@ function fixture() {
           }
         : undefined,
       undefined,
-      root,
+      project ? root : undefined,
       undefined,
       undefined,
       async () => {
@@ -62,6 +65,7 @@ function fixture() {
         return openAuthorityLock(root);
       },
       (w) => warnings.push(w.code),
+      exclude,
     );
   }
   return {
@@ -90,6 +94,96 @@ async function write(state: LocalState, key: string) {
     await state.close();
   }
 }
+
+for (const mode of ["first write", "explicit create", "without project root"]) {
+  const create = async (state: LocalState) => {
+    if (mode !== "explicit create") return write(state, "first");
+    try {
+      await state.create((staged) => write(staged, "first"));
+    } finally {
+      await state.close();
+    }
+  };
+
+  test(`${mode} excludes the store once before publication`, async () => {
+    let calls = 0;
+    using f = fixture(() => {
+      expect(existsSync(f.path)).toBe(false);
+      calls++;
+      return Promise.resolve();
+    }, mode !== "without project root");
+    await create(f.state());
+    await write(f.state(), "second");
+    expect(calls).toBe(1);
+  });
+
+  test(`${mode} leaves no store or staging directory if exclusion throws`, async () => {
+    using f = fixture(() => {
+      return Promise.reject(new Error("exclude refused"));
+    }, mode !== "without project root");
+    await rejects(create(f.state()), /exclude refused/);
+    expect(existsSync(f.path)).toBe(false);
+    expect(existsSync(f.folder) ? readdirSync(f.folder) : []).toEqual([]);
+  });
+}
+
+test("two first writers that both find a missing Git rule preserve existing lines and both records", async () => {
+  const port = createProcessPort();
+  const ready = Promise.withResolvers<void>();
+  let missing = 0;
+  using f = fixture(async () => {
+    const warning = await excludeStore(
+      f.root,
+      {
+        ...port,
+        async run(executable, args, options) {
+          const git = spawnSync(executable.path, args, {
+            cwd: options.cwd,
+            env: options.env,
+            encoding: "utf8",
+          });
+          const result = {
+            exitCode: git.status,
+            stdout: git.stdout,
+            stderr: git.stderr,
+            signal: git.signal,
+            truncated: false,
+            timedOut: false,
+            durationMs: 0,
+          };
+          if (args[0] === "check-ignore" && result.exitCode === 1) {
+            if (++missing === 2) ready.resolve();
+            await ready.promise;
+          }
+          return result;
+        },
+      },
+      { ...process.env, HOME: f.root, XDG_CONFIG_HOME: f.root },
+    );
+    expect(warning).toBeUndefined();
+  });
+  expect(spawnSync("git", ["init", "-q", f.root]).status).toBe(0);
+  const exclude = join(f.root, ".git/info/exclude");
+  mkdirSync(join(f.root, ".git/info"), { recursive: true });
+  const original = "# local rules\n*.log\n";
+  writeFileSync(exclude, original);
+  await Promise.all([write(f.state(), "a"), write(f.state(), "b")]);
+  expect(missing).toBe(2);
+  expect(readFileSync(exclude, "utf8")).toBe(
+    original + "/.forge/state.sqlite*\n",
+  );
+  const reader = f.state();
+  try {
+    expect(
+      (await reader.open(false))!
+        .list("forge/test")
+        .map((row) => row.key)
+        .sort(),
+    ).toEqual(["a", "b"]);
+  } finally {
+    await reader.close();
+  }
+});
 
 test("a paused first writer opens the winner and both records survive", async () => {
   using f = fixture();

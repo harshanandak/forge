@@ -412,7 +412,7 @@ export class LocalState {
       await this.#missing?.(write, signal);
       signal?.throwIfAborted();
       if (!write) return undefined;
-      await this.#keepOutOfGit?.();
+      if (this.#projectRoot === undefined) await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
       if (this.#projectRoot !== undefined) {
         const pending = this.#stage();
