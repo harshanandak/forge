@@ -155,3 +155,13 @@ test.each([
   },
   5000,
 );
+
+test("hides an escaped credential whose shape depends on case", () => {
+  const detail = "%41" + "SIA" + "A".repeat(16);
+  const result = redactDoctorReport(
+    { detail },
+    { hosts: [], users: [], homes: [] },
+  );
+  expect(result.ok).toBe(true);
+  expect(JSON.stringify(result)).not.toContain("SIA");
+}, 5000);

@@ -43,7 +43,7 @@ export function redactDoctorReport(
       if (text.length > 8192) throw Error();
       const normalized = normalize(text);
       return (
-        [text, normalized].some(
+        [text, normalizeReportText(text), normalized].some(
           (form) =>
             secretShape(form) !== undefined ||
             ipv4.test(form) ||
@@ -111,7 +111,9 @@ export function redactDoctorReport(
     const text = JSON.stringify(masks.size ? visit(report) : initial);
     if (text.length > limit) throw Error();
     const normalized = normalize(text);
-    let residual = Boolean(secretShape(text) || secretShape(normalized));
+    let residual = [text, normalizeReportText(text), normalized].some(
+      (form) => secretShape(form) !== undefined,
+    );
     for (const credential of credentials) {
       if (normalized.includes(credential))
         return { ok: false, reason: "residual" };
