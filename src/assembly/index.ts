@@ -271,6 +271,7 @@ const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -3017,7 +3018,11 @@ async function assemble(
                 entry.declaration.args,
               ),
             );
-          if (request.dryRun && entry.declaration.effects.length)
+          if (
+            request.dryRun &&
+            entry.declaration.effects.length &&
+            request.op !== "project.up"
+          )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
           if (request.op === "store.reinit") {
@@ -3118,6 +3123,143 @@ async function assemble(
               ...(made.name === undefined ? {} : { name: made.name }),
               path: PROJECT_MANIFEST,
             });
+          }
+          if (request.op === "project.up") {
+            if (
+              !foreground ||
+              !entry.declaration.callers.includes(request.caller)
+            )
+              throw new ForgeFailure(foregroundRequired);
+            if (bound.context.variant !== "project")
+              refuse("CONTEXT_MISSING", "Project setup requires a project");
+            const { runUp } = await loadUp();
+            const strings = (v: unknown) =>
+              Array.isArray(v)
+                ? v.filter((x): x is string => typeof x === "string")
+                : [];
+            const runOp = (op: string, opInput: Record<string, unknown>) =>
+              direct.invoke(
+                callScope(),
+                { ...request, op, input: opInput, dryRun: false },
+                false,
+                false,
+                undefined,
+                signal,
+                undefined,
+                false,
+                {},
+              );
+            const binding = cloudBindingMod ?? (await loadCloudBinding());
+            const result = await runUp(
+              {
+                showConfig: async () => {
+                  const shown = await runOp("config.show", {});
+                  const v = record(shown.result);
+                  if (!shown.ok && v?.configured !== true)
+                    throw new ForgeFailure(shown.error);
+                  const problems = strings(v?.problems);
+                  return {
+                    configured: v?.configured === true,
+                    valid: shown.ok && v?.valid !== false,
+                    problems: problems.length
+                      ? problems
+                      : shown.ok
+                        ? []
+                        : [shown.error.message],
+                  };
+                },
+                detect: () => void callScope().config.detect(),
+                importTemplate: async (template) => {
+                  const res = await runOp("template.import", { template });
+                  if (!res.ok) throw new ForgeFailure(res.error);
+                },
+                manifestExists: () => projectManifestExists(manifestRoot),
+                readManifest: () => readProjectManifest(manifestRoot),
+                approveAndInitManifest: async (name) => {
+                  const ask = (p: string) =>
+                    `Create ${PROJECT_MANIFEST} with a new random project id for ${p}. The id is never changed by init.`;
+                  await approve(
+                    request,
+                    ask(manifestRoot),
+                    ask(quoteDisplayText(manifestRoot)),
+                  );
+                  checkCancellation(signal);
+                  return initProjectManifest(manifestRoot, name);
+                },
+                isCloudBound: () =>
+                  binding.cloudBinding(root, location, undefined, stateRoot)
+                    .kind === "bound",
+                localStoreExists: () =>
+                  existsSync(join(stateRoot, ".forge", "state.sqlite")),
+                checkLocalStore: async () => {
+                  try {
+                    const lease = await projectState.acquire(false, signal);
+                    await lease.close();
+                    return undefined;
+                  } catch (e) {
+                    if (e instanceof ForgeFailure) return e.error.message;
+                    throw e;
+                  }
+                },
+                hasSkillsTargets: () => {
+                  const fresh = callScope();
+                  const show = fresh.config.show();
+                  if (!show.configured || !show.valid) return false;
+                  const cur = snapshot(fresh, false, false, show);
+                  return Object.entries(composition(show).blocks).some(
+                    ([n, b]) =>
+                      b.enabled !== false &&
+                      cur.blocks.get(n)?.manifest.id === "forge/agent" &&
+                      Array.isArray(record(b.config)?.adapters) &&
+                      (record(b.config)!.adapters as unknown[]).some(
+                        (a) => typeof record(a)?.skills === "string",
+                      ),
+                  );
+                },
+                syncSkills: async () => {
+                  const res = await runOp("skills.sync", {});
+                  return {
+                    ok: res.ok,
+                    detail: res.ok ? "skills synced" : res.error.message,
+                  };
+                },
+                reconcile: async () => {
+                  const res = await runOp("block.reconcile", {});
+                  if (!res.ok)
+                    return {
+                      ready: false,
+                      blocks: [
+                        { status: "invalid", next: ["forge block reconcile"] },
+                      ],
+                    };
+                  const v = record(res.result);
+                  const blocks = Array.isArray(v?.blocks)
+                    ? v.blocks.map((item) => {
+                        const row = record(item);
+                        return {
+                          status:
+                            typeof row?.status === "string"
+                              ? row.status
+                              : "invalid",
+                          next: strings(row?.next),
+                        };
+                      })
+                    : [];
+                  return { ready: v?.ready === true, blocks };
+                },
+              },
+              {
+                ...(typeof input.template === "string"
+                  ? { template: input.template }
+                  : {}),
+                ...(typeof input.name === "string" ? { name: input.name } : {}),
+                ...(request.dryRun === true || input.dryRun === true
+                  ? { dryRun: true }
+                  : {}),
+                ...(input.check === true ? { check: true } : {}),
+              },
+            );
+            return { ...success(request.op, result), warnings: call.warnings };
           }
           const configHandler = call.configOperations[request.op];
           if (configHandler) {

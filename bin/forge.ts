@@ -9,6 +9,24 @@ export function consumeDirectRequest(request: object): boolean {
 
 let guard: EarlyExitGuard | undefined;
 
+function isUpCommand(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === undefined) continue;
+    if (token === "--") {
+      const next = argv[i + 1];
+      return next === "up" || next === "project.up";
+    }
+    if (token === "--input") {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    return token === "up" || token === "project.up";
+  }
+  return false;
+}
+
 async function main(): Promise<void> {
   let argv = process.argv.slice(2);
   if (
@@ -42,7 +60,12 @@ async function main(): Promise<void> {
   }
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
+  if (
+    !isUpCommand(argv) &&
+    daemonMode !== "0" &&
+    argv[0] !== "--mcp" &&
+    argv[0] !== "--hook"
+  ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
