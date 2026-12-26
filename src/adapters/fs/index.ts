@@ -717,12 +717,15 @@ function safeResolve(realRoot: string, relativePath: string): string {
   }
 }
 
-function removeCreated(
-  files: readonly string[],
-  dirs: readonly string[],
-): void {
-  for (const file of [...files].reverse()) attempt(() => unlinkSync(file));
-  for (const dir of [...dirs].reverse()) attempt(() => rmdirSync(dir));
+type CreatedEntry = { path: string; identity: BigIntStats };
+function removeCreated(files: CreatedEntry[], dirs: CreatedEntry[]): void {
+  for (const { path, identity } of [...dirs, ...files].reverse())
+    attempt(() => {
+      if (sameFile(identity, lstatSync(path, { bigint: true }))) {
+        if (identity.isDirectory()) rmdirSync(path);
+        else unlinkSync(path);
+      }
+    });
 }
 
 export function writeNewDirectoryFiles(
@@ -768,12 +771,15 @@ export function writeNewDirectoryFiles(
     missingParents.push(cursor);
     if (dirname(cursor) === cursor) break;
   }
-  const createdDirs: string[] = [];
-  const createdFiles: string[] = [];
+  const createdDirs: CreatedEntry[] = [];
+  const createdFiles: CreatedEntry[] = [];
   try {
     for (const dir of missingParents.reverse()) {
       mkdirSync(dir, { mode: 0o755 });
-      createdDirs.push(dir);
+      createdDirs.push({
+        path: dir,
+        identity: lstatSync(dir, { bigint: true }),
+      });
       syncParentDirectory(dir);
     }
     if (safeResolve(realRoot, relativePath) !== target)
@@ -785,7 +791,10 @@ export function writeNewDirectoryFiles(
         refuse("INPUT_CONFLICT", `Target path already exists: ${relativePath}`);
       throw error;
     }
-    createdDirs.push(target);
+    createdDirs.push({
+      path: target,
+      identity: lstatSync(target, { bigint: true }),
+    });
     syncParentDirectory(target);
     const created = lstatSync(target);
     if (created.isSymbolicLink() || !created.isDirectory())
@@ -793,8 +802,11 @@ export function writeNewDirectoryFiles(
     for (const name of names) {
       const filePath = join(target, name);
       const fd = openSync(filePath, "wx", 0o644);
-      createdFiles.push(filePath);
       try {
+        createdFiles.push({
+          path: filePath,
+          identity: fstatSync(fd, { bigint: true }),
+        });
         writeFileSync(fd, Buffer.from(files[name] ?? "", "utf8"));
         fsyncSync(fd);
       } finally {

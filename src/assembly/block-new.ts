@@ -1,3 +1,4 @@
+import { quoteArgument } from "../adapters/node-runtime/catalog.ts";
 import { basename } from "node:path";
 import { writeNewDirectoryFiles } from "../adapters/fs/index.ts";
 import {
@@ -113,6 +114,17 @@ export function createBlockScaffold(
     input.path.split(/[\\/]/).includes("..")
   )
     refuse("INPUT_INVALID", "Target path must stay inside the project root");
+  if (
+    input.path
+      .split(/[\\/]/)
+      .some((part) =>
+        /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+      )
+  )
+    refuse(
+      "INPUT_INVALID",
+      "Target path contains a reserved Windows device name",
+    );
   const id = input.id ?? `local/${deriveSlug(input.path)}`;
   const parsedId = parseBlockId(id);
   if (parsedId === undefined)
@@ -152,7 +164,7 @@ export function createBlockScaffold(
   try {
     checkBlockDocs(files["docs.json"]!, [operation], "docs.json");
     const captured = captureBlock(written.directory, blockCapture);
-    const displayPath = `./${written.relativePath}`;
+    const displayPath = quoteArgument(`./${written.relativePath}`);
     return {
       path: written.relativePath,
       id,

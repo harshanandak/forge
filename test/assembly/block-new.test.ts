@@ -1,9 +1,13 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { writeNewDirectoryFiles } from "../../src/adapters/fs/index.ts";
+import { createAssembly } from "../../src/assembly/index.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
+import { expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,8 +19,6 @@ import { blockCapture } from "../../src/assembly/capture.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { captureBlock } from "../../src/core/catalog/index.ts";
 import { discoveryOperations } from "../../src/surface/discovery.ts";
-
-setDefaultTimeout(30_000);
 
 function withTempRoot(run: (root: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), "forge-block-new-"));
@@ -38,8 +40,10 @@ function expectFailureCode(run: () => unknown, code: string): void {
   expect((caught as ForgeFailure).error.code).toBe(code);
 }
 
-test("block.new scaffolds a valid five-file block that passes block.check", () => {
-  withTempRoot((root) => {
+test("block.new scaffolds a valid five-file block that passes block.check", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-block-new-"));
+  const deviceRoot = mkdtempSync(join(tmpdir(), "forge-block-device-"));
+  try {
     const result = createBlockScaffold(root, { path: "./my-greeter" });
     expect(result.path).toBe("my-greeter");
     expect(result.id).toBe("local/my-greeter");
@@ -53,12 +57,31 @@ test("block.new scaffolds a valid five-file block that passes block.check", () =
       "output.schema.json",
     ]);
     expect(result.next).toEqual(["forge block check ./my-greeter"]);
+    const assembly = await createAssembly({ root, deviceRoot });
+    try {
+      expect(
+        await dispatch(
+          assembly.catalog,
+          "block.check",
+          { path: "./my-greeter" },
+          { caller: "human" },
+        ),
+      ).toMatchObject({
+        ok: true,
+        result: { digest: result.digest, admitted: false },
+      });
+    } finally {
+      await assembly.close();
+    }
     const checked = captureBlock(join(root, "my-greeter"), blockCapture);
     expect(checked.digest).toBe(result.digest);
     expect(checked.manifest.id).toBe("local/my-greeter");
     expect(checked.manifest.operations["my-greeter.run"]?.effects).toEqual([]);
-  });
-});
+  } finally {
+    for (const dir of [root, deviceRoot])
+      rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("block.new refuses a non-empty target directory without modifying existing files", () => {
   withTempRoot((root) => {
@@ -72,7 +95,7 @@ test("block.new refuses a non-empty target directory without modifying existing 
     expect(readFileSync(join(target, ".gitkeep"), "utf8")).toBe("keep\n");
     expect(existsSync(join(target, "forge.block.json"))).toBe(false);
   });
-});
+}, 30_000);
 
 test("block.new refuses an existing empty directory and an existing file", () => {
   withTempRoot((root) => {
@@ -90,7 +113,7 @@ test("block.new refuses an existing empty directory and an existing file", () =>
     );
     expect(readFileSync(filePath, "utf8")).toBe("original");
   });
-});
+}, 30_000);
 
 test("block.new refuses a symlinked target and a symlinked parent directory", () => {
   withTempRoot((root) => {
@@ -113,7 +136,7 @@ test("block.new refuses a symlinked target and a symlinked parent directory", ()
       rmSync(outside, { recursive: true, force: true });
     }
   });
-});
+}, 30_000);
 
 test("block.new rejects invalid block ids and malformed operation names", () => {
   withTempRoot((root) => {
@@ -159,7 +182,7 @@ test("block.new rejects invalid block ids and malformed operation names", () => 
     );
     expect(existsSync(join(root, "ok"))).toBe(false);
   });
-});
+}, 30_000);
 
 test("block.new allows agent and human callers and stays non-foreground-only", () => {
   const entry = discoveryOperations.find((item) => item.op === "block.new");
@@ -167,7 +190,7 @@ test("block.new allows agent and human callers and stays non-foreground-only", (
   expect(entry?.declaration.callers).toEqual(["human", "agent"]);
   expect(entry?.declaration.foregroundOnly).not.toBe(true);
   expect(entry?.declaration.effects).toEqual(["files:write"]);
-});
+}, 30_000);
 
 test("block.new derives operation from explicit id even when folder basename is not a slug", () => {
   withTempRoot((root) => {
@@ -179,4 +202,49 @@ test("block.new derives operation from explicit id even when folder basename is 
     expect(result.operation).toBe("sample-tool.run");
     expect(existsSync(join(root, "123", "forge.block.json"))).toBe(true);
   });
-});
+}, 30_000);
+
+test("block.new quotes paths and refuses Windows device segments", () => {
+  withTempRoot((root) => {
+    expect(createBlockScaffold(root, { path: "hello world" }).next).toEqual([
+      "forge block check './hello world'",
+    ]);
+    for (const name of [
+      "Con",
+      "NuL.txt",
+      "PRN",
+      "aux",
+      "com1",
+      "COM9.txt",
+      "lpt1",
+      "LPT9.ext",
+    ]) {
+      expect(() =>
+        createBlockScaffold(root, { path: name + "/sample" }),
+      ).toThrow("Windows device name");
+    }
+  });
+}, 3000);
+
+test("partial scaffold rollback preserves replacements and unrelated files", () => {
+  withTempRoot((root) => {
+    const folder = join(root, "partial");
+    const first = join(folder, "first");
+    expect(() =>
+      writeNewDirectoryFiles(root, "partial", {
+        first: "original",
+        second: "remove me",
+        get third(): string {
+          renameSync(first, join(folder, "moved"));
+          writeFileSync(first, "replacement");
+          writeFileSync(join(folder, "other"), "keep");
+          throw new Error("write interrupted");
+        },
+      }),
+    ).toThrow("write interrupted");
+    expect(readFileSync(first, "utf8")).toBe("replacement");
+    expect(readFileSync(join(folder, "other"), "utf8")).toBe("keep");
+    expect(existsSync(join(folder, "second"))).toBe(false);
+    expect(existsSync(join(folder, "third"))).toBe(false);
+  });
+}, 3000);
