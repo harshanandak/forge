@@ -1053,3 +1053,150 @@ process.exitCode = value === 'BROKEN' ? 1 : 0;
     });
   }
 });
+
+test("break mutating a file inside node_modules/<package> cannot carry into restore", () => {
+  const base = mkdtempSync(join(tmpdir(), "forge-admit-break-mutate-")),
+    root = join(base, "repo"),
+    bin = join(base, "bin");
+  try {
+    mkdirSync(root);
+    mkdirSync(bin);
+    const trace = join(base, "trace.jsonl"),
+      installs = join(base, "installs.txt"),
+      installer = join(base, "fake-bun.cjs");
+    writeFileSync(
+      installer,
+      `
+const fs = require('node:fs');
+const path = require('node:path');
+fs.appendFileSync(${JSON.stringify(installs)}, process.argv.slice(2).join(' ') + '\\n');
+const pkgDir = path.join(process.cwd(), 'node_modules', 'sample-pkg');
+fs.mkdirSync(pkgDir, { recursive: true });
+fs.writeFileSync(path.join(pkgDir, 'marker.txt'), 'clean-install\\n');
+`,
+    );
+    const shimPosix = join(bin, "bun");
+    writeFileSync(
+      shimPosix,
+      `#!/bin/sh\nexec "${process.execPath}" "${installer}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "bun.cmd"),
+      `@echo off\r\n"${process.execPath}" "${installer}" %*\r\n`,
+    );
+    const baseEnv: Record<string, string | undefined> =
+      privateEnvironment(base);
+    const pathKey =
+      Object.keys(baseEnv).find((key) => key.toLowerCase() === "path") ??
+      "PATH";
+    const env = {
+      ...baseEnv,
+      [pathKey]: `${bin}${process.platform === "win32" ? ";" : ":"}${baseEnv[pathKey] ?? ""}`,
+    };
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        env,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim();
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Break mutate fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        blocks: {
+          check: {
+            config: {
+              commands: { guard: { argv: ["node", "check.cjs"] } },
+              report: "exit-code",
+              timeoutMs: 10000,
+            },
+          },
+        },
+      }),
+    );
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({
+        name: "admission-break-mutate-fixture",
+        private: true,
+        version: "1.0.0",
+        dependencies: { "sample-pkg": "1.0.0" },
+      }),
+    );
+    writeFileSync(join(root, "bun.lock"), "{}\n");
+    writeFileSync(
+      join(root, "check.cjs"),
+      `
+const fs = require('node:fs');
+const value = fs.readFileSync('source.txt', 'utf8').trim();
+const markerPath = 'node_modules/sample-pkg/marker.txt';
+const before = fs.readFileSync(markerPath, 'utf8').trim();
+const mutated = before === 'MUTATED_BY_BREAK';
+fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ value, before, mutated }) + '\\n');
+if (value === 'BROKEN') {
+  fs.writeFileSync(markerPath, 'MUTATED_BY_BREAK\\n');
+  process.exitCode = 1;
+} else {
+  process.exitCode = mutated ? 1 : 0;
+}
+`,
+    );
+    for (const content of ["old", "previous", "tip"]) {
+      writeFileSync(join(root, "source.txt"), content + "\n");
+      git("add", ".");
+      git("commit", "-m", content);
+    }
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"));
+    const patch = join(base, "break.patch");
+    writeFileSync(
+      patch,
+      "diff --git a/source.txt b/source.txt\n--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-tip\n+BROKEN\n",
+    );
+    const result = invoke(
+      {
+        root,
+        name: "guard",
+        patch,
+        guard: ["check.cjs", "package.json", "bun.lock"],
+        replay: 2,
+        maxSeconds: 120,
+      },
+      env,
+    );
+    expect(result).toMatchObject({ verdict: "admit", exitCode: 0 });
+    const entries = readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            value: string;
+            before: string;
+            mutated: boolean;
+          },
+      );
+    expect(entries.map((entry) => entry.value)).toEqual([
+      "tip",
+      "BROKEN",
+      "tip",
+      "previous",
+      "old",
+    ]);
+    expect(entries.every((entry) => entry.mutated === false)).toBe(true);
+    const installLines = readFileSync(installs, "utf8").trim().split("\n");
+    expect(installLines).toHaveLength(2);
+  } finally {
+    rmSync(base, {
+      recursive: true,
+      force: true,
+      maxRetries: 20,
+      retryDelay: 50,
+    });
+  }
+});

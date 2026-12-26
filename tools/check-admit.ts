@@ -294,8 +294,11 @@ export async function admit(
     let installedModulesMtime: number | null = null;
     for (const [index, row] of rows.entries()) {
       current = row;
-      if (index === 2)
+      if (index === 2) {
         await wt("apply", "--reverse", resolve(root, input.patch));
+        installedFingerprint = null;
+        installedModulesMtime = null;
+      }
       if (index === 4 && reuseModules) {
         row.seconds = Math.max(rows[0]!.seconds, rows[2]!.seconds);
         row.result = row.seconds < maxSeconds ? "pass" : "fail";
