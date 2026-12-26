@@ -6,13 +6,17 @@ import {
   isCloudConnectionFailure,
   INTERNAL_UNAVAILABLE,
   unknownCloudRetry,
-  type CloudHttp,
-  type CommandRefusalCode,
-  type CommandWire,
-  type LeaseRoute,
-  type LeaseWriteBody,
-  type RefusalDetails,
 } from "../adapters/http/index.ts";
+import type {
+  CloudHttp,
+  LeaseRoute,
+  LeaseWriteBody,
+  RefusalDetails,
+} from "../ports/cloud-http.ts";
+import type {
+  CommandRefusalCode,
+  CommandWire,
+} from "../blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
 import {
   INTENT_CONFLICT_MESSAGE,

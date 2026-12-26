@@ -20,7 +20,7 @@ import {
   test,
 } from "bun:test";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
-import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
 import {
   INTENT_CONFLICT_MESSAGE,

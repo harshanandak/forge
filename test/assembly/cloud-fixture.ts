@@ -21,7 +21,7 @@ import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
 import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import { reopenGitScope } from "../../src/assembly/saved-git-scope.ts";
-import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import type {
   CredentialEntry,
   CloudBinding,
