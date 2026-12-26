@@ -23,6 +23,12 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 setDefaultTimeout(60_000);
 
 const bin = resolve("dist/bin/forge.js");
+const supervision = {
+  cleanupTimeoutMs: 2_000,
+  pollIntervalMs: 20,
+  drainTimeoutMs: 1_000,
+  maxConcurrent: 1,
+};
 const windows = process.platform === "win32";
 const rule = "/.forge/state.sqlite*";
 const sidecars = ["-journal", "-wal", "-shm"];
@@ -123,7 +129,7 @@ function fixture(folder = "", repository = true) {
         await import("../../src/assembly/store-exclude.ts");
       const { createProcessPort } =
         await import("../../src/adapters/process/index.ts");
-      return excludeStore(root, createProcessPort(), env);
+      return excludeStore(root, createProcessPort({ supervision }), env);
     },
     [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
   };

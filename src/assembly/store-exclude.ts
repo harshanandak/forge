@@ -55,6 +55,7 @@ export async function excludeStore(
   const config = environment["XDG_CONFIG_HOME"];
   const env = {
     ...localGitEnv(environment),
+    GIT_LITERAL_PATHSPECS: "0",
     ...(config && { XDG_CONFIG_HOME: config }),
   };
   async function git(args: readonly string[], none = 0): Promise<string> {
@@ -72,8 +73,8 @@ export async function excludeStore(
     return result.stdout;
   }
   const ignored = async () =>
-    (await git(["check-ignore", "--no-index", "-z", "--", ...STORE_FILES], 1))
-      .split("\0")
+    (await git(["check-ignore", "--no-index", "--", ...STORE_FILES], 1))
+      .split(/\r?\n/)
       .filter(Boolean).length === STORE_FILES.length;
   try {
     const layout = [
@@ -92,7 +93,7 @@ export async function excludeStore(
       await addRuleWhenFree(realpath(common), `/${folder}${STORE}*`);
       if (!(await ignored())) throw new Error("Another rule wins");
     }
-    if ((await git(["ls-files", "-z", "--", ...STORE_FILES])) === "")
+    if ((await git(["ls-files", "--", ...STORE_FILES])) === "")
       return undefined;
     return {
       code: "STORE_TRACKED",
