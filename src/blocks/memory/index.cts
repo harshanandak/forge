@@ -2574,6 +2574,10 @@ module.exports = {
         .sha256(
           JSON.stringify([
             input.level ?? null,
+            wanted,
+            input.scope ?? null,
+            input.tag ?? null,
+            input.trust ?? null,
             ...covered.map((source) => source.prefix),
             ...(ownEmpty
               ? [{ emptyProject: services.levels.projectKey ?? null }]
@@ -2583,7 +2587,7 @@ module.exports = {
         .slice(0, 16);
     let cursorDigest = digestOf(sources, wantsOwn && !own);
     const cursorMismatch =
-      "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
+      "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
     if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
       const withoutOwn = sources.filter((source) => source !== own);
