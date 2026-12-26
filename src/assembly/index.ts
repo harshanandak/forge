@@ -830,6 +830,11 @@ async function assemble(
       : undefined;
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
+  const keepStoreOutOfGit = (note: typeof noteUpgrade) => async () => {
+    const { excludeStore } = await import("./store-exclude.ts");
+    const warning = await excludeStore(stateRoot, providers.processPort, env);
+    if (warning) note(warning);
+  };
   const createProjectState = (device: LocalState, note = noteUpgrade) =>
     new LocalState(
       join(stateRoot, ".forge", "state.sqlite"),
@@ -845,6 +850,7 @@ async function assemble(
       },
       openProjectAuthority,
       note,
+      keepStoreOutOfGit(note),
     );
   const projectState = createProjectState(deviceState);
   const showReads = createReadTraceStore();
@@ -2997,6 +3003,8 @@ async function assemble(
               beforeProjectWrite,
               undefined,
               openProjectAuthority,
+              undefined,
+              keepStoreOutOfGit(noteUpgrade),
             );
             recovery.validateCreate();
             const ask = (path: string) =>
