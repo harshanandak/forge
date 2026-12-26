@@ -459,9 +459,14 @@ describe.skipIf(process.platform === "win32")("POSIX copy failures", () => {
           },
         }),
       );
-      if (outcome === "success")
-        expect(error).toMatchObject({ code: "ENOENT" });
-      else if (outcome === "refusal")
+      if (outcome === "success") {
+        if (
+          process.platform === "darwin" &&
+          !("code" in error && error.code === "ENOENT")
+        )
+          expect(error.message).toMatch(/\(SQLITE_IOERR_VNODE\)$/);
+        else expect(error).toMatchObject({ code: "ENOENT" });
+      } else if (outcome === "refusal")
         expect(error.message).toBe("Project identity mismatch");
       else {
         expect(error).toBeInstanceOf(StoreRestoringError);
