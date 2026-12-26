@@ -15,6 +15,7 @@ type Entry = {
   created: number;
   expires: number;
   shared?: boolean;
+  retainUnknown?: boolean;
 };
 
 async function locked<T>(
@@ -103,7 +104,7 @@ export async function pendingWrite(
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries
-            .filter((e) => e.expires <= now)
+            .filter((e) => e.expires <= now && e.retainUnknown === false)
             .sort((a, b) => a.created - b.created)[0];
           if (!oldest) {
             unavailable();
@@ -117,6 +118,7 @@ export async function pendingWrite(
           context,
           tokenId: credential.id,
           created: now,
+          retainUnknown,
           expires: Math.min(
             now + REPLAY_WINDOW_MS,
             Date.parse(credential.expiresAt),

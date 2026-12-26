@@ -327,7 +327,25 @@ for (const scenario of [
                 )
               : raw.replace(/"expires":\d+/g, '"expires":1'),
           );
+          if (scenario === "expired") {
+            const rows = JSON.parse(readFileSync(path, "utf8")) as {
+              created: number;
+              key: string;
+              retainUnknown: boolean;
+            }[];
+            const created = rows[0]!.created + 1;
+            for (let i = 1; i < 128; i++)
+              rows.push({
+                ...rows[0]!,
+                created,
+                key: String(i),
+                retainUnknown: false,
+              });
+            writeFileSync(path, JSON.stringify(rows));
+            await a.issue("comment", { id, body: "distinct" });
+          }
           const expired = await a.run(stale);
+          expect(expired).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
           expect(!expired.ok && expired.error.message).toContain("unknown");
           expect((await a.run(stale)).ok).toBe(false);
           expect(
