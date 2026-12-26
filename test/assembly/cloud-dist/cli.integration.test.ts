@@ -81,10 +81,15 @@ test("the built CLI refuses issue board on a bound project by name, sends no req
   }
 }, 60_000);
 
+function atTime(now: number) {
+  return { NODE_OPTIONS: `--import=data:text/javascript,Date.now=()=>${now}` };
+}
+
 test("the built CLI creates the reply cache on the first show and serves the second show from it with no cloud request", async () => {
   const f = await cloudRig(bin);
   try {
-    const first = await f.run(SHOW.args);
+    const clock = atTime(Date.now());
+    const first = await f.run(SHOW.args, clock);
     expect(first.status, first.stderr).toBe(0);
     expect(first.envelope).toMatchObject({
       ok: true,
@@ -96,7 +101,7 @@ test("the built CLI creates the reply cache on the first show and serves the sec
     expect(
       readdirSync(cacheDir).filter((name) => name.endsWith(".sqlite")),
     ).toHaveLength(1);
-    const second = await f.run(SHOW.args);
+    const second = await f.run(SHOW.args, clock);
     expect(second.status, second.stderr).toBe(0);
     expect(second.envelope).toMatchObject({
       ok: true,
@@ -107,6 +112,29 @@ test("the built CLI creates the reply cache on the first show and serves the sec
     expect(second.envelope.warnings.map((warning) => warning.code)).toContain(
       "CLOUD_REPLY_CACHED",
     );
+  } finally {
+    await f.close();
+  }
+}, 60_000);
+
+test("the built CLI fetches an expired reply from the cloud again", async () => {
+  const f = await cloudRig(bin);
+  try {
+    const now = Date.now();
+    const first = await f.run(SHOW.args, atTime(now));
+    expect(first.status, first.stderr).toBe(0);
+    expect(f.requests).toHaveLength(1);
+    const second = await f.run(SHOW.args, atTime(now + 2000));
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.envelope).toMatchObject({
+      ok: true,
+      op: SHOW.op,
+      result: SHOW.result,
+    });
+    expect(f.requests).toHaveLength(2);
+    expect(
+      second.envelope.warnings.map((warning) => warning.code),
+    ).not.toContain("CLOUD_REPLY_CACHED");
   } finally {
     await f.close();
   }

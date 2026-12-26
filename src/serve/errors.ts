@@ -40,6 +40,7 @@ export interface ServeReply {
   readonly status: number;
   readonly body: unknown;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly stream?: ReadableStream<Uint8Array>;
 }
 
 export const fail = (code: string, message: string): ForgeFailure =>
