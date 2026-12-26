@@ -1,5 +1,5 @@
 import {
-  chmodSync,
+  fchmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -13,7 +13,6 @@ import {
   readSync,
   realpathSync,
   renameSync,
-  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -685,6 +684,11 @@ function createCloneFilesAccess(
     path: string,
     maxBytes: number,
   ) => Uint8Array | undefined;
+  readonly replaceKeepingMode: (
+    path: string,
+    text: string,
+    expected: string | null,
+  ) => void;
   readonly close: () => void;
 } {
   active(options);
@@ -842,6 +846,7 @@ function createCloneFilesAccess(
     condition: CloneFileCondition,
     text?: string,
     executable = false,
+    keepMode = false,
   ): void {
     checkActive();
     if (!options.write)
@@ -918,6 +923,12 @@ function createCloneFilesAccess(
         );
       if (text !== undefined) {
         writeFileSync(fd, text, "utf8");
+        if (keepMode && captured !== null) {
+          const mode = Number(captured.mode & 0o777n);
+          if ((mode & 0o200) === 0)
+            failure("INPUT_INVALID", "Clone file is read-only");
+          if (process.platform !== "win32") fchmodSync(fd, mode);
+        }
         fsyncSync(fd);
       }
       hooks.beforeCommit?.();
@@ -1455,6 +1466,8 @@ function createCloneFilesAccess(
       closed = true;
       releaseAll([...locks], [...recoverable, ...pendingCleanup]);
     },
+    replaceKeepingMode: (path, text, expected) =>
+      mutation("project", path, { expected }, text, false, true),
     readBytes(path: string, maxBytes: number): Uint8Array | undefined {
       checkActive();
       if (!options.read)
@@ -1475,7 +1488,7 @@ export function createCloneFiles(
 }
 
 export function addMissingLine(root: string, path: string, line: string): void {
-  const files = createCloneFiles({
+  const access = createCloneFilesAccess({
     projectRoot: root,
     gitDirectory: root,
     commonDirectory: root,
@@ -1483,14 +1496,10 @@ export function addMissingLine(root: string, path: string, line: string): void {
     write: true,
     signal: new AbortController().signal,
   });
-  const before = files.read(path, MAX_BYTES) ?? null;
+  const before = access.service.read(path, MAX_BYTES) ?? null;
   if (before?.split(/\r?\n/).includes(line)) return;
-  const target = join(root, path);
-  const mode = before === null ? 0o600 : statSync(target).mode & 0o777;
-  if ((mode & 0o200) === 0) throw new Error("The file is read-only");
   const gap = !before || before.endsWith("\n") ? "" : "\n";
-  files.write(path, `${before ?? ""}${gap}${line}\n`, { expected: before });
-  chmodSync(target, mode);
+  access.replaceKeepingMode(path, `${before ?? ""}${gap}${line}\n`, before);
 }
 
 export function createCloneFilesLease(

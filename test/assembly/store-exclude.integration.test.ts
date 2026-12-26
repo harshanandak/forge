@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 
@@ -80,8 +82,11 @@ function fixture(folder = "", repository = true) {
     });
     return stdout;
   }
-  const call = async (args: string[], cwd = root) =>
-    JSON.parse(await run("node", [bin, ...args], cwd)) as ResultEnvelope;
+  const call = async (args: string[], cwd = root, hook?: string) => {
+    const preload = hook && pathToFileURL(resolve("test/fixtures", hook)).href;
+    const node = [...(preload ? ["--import", preload] : []), bin, ...args];
+    return JSON.parse(await run("node", node, cwd)) as ResultEnvelope;
+  };
   function noticed(result: ResultEnvelope) {
     expect(result).toMatchObject({ ok: true });
     return result.warnings.filter(({ code }) =>
@@ -94,11 +99,12 @@ function fixture(folder = "", repository = true) {
     store,
     exclude,
     git,
-    write: async (cwd = root) =>
+    write: async (cwd = root, hook?: string) =>
       noticed(
         await call(
           ["issue", "create", "--title", "Kept", "--kind", "task"],
           cwd,
+          hook,
         ),
       ),
     async reinit() {
@@ -213,19 +219,43 @@ test("a tracked store gets the rule and a git rm --cached warning, and stays in 
   expect(f.rules()).toEqual([rule]);
 });
 
-for (const [name, before, after] of [
-  ["a missing final newline", "*.log", `*.log\n${rule}\n`],
-  ["CRLF lines", "*.log\r\n*.tmp\r\n", `*.log\r\n*.tmp\r\n${rule}\n`],
+for (const [name, before, after, mode] of [
+  ["a missing final newline", "*.log", `*.log\n${rule}\n`, 0o644],
+  ["CRLF lines", "*.log\r\n*.tmp\r\n", `*.log\r\n*.tmp\r\n${rule}\n`, 0o664],
 ] as const)
-  test(`existing exclude bytes and permissions are kept with ${name}`, async () => {
+  test(`existing exclude bytes and mode ${mode.toString(8)} are kept with ${name}`, async () => {
     using f = fixture();
     writeFileSync(f.exclude, before);
-    chmodSync(f.exclude, 0o644);
-    const { mode } = statSync(f.exclude);
+    chmodSync(f.exclude, mode);
+    const kept = statSync(f.exclude).mode;
     expect(await f.write()).toEqual([]);
     expect(readFileSync(f.exclude, "utf8")).toBe(after);
-    expect(statSync(f.exclude).mode).toBe(mode);
+    expect(statSync(f.exclude).mode).toBe(kept);
   });
+
+test.skipIf(windows)("a new exclude file is private", async () => {
+  using f = fixture();
+  rmSync(f.exclude);
+  expect(await f.write()).toEqual([]);
+  expect(statSync(f.exclude).mode & 0o777).toBe(0o600);
+});
+
+test.skipIf(windows)(
+  "a link swapped in right after the write leaves its target unchanged",
+  async () => {
+    using f = fixture();
+    const info = join(f.top, ".git/info");
+    const unrelated = join(info, "unrelated");
+    writeFileSync(unrelated, "private\n");
+    chmodSync(unrelated, 0o600);
+    chmodSync(f.exclude, 0o644);
+    await f.write(undefined, "swap-written-exclude.mjs");
+    expect(readFileSync(join(info, "written"), "utf8")).toBe(`${rule}\n`);
+    expect(lstatSync(f.exclude).isSymbolicLink()).toBe(true);
+    expect(statSync(unrelated).mode & 0o777).toBe(0o600);
+    expect(readFileSync(unrelated, "utf8")).toBe("private\n");
+  },
+);
 
 test("a rule that a .gitignore overrides warns and is not added twice", async () => {
   using f = fixture();
@@ -247,7 +277,9 @@ test("two processes at once leave one valid exclude file and no warning", async 
 test("a read-only exclude file is left alone and the write succeeds with one warning", async () => {
   using f = fixture();
   chmodSync(f.exclude, 0o444);
+  const { mode } = statSync(f.exclude);
   expect(await f.write()).toMatchObject(notIgnored);
+  expect(statSync(f.exclude).mode).toBe(mode);
   chmodSync(f.exclude, 0o644);
   expect(readFileSync(f.exclude, "utf8")).toBe("");
 });
