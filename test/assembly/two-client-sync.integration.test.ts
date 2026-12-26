@@ -278,15 +278,15 @@ async function observeDelivery(
         "changed push " + head + " " + id,
         "changed hello " + (head + 1) + " " + id,
       ]);
+      const count = events.length;
       await revoke();
+      await update("Revoked sapphire", 3);
       await until(
         "revocation close",
         () => events.includes("close 4401"),
         4500,
       );
-      const count = events.length;
-      await update("Revoked sapphire", 3);
-      expect(events.slice(count)).toEqual([]);
+      expect(events.slice(count)).toEqual(["close 4401"]);
       expect(cached("Away sapphire")).toBe(true);
     } finally {
       db.close();
@@ -359,7 +359,7 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     const data = ["--data-dir", join(dir, "data")];
     const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
-    const initialized = await admin("init");
+    await admin("init");
     await admin("register", "--project", project);
     async function start() {
       host = spawn(
@@ -504,20 +504,12 @@ test("two isolated CLI clients share issues and project memory through a restart
     if (process.platform === "linux") {
       const detached = await b.issue("create", { title: "Detached" });
       await observeRefresh(b, a, port, String(detached["id"]));
-      await observeDelivery(a, b, origin, away, async () => {
-        const response = await fetch(origin + "/p/" + project + "/revoke", {
-          method: "POST",
-          redirect: "error",
-          headers: {
-            authorization: "Bearer " + String(initialized["adminToken"]),
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ id: tokenId }),
-          signal: AbortSignal.timeout(3000),
-        });
-        expect(response.status).toBe(200);
-      });
     }
+    await observeDelivery(a, b, origin, away, () =>
+      admin("device", "revoke", "--project", project, "--id", tokenId),
+    );
+    const denied = await b.run(["issue", "create", "--title", "Denied"]);
+    expect(denied.ok ? "accepted" : denied.error.code).toBe("AUTH_REVOKED");
     await a.call(["remote", "disconnect"]);
     expect(snapshot()).toEqual(before);
     expect(readdirSync(dir)).not.toContain("leak");
