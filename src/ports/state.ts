@@ -129,6 +129,7 @@ export interface ProjectStoreOptions {
 export interface AsyncStoreLevels {
   readonly caller: Caller;
   readonly inProject: boolean;
+  readonly projectKey?: string | undefined;
   readonly defaultScope?: string | undefined;
   readonly warnings?: readonly Warning[];
   project(

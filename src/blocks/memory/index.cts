@@ -2552,13 +2552,12 @@ module.exports = {
         "INPUT_INVALID",
         'level "device" cannot be combined with projects; omit level to search device and named projects, or omit projects for a device-only search',
       );
-    const sources: Source[] = [];
+    let sources: Source[] = [];
     const unreachable: Unreached[] = [];
     if (input.level !== "project") sources.push(deviceSource(services.state));
-    if (input.level !== "device" && services.levels.inProject) {
-      const own = await ownProject(services);
-      if (own) sources.push(own);
-    }
+    const wantsOwn = input.level !== "device" && services.levels.inProject;
+    const own = wantsOwn ? await ownProject(services) : undefined;
+    if (own) sources.push(own);
     for (const ref of input.projects ?? []) {
       const other = await pulled(services, ref);
       if (!isSource(other)) unreachable.push(other);
@@ -2570,17 +2569,30 @@ module.exports = {
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const cursorDigest = services.crypto
-      .sha256(
-        JSON.stringify([
-          input.level ?? null,
-          ...sources.map((source) => source.prefix),
-        ]),
-      )
-      .slice(0, 16);
+    const digestOf = (covered: readonly Source[], ownEmpty: boolean) =>
+      services.crypto
+        .sha256(
+          JSON.stringify([
+            input.level ?? null,
+            ...covered.map((source) => source.prefix),
+            ...(ownEmpty
+              ? [{ emptyProject: services.levels.projectKey ?? null }]
+              : []),
+          ]),
+        )
+        .slice(0, 16);
+    let cursorDigest = digestOf(sources, wantsOwn && !own);
     const cursorMismatch =
       "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
+    if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
+      const withoutOwn = sources.filter((source) => source !== own);
+      const emptyAtStart = digestOf(withoutOwn, true);
+      if (parts[0] === emptyAtStart) {
+        sources = withoutOwn;
+        cursorDigest = emptyAtStart;
+      }
+    }
     if (
       input.cursor !== undefined &&
       (parts.length !== 3 || parts[0] !== cursorDigest)
