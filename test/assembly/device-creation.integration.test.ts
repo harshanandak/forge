@@ -1,16 +1,112 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as ops from "../../src/adapters/store-sqlite/file-ops.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
 
 setDefaultTimeout(30_000);
 
+function stagingDirectory(path: string) {
+  const files =
+    process.platform === "win32"
+      ? ops.securedFileOps(
+          privateFileGuard(windowsPrivateFiles(), { requireOwner: "device" }),
+        )
+      : undefined;
+  return ops.makePrivateTempDirectory(path + ".reinit-", files);
+}
+
 for (const [file, create] of [
   ["records.sqlite", (root: string) => LocalState.deviceRecords(root)],
   ["trust.sqlite", (root: string) => LocalState.deviceTrust(root)],
 ] as const) {
+  test(`${file} recovers interrupted publication only on write`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-interrupted-"));
+    const path = join(root, file);
+    const creator = create(root);
+    const reader = create(root);
+    const writer = create(root);
+    const cleanup = spyOn(ops, "removeDurable");
+    try {
+      cleanup.mockImplementationOnce(() => {
+        expect(statSync(path).nlink).toBe(2);
+        throw new Error("interrupted publication");
+      });
+      await expect(creator.open(true)).rejects.toThrow();
+      cleanup.mockRestore();
+      await creator.close();
+      expect(statSync(path).nlink).toBe(2);
+      const other = join(stagingDirectory(path), "state.sqlite");
+      writeFileSync(other, "pending");
+      await expect(reader.open(false)).rejects.toThrow(/write access/);
+      expect(statSync(path).nlink).toBe(2);
+      expect(await writer.open(true)).toBeDefined();
+      expect(statSync(path).nlink).toBe(1);
+      expect(existsSync(other)).toBe(true);
+      expect(await reader.open(false)).toBeDefined();
+    } finally {
+      cleanup.mockRestore();
+      await creator.close();
+      await writer.close();
+      await reader.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  test(`${file} refuses unrelated hard links even beside a staging directory`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-alias-"));
+    const path = join(root, file);
+    const creator = create(root);
+    const writer = create(root);
+    try {
+      await creator.open(true);
+      await creator.close();
+      const other = join(stagingDirectory(path), "state.sqlite");
+      writeFileSync(other, "pending");
+      linkSync(path, join(root, "alias"));
+      await expect(writer.open(true)).rejects.toThrow();
+      expect(statSync(path).nlink).toBe(2);
+      expect(existsSync(other)).toBe(true);
+    } finally {
+      await creator.close();
+      await writer.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  test.skipIf(process.platform === "win32")(
+    `${file} refuses a matching link in a nonprivate staging folder`,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "forge-unsafe-stage-"));
+      const path = join(root, file);
+      const creator = create(root);
+      const writer = create(root);
+      try {
+        await creator.open(true);
+        await creator.close();
+        const directory = stagingDirectory(path);
+        const staged = join(directory, "state.sqlite");
+        linkSync(path, staged);
+        chmodSync(directory, 0o755);
+        await expect(writer.open(true)).rejects.toThrow();
+        expect(statSync(staged).nlink).toBe(2);
+      } finally {
+        await creator.close();
+        await writer.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
   test(`${file} keeps failed initialization private and admits competing first writes`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-device-first-"));
     const path = join(root, file);

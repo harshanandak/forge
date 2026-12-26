@@ -14,6 +14,7 @@ import {
   StoreRestoringError,
   holdPrivateDeviceRoot,
   openDeviceRecordStore,
+  recoverDevicePublication,
   type PrivateDeviceRoot,
 } from "../adapters/store-sqlite/index.ts";
 import {
@@ -420,6 +421,8 @@ export class LocalState {
       using _section = { [Symbol.dispose]: () => exit?.() };
       exists = existsSync(this.#path);
       exit?.verify?.();
+      if (exists && exit && this.#readAuthority)
+        this.#recoverTrust(false, exit);
       checkedUnderAuthority = exit?.verify !== undefined;
       if (!exists && requireExisting) return undefined;
     }
@@ -444,6 +447,7 @@ export class LocalState {
         const exit = guard();
         using _publication = { [Symbol.dispose]: exit };
         exit.verify?.();
+        if (write && this.#readAuthority) this.#recoverTrust(true, exit);
       }
       return await this.#openEntry(
         write,
@@ -455,6 +459,25 @@ export class LocalState {
       );
     } finally {
       if (!this.#entries.has(write)) authority?.close();
+    }
+  }
+  #recoverTrust(write: boolean, exit: StoreGuardExit) {
+    try {
+      recoverDevicePublication(
+        this.#path,
+        write,
+        deviceStoreSecurity(true),
+        exit,
+      );
+    } catch (error) {
+      throw new StateUnavailable({
+        kind: "unavailable",
+        reason: "Device trust store publication could not be verified",
+        remedy:
+          error instanceof Error && "remedy" in error
+            ? String(error.remedy)
+            : "Check private device directory permissions",
+      });
     }
   }
   async #openEntry(
@@ -477,7 +500,7 @@ export class LocalState {
       result = await openDeviceRecordStore(
         this.#path,
         !write,
-        () => deviceStoreSecurity(!write),
+        (verifyOnly) => deviceStoreSecurity(verifyOnly || !write),
         strictRead,
         undefined,
         {},
