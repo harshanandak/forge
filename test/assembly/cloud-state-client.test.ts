@@ -1460,6 +1460,8 @@ test("legacy lease capacity and unsafe storage diagnostics remain actionable", a
   for (const message of [
     "x".repeat(2001),
     "bad\nline",
+    "Storage limit at /home/alice/private checkout (work)/state",
+    "Storage limit at C:\\Users\\alice\\private checkout\\state",
     "fct_" + "a".repeat(16) + "." + "b".repeat(43),
     "",
   ]) {
