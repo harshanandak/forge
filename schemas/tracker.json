@@ -232,6 +232,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/TrackerItem" }
         },
+        "skipped": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "IDs too large to list on this page."
+        },
         "truncated": {
           "description": "More items matched than were returned; pass next as after with the same filters to continue.",
           "type": "boolean"

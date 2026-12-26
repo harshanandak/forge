@@ -1309,7 +1309,7 @@ function list(
   mode?: "ready" | "blocked" | "stale",
   config?: WorkConfig,
   crypto?: CryptoService,
-): { items: readonly TrackerItem[]; truncated: boolean; next?: string } {
+) {
   let records = rawState.list("issue:");
   const state =
     records.length > 0
@@ -1398,11 +1398,21 @@ function list(
   const items: TrackerItem[] = [];
   let bytes = 0;
   let nodes = 4;
+  const skipped: string[] = [];
+  const skip = (id: string) => {
+    if (items.length || skipped.length === limit) return false;
+    const extra = jsonBytes(id) + (skipped.length ? 1 : 13);
+    if (bytes + extra > MAX_OUTPUT_BYTES - 256) return false;
+    bytes += extra;
+    nodes += skipped.length ? 1 : 2;
+    skipped.push(id);
+    return true;
+  };
   while (offset < records.length && items.length < limit) {
     const shown = item(state, records[offset]!, ids);
     const count = outputNodes(shown);
     if (nodes + count > MAX_OUTPUT_NODES) {
-      if (items.length) break;
+      if (count + 4 <= MAX_OUTPUT_NODES || !skip(shown.id)) break;
       offset++;
       continue;
     }
@@ -1413,7 +1423,8 @@ function list(
           ? { items: [], truncated: true, next: cursor(offset + 1) }
           : { items: [], truncated: false };
       if (bytes + size + jsonBytes(envelope) > MAX_OUTPUT_BYTES) {
-        if (items.length) break;
+        if (size + jsonBytes(envelope) <= MAX_OUTPUT_BYTES || !skip(shown.id))
+          break;
         offset++;
         continue;
       }
@@ -1423,9 +1434,10 @@ function list(
     nodes += count;
     offset++;
   }
+  const page = skipped.length ? { items, skipped } : { items };
   return offset < records.length
-    ? { items, truncated: true, next: cursor(offset) }
-    : { items, truncated: false };
+    ? { ...page, truncated: true, next: cursor(offset) }
+    : { ...page, truncated: false };
 }
 /** `id` and `dependsOn` are stored ids; `given` is the id as the caller wrote it. */
 function update(

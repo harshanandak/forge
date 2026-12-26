@@ -25,7 +25,12 @@ type Handler = (call: {
   input: Record<string, unknown>;
   config?: unknown;
   services: unknown;
-}) => { items: { id: string }[]; truncated: boolean; next?: string };
+}) => {
+  items: { id: string }[];
+  truncated: boolean;
+  next?: string;
+  skipped?: string[];
+};
 
 const root = resolve(import.meta.dirname, "../../../src/blocks/work");
 let operations: Record<string, Handler>;
@@ -436,6 +441,8 @@ test("an oversized first record cannot strand the next issue", () => {
   const page = listed(rows);
   expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(1048576);
   expect(page.items.map((row) => row.id)).toEqual([rows[1]!.id]);
+  expect(page.skipped).toEqual([rows[0]!.id]);
+  expect(validateListItemsOutput(page).ok).toBe(true);
 }, 5000);
 
 test("issue.list reserves space for next even when both items alone fit", () => {
@@ -459,4 +466,22 @@ test("issue.list pages dense path arrays before the runtime node limit", () => {
   expect(
     listed(rows, { after: first.next }).items.length + first.items.length,
   ).toBe(1000);
+}, 5000);
+
+test("oversized issues are named once across bounded pages", () => {
+  const rows = dated
+    .slice(1, 6)
+    .map((row) => ({ ...row, body: "é".repeat(524288) }));
+  const seen: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = listed(rows, { limit: 2, after });
+    expect(page.items).toEqual([]);
+    expect(page.skipped!.length).toBeLessThanOrEqual(2);
+    seen.push(...page.skipped!);
+    expect(seen.length).toBeLessThanOrEqual(rows.length);
+    expect(page.truncated).toBe(Boolean(page.next));
+    after = page.next;
+  } while (after);
+  expect(seen).toEqual(rows.map((row) => row.id));
 }, 5000);
