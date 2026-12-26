@@ -273,6 +273,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to check the sandbox subprocess wrapper.",
   "test/serve/concurrent-open.integration.test.ts":
     "Launches selected Node to start built Serve commands at the same time.",
+  "test/serve/reader.integration.test.ts":
+    "Launches Node to check SQLite reader versions containing an embedded NUL.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/ci-tiers.integration.test.ts":
