@@ -37,8 +37,9 @@ export interface ProjectRecord {
 export class Registry {
   readonly #db: SqlDatabase;
 
-  constructor(db: SqlDatabase) {
+  constructor(db: SqlDatabase, readOnly = false) {
     this.#db = db;
+    if (readOnly) return;
     db.exec(
       "CREATE TABLE IF NOT EXISTS serve_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     );

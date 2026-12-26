@@ -670,3 +670,21 @@ test("serve refuses untracked directories before listening or creating another p
     else process.env.FORGE_BINDING_PROJECTS = previous;
   }
 }, 30000);
+
+test("listing requests never initializes missing server or project files", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "absent");
+    const args = { dataDir, project: "proj" };
+    expect(await codeOf(() => invoke("serve.device-list", args))).toBe(
+      "INPUT_INVALID",
+    );
+    expect(existsSync(dataDir)).toBeFalse();
+    await invoke("serve.init", { dataDir });
+    await invoke("serve.register", args);
+    expect(resultOf(await invoke("serve.device-list", args))).toEqual({
+      devices: [],
+      pending: [],
+    });
+    expect(existsSync(join(dataDir, "proj.sqlite"))).toBeFalse();
+  });
+});

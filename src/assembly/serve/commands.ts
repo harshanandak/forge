@@ -287,10 +287,30 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    const listing = op === "serve.device-list";
+    if (
+      (listing || op === "serve.device-approve") &&
+      !existsSync(join(dataDir, "serve-meta.sqlite"))
+    )
+      refuse("INPUT_INVALID", "Run forge serve init first");
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
-      meta = await openMeta(dataDir);
+      if (listing) {
+        const db = wrapBinding(
+          (await loadBinding())(join(dataDir, "serve-meta.sqlite"), true),
+        );
+        try {
+          meta = {
+            registry: new Registry(db, true),
+            dataDir,
+            close: () => db.close(),
+          };
+        } catch (error) {
+          db.close();
+          throw error;
+        }
+      } else meta = await openMeta(dataDir);
     } catch (error) {
       lock.release();
       throw error;
@@ -352,15 +372,24 @@ const deviceAdmin = (approve: boolean) =>
     const project = requireProjectName(stringArg(args, "project"));
     const record = meta.registry.project(project);
     if (!record) refuse("INPUT_INVALID", "Project is not registered");
-    if (!approve && record && !existsSync(record.path))
-      return { pending: [], devices: [] };
     const bridge = await import("#serve-bridge");
+    if (!approve && record) {
+      if (!existsSync(record.path)) return { pending: [], devices: [] };
+      const seal = meta.registry.sealFor(project);
+      const db = wrapBinding((await loadBinding())(record.path, true));
+      try {
+        return {
+          pending: bridge.pending(db, seal, Date.now()),
+          devices: bridge.standaloneDevices(db, seal),
+        };
+      } finally {
+        db.close();
+      }
+    }
     const stores = await projectStores(meta);
     try {
       const { db, seal } = await stores.open(project);
       const pending = bridge.pending(db, seal, Date.now());
-      if (!approve)
-        return { pending, devices: bridge.standaloneDevices(db, seal) };
       const id = stringArg(args, "id");
       const request = pending.find((row) => row.id === id);
       if (!request)
