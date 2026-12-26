@@ -279,7 +279,7 @@ for (const fault of ["config", "store"] as const) {
           fault === "config"
             ? {
                 code: "INPUT_INVALID",
-                retry: "reconcile_first",
+                retry: "never",
                 reconcileWith: "config.show",
               }
             : { code: "UNAVAILABLE", retry: "never" },

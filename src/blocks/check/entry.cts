@@ -1999,7 +1999,11 @@ async function prState(args: Call<PrStateInput>) {
     limit = Infinity,
   ): Promise<T> {
     const executable = services.process.resolve("gh", env);
-    if (executable.kind !== "resolved") throw new Error("gh unavailable");
+    if (executable.kind !== "resolved")
+      failure(
+        "UNAVAILABLE",
+        "GitHub CLI unavailable. Install gh and run gh auth status.",
+      );
     const result = await services.process.run(executable, argv, {
       cwd: services.files.root,
       env,
@@ -2016,8 +2020,22 @@ async function prState(args: Call<PrStateInput>) {
       /^no (?:required )?checks reported on the '[^\r\n]*' branch\r?\n?$/;
     const absent = checks && !result.stdout && empty.test(result.stderr);
     if (absent && result.exitCode === 1) return [] as T;
-    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1))
-      throw new Error("GitHub read failed");
+    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1)) {
+      if (
+        !address &&
+        /no (?:git )?remotes? (?:found|configured)|none of the git remotes|not a git repository/i.test(
+          result.stderr,
+        )
+      )
+        failure(
+          "CONTEXT_MISSING",
+          `No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+        );
+      failure(
+        "UNAVAILABLE",
+        "GitHub read failed. Run gh auth status and check the pull request with gh pr view.",
+      );
+    }
     if (argv.includes("--paginate"))
       return result.stdout
         .split("\n")

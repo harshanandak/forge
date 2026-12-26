@@ -32,7 +32,7 @@ type Result = {
   reviewRounds?: number;
   nextSteps?: string[];
 };
-function fixture() {
+function fixture(noRemote = false) {
   const pr = {
     headRefOid: head,
     state: "OPEN",
@@ -244,10 +244,12 @@ function fixture() {
           : args[0] === "api" && Array.isArray(value)
             ? value.map((item) => JSON.stringify(item)).join("\n")
             : JSON.stringify(value),
-        stderr: empty
-          ? `no ${args.includes("--required") ? "required " : ""}checks reported on the 'fixture' branch\n`
-          : "",
-        exitCode: empty ? 1 : 0,
+        stderr: noRemote
+          ? "no git remotes found"
+          : empty
+            ? `no ${args.includes("--required") ? "required " : ""}checks reported on the 'fixture' branch\n`
+            : "",
+        exitCode: noRemote || empty ? 1 : 0,
         signal: null,
         timedOut: false,
         truncated: false,
@@ -1184,4 +1186,10 @@ test("foreign PR since token returns INPUT_INVALID and a valid cursor still work
   ).toString("base64url");
   await expectInvalidSince(f.read, foreign);
   expect(await f.read(valid.next)).toBeNull();
+});
+
+test("pr.state without a remote gives a URL command", async () => {
+  await expect(fixture(true).read()).rejects.toThrow(
+    "CONTEXT_MISSING: No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/7",
+  );
 });

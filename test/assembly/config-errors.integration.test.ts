@@ -109,7 +109,7 @@ for (const [name, text, fields, pointers] of [
           ok: false,
           error: {
             code: "INPUT_INVALID",
-            retry: "reconcile_first",
+            retry: "never",
             reconcileWith: "config.show",
           },
         });

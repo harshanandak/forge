@@ -2367,7 +2367,9 @@ async function assemble(
     return {
       code,
       message: problems.join("\n"),
-      retry: "reconcile_first",
+      retry: code === "INPUT_INVALID" ? "never" : "reconcile_first",
+      repair:
+        "Run forge config show and fix the reported configuration problems.",
       reconcileWith: "config.show",
     };
   }

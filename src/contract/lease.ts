@@ -119,7 +119,9 @@ export function decideLease(
         code: "CONTEXT_MISSING",
         message: "this held operation needs leaseGeneration",
         missing: ["leaseGeneration"],
-        retry: "safe",
+        repair:
+          "Run forge catalog describe <operation> and supply the current leaseGeneration in context.",
+        retry: "never",
       },
     };
   }

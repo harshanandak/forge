@@ -1097,3 +1097,32 @@ test("missing evaluator fails closed after admission without activating code", a
     f.close();
   }
 }, 5000);
+
+test("input refusal before service use is permanent and a possible save still needs reconciliation", async () => {
+  for (const save of [false, true]) {
+    const f = fixture(
+      (save ? "services.save();" : "") + 'fail("INPUT_INVALID","invalid")',
+      { effects: ["sample:write"] },
+    );
+    let writes = 0;
+    try {
+      admit(f.trust, f.block.digest);
+      grant(f.trust, f.block.digest, ["sample:write"]);
+      const result = await new Runtime(f.catalog, f.trust, {
+        isolation: nodeRunIsolation,
+        services: () =>
+          Promise.resolve({
+            ownership: "borrowed",
+            value: { save: () => writes++ },
+          }),
+      }).invoke(f.request);
+      assert.equal(result.ok, false);
+      if (result.ok) throw Error("unexpected success");
+      assert.equal(result.error.code, "INPUT_INVALID");
+      assert.equal(result.error.retry, save ? "reconcile_first" : "never");
+      assert.equal(writes, Number(save));
+    } finally {
+      f.close();
+    }
+  }
+}, 10000);
