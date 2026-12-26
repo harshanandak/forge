@@ -24,7 +24,6 @@ import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
   backupServeData,
-  checkServeReader,
   restoreServeData,
   type OpenServeDatabase,
 } from "./backup.ts";
@@ -223,9 +222,9 @@ function requireProjectName(project: string): string {
   return project;
 }
 
-const openDatabaseAt: OpenServeDatabase = async (path, mode) => {
-  const connect = await loadBinding(mode === "immutable");
-  const binding = connect(path, mode !== undefined);
+const openDatabaseAt: OpenServeDatabase = async (path) => {
+  const connect = await loadBinding();
+  const binding = connect(path, false);
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   return wrapBinding(binding);
 };
@@ -288,7 +287,6 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
-    await checkServeReader(dataDir, openDatabaseAt);
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {

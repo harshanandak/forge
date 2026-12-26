@@ -51,9 +51,13 @@ export function requireCompatibleReader(db: SqlDatabase): void {
   if (
     typeof value !== "string" ||
     !/^[1-9][0-9]*$/.test(value) ||
-    Number(row.bytes) !== value.length ||
-    Number(value) > SUPPORTED_READER_VERSION
+    Number(row.bytes) !== value.length
   )
+    throw fail(
+      "UNAVAILABLE",
+      "The minimum reader version in this data folder is not valid.",
+    );
+  if (Number(value) > SUPPORTED_READER_VERSION)
     throw fail(
       "UNAVAILABLE",
       "This Serve data directory requires a newer Forge. Upgrade Forge before opening it.",

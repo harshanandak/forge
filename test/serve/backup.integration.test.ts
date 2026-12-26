@@ -595,14 +595,49 @@ test("a supported reader opens and backup and restore preserve its exact value",
   });
 }, 30_000);
 
-test("every Serve entry point refuses a newer reader before changing files", async () => {
+function registryContents(dir: string) {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    return {
+      schema: db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all(),
+      meta: db.prepare("SELECT * FROM serve_meta ORDER BY key").all(),
+      projects: db.prepare("SELECT * FROM serve_projects").all(),
+      seals: db.prepare("SELECT * FROM serve_seals").all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("a newer reader is refused before switching DELETE journaling to WAL", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    db.exec("PRAGMA journal_mode=DELETE");
+    db.close();
+    await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+      "newer Forge",
+    );
+    const reopened = new DatabaseSync(path);
+    try {
+      const mode = reopened.prepare("PRAGMA journal_mode").get();
+      expect(mode?.journal_mode).toBe("delete");
+    } finally {
+      reopened.close();
+    }
+  });
+}, 30_000);
+
+test("every Serve entry point refuses a newer reader without changing rows or schema", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     const out = join(root, "backup");
     const restored = join(root, "restored");
     await invoke("serve.init", { dataDir });
     setReader(dataDir, "3");
-    rmSync(join(dataDir, "serve.lock.sqlite"));
     const bytes = readFileSync(join(dataDir, registryFile));
     const before = directoryHashes(dataDir);
     const files = [
@@ -612,7 +647,7 @@ test("every Serve entry point refuses a newer reader before changing files", asy
       join(dataDir, "manifest.json"),
       JSON.stringify({ version: 1, createdAt: 1, files }),
     );
-    const snapshot = directoryHashes(dataDir);
+    const snapshot = registryContents(dataDir);
     const project = "proj";
     const cases = {
       "serve.init": { dataDir },
@@ -634,14 +669,15 @@ test("every Serve entry point refuses a newer reader before changing files", asy
       await expect(
         invoke(op, input, { signal: AbortSignal.abort() }),
       ).rejects.toThrow("newer Forge");
-      expect(directoryHashes(dataDir)).toEqual(snapshot);
+      expect(registryContents(dataDir)).toEqual(snapshot);
       expect(existsSync(out)).toBeFalse();
-      expect(existsSync(restored)).toBeFalse();
+      if (existsSync(restored))
+        expect(readdirSync(restored)).toEqual(["serve.lock.sqlite"]);
     }
   });
 }, 30_000);
 
-test("a minimum reader committed in the WAL is checked before creating a lock", async () => {
+test("a minimum reader committed only in the WAL is seen with the writer open", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     await invoke("serve.init", { dataDir });
@@ -652,13 +688,10 @@ test("a minimum reader committed in the WAL is checked before creating a lock", 
       db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '3')");
       const wal = readFileSync(path + "-wal");
       expect(wal.length).toBeGreaterThan(0);
-      const lock = join(dataDir, "serve.lock.sqlite");
-      rmSync(lock);
       await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
         "newer Forge",
       );
-      expect(existsSync(lock)).toBeFalse();
-      expect(readFileSync(path + "-wal")).toEqual(wal);
+      expect(db.prepare(readerQuery).get()?.value).toBe("3");
     } finally {
       db.close();
     }

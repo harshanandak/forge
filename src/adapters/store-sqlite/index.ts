@@ -609,45 +609,35 @@ export interface RestoreHooks {
   };
 }
 
-export async function loadBinding(
-  immutable = false,
-): Promise<(path: string, readOnly: boolean) => Binding> {
+export async function loadBinding(): Promise<
+  (path: string, readOnly: boolean) => Binding
+> {
   let connect: (path: string, readOnly: boolean) => Binding;
   if ("Bun" in globalThis) {
     const specifier = "bun:sqlite";
     const runtime = (await import(specifier)) as {
       Database: new (
         path: string,
-        options:
-          | number
-          | {
-              readonly: boolean;
-              create: boolean;
-              safeIntegers: boolean;
-            },
+        options: {
+          readonly: boolean;
+          create: boolean;
+          safeIntegers: boolean;
+        },
       ) => Binding;
     };
-    const sqliteOpenReadOnlyUri = 0x00000001 | 0x00000040;
     connect = (name, readOnly) =>
-      immutable && readOnly
-        ? new runtime.Database(
-            pathToFileURL(name).href + "?immutable=1",
-            sqliteOpenReadOnlyUri,
-          )
-        : new runtime.Database(name, {
-            readonly: readOnly,
-            create: !readOnly && name === ":memory:",
-            safeIntegers: true,
-          });
+      new runtime.Database(name, {
+        readonly: readOnly,
+        create: !readOnly && name === ":memory:",
+        safeIntegers: true,
+      });
   } else {
     const { DatabaseSync } = await import("node:sqlite");
     connect = (name, readOnly) =>
       new DatabaseSync(
-        immutable && readOnly
-          ? pathToFileURL(name).href + "?immutable=1"
-          : name === ":memory:" || readOnly
-            ? name
-            : `${pathToFileURL(name).href}?mode=rw`,
+        name === ":memory:" || readOnly
+          ? name
+          : `${pathToFileURL(name).href}?mode=rw`,
         { readOnly },
       );
   }
