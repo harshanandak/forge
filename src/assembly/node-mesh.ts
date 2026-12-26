@@ -53,11 +53,10 @@ async function close(channel: MeshChannel, ms: number) {
     undefined,
   ).catch(() => undefined);
 }
-async function reachable<T>(signal: AbortSignal, attempt: () => Promise<T>) {
+async function reachable<T>(attempt: () => Promise<T>) {
   try {
     return await attempt();
   } catch {
-    signal.throwIfAborted();
     return undefined;
   }
 }
@@ -102,14 +101,14 @@ export async function openMesh<C extends MeshChannel, T>(
     const batch = sorted.slice(i, i + 2);
     const ready = await Promise.all(
       batch.map((route) =>
-        reachable(signal, () =>
+        reachable(() =>
           bounded(signal, ms, (s) => route.probe(target, ms, s), false),
         ),
       ),
     );
     for (const [index, route] of batch.entries()) {
       if (!ready[index]) continue;
-      const channel = await reachable(signal, () =>
+      const channel = await reachable(() =>
         bounded<C | undefined>(
           signal,
           ms,
@@ -127,10 +126,7 @@ export async function openMesh<C extends MeshChannel, T>(
           },
         ),
       );
-      if (!channel) {
-        signal.throwIfAborted();
-        continue;
-      }
+      if (!channel) continue;
       try {
         try {
           const binding = channel.binding;

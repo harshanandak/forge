@@ -91,6 +91,14 @@ test("unreachable falls through", async () => {
   );
   expect(events.slice(0, 2)).toEqual(["lan-mdns", "tailscale"]);
 });
+test("proof deadline rejects a late valid signature", async () => {
+  const { channel, run, route } = fixture();
+  channel.prove = async (nonce) => {
+    await Bun.sleep(250);
+    return answer(nonce);
+  };
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+});
 for (const fault of [
   "wrong key",
   "wrong role",
@@ -417,11 +425,13 @@ meshContract((peer, key) => {
 for (const fault of ["type", "length"])
   test("rejects a valid signature with invalid proof " + fault, async () => {
     const { channel, route, run } = fixture();
-    channel.prove = async (nonce) => {
+    channel.prove = (nonce) => {
       const bytes = answer(nonce);
-      return fault === "type"
-        ? new Uint8ClampedArray(bytes)
-        : Object.defineProperty(bytes, "length", { value: 63 });
+      return Promise.resolve(
+        fault === "type"
+          ? new Uint8ClampedArray(bytes)
+          : Object.defineProperty(bytes, "length", { value: 63 }),
+      );
     };
     await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
   });
@@ -436,9 +446,9 @@ test("non-string binding fails before proof", async () => {
 test("connect cancellation prevents fallback to a ready route", async () => {
   const { controller, route, run, events } = fixture();
   const first = route("lan-mdns");
-  first.connect = async () => {
+  first.connect = () => {
     controller.abort(new Error("cancel connect"));
-    throw new Error("offline");
+    return Promise.reject(new Error("offline"));
   };
   await expect(run(first, route("tailscale"))).rejects.toThrow(
     "cancel connect",
@@ -449,11 +459,11 @@ test("connect cancellation prevents fallback to a ready route", async () => {
 test("discard closes a connected channel when cancellation wins before delivery", async () => {
   const { channel, controller, route, run, events } = fixture();
   const first = route("lan-mdns");
-  first.connect = async () => {
+  first.connect = () => {
     queueMicrotask(() =>
       queueMicrotask(() => controller.abort(new Error("discard"))),
     );
-    return channel;
+    return Promise.resolve(channel);
   };
   await expect(run(first)).rejects.toThrow("discard");
   expect(events).toEqual(["close"]);
@@ -461,7 +471,7 @@ test("discard closes a connected channel when cancellation wins before delivery"
 
 test("abort between credential scheduling and invocation prevents release", async () => {
   const { channel, controller, route, run, events } = fixture();
-  channel.prove = async (nonce) => {
+  channel.prove = (nonce) => {
     queueMicrotask(() =>
       queueMicrotask(() =>
         queueMicrotask(() =>
@@ -469,7 +479,7 @@ test("abort between credential scheduling and invocation prevents release", asyn
         ),
       ),
     );
-    return answer(nonce);
+    return Promise.resolve(answer(nonce));
   };
   await expect(run(route("tailscale"))).rejects.toThrow("scheduled");
   expect(events).toEqual(["tailscale", "close"]);
@@ -499,4 +509,12 @@ test("abort releases a hanging credential callback exactly once", async () => {
     }),
   ).rejects.toThrow("stop");
   expect(events).toEqual(["tailscale", "proof", "close"]);
+});
+
+test("cancellation precedes target validation", async () => {
+  const { controller } = fixture();
+  controller.abort(new Error("cancel before validation"));
+  await expect(
+    openMesh({ role: "relay" }, [], controller.signal, () => false),
+  ).rejects.toThrow("cancel before validation");
 });
