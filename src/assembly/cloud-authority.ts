@@ -564,15 +564,30 @@ export async function selectCloud(
       ...(fetch ? { fetch } : {}),
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
-    const key = {origin,identity,project};
-    const credential = memory && (declared==="memory.add" || declared==="decision.propose") && !request.dryRun && !isIntentRequest(request.requestId)
-      ? await resolveCredential(credentials,key,clockNow()) : undefined;
+    const key = { origin, identity, project };
+    const credential =
+      memory &&
+      (declared === "memory.add" || declared === "decision.propose") &&
+      !request.dryRun &&
+      !isIntentRequest(request.requestId)
+        ? await resolveCredential(credentials, key, clockNow())
+        : undefined;
     signal.throwIfAborted();
-    const pending = credential ? await pendingWrite(openCloudFiles(home,security),[key,declared,request.input],request.context,credential,request.requestId,clockNow(),cacheWarnings) : undefined;
+    const pending = credential
+      ? await pendingWrite(
+          openCloudFiles(home, security),
+          [key, declared, request.input],
+          request.context,
+          credential,
+          request.requestId,
+          clockNow(),
+          cacheWarnings,
+        )
+      : undefined;
     let sent = false;
     const client = createCloudLeaseClient({
       key: { origin, identity, project },
-      credentials: credential ? {lookup:()=>credential} : credentials,
+      credentials: credential ? { lookup: () => credential } : credentials,
       now: clockNow,
       http: {
         ...http,
@@ -610,7 +625,21 @@ export async function selectCloud(
       ]);
       budget.remaining();
     } catch (error) {
-      if(pending && !pending.recovered && (!sent || (error instanceof ForgeFailure && ["RATE_LIMITED","AUTH_REQUIRED","AUTH_INVALID","AUTH_EXPIRED","AUTH_FORBIDDEN","INPUT_INVALID"].includes(error.error.code)))) await pending.clear();
+      if (
+        pending &&
+        !pending.recovered &&
+        (!sent ||
+          (error instanceof ForgeFailure &&
+            [
+              "RATE_LIMITED",
+              "AUTH_REQUIRED",
+              "AUTH_INVALID",
+              "AUTH_EXPIRED",
+              "AUTH_FORBIDDEN",
+              "INPUT_INVALID",
+            ].includes(error.error.code)))
+      )
+        await pending.clear();
       if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(
@@ -622,17 +651,21 @@ export async function selectCloud(
         throw error;
       const retry = sent ? unknownCloudRetry(declared) : "never";
       throw new ForgeFailure({
-          code: "INVOCATION_TIMEOUT",
-          retry,
-          message:
-            budget.message() +
-            (retry === "reconcile_first"
-              ? " The outcome is unknown. Reconcile before retrying."
-              : ""),
+        code: "INVOCATION_TIMEOUT",
+        retry,
+        message:
+          budget.message() +
+          (retry === "reconcile_first"
+            ? " The outcome is unknown. Reconcile before retrying."
+            : ""),
       });
     }
     await pending?.clear();
-    if(pending?.recovered)cacheWarnings.push({code:"WRITE_RECOVERED",message:"Recovered an earlier unconfirmed write."});
+    if (pending?.recovered)
+      cacheWarnings.push({
+        code: "WRITE_RECOVERED",
+        message: "Recovered an earlier unconfirmed write.",
+      });
     if (cacheable && session !== undefined) {
       session.store(
         declared,
@@ -660,11 +693,15 @@ export async function selectCloud(
                 },
                 ...(await localNoteWarnings(deps.localState)),
               ]
-            : [...cacheWarnings,...await localNoteWarnings(deps.localState)]
+            : [...cacheWarnings, ...(await localNoteWarnings(deps.localState))]
           : cacheWarnings,
     };
   } catch (error) {
-    if(memory && cacheWarnings.length) return {...failureEnvelope(request,memory.failed(error)),warnings:cacheWarnings};
+    if (memory && cacheWarnings.length)
+      return {
+        ...failureEnvelope(request, memory.failed(error)),
+        warnings: cacheWarnings,
+      };
     if (!(error instanceof CloudCommandFailure))
       throw memory ? memory.failed(error) : error;
     return {

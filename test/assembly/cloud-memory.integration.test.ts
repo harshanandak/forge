@@ -1813,25 +1813,57 @@ test("a server-expired decision login keeps the authentication error", () =>
     },
   ));
 
-for (const [name, open] of [["Forge Cloud",cloudHost],["forge serve",serveHost]] as const)
- for(const [op,input] of [["memory.add",{...note,text:"recovery"}],["decision.propose",{...proposal,...projectLevel}]] as const)
- test(`pending write recovery on ${name} for ${op}`,()=>{
- let drop=true;
- return pair(open,async(a,b)=>{
- expect((await a.call(op,input)).ok).toBe(false);
- const replies=await Promise.all([a.call(op,input),a.call(op,input)]);
- const ids=a.calls.map(({body})=>(JSON.parse(body) as {requestId:string}).requestId);
- expect(new Set(ids).size).toBe(1);
- for(const reply of replies){
- expect(done(reply)).toMatchObject({id:op==="memory.add"?`${PREFIX}/note-1`:"ADR-001"});
- expect(reply.warnings.some(w=>w.code==="WRITE_RECOVERED")).toBe(true);
- }
- if(op==="memory.add")expect((await search(b,"recovery")).hits).toHaveLength(1);
- else expect((done(await b.call("decision.list",projectLevel)) as {decisions:unknown[]}).decisions).toHaveLength(1);
- expect(done(await a.call(op,input))).toMatchObject({id:op==="memory.add"?`${PREFIX}/note-2`:"ADR-002"});
- },fetch=>async(url,init)=>{
- const reply=await fetch(url,init);
- if(drop){drop=false;throw new Error("lost");}
- return reply;
- });
- });
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  for (const [op, input] of [
+    ["memory.add", { ...note, text: "recovery" }],
+    ["decision.propose", { ...proposal, ...projectLevel }],
+  ] as const)
+    test(`pending write recovery on ${name} for ${op}`, () => {
+      let drop = true;
+      return pair(
+        open,
+        async (a, b) => {
+          expect((await a.call(op, input)).ok).toBe(false);
+          const replies = await Promise.all([
+            a.call(op, input),
+            a.call(op, input),
+          ]);
+          const ids = a.calls.map(
+            ({ body }) => (JSON.parse(body) as { requestId: string }).requestId,
+          );
+          expect(new Set(ids).size).toBe(1);
+          for (const reply of replies) {
+            expect(done(reply)).toMatchObject({
+              id: op === "memory.add" ? `${PREFIX}/note-1` : "ADR-001",
+            });
+            expect(
+              reply.warnings.some((w) => w.code === "WRITE_RECOVERED"),
+            ).toBe(true);
+          }
+          if (op === "memory.add")
+            expect((await search(b, "recovery")).hits).toHaveLength(1);
+          else
+            expect(
+              (
+                done(await b.call("decision.list", projectLevel)) as {
+                  decisions: unknown[];
+                }
+              ).decisions,
+            ).toHaveLength(1);
+          expect(done(await a.call(op, input))).toMatchObject({
+            id: op === "memory.add" ? `${PREFIX}/note-2` : "ADR-002",
+          });
+        },
+        (fetch) => async (url, init) => {
+          const reply = await fetch(url, init);
+          if (drop) {
+            drop = false;
+            throw new Error("lost");
+          }
+          return reply;
+        },
+      );
+    });

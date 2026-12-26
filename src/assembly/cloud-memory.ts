@@ -200,7 +200,11 @@ export function memoryCall(
         if (
           declared !== "decision.propose" ||
           !(error instanceof ForgeFailure) ||
-          !["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(error.error.code)
+          ![
+            "UNAVAILABLE",
+            "INVOCATION_CANCELLED",
+            "INVOCATION_TIMEOUT",
+          ].includes(error.error.code)
         )
           return error;
         return new ForgeFailure({
@@ -273,7 +277,9 @@ export function memoryCall(
       if (
         declared === "memory.propose-forget" &&
         error instanceof ForgeFailure &&
-        ["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(error.error.code)
+        ["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(
+          error.error.code,
+        )
       )
         return new ForgeFailure({
           ...error.error,
@@ -297,7 +303,9 @@ export function memoryCall(
       if (
         declared !== "memory.add" ||
         !(error instanceof ForgeFailure) ||
-        !["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(error.error.code) ||
+        !["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(
+          error.error.code,
+        ) ||
         error.error.repair !== undefined
       )
         return error;

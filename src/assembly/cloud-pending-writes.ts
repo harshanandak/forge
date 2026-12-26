@@ -8,59 +8,113 @@ import type { DeviceCredential } from "./cloud-profile.ts";
 
 const file = "pending-writes.json";
 type Entry = {
- key:string;
- requestId:string;
- tokenId:string;
- context:string;
- created:number;
- expires:number;
+  key: string;
+  requestId: string;
+  tokenId: string;
+  context: string;
+  created: number;
+  expires: number;
 };
 
-async function locked<T>(files:DeviceFiles, run:(entries:Entry[])=>T){
- for(let attempt=0;;attempt++){
- let held;
- try { held=files.lock(); }
- catch(error){
- if(!(error instanceof ForgeFailure && error.error.code==="INPUT_CONFLICT") || attempt>=100) throw error;
- await wait(25);
- continue;
- }
- try{
- const entries = JSON.parse(files.read(file)??"[]") as Entry[];
- return run(entries);
- } finally { held.release(); }
- }
+async function locked<T>(files: DeviceFiles, run: (entries: Entry[]) => T) {
+  for (let attempt = 0; ; attempt++) {
+    let held;
+    try {
+      held = files.lock();
+    } catch (error) {
+      if (
+        !(
+          error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT"
+        ) ||
+        attempt >= 100
+      )
+        throw error;
+      await wait(25);
+      continue;
+    }
+    try {
+      const entries = JSON.parse(files.read(file) ?? "[]") as Entry[];
+      return run(entries);
+    } finally {
+      held.release();
+    }
+  }
 }
 
-export async function pendingWrite(files:DeviceFiles, scope:unknown, actor:unknown, credential:DeviceCredential, requestId:string, now:number, warnings:Warning[]){
- const key=hash(scope);
- const context=hash(actor);
- const unavailable=()=>warnings.push({code:"WRITE_RECOVERY_OFF",message:"Automatic write recovery is unavailable. Check the shared list before repeating this command."});
- const remove=(entries:Entry[],id:string)=>{
- const kept=entries.filter(e=>e.key!==key || e.requestId!==id);
- if(kept.length!==entries.length) files.write(file,JSON.stringify(kept));
- };
- try {
- return await locked(files,entries=>{
- const old=entries.find(e=>e.key===key);
- if(old && (old.expires<=now || old.created>now || old.tokenId!==credential.id || old.context!==context)){
- remove(entries,old.requestId);
- throw new ForgeFailure({code:"INPUT_CONFLICT",retry:"reconcile_first",message:"An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again."});
- }
- if(!old){
- if(entries.length>=128) {unavailable();return undefined;}
- entries.push({key,requestId,context,tokenId:credential.id,created:now,expires:Math.min(now+REPLAY_WINDOW_MS,Date.parse(credential.expiresAt))});
- files.write(file,JSON.stringify(entries));
- }
- const id=old?.requestId??requestId;
- return {requestId:id,recovered:!!old,async clear(){
- try {await locked(files,rows=>remove(rows,id));}
- catch {unavailable();}
- }};
- });
- }catch(error){
- if(error instanceof ForgeFailure && error.error.code==="INPUT_CONFLICT") throw error;
- unavailable();
- return undefined;
- }
+export async function pendingWrite(
+  files: DeviceFiles,
+  scope: unknown,
+  actor: unknown,
+  credential: DeviceCredential,
+  requestId: string,
+  now: number,
+  warnings: Warning[],
+) {
+  const key = hash(scope);
+  const context = hash(actor);
+  const unavailable = () =>
+    warnings.push({
+      code: "WRITE_RECOVERY_OFF",
+      message:
+        "Automatic write recovery is unavailable. Check the shared list before repeating this command.",
+    });
+  const remove = (entries: Entry[], id: string) => {
+    const kept = entries.filter((e) => e.key !== key || e.requestId !== id);
+    if (kept.length !== entries.length) files.write(file, JSON.stringify(kept));
+  };
+  try {
+    return await locked(files, (entries) => {
+      const old = entries.find((e) => e.key === key);
+      if (
+        old &&
+        (old.expires <= now ||
+          old.created > now ||
+          old.tokenId !== credential.id ||
+          old.context !== context)
+      ) {
+        remove(entries, old.requestId);
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "reconcile_first",
+          message:
+            "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
+        });
+      }
+      if (!old) {
+        if (entries.length >= 128) {
+          unavailable();
+          return undefined;
+        }
+        entries.push({
+          key,
+          requestId,
+          context,
+          tokenId: credential.id,
+          created: now,
+          expires: Math.min(
+            now + REPLAY_WINDOW_MS,
+            Date.parse(credential.expiresAt),
+          ),
+        });
+        files.write(file, JSON.stringify(entries));
+      }
+      const id = old?.requestId ?? requestId;
+      return {
+        requestId: id,
+        recovered: !!old,
+        async clear() {
+          try {
+            await locked(files, (rows) => remove(rows, id));
+          } catch {
+            unavailable();
+          }
+        },
+      };
+    });
+  } catch (error) {
+    if (error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT")
+      throw error;
+    unavailable();
+    return undefined;
+  }
 }
