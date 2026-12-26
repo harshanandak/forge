@@ -26,7 +26,7 @@ const answer = (bytes: Uint8Array) =>
     privateKey,
     bytes,
   );
-function fixture() {
+function fixture(timeoutMs = 100) {
   const events: string[] = [];
   const channel: MeshChannel = {
     encrypted: true,
@@ -61,7 +61,7 @@ function fixture() {
       routes,
       controller.signal,
       () => events.push("credential"),
-      100,
+      timeoutMs,
     );
   return { events, channel, route, run, controller };
 }
@@ -517,4 +517,56 @@ test("cancellation precedes target validation", async () => {
   await expect(
     openMesh({ role: "relay" }, [], controller.signal, () => false),
   ).rejects.toThrow("cancel before validation");
+});
+
+function blockPastDeadline() {
+  const end = performance.now() + 40;
+  while (performance.now() < end) continue;
+}
+test("a late proof after blocking the event loop closes without credentials", async () => {
+  const { channel, events, route, run } = fixture(10);
+  channel.prove = (nonce) => {
+    blockPastDeadline();
+    return Promise.resolve(answer(nonce));
+  };
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+  expect(events).toEqual(["tailscale", "close"]);
+});
+test("a late connect after blocking the event loop closes before fallback", async () => {
+  const { channel, events, route, run } = fixture(10);
+  await run(
+    {
+      ...route("lan-mdns"),
+      connect() {
+        blockPastDeadline();
+        return Promise.resolve({
+          ...channel,
+          close() {
+            events.push("late close");
+          },
+        });
+      },
+    },
+    route("tailscale"),
+  );
+  expect(events).toEqual([
+    "late close",
+    "tailscale",
+    "proof",
+    "credential",
+    "close",
+  ]);
+});
+test("a late probe after blocking the event loop is unreachable", async () => {
+  const { events, route, run } = fixture(10);
+  await expect(
+    run({
+      ...route("tailscale"),
+      probe() {
+        blockPastDeadline();
+        return Promise.resolve(true);
+      },
+    }),
+  ).rejects.toMatchObject(unreachable);
+  expect(events).toEqual([]);
 });
