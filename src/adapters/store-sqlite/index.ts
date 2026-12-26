@@ -26,6 +26,7 @@ import { withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  ensureIgnoredDirectory,
   acquireFile,
   releaseFile,
   trackConnection,
@@ -1351,16 +1352,19 @@ export function createSqliteStore(
             }
           });
         const value: UpgradeStore = {
-          backupBeside(label) {
+          backupUpgrade(label, directory) {
             assertOpen();
             if (path === ":memory:")
               throw new Error("In-memory stores have no backup location");
-            const backup = `${path}.before-${label}-${randomUUID()}`;
-            const directory = makePrivateTempDirectory(
-              `${path}.upgrade-`,
+            if (directory !== undefined)
+              ensureIgnoredDirectory(directory, hooks.fs);
+            const target = join(directory ?? dirname(path), basename(path));
+            const backup = `${target}.before-${label}-${randomUUID()}`;
+            const staging = makePrivateTempDirectory(
+              `${target}.upgrade-`,
               hooks.fs,
             );
-            const staged = join(directory, "backup.sqlite");
+            const staged = join(staging, "backup.sqlite");
             let failed: unknown;
             try {
               const source = connect(path, true);
@@ -1384,7 +1388,7 @@ export function createSqliteStore(
               throw error;
             } finally {
               removeDurable(
-                directory,
+                staging,
                 { recursive: true, force: true },
                 hooks.fs,
                 failed,
