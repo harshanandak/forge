@@ -1,0 +1,567 @@
+import { expect, test } from "bun:test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import { once } from "node:events";
+import {
+  readFileSync,
+  readdirSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { freePort } from "../serve/support.ts";
+import { spawnCapture } from "../spawn-capture.ts";
+import { PROJECT_ID } from "./cloud-fixture.ts";
+import { until } from "./remote-ssh-host.fixture.ts";
+
+const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
+const project = "loopback";
+
+function profile(dir: string, name: string, blocks: string[]) {
+  const cwd = join(dir, name);
+  const home = join(dir, name + "-home");
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(join(cwd, ".forge"), { recursive: true });
+  writeFileSync(
+    join(cwd, ".forge", "config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: Object.fromEntries(
+        blocks.map((b) => [b, { source: { builtin: "forge/" + b } }]),
+      ),
+    }),
+  );
+  writeFileSync(
+    join(cwd, ".forge", "project.json"),
+    JSON.stringify({ schema: 1, id: PROJECT_ID }),
+  );
+  const env = {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    HOME: home,
+    USERPROFILE: join(dir, name + "-profile"),
+    XDG_CONFIG_HOME: join(dir, name + "-config"),
+    FORGE_HOME: join(dir, name + "-forge"),
+    FORGE_DEVICE_ROOT: join(dir, name + "-device"),
+    FORGE_DEVICE_ID: name,
+    FORGE_SESSION: name,
+    FORGE_DAEMON: "0",
+    FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
+  };
+  async function run(args: string[], input?: string) {
+    const out = await spawnCapture("node", [bin, ...args], {
+      cwd,
+      env,
+      timeout: 6000,
+      ...(input === undefined ? {} : { input }),
+    });
+    let reply: ResultEnvelope;
+    try {
+      reply = JSON.parse(out.stdout) as ResultEnvelope;
+    } catch {
+      throw new Error(
+        args.slice(0, 2).join(" ") + " returned no valid envelope",
+      );
+    }
+    expect(out.status === 0).toBe(reply.ok);
+    return reply;
+  }
+  async function call(args: string[], input?: string) {
+    const reply = await run(args, input);
+    if (!reply.ok)
+      throw new Error(
+        args.slice(0, 2).join(" ") + " failed: " + reply.error.code,
+      );
+    return reply.result as Record<string, unknown>;
+  }
+  return {
+    cwd,
+    env,
+    home,
+    run,
+    call,
+    issue: (verb: string, input: object = {}) =>
+      call(["issue", verb, "--input", JSON.stringify(input)]),
+  };
+}
+
+for (const scenario of [
+  "drop",
+  "kill",
+  "output",
+  "pipe",
+  "create",
+  "concurrent",
+  "expired",
+  "forgotten",
+  "explicit",
+])
+  test(
+    "cloud issue write delivery " + scenario,
+    async () => {
+      const dir = mkdtempSync(join(homedir(), "forge-sync-"));
+      let host: ChildProcess | undefined;
+      async function stop() {
+        if (!host || host.exitCode !== null || host.signalCode !== null) return;
+        const exited = once(host, "close");
+        host.kill("SIGKILL");
+        await exited;
+      }
+      try {
+        const h = profile(dir, "host", ["serve"]);
+        const a = profile(dir, "alpha", ["work", "cloud"]);
+        const port = await freePort();
+        const origin = "http://127.0.0.1:" + port;
+        const data = ["--data-dir", join(dir, "data")];
+        const admin = (...args: string[]) =>
+          h.call(["serve", ...args, ...data]);
+        await admin("init");
+        await admin("register", "--project", project);
+        async function start() {
+          host = spawn(
+            "node",
+            [bin, "serve", "start", ...data, "--port", String(port)],
+            { cwd: h.cwd, env: h.env, stdio: "ignore", windowsHide: true },
+          );
+          await until(
+            "serve health",
+            () =>
+              fetch(origin + "/healthz", {
+                signal: AbortSignal.timeout(500),
+              }).then(
+                (r) => r.ok,
+                () => false,
+              ),
+            4500,
+          );
+        }
+        await start();
+        for (const c of [a]) {
+          const minted = await admin(
+            "device",
+            "mint",
+            "--project",
+            project,
+            "--device",
+            c.env.FORGE_DEVICE_ID,
+            "--session",
+            c.env.FORGE_SESSION,
+            "--ttl-ms",
+            "7200000",
+          );
+          if (typeof minted["token"] !== "string")
+            throw new Error("Missing device credential");
+          await c.call(
+            [
+              "remote",
+              "connect",
+              origin,
+              "--token-stdin",
+              "--project",
+              project,
+            ],
+            minted["token"],
+          );
+        }
+        const create = async (c: typeof a, title: string) =>
+          String((await c.issue("create", { title, kind: "task" }))["id"]);
+        const id = await create(a, "seed");
+        const args = (verb: string, input: object) => [
+          "issue",
+          verb,
+          "--input",
+          JSON.stringify(input),
+        ];
+        const fault = async (argv: string[], mode: string) => {
+          const script = `
+        import {ClientRequest} from "node:http";
+        const emit=ClientRequest.prototype.emit;
+        ClientRequest.prototype.emit=function(event,...args){
+          if(event==="response" && this.path.endsWith("/command")){
+            if ("${mode}"==="drop") {args[0].destroy();emit.call(this,"error",Error("lost"));return true;}
+            if ("${mode}"==="kill") process.kill(process.pid,"SIGKILL");
+          }
+          return emit.call(this,event,...args);
+        };
+        if ("${mode}" === "output") process.stdout.write = () => process.kill(process.pid,"SIGKILL");
+      `;
+          const child = spawn(
+            "node",
+            [
+              "--import",
+              "data:text/javascript," + encodeURIComponent(script),
+              bin,
+              ...argv,
+            ],
+            { cwd: a.cwd, env: a.env },
+          );
+          if (mode === "pipe") child.stdout.destroy();
+          await once(child, "close");
+          const { exitCode: code, signalCode: signal } = child;
+          if (mode === "kill" || mode === "output")
+            expect(signal).toBe("SIGKILL");
+          else expect(code).not.toBe(0);
+        };
+        const comments = async () =>
+          (await a.issue("comments", { id }))["records"] as {
+            value: { body: string };
+          }[];
+        if (["drop", "kill", "output", "pipe"].includes(scenario)) {
+          const mode = scenario;
+          const argv = args("comment", { id, body: mode });
+          await fault(argv, mode);
+          expect(
+            (await comments()).filter((c) => c.value.body === mode),
+          ).toHaveLength(1);
+          const recovered = await a.run(argv);
+          expect(
+            (await comments()).filter((c) => c.value.body === mode),
+          ).toHaveLength(1);
+          const warning = recovered.warnings.find(
+            (w) => w.code === "WRITE_RECOVERED",
+          );
+          expect(warning?.message).toContain("--input");
+          expect(warning?.message).toContain("No new write");
+          expect(warning?.message).toContain("intent_id");
+          await a.call(argv);
+          expect(
+            (await comments()).filter((c) => c.value.body === mode),
+          ).toHaveLength(2);
+        } else if (scenario === "create") {
+          const original = args("create", {
+            title: "lost title",
+            kind: "task",
+          });
+          await fault(original, "drop");
+          const changed = await create(a, "changed title");
+          const recovered = await a.run(original);
+          expect(recovered.ok && recovered.result).toMatchObject({
+            id: project + "-2",
+          });
+          expect(recovered.warnings.map((w) => w.code)).toContain(
+            "WRITE_RECOVERED",
+          );
+          expect(changed).toBe(project + "-3");
+          expect(await create(a, "lost title")).toBe(project + "-4");
+        } else if (scenario === "concurrent") {
+          const argv = args("comment", { id, body: "same" });
+          await fault(argv, "drop");
+          await a.issue("comment", { id, body: "different" });
+          const other = await create(a, "other");
+          await a.issue("comment", { id: other, body: "same" });
+          const script = `
+        import {ClientRequest} from "node:http";
+        const emit=ClientRequest.prototype.emit;
+        ClientRequest.prototype.emit=function(event,...args){
+          if(event==="response" && this.path.endsWith("/command")){
+            process.stderr.write("ready");
+            process.stdin.once("data",()=>{process.stdin.destroy();emit.call(this,event,...args)});
+            return true;
+          }
+          return emit.call(this,event,...args);
+        };
+      `;
+          const children = [0, 1].map(() =>
+            spawn(
+              "node",
+              [
+                "--import",
+                "data:text/javascript," + encodeURIComponent(script),
+                bin,
+                ...argv,
+              ],
+              { cwd: a.cwd, env: a.env, timeout: 6000 },
+            ),
+          );
+          const replies = children.map(async (child) => {
+            const text = new Response(
+              Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+            ).text();
+            await once(child, "close");
+            expect(child.exitCode).toBe(0);
+            return JSON.parse(await text) as ResultEnvelope;
+          });
+          await Promise.all(
+            children.map((child) => once(child.stderr, "data")),
+          );
+          for (const child of children) child.stdin.end("go");
+          const [first, second] = await Promise.all(replies);
+          expect(first).toEqual(second);
+          expect((await comments()).map((c) => c.value.body)).toEqual([
+            "same",
+            "different",
+          ]);
+          expect(
+            (await a.issue("comments", { id: other }))["records"],
+          ).toHaveLength(1);
+        } else if (scenario === "explicit") {
+          const keyed = args("comment", {
+            id,
+            body: "explicit",
+            intent_id: "test-1",
+          });
+          expect(await a.call(keyed)).toEqual(await a.call(keyed));
+        } else {
+          const stale = args("comment", { id, body: "stale" });
+          await fault(stale, "drop");
+          const file = readdirSync(a.home, {
+            recursive: true,
+            encoding: "utf8",
+          }).find((p) => p.endsWith("pending-writes.json"))!;
+          expect(file).toBeDefined();
+          const path = join(a.home, file);
+          const raw = readFileSync(path, "utf8");
+          expect(raw).not.toContain("stale");
+          writeFileSync(
+            path,
+            scenario === "forgotten"
+              ? raw.replace(
+                  /"requestId":"[^"]+"/,
+                  '"requestId":"00000000-0000-4000-8000-000000000001"',
+                )
+              : raw.replace(/"expires":\d+/g, '"expires":1'),
+          );
+          const expired = await a.run(stale);
+          expect(!expired.ok && expired.error.message).toContain("unknown");
+          expect((await a.run(stale)).ok).toBe(false);
+          expect(
+            (await comments()).filter((c) => c.value.body === "stale"),
+          ).toHaveLength(1);
+        }
+      } finally {
+        await stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
+
+function readPending(home: string): string {
+  const pendingFile = readdirSync(home, {
+    recursive: true,
+    encoding: "utf8",
+  }).find((p) => p.endsWith("pending-writes.json"));
+  expect(pendingFile).toBeDefined();
+  return readFileSync(join(home, pendingFile!), "utf8");
+}
+
+async function withLoopbackHost(
+  run: (
+    a: ReturnType<typeof profile>,
+    origin: string,
+    useOrigin: (url: string) => Promise<void>,
+  ) => Promise<void>,
+): Promise<void> {
+  const dir = mkdtempSync(join(homedir(), "forge-sync-"));
+  let host: ChildProcess | undefined;
+  async function stop() {
+    if (!host || host.exitCode !== null || host.signalCode !== null) return;
+    const exited = once(host, "close");
+    host.kill("SIGKILL");
+    await exited;
+  }
+  try {
+    const h = profile(dir, "host", ["serve"]);
+    const a = profile(dir, "alpha", ["work", "cloud"]);
+    const port = await freePort();
+    const origin = "http://127.0.0.1:" + port;
+    const data = ["--data-dir", join(dir, "data")];
+    const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
+    await admin("init");
+    await admin("register", "--project", project);
+    host = spawn(
+      "node",
+      [bin, "serve", "start", ...data, "--port", String(port)],
+      { cwd: h.cwd, env: h.env, stdio: "ignore", windowsHide: true },
+    );
+    await until(
+      "serve health",
+      () =>
+        fetch(origin + "/healthz", {
+          signal: AbortSignal.timeout(500),
+        }).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      4500,
+    );
+    const minted = await admin(
+      "device",
+      "mint",
+      "--project",
+      project,
+      "--device",
+      a.env.FORGE_DEVICE_ID,
+      "--session",
+      a.env.FORGE_SESSION,
+      "--ttl-ms",
+      "7200000",
+    );
+    if (typeof minted["token"] !== "string")
+      throw new Error("Missing device credential");
+    const token = minted["token"];
+    const useOrigin = async (url: string) => {
+      await a.call(
+        ["remote", "connect", url, "--token-stdin", "--project", project],
+        token,
+      );
+    };
+    await run(a, origin, useOrigin);
+  } finally {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const refused of [
+  {
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message: "Project storage limit exceeded",
+    retry: "never",
+  },
+  {
+    code: "QUOTA_EXHAUSTED",
+    message: "Durable Object daily quota exhausted; retry after 00:00 UTC",
+    retry: "safe",
+  },
+] as const)
+  test(`a refused cloud issue create (${refused.code}) followed by the same command does not replay the old refusal`, async () => {
+    let refuse = true;
+    const seen: { requestId?: string; replayOnly?: boolean }[] = [];
+    let backendOrigin = "";
+    const proxy = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks);
+        const isCommand =
+          req.method === "POST" && req.url?.endsWith("/command");
+        if (isCommand) {
+          const parsed = JSON.parse(body.toString("utf8")) as {
+            op?: string;
+            requestId?: string;
+            replayOnly?: boolean;
+          };
+          if (parsed.op === "issue.create") {
+            seen.push({
+              ...(parsed.requestId === undefined
+                ? {}
+                : { requestId: parsed.requestId }),
+              ...(parsed.replayOnly === undefined
+                ? {}
+                : { replayOnly: parsed.replayOnly }),
+            });
+            if (refuse) {
+              refuse = false;
+              const payload = JSON.stringify({
+                ok: false,
+                status: "FAIL",
+                warnings: [],
+                error: refused,
+              });
+              res.writeHead(503, {
+                "content-type": "application/json",
+                "content-length": String(Buffer.byteLength(payload)),
+              });
+              res.end(payload);
+              return;
+            }
+          }
+        }
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === "string" && k !== "host" && k !== "content-length")
+            headers[k] = v;
+        }
+        if (body.length > 0) headers["content-length"] = String(body.length);
+        const upstream = await fetch(backendOrigin + (req.url ?? "/"), {
+          method: req.method ?? "GET",
+          headers,
+          ...(body.length > 0 ? { body } : {}),
+        });
+        const reply = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          "content-type":
+            upstream.headers.get("content-type") ?? "application/json",
+          "content-length": String(reply.length),
+        });
+        res.end(reply);
+      })().catch((error: unknown) => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end(String(error));
+      });
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        proxy.listen(0, "127.0.0.1", resolve),
+      );
+      const proxyOrigin =
+        "http://127.0.0.1:" + (proxy.address() as AddressInfo).port;
+      await withLoopbackHost(async (a, origin, useOrigin) => {
+        backendOrigin = origin;
+        await useOrigin(proxyOrigin);
+        const argv = [
+          "issue",
+          "create",
+          "--input",
+          JSON.stringify({
+            title: "retry after " + refused.code,
+            kind: "task",
+          }),
+        ];
+        const first = await a.run(argv);
+        expect(first).toMatchObject({
+          ok: false,
+          error: { code: refused.code },
+        });
+        expect(readPending(a.home)).toBe("[]");
+        const second = await a.run(argv);
+        expect(second).toMatchObject({
+          ok: true,
+          result: {
+            id: project + "-1",
+            title: "retry after " + refused.code,
+          },
+        });
+        expect(second.warnings.map((w) => w.code)).not.toContain(
+          "WRITE_RECOVERED",
+        );
+        expect(seen).toHaveLength(2);
+        expect(seen[0]!.requestId).toBeDefined();
+        expect(seen[1]!.requestId).not.toBe(seen[0]!.requestId);
+        expect(seen[1]!.replayOnly).toBeUndefined();
+        const list = await a.issue("list");
+        expect(list["items"] as unknown[]).toHaveLength(1);
+      });
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
+  }, 30000);
+
+test("a cloud issue comment on a missing issue returns NOT_FOUND twice and clears pending", async () => {
+  await withLoopbackHost(async (a, origin, useOrigin) => {
+    await useOrigin(origin);
+    await a.issue("create", { title: "seed", kind: "task" });
+    const argv = [
+      "issue",
+      "comment",
+      "--input",
+      JSON.stringify({ id: project + "-999", body: "missing" }),
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = await a.run(argv);
+      expect(reply).toMatchObject({
+        ok: false,
+        error: { code: "NOT_FOUND" },
+      });
+      expect(!reply.ok && reply.error.message).not.toContain("unknown");
+      expect(readPending(a.home)).toBe("[]");
+    }
+  });
+}, 30000);

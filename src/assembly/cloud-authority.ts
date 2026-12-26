@@ -1,6 +1,7 @@
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -558,6 +559,8 @@ export async function selectCloud(
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
     const key = { origin, identity, project };
+    const issueWrite =
+      declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
@@ -575,8 +578,9 @@ export async function selectCloud(
     });
     try {
       const credential =
-        memory &&
-        (declared === "memory.add" || declared === "decision.propose") &&
+        (issueWrite ||
+          (memory &&
+            (declared === "memory.add" || declared === "decision.propose"))) &&
         !request.dryRun &&
         !isIntentRequest(request.requestId)
           ? await Promise.race([
@@ -589,13 +593,16 @@ export async function selectCloud(
         ? await Promise.race([
             pendingWrite(
               openCloudFiles(home, security),
-              [key, declared, request.input],
+              issueWrite
+                ? [key, declared, request.input, request.context.session?.id]
+                : [key, declared, request.input],
               request.context,
               credential,
               request.requestId,
               clockNow(),
               cacheWarnings,
               signal,
+              issueWrite,
             ),
             expired,
           ])
@@ -618,6 +625,9 @@ export async function selectCloud(
       result = await Promise.race([
         client.command(
           {
+            ...(issueWrite && pending?.recovered
+              ? { replayOnly: true as const }
+              : {}),
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
             input: memory ? memory.input : request.input,
@@ -636,11 +646,31 @@ export async function selectCloud(
       budget.remaining();
     } catch (error) {
       if (
+        issueWrite &&
+        pending?.recovered &&
+        error instanceof ForgeFailure &&
+        ["INPUT_CONFLICT", "INPUT_INVALID"].includes(error.error.code)
+      )
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "reconcile_first",
+          message:
+            "The earlier write outcome is unknown. Check forge issue list or forge issue comments --id <id> before using a new intent_id.",
+        });
+      if (
         pending &&
         !pending.recovered &&
         (!sent ||
           (error instanceof ForgeFailure &&
             [
+              ...(issueWrite
+                ? [
+                    "INPUT_CONFLICT",
+                    "NOT_FOUND",
+                    "QUOTA_EXHAUSTED",
+                    "STORAGE_LIMIT_EXCEEDED",
+                  ]
+                : []),
               "RATE_LIMITED",
               "AUTH_REQUIRED",
               "AUTH_INVALID",
@@ -679,11 +709,14 @@ export async function selectCloud(
         };
       throw timeout;
     }
-    await pending?.clear();
-    if (pending?.recovered)
+    const saved = pending;
+    if (saved) await confirmWrite(() => saved.clear());
+    if (saved?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
-        message: "Recovered an earlier unconfirmed write.",
+        message: !issueWrite
+          ? "Recovered an earlier unconfirmed write."
+          : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
     if (cacheable && session !== undefined) {
       session.store(
