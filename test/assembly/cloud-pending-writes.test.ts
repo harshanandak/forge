@@ -190,7 +190,7 @@ for (const mode of ["mixed", "protected", "legacy"]) {
     } finally {
       s.close();
     }
-  });
+  }, 5000);
 }
 
 test("delivered write cleanup survives abort after the reply", async () => {
@@ -222,4 +222,4 @@ test("delivered write cleanup survives abort after the reply", async () => {
   } finally {
     s.close();
   }
-});
+}, 5000);
