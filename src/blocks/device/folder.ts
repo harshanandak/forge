@@ -14,14 +14,10 @@ export function localLogin(
   pid: number,
   read: (pid: number) => { name: string; parent: number } | undefined,
 ): boolean {
+  const marker =
+    /^(SSH_|TMUX|STY$|XRDP|VNC|REMOTEHOST|VSCODE|CODESPACES|GITPOD|WETTY|TTYD|WEBTERM)/i;
   if (
-    Object.keys(env)
-      .filter((key) =>
-        /^(SSH_|TMUX|STY$|XRDP|VNC|REMOTEHOST|VSCODE|CODESPACES|GITPOD|WETTY|TTYD|WEBTERM)/i.test(
-          key,
-        ),
-      )
-      .some((key) => env[key] !== undefined)
+    Object.keys(env).some((key) => marker.test(key) && env[key] !== undefined)
   )
     return false;
   const seen = new Set<number>();

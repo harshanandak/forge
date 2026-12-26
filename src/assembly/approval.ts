@@ -238,7 +238,8 @@ export function ownerApproval(options: {
   });
 }
 
-/** Confirmation proves only that someone or something with a terminal on this account confirmed. */
+export const terminalConfirmation =
+  "Confirmation proves only that someone or something with a terminal on this account confirmed. ";
 export function attendedTerminal(
   env: Readonly<Record<string, string | undefined>>,
   stdinTTY: boolean,

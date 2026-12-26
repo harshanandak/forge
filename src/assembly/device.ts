@@ -19,7 +19,11 @@ import { eligibleFolder, plainChildName } from "../blocks/device/paths.ts";
 import { deviceCommands } from "../blocks/device/commands.ts";
 import { digest, type OwnerApproval } from "../core/trust/index.ts";
 import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
-import { attendedTerminal, consumeOwnerApproval } from "./approval.ts";
+import {
+  attendedTerminal,
+  consumeOwnerApproval,
+  terminalConfirmation,
+} from "./approval.ts";
 
 export { deviceCommands };
 function codeDigest() {
@@ -172,7 +176,7 @@ export async function deviceCall(
       };
       const proof = await approve(
         { ...request, input: binding },
-        "Confirmation proves only that someone or something with a terminal on this account confirmed. " +
+        terminalConfirmation +
           escapeDisplayText(JSON.stringify({ op, folder: target, file: name })),
       );
       if (!proof || !consumeOwnerApproval(proof, op, binding)) return denied;
