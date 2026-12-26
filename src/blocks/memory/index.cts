@@ -1317,7 +1317,6 @@ async function ftsQuerySources(
       outcome = await searchIndex.query(source.prefix, req);
     }
     if (outcome.status !== "ok") return undefined;
-    if (outcome.hasMore && sources.length > 1) return undefined;
     scanned += outcome.scanned;
     hasMore ||= outcome.hasMore;
     pinned.push(
@@ -1356,7 +1355,7 @@ async function ftsQuerySources(
     }
     records.push(live);
   }
-  return { records, scanned, matches, pinned, hasMore, offset };
+  return { records, scanned, matches, pinned, hasMore };
 }
 
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
@@ -2703,12 +2702,16 @@ module.exports = {
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const digestOf = (covered: readonly Source[], ownEmpty: boolean) =>
+    const digestOf = (
+      covered: readonly Source[],
+      ownEmpty: boolean,
+      useIndex: boolean,
+    ) =>
       services.crypto
         .sha256(
           JSON.stringify([
             input.level ?? null,
-            wanted,
+            useIndex ? { rawTerms } : wanted,
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
@@ -2724,13 +2727,14 @@ module.exports = {
         )
         .slice(0, 16);
     let ownEmpty = wantsOwn && !own;
-    let cursorDigest = digestOf(sources, ownEmpty);
+    const indexed = input.cursor?.endsWith("i") === true;
+    let cursorDigest = digestOf(sources, ownEmpty, indexed);
     const cursorMismatch =
       "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
     if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
       const withoutOwn = sources.filter((source) => source !== own);
-      const emptyAtStart = digestOf(withoutOwn, true);
+      const emptyAtStart = digestOf(withoutOwn, true, indexed);
       if (parts[0] === emptyAtStart) {
         sources = withoutOwn;
         ownEmpty = true;
@@ -2743,7 +2747,6 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const indexed = parts[2]?.endsWith("i") === true;
     const [skipText, deadline] = (parts[2] ?? "0")
       .replace(/i$/u, "")
       .split("~");
@@ -2761,6 +2764,10 @@ module.exports = {
       1,
       Math.floor(SEARCH_WINDOW / Math.max(1, sources.length)),
     );
+    const indexDigest = indexed
+      ? cursorDigest
+      : digestOf(sources, ownEmpty, true);
+    const batch = Math.floor(skip / SEARCH_WINDOW);
     const fts =
       (input.cursor === undefined || indexed) &&
       services.searchIndex !== undefined &&
@@ -2772,9 +2779,10 @@ module.exports = {
             bounds,
             rawTerms,
             window,
-            sources.length === 1 ? Math.floor(skip / window) * window : 0,
+            batch * window,
           )
         : undefined;
+    if (fts) cursorDigest = indexDigest;
     if (indexed && !fts) fail("INPUT_INVALID", cursorMismatch);
     const pages = sources.map((source, index) => {
       const bound = bounds[index]!;
@@ -2797,6 +2805,7 @@ module.exports = {
     });
     const wantedSet = new Set(wanted);
     const nowMs = Date.now();
+    const pendingNotices = new Set<Note>();
     const candidates: {
       note: Note;
       source: Source;
@@ -2842,7 +2851,10 @@ module.exports = {
               text: accepted.text,
               trust: trustOf(original.record, accepted),
             };
-          else if (!pending || hit) note = { ...original, value: accepted };
+          else if (!pending || hit) {
+            note = { ...original, value: accepted };
+            pendingNotices.add(note);
+          }
         }
         if (!live && proposal) {
           const { scope: _scope, validTo: _expiry, ...base } = accepted;
@@ -2880,7 +2892,7 @@ module.exports = {
       }
     }
     const documents =
-      fts || wanted.length === 0
+      (fts && input.scope === undefined) || wanted.length === 0
         ? []
         : candidates.map((candidate) => ({
             ...candidate,
@@ -2901,11 +2913,22 @@ module.exports = {
       }
       return time;
     };
+    const scopedScores =
+      fts && input.scope !== undefined
+        ? new Map(
+            scoreDocuments(documents, wanted).map(({ document, score }) => [
+              document.note,
+              score,
+            ]),
+          )
+        : undefined;
     const scored = (
       fts
         ? candidates.map((document) => ({
             document,
-            score: fts.matches.get(document.note.id)!.score,
+            score: scopedScores
+              ? (scopedScores.get(document.note) ?? 0)
+              : fts.matches.get(document.note.id)!.score,
           }))
         : scoreDocuments(documents, wanted)
     ).sort((a, b) => {
@@ -2954,12 +2977,12 @@ module.exports = {
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
     });
-    const localSkip = fts ? skip - fts.offset : skip;
+    const localSkip = fts ? skip - batch * SEARCH_WINDOW : skip;
     const next =
       localSkip + limit < scored.length
         ? encode(pinned, skip + limit)
         : fts?.hasMore
-          ? encode(pinned, fts.offset + window)
+          ? encode(pinned, (batch + 1) * SEARCH_WINDOW)
           : olderBounds.some((bound) => bound !== -1)
             ? encode(olderBounds, 0)
             : undefined;
@@ -2972,6 +2995,7 @@ module.exports = {
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
           trust: served.trust,
           snippet: fence(
@@ -2987,7 +3011,10 @@ module.exports = {
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
     };
-    if (cursorDigest === digestOf(sources, ownEmpty) && Date.now() < expires)
+    if (
+      cursorDigest === digestOf(sources, ownEmpty, !!fts) &&
+      Date.now() < expires
+    )
       return result;
     if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
     if (attempt === 0) return search({ input, config, services }, 1);

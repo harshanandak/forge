@@ -4602,6 +4602,9 @@ async function assemble(
                     binding.interface,
                   )
                 ) {
+                  const block = current.blocks.get(instance);
+                  if (!block?.shipped || block.manifest.id !== "forge/memory")
+                    continue;
                   const security = storeSecurity();
                   clients[binding.slot] = createMemorySearchIndex({
                     deviceRoot,

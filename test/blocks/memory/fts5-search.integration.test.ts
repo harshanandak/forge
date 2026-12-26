@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test, spyOn } from "bun:test";
 import {
   existsSync,
+  writeFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,7 +26,10 @@ import {
 
 const open: Harness[] = [];
 const temps: string[] = [];
+let restoreCapture: (() => void) | undefined;
 afterEach(async () => {
+  restoreCapture?.();
+  restoreCapture = undefined;
   for (const harness of open.splice(0).reverse()) await harness.close();
   for (const dir of temps.splice(0).reverse())
     rmSync(dir, { recursive: true, force: true });
@@ -36,7 +40,23 @@ const agent = { caller: "agent" as const };
 async function harness(
   place: { readonly deviceRoot?: string; readonly project?: string } = {},
 ): Promise<Harness> {
-  const h = await openHarness(["memory"], {}, place);
+  if (!open.length) {
+    const work = mkdtempSync(join(tmpdir(), "forge-index-builtin-"));
+    temps.push(work);
+    const staged = stageBlock("memory", work);
+    const source = fileURLToPath(firstPartyBlocks["forge/memory"]!);
+    const original = blockCapture.open.bind(blockCapture);
+    const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
+      original(path === source ? staged : path),
+    );
+    restoreCapture = () => capture.mockRestore();
+  }
+  const h = await openHarness([], {}, place);
+  mkdirSync(join(h.root, ".forge"), { recursive: true });
+  writeFileSync(
+    join(h.root, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  memory:\n    source: { builtin: forge/memory }\n",
+  );
   open.push(h);
   return h;
 }
@@ -389,6 +409,157 @@ test("integration: an indexed match on accepted text still says a pending edit i
       }
     ).hits;
   const [quartz] = await search("quartz");
+  expect(quartz?.pendingProposal).toBe(true);
+  expect(JSON.stringify(quartz)).not.toContain("topaz");
+  const sidecar = memoryFtsPath(h.deviceRoot, "device");
+  expect(existsSync(sidecar)).toBe(true);
+}, 60_000);
+
+test("an admitted copy named forge/memory cannot use the device index", async () => {
+  const h = await openHarness(["memory"]);
+  open.push(h);
+  done(
+    await h.call(
+      "memory.add",
+      { level: "device", text: "copyword", tags: ["fact"] },
+      agent,
+    ),
+  );
+  done(await h.call("memory.search", { query: "copyword" }, agent));
+  expect(existsSync(memoryFtsPath(h.deviceRoot, "device"))).toBe(false);
+}, 60_000);
+
+test("indexed cursors distinguish boss from bos", async () => {
+  const h = await harness();
+  for (const text of ["boss one", "boss two"])
+    done(
+      await h.call(
+        "memory.add",
+        { level: "device", text, tags: ["fact"] },
+        agent,
+      ),
+    );
+  const { next } = done(
+    await h.call("memory.search", { query: "boss", limit: 1 }, agent),
+  ) as { next: string };
+  expect(next).toEndWith("i");
+  expect(
+    await h.call("memory.search", { query: "bos", cursor: next }, agent),
+  ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+}, 60_000);
+
+test("two indexed sources page past a full window and rank rare older matches first", async () => {
+  const h = await harness();
+  for (const level of ["device", "project"]) {
+    for (let start = 0; start < 501; start += 25) {
+      const notes = Array.from(
+        { length: Math.min(25, 501 - start) },
+        (_, i) => ({
+          id:
+            (level === "device" ? level : "project/aaaaaaaaaaaaaaaa") +
+            "/note-" +
+            (start + i + 1),
+          tags: ["fact"],
+          links: [],
+          text: {
+            kind: "untrusted",
+            source: "seed",
+            text:
+              start + i === 0
+                ? "rareword commonword"
+                : "commonword item" + (start + i),
+          },
+        }),
+      );
+      done(
+        await h.call("memory.restore", {
+          approval: ownerApproval,
+          format: "forge.memory.export/2",
+          level,
+          notes,
+        }),
+      );
+    }
+  }
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  for (let n = 0; n < 25; n++) {
+    const page = done(
+      await h.call(
+        "memory.search",
+        {
+          query: "rareword commonword",
+          limit: 50,
+          ...(cursor ? { cursor } : {}),
+        },
+        agent,
+      ),
+    ) as { hits: { id: string }[]; next?: string };
+    if (!n)
+      expect(
+        page.hits.filter((hit) => hit.id.endsWith("/note-1")),
+      ).toHaveLength(2);
+    for (const hit of page.hits) {
+      expect(ids.has(hit.id)).toBe(false);
+      ids.add(hit.id);
+    }
+    cursor = page.next;
+    if (!cursor) break;
+  }
+  expect(cursor).toBeUndefined();
+  expect(ids.size).toBe(1002);
+}, 60_000);
+test("integration: scope changes retain the notice but exclude pending text", async () => {
+  const h = await harness();
+  const added = done(
+    await h.call(
+      "memory.add",
+      {
+        level: "device",
+        scope: "old",
+        text: "accepted quartz",
+        tags: ["rule"],
+      },
+      agent,
+    ),
+  ) as { id: string };
+  const id = added.id;
+  done(
+    await h.call(
+      "memory.accept",
+      {
+        items: [{ id, revision: 1, text: "accepted quartz" }],
+        approval: ownerApproval,
+      },
+      agent,
+    ),
+  );
+  const search = async (query: string) =>
+    (
+      done(await h.call("memory.search", { query, scope: "old" }, agent)) as {
+        hits: {
+          score: number;
+          snippet: { text: string };
+          pendingProposal?: true;
+        }[];
+      }
+    ).hits;
+  const [before] = await search("quartz");
+  done(
+    await h.call(
+      "memory.add",
+      {
+        id,
+        expectRevision: 2,
+        scope: "new",
+        text: "pending topaz quartz quartz",
+      },
+      agent,
+    ),
+  );
+  expect(await search("topaz")).toEqual([]);
+  const [quartz] = await search("quartz");
+  expect(quartz?.score).toBe(before?.score);
   expect(quartz?.pendingProposal).toBe(true);
   expect(JSON.stringify(quartz)).not.toContain("topaz");
   const sidecar = memoryFtsPath(h.deviceRoot, "device");
