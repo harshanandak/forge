@@ -3,19 +3,20 @@ import type { ServerWebSocket } from "bun";
 type Link = { upstream: WebSocket; pending: string[] };
 type Change = { type: string; head: number; issues: string[]; reply?: string };
 
-export function syncProxy(origin: string) {
+export function syncProxy(origin: string, beforeChange: () => void) {
   const events: string[] = [];
   const changes: Change[] = [];
-  let paused = false;
+  let paused: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let current: ServerWebSocket<Link> | undefined;
   const server = Bun.serve<Link>({
     hostname: "127.0.0.1",
     port: 0,
+    idleTimeout: 60,
     async fetch(req, server) {
       const url = new URL(req.url);
       const target = origin + url.pathname + url.search;
-      if (paused) return new Response(null, { status: 503 });
       if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        await paused?.promise;
         const upstream = new WebSocket(target.replace(/^http:/, "ws:"), {
           headers: { authorization: req.headers.get("authorization")! },
         });
@@ -27,6 +28,7 @@ export function syncProxy(origin: string) {
         upstream.close();
         return new Response(null, { status: 400 });
       }
+      if (paused) return new Response(null, { status: 503 });
       events.push("fetch");
       const headers = new Headers(req.headers);
       headers.delete("host");
@@ -48,6 +50,7 @@ export function syncProxy(origin: string) {
             if (frame.type === "changed") {
               changes.push(frame);
               events.push(frame.reply === "hello" ? "replay" : "push");
+              beforeChange();
             } else events.push(frame.type);
           }
           ws.send(text);
@@ -72,13 +75,15 @@ export function syncProxy(origin: string) {
     events,
     changes,
     cut() {
-      paused = true;
+      paused = Promise.withResolvers<void>();
       current!.terminate();
     },
     resume() {
-      paused = false;
+      paused?.resolve();
+      paused = undefined;
     },
     stop() {
+      paused?.resolve();
       current?.data.upstream.close();
       return server.stop(true);
     },

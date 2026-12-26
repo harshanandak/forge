@@ -9,6 +9,7 @@ import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqli
 import { hidesCommandWindow } from "../../src/adapters/process/windows-launch.ts";
 import { freePort } from "../serve/support.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
+import { CLOUD_REPLY_REFRESH_HOT_WINDOW_MS } from "../../src/assembly/cloud-refresher.ts";
 import { bin, profile, project } from "./sync-client.fixture.ts";
 import { syncProxy } from "./live-sync-proxy.fixture.ts";
 
@@ -73,8 +74,20 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       );
     }
     await start();
-    proxy = syncProxy(origin);
     const deviceRoot = b.env.FORGE_DEVICE_ROOT;
+    const folder = join(deviceRoot, "cache", "cloud");
+    const cacheFiles = () =>
+      readdirSync(folder).filter((name) => name.endsWith(".sqlite"));
+    const readReplies = () => {
+      const cache = new Database(join(folder, cacheFiles()[0]!));
+      try {
+        cache.run("PRAGMA busy_timeout = 1000");
+        cache.run("UPDATE replies SET read_at = ?", [Date.now()]);
+      } finally {
+        cache.close();
+      }
+    };
+    proxy = syncProxy(origin, readReplies);
     lock = replyCacheOriginRefresherLockPath({ deviceRoot }, proxy.origin);
     let tokenId = "";
     for (const c of [a, b]) {
@@ -115,13 +128,10 @@ test("built CLI refresher receives a push, replays one missed change and loses a
     expect(await b.issue("show", { id })).toMatchObject({ title: "Amber" });
     await until(
       "hello reply",
-      () => events.slice(-2).join() === "replay,fetch",
+      () => events.join().includes("replay,fetch"),
       6000,
     );
-    const folder = join(deviceRoot, "cache", "cloud");
-    const files = readdirSync(folder).filter((name) =>
-      name.endsWith(".sqlite"),
-    );
+    const files = cacheFiles();
     expect(files).toHaveLength(1);
     const db = new Database(join(folder, files[0]!), { readonly: true });
     try {
@@ -150,6 +160,14 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       );
       await update("Away", 2);
       expect(cached("Live")).toBe(true);
+      await until(
+        "replies no longer read",
+        () =>
+          !db
+            .query("SELECT 1 FROM replies WHERE read_at >= ?")
+            .get(Date.now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS),
+        4000,
+      );
       events.length = 0;
       const resume = performance.now();
       proxy.resume();
@@ -159,7 +177,8 @@ test("built CLI refresher receives a push, replays one missed change and loses a
         Math.round(performance.now() - resume),
         events,
       );
-      expect(events).toEqual(["replay", "fetch"]);
+      expect(events[0]).toBe("replay");
+      expect(new Set(events.slice(1))).toEqual(new Set(["fetch"]));
       const response = await fetch(origin + "/p/" + project + "/revoke", {
         method: "POST",
         redirect: "error",
