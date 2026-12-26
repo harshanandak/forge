@@ -148,6 +148,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   OUTPUT_INVALID: ["never"],
   PARTICIPANT_NOT_INVITED: ["never"],
   PATH_UNSAFE: ["never"],
+  MESH_TELEMETRY_INVALID: ["never"],
   PEER_IDENTITY_MISMATCH: ["never"],
   PIN_INVALID: ["never"],
   PIN_UNVERIFIED: ["never"],
