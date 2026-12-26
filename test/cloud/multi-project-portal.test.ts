@@ -41,7 +41,7 @@ const vars: Record<string, string> = {
   ADMIN_TOKEN: "admin-secret",
 };
 
-function fixture() {
+function fixture(extra: Record<string, string> = {}) {
   const ownerClaims = (now: number): IdentityClaims => ({
     issuer: ISSUER,
     subject: OWNER,
@@ -79,6 +79,7 @@ function fixture() {
   const fetched: string[] = [];
   const bindings = {
     ...vars,
+    ...extra,
     PROJECTS: {
       idFromName: (name: string) => {
         resolved.push(name);
@@ -464,4 +465,56 @@ test("recovery revoke under a malformed selector revokes only bootstrap and neve
   expect(f.revokedAt("beta", betaDevice.id)).toBeNull();
   expect(f.resolved).not.toContain("beta");
   expect(f.fetched).not.toContain("beta");
+});
+
+test("revoke-all page reflects all revoked, partly failed and all failed outcomes", async () => {
+  const f = fixture({
+    CLOUD_KEK_CURRENT: Buffer.alloc(32, 11).toString("base64url"),
+  });
+  await f.provision("alpha");
+  await f.provision("beta");
+  const approver = await f.ownerApprover();
+  await f.mint("alpha", "alpha-one", approver);
+  const cookie = await f.signIn();
+
+  const allOk = await f.revokeAll(cookie);
+  expect(allOk.status).toBe(200);
+  expect(allOk.text).toContain("<title>Devices revoked · Forge</title>");
+  expect(allOk.text).toContain("Your Forge Cloud devices were revoked.");
+  expect(allOk.text).toContain('<h1 class="h-lg">Devices revoked</h1>');
+  expect(allOk.text).not.toContain("try again");
+  expect(allOk.text).toContain("<code>alpha</code> revoked (1)");
+  expect(allOk.text).toContain("<code>beta</code> revoked (0)");
+
+  f.faults.dark.add("beta");
+  const partial = await f.revokeAll(cookie);
+  expect(partial.status).toBe(200);
+  expect(partial.text).toContain(
+    "<title>Not every device was revoked · Forge</title>",
+  );
+  expect(partial.text).toContain("Not every Forge Cloud device was revoked.");
+  expect(partial.text).toContain(
+    '<h1 class="h-lg">Not every device was revoked</h1>',
+  );
+  expect(partial.text).toContain("try again");
+  expect(partial.text).not.toContain("Devices revoked");
+  expect(partial.text).toContain("<code>alpha</code> revoked (0)");
+  expect(partial.text).toContain("<code>beta</code> stale (0)");
+
+  const alphaTwo = await f.mint("alpha", "alpha-two", approver);
+  f.reconfigure("beta");
+  const allFailed = await f.revokeAll(cookie);
+  expect(allFailed.status).toBe(503);
+  expect(allFailed.text).toContain(
+    "<title>Not every device was revoked · Forge</title>",
+  );
+  expect(allFailed.text).toContain("Not every Forge Cloud device was revoked.");
+  expect(allFailed.text).toContain(
+    '<h1 class="h-lg">Not every device was revoked</h1>',
+  );
+  expect(allFailed.text).toContain("try again");
+  expect(allFailed.text).not.toContain("Devices revoked");
+  expect(allFailed.text).toContain("<code>alpha</code> failed (0)");
+  expect(allFailed.text).toContain("<code>beta</code> stale (0)");
+  expect(f.revokedAt("alpha", alphaTwo.id)).toBeNull();
 });

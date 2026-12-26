@@ -8,7 +8,7 @@ import { approverOf } from "../../cloud/src/tokens.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import type { IdentityClaims } from "../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
-import { guardFixture, noWrites } from "./v3-project.fixture.ts";
+import { guardFixture, newKey, noWrites } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -688,4 +688,146 @@ test("unadmitted bootstrap refuses recovery revoke when membership cannot be con
     )
     .get(String(minted.id));
   expect(row?.revoked_at).toBeNull();
+});
+
+const snapshotTables = (db: Fixture["db"]) =>
+  db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
+    )
+    .all()
+    .map(({ name }) => ({
+      name,
+      rows: db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).values(),
+    }));
+
+const setupEncryptedProject = async () => {
+  const f = guardFixture({ ...env, CLOUD_KEK_CURRENT: newKey() });
+  const admitted = productionProject(f);
+  await provisionV3(admitted, f);
+  const minted = await mintOwnerToken(f, "encrypted-laptop");
+  const created = await admitted.fetch(
+    f.request(
+      "command",
+      {
+        op: "issue.create",
+        requestId: "encrypted-seed",
+        input: { title: "Encrypted row" },
+        context: { actor: { kind: "agent", id: "fixture" } },
+      },
+      { authorization: `Bearer ${minted.token}` },
+    ),
+  );
+  expect(created.status).toBe(200);
+  expect(
+    f.db
+      .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM cloud_v3_dek")
+      .get()?.n,
+  ).toBe(1);
+  expect(
+    f.db
+      .query<{ kind: string }, []>(
+        "SELECT DISTINCT typeof(body) AS kind FROM cloud_v3_pages",
+      )
+      .all(),
+  ).toEqual([{ kind: "blob" }]);
+  expect(
+    f.db
+      .query<{ kind: string }, []>(
+        "SELECT DISTINCT typeof(body) AS kind FROM cloud_v3_commits",
+      )
+      .all(),
+  ).toEqual([{ kind: "blob" }]);
+  const cookie = await signIn(admitted);
+  return { f, minted, cookie };
+};
+
+test("unadmitted encrypted bootstrap allows logout and keeps the old cookie refused after the list is fixed", async () => {
+  const { f, cookie } = await setupEncryptedProject();
+  using _db = f.db;
+
+  const unadmitted = projectWithSelector(f, "beta");
+  const out = await postLogout(unadmitted, cookie);
+  expect(out.status).toBe(303);
+  expect(out.headers.get("location")).toBe("/");
+  expect(out.headers.get("set-cookie")).toContain("__Host-forge_session=;");
+  expect(out.headers.get("set-cookie")).toContain("Max-Age=0");
+
+  const restored = projectWithSelector(f, "a");
+  const after = await getPage(restored, "/portal", cookie);
+  expect([after.status, after.headers.get("location")]).toEqual([
+    303,
+    "/login",
+  ]);
+});
+
+test("unadmitted encrypted bootstrap refuses portal revoke and revoke-all with no row changes, then revokes once fixed", async () => {
+  const { f, minted, cookie } = await setupEncryptedProject();
+  using _db = f.db;
+
+  const unadmitted = projectWithSelector(f, "beta");
+
+  const beforeRevoke = snapshotTables(f.db);
+  const observedRevoke = f.observeEffects();
+  const refused = await revokePortal(unadmitted, minted.id, cookie);
+  expect(refused.status).toBe(503);
+  expect(outcome(refused.text)).toBe("project_unavailable");
+  expect(observedRevoke()).toEqual(noWrites);
+  expect(snapshotTables(f.db)).toEqual(beforeRevoke);
+  expect(
+    f.db
+      .query<{ revoked_at: number | null }, [string]>(
+        "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
+      )
+      .get(minted.id)?.revoked_at,
+  ).toBeNull();
+
+  const beforeRevokeAll = snapshotTables(f.db);
+  const observedRevokeAll = f.observeEffects();
+  const refusedAll = await revokeAllPortal(unadmitted, cookie);
+  expect(refusedAll.status).toBe(503);
+  expect(refusedAll.text).toContain(
+    "<title>Not every device was revoked · Forge</title>",
+  );
+  expect(refusedAll.text).toContain(
+    '<h1 class="h-lg">Not every device was revoked</h1>',
+  );
+  expect(refusedAll.text).toContain("try again");
+  expect(refusedAll.text).not.toContain("Devices revoked");
+  expect(refusedAll.text).toContain("<code>a</code> failed (0)");
+  expect(refusedAll.text).not.toContain("<code>a</code> revoked");
+  expect(observedRevokeAll()).toEqual(noWrites);
+  expect(snapshotTables(f.db)).toEqual(beforeRevokeAll);
+
+  const restored = projectWithSelector(f, "a");
+  expect((await getPage(restored, "/portal", cookie)).status).toBe(200);
+  const revoked = await revokePortal(restored, minted.id, cookie);
+  expect([revoked.status, revoked.headers.get("location")]).toEqual([
+    303,
+    "/portal",
+  ]);
+  expect(
+    typeof f.db
+      .query<{ revoked_at: number | null }, [string]>(
+        "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
+      )
+      .get(minted.id)?.revoked_at,
+  ).toBe("number");
+  const command = await restored.fetch(
+    f.request(
+      "command",
+      {
+        op: "issue.create",
+        requestId: "after-encrypted-revoke",
+        input: { title: "Should refuse" },
+        context: { actor: { kind: "agent", id: "fixture" } },
+      },
+      { authorization: `Bearer ${minted.token}` },
+    ),
+  );
+  expect(command.status).toBe(401);
+  expect(await command.json()).toMatchObject({
+    ok: false,
+    error: { code: "AUTH_REVOKED" },
+  });
 });
