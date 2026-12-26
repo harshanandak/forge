@@ -480,7 +480,10 @@ test("a retained newer skill cannot suggest rebuilding an operation exposed unde
         retry: "never",
       },
     });
-    expect(envelope.error).toHaveProperty("hint", "Run forge --help to list commands.");
+    expect(envelope.error).toHaveProperty(
+      "hint",
+      "Run forge --help to list commands.",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
