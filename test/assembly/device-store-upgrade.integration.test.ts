@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -67,7 +68,11 @@ function fixture() {
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge/config.yaml"),
-    "blocks:\n  memory: {}\n  work: {}\n",
+    "blocks:\n  board: {}\n  memory: {}\n  work: {}\n",
+  );
+  writeFileSync(
+    join(root, ".forge/project.json"),
+    JSON.stringify({ schema: 1, id: randomUUID() }),
   );
   async function call(args: string[], preload?: string) {
     const child = spawn(
@@ -103,6 +108,7 @@ function fixture() {
     };
   }
   return {
+    root,
     folder: basename(work),
     records,
     call,
@@ -168,6 +174,36 @@ test("a write backs up the device store before upgrading it and says so once", a
   expect(upgrades(second.result)).toEqual([]);
   expect(f.extras()).toEqual([backup!]);
 });
+
+for (const [name, args, error] of [
+  [
+    "a write",
+    ["memory", "forget", "--input", JSON.stringify({ id: "device/note-999" })],
+    "NOT_FOUND",
+  ],
+  [
+    "Board token create",
+    [
+      ..."board token create --name worker --kind agent --out".split(" "),
+      "taken.txt",
+    ],
+    "INPUT_CONFLICT",
+  ],
+] as const)
+  test(`${name} that upgrades the store and then fails still names the backup once`, async () => {
+    using f = fixture();
+    writeFileSync(join(f.root, "taken.txt"), "keep");
+    await f.old();
+    const failed = await f.call([...args]);
+    expect(failed.result).toMatchObject({ ok: false, error: { code: error } });
+    expect(ledger(f.records).at(-1)).toBe(newest);
+    const [backup, ...others] = f.extras();
+    expect(others).toEqual([]);
+    const [warning, ...repeated] = upgrades(failed.result);
+    expect(repeated).toEqual([]);
+    expect(warning?.message).toContain(backup!);
+    expect(upgrades((await f.call([...args])).result)).toEqual([]);
+  });
 
 test("a new device store has no backup and no upgrade warning", async () => {
   using f = fixture();

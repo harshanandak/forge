@@ -10,6 +10,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import {
@@ -2295,6 +2296,57 @@ test("bound attachment: concurrent clones reserve before registry publication", 
     }
   }
 });
+test("a nested call leaves the store upgrade notice to the outer response", () =>
+  using(
+    {
+      config: yaml({ config: { idPrefix: "forge" } }),
+      prepare: async (s) => {
+        const git = spawnSync(
+          "git",
+          ["init", "--quiet", "--initial-branch=feat/one", s.root],
+          { encoding: "utf8", windowsHide: true },
+        );
+        expect(git.status, git.stderr).toBe(0);
+        writeFileSync(join(s.root, "brief.md"), PREPARED_BRIEF);
+        const path = join(s.deviceRoot, "records.sqlite");
+        const state = new LocalState(path);
+        await state.open(true);
+        await state.close();
+        const db = new Database(path);
+        db.run("DROP TABLE state_store_generation");
+        db.run("DELETE FROM state_migrations WHERE id='013_store_generation'");
+        db.close();
+      },
+      steps: [() => answer({ ...ISSUE, lease: OWN_GRANT })],
+    },
+    async (r) => {
+      const calls = spyOn(r.assembly.catalog, "invoke");
+      try {
+        const context = holding(r, { leaseGeneration: OWN_GRANT.generation });
+        const outer = await r.assembly.catalog.invoke(
+          r.request(
+            "lane.start",
+            { id: ISSUE.id, branch: "feat/one", brief: "brief.md" },
+            { context },
+          ),
+        );
+        expect(outer.ok).toBe(true);
+        const [, ...nested] = await Promise.all(
+          calls.mock.results.map(
+            ({ value }) => value as Promise<ResultEnvelope>,
+          ),
+        );
+        const notices = (result: ResultEnvelope) =>
+          result.warnings.filter(({ code }) => code === "STORE_UPGRADED")
+            .length;
+        expect(nested.length).toBeGreaterThan(1);
+        expect(nested.map(notices)).toEqual(nested.map(() => 0));
+        expect(notices(outer)).toBe(1);
+      } finally {
+        calls.mockRestore();
+      }
+    },
+  ));
 const malformedRegistryScopes = [
   null,
   {},
