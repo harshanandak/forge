@@ -79,7 +79,7 @@ export function meshLan(options: {
     const endpoint =
       options.endpoint ??
       (await options.discovery?.discover(target, ms, signal));
-    if (!endpoint) return;
+    if (!endpoint || signal.aborted) return;
     const { host, port } = endpoint;
     const address =
       host === "localhost"

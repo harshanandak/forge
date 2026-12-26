@@ -121,11 +121,21 @@ test("meshTailscale returns unreachable when tailscale binary is missing or exit
 });
 test("abort interrupts pending status", async () => {
   const control = new AbortController();
-  const pending = route({ ...fake(), run: () => new Promise(() => {}) }).probe(
-    target,
-    60000,
-    control.signal,
-  );
+  let aborted = false;
+  const pending = route({
+    ...fake(),
+    run(_, __, options) {
+      options.signal?.addEventListener(
+        "abort",
+        () => {
+          aborted = true;
+        },
+        { once: true },
+      );
+      return new Promise(() => {});
+    },
+  }).probe(target, 60000, control.signal);
   control.abort();
   expect(await pending).toBe(false);
+  expect(aborted).toBe(true);
 });

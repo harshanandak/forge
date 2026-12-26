@@ -126,3 +126,20 @@ test("openMesh tries lan-mdns before tailscale and stops fallback on PEER_IDENTI
   ).rejects.toMatchObject({ error: { code: "PEER_IDENTITY_MISMATCH" } });
   expect(opened).toBe(false);
 });
+test("late discovery after cancellation never starts lookup", async () => {
+  const control = new AbortController();
+  let lookedUp = false;
+  const adapter = lan({
+    discovery: {
+      discover: () => Promise.resolve({ ...endpoint, host: "peer.local" }),
+    },
+    lookup: () => {
+      lookedUp = true;
+      return Promise.resolve(endpoint.host);
+    },
+  });
+  const pending = adapter.probe(target, 1000, control.signal);
+  control.abort();
+  expect(await pending).toBe(false);
+  expect(lookedUp).toBe(false);
+});
