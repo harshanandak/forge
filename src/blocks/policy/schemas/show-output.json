@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "now": { "type": "integer" },
+    "active": {
+      "type": "array",
+      "items": { "$ref": "cool-output.json#/$defs/cooldown" }
+    },
+    "cooldowns": {
+      "type": "array",
+      "items": { "$ref": "cool-output.json#/$defs/cooldown" }
+    }
+  },
+  "required": ["now", "active", "cooldowns"],
+  "additionalProperties": false
+}

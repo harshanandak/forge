@@ -1205,6 +1205,39 @@
       }
     },
     {
+      "id": "forge.policy",
+      "title": "Policy cooldown commands",
+      "summary": "Manage time-bounded policy cooldowns when the policy block is enabled.",
+      "status": "beta",
+      "docs": ["src/blocks/policy/docs.json"],
+      "operations": [
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.cool",
+          "cli": "forge policy cool",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.lock",
+          "cli": "forge policy lock",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.show",
+          "cli": "forge policy show",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "29154f51acd8d7eb37eb2a8c0a22925fa9ce22eb",
+        "sourcePaths": ["src/blocks/policy/forge.block.json"],
+        "testPaths": ["test/blocks/policy/store.test.ts"],
+        "supportLimitation": "Opt-in block. Commands require a human caller and are outside the supported release."
+      }
+    },
+    {
       "id": "forge.serve",
       "title": "Serve foreground commands",
       "summary": "Run the foreground Forge serve commands when the serve block is enabled.",

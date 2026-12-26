@@ -242,6 +242,18 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only
 - `forge/core` / `owner.policy` · CLI `forge owner policy` · MCP human-only
 
+### Policy cooldown commands
+
+Manage time-bounded policy cooldowns when the policy block is enabled.
+
+- ID `forge.policy`
+- Support limitation: Opt-in block. Commands require a human caller and are outside the supported release.
+- Main witness `29154f51acd8d7eb37eb2a8c0a22925fa9ce22eb` · source `src/blocks/policy/forge.block.json` · tests `test/blocks/policy/store.test.ts`
+- Docs `src/blocks/policy/docs.json`
+- `forge/policy` / `policy.cool` · CLI `forge policy cool` · MCP human-only
+- `forge/policy` / `policy.lock` · CLI `forge policy lock` · MCP human-only
+- `forge/policy` / `policy.show` · CLI `forge policy show` · MCP human-only
+
 ### Project capability detection
 
 Read project configuration to detect tools and project capabilities.

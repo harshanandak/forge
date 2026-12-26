@@ -1,0 +1,16 @@
+{
+  "operations": {
+    "policy.cool": {
+      "title": "Cool policy rule",
+      "summary": "Relax a policy rule for up to 24 hours after attended approval."
+    },
+    "policy.lock": {
+      "title": "Lock policy cooldowns",
+      "summary": "End every policy cooldown in this project immediately without approval."
+    },
+    "policy.show": {
+      "title": "Show policy cooldowns",
+      "summary": "List active and recorded policy cooldowns for this project."
+    }
+  }
+}

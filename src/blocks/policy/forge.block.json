@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/policy",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "policy.cool": {
+      "cli": "policy.cool",
+      "input": "schemas/cool-input.json",
+      "output": "schemas/cool-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["state:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "policy.lock": {
+      "cli": "policy.lock",
+      "input": "schemas/empty-input.json",
+      "output": "schemas/lock-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["state:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "policy.show": {
+      "cli": "policy.show",
+      "input": "schemas/empty-input.json",
+      "output": "schemas/show-output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}

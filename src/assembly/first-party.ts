@@ -19,6 +19,7 @@ export const firstPartyBlocks: Readonly<Record<string, URL>> = {
   "forge/check": new URL("../blocks/check/", import.meta.url),
   "forge/cloud": new URL("../blocks/cloud/", import.meta.url),
   "forge/memory": new URL("../blocks/memory/", import.meta.url),
+  "forge/policy": new URL("../blocks/policy/", import.meta.url),
   ...(import.meta.url.endsWith(".ts")
     ? {}
     : { "forge/report": new URL("../blocks/report/", import.meta.url) }),
@@ -65,6 +66,10 @@ export const foregroundBlocks: ReadonlyMap<
   [
     "forge/board",
     async () => (await import("./board/token-commands.ts")).foreground,
+  ],
+  [
+    "forge/policy",
+    async () => (await import("./policy/commands.ts")).foreground,
   ],
   ["forge/serve", async () => (await import("./serve/commands.ts")).foreground],
 ]);
