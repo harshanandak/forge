@@ -99,6 +99,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
+  "test/assembly/early-exit.integration.test.ts":
+    "Launches selected Node because the built CLI must print one result when Node exits early.",
   "test/assembly/engine-background.integration.test.ts":
     "Launches selected Node because Node async hooks observe warm-engine background work.",
   "test/assembly/command-graph.integration.test.ts":
