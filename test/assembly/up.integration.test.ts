@@ -215,6 +215,70 @@ test("forge up reports a busy or unreadable store error without suggesting reini
   }
 }, 30_000);
 
+test("forge up reports skipped skills and block next steps, and hides template paths", async () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    const skipped = `left alone because Forge did not write them: ${repo.root}/.agents/skills/mine`;
+    const next = ["forge block admit sha256:abc"];
+    const deps = buildUpDeps({
+      manifestRoot: repo.root,
+      stateRoot: repo.root,
+      runOp: (op) =>
+        Promise.resolve(
+          op === "block.reconcile"
+            ? {
+                ok: false,
+                op,
+                status: "INCOMPLETE",
+                result: {
+                  ready: false,
+                  blocks: [{ status: "admission_required", next }],
+                },
+                error: {
+                  code: "BLOCKS_NOT_READY",
+                  message: "Follow the next steps in result.blocks.",
+                  retry: "never",
+                },
+                warnings: [],
+              }
+            : {
+                ok: true,
+                op,
+                status: "OK",
+                result: { configured: false },
+                warnings:
+                  op === "skills.sync"
+                    ? [{ code: "SKILLS_SKIPPED", message: skipped }]
+                    : [],
+              },
+        ),
+      approve: () => Promise.resolve(),
+      isCloudBound: () => false,
+      checkLocalStore: () => Promise.resolve(),
+      hasSkillsTargets: () => true,
+      checkCancelled: () => {},
+    });
+    const template = join(repo.root, "private template.yaml");
+    const result = await runUp(deps, { template });
+    const step = (id: string) => result.steps.find((item) => item.id === id);
+    expect(step("config")?.detail).toBe("imported the given template");
+    expect(step("skills")).toEqual({
+      id: "skills",
+      status: "needs_action",
+      detail:
+        "left alone because Forge did not write them: [project]/.agents/skills/mine",
+    });
+    expect(step("blocks")?.detail).toBe("custom blocks require action");
+    expect(result.ready).toBe(false);
+    expect(result.next).toEqual(["forge skills sync", ...next]);
+    const planned = await runUp(deps, { template, check: true });
+    expect(JSON.stringify(planned)).not.toContain("private template");
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
 test("forge up reports the real block reconcile failure message", async () => {
   const repo = tempRepo();
   try {

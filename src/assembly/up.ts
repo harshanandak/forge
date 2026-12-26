@@ -75,6 +75,7 @@ const addUnique = (out: string[], items: readonly string[]) => {
 export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   const dry = input.dryRun === true || input.check === true;
   const tpl = input.template ?? DEFAULT_UP_TEMPLATE;
+  const source = /[\\/]/u.test(tpl) ? "the given template" : `template ${tpl}`;
   const steps: UpStep[] = [];
   const next: string[] = [];
   const add = (id: string, status: UpStepStatus, detail: string) =>
@@ -90,10 +91,10 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   add("detect", "done", shown.configured ? "config found" : "no config");
   if (!hasManifest && !dry) await deps.approveManifest();
   if (shown.configured) add("config", "skipped", "existing config preserved");
-  else if (dry) add("config", "planned", `would import template ${tpl}`);
+  else if (dry) add("config", "planned", `would import ${source}`);
   else {
     await deps.importTemplate(tpl);
-    add("config", "done", `imported template ${tpl}`);
+    add("config", "done", `imported ${source}`);
   }
   const projectId = hasManifest
     ? deps.readManifest()?.id
@@ -199,16 +200,19 @@ export function buildUpDeps(host: UpHost): UpDeps {
     hasSkillsTargets: host.hasSkillsTargets,
     syncSkills: async () => {
       const res = await host.runOp("skills.sync", {});
-      return {
-        ok: res.ok,
-        detail: res.ok ? "synced" : hide(res.error.message),
-      };
+      if (!res.ok) return { ok: false, detail: hide(res.error.message) };
+      const problems = res.warnings
+        .filter(({ code }) => code.startsWith("SKILLS_"))
+        .map(({ message }) => message);
+      return problems.length
+        ? { ok: false, detail: hide(problems.join("\n")) }
+        : { ok: true, detail: "synced" };
     },
     reconcile: async () => {
       const res = await host.runOp("block.reconcile", {});
-      if (!res.ok)
-        return { ready: false, error: hide(res.error.message), blocks: [] };
       const v = rec(res.result);
+      if (!res.ok && !Array.isArray(v?.blocks))
+        return { ready: false, error: hide(res.error.message), blocks: [] };
       const rows = Array.isArray(v?.blocks) ? v.blocks : [];
       return {
         ready: v?.ready === true,
