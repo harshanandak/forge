@@ -16,7 +16,8 @@ async function probe(
   options: {
     kills?: string;
     stopped?: boolean;
-    used?: number;
+    used?: number | "-";
+    extra?: string;
     platform?: NodeJS.Platform;
     hang?: string;
     elapsed?: number;
@@ -34,8 +35,9 @@ async function probe(
       time += options.elapsed ?? 0;
       const stdout = path.endsWith("/df")
         ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100 90 10 94% /\ndev 100 95 5 " +
-          (options.used ?? 94) +
-          "% /device\n"
+          (options.used === "-" ? "-" : (options.used ?? 94) + "%") +
+          " /device\n" +
+          (options.extra ?? "")
         : path.endsWith("/cat")
           ? "oom_kill " + (options.kills ?? "0")
           : path.endsWith("/ps")
@@ -87,11 +89,18 @@ test("healthy readings pass and other MCP servers are explicitly unchecked", asy
 test("failure beats a timeout and includes the device at 95 percent", async () => {
   expect((await probe({ used: 95, hang: "ps" })).code).toBe(1);
 });
-test("kills since boot fail without attributing a program", async () => {
+test("kills since boot are informational without attributing a program", async () => {
   const r = await probe({ kills: "1" });
-  expect(r.code).toBe(1);
-  expect(r.text).toContain("since boot");
-  expect(r.text).toContain("which program");
+  expect(r.code).toBe(0);
+  expect(r.value.result).toMatchObject({
+    checks: {
+      memory: {
+        status: "pass",
+        detail:
+          "Out-of-memory kills happened since boot. Cannot tell which program was hit.",
+      },
+    },
+  });
 });
 test("unreadable readings and hung mounts stay incomplete", async () => {
   for (const opts of [
@@ -144,5 +153,43 @@ test("unconfirmed server shutdown cannot pass", async () => {
   const r = await probe({ stopped: false });
   expect(r.value.result).toMatchObject({
     checks: { mcp: { status: "not finished" } },
+  });
+});
+
+test("unknown usage on another mount does not obscure measured disks", async () => {
+  const r = await probe({ extra: "none 0 0 0 - /elsewhere" });
+  expect(r.code).toBe(0);
+  expect(r.value.result).toMatchObject({
+    checks: { filesystems: { status: "pass" }, disk: { status: "pass" } },
+  });
+});
+test("unknown usage on the project mount leaves only disk unfinished", async () => {
+  const r = await probe({ extra: "none 0 0 0 - /project" });
+  expect(r.code).toBe(2);
+  expect(r.value.result).toMatchObject({
+    checks: {
+      filesystems: { status: "pass" },
+      disk: { status: "not finished" },
+    },
+  });
+});
+test("malformed mount rows leave both readings unfinished", async () => {
+  const r = await probe({ extra: "invalid 50% /elsewhere" });
+  expect(r.code).toBe(2);
+  expect(r.value.result).toMatchObject({
+    checks: {
+      filesystems: { status: "not finished" },
+      disk: { status: "not finished" },
+    },
+  });
+});
+test("unknown usage on the device mount leaves only disk unfinished", async () => {
+  const r = await probe({ used: "-" });
+  expect(r.code).toBe(2);
+  expect(r.value.result).toMatchObject({
+    checks: {
+      filesystems: { status: "pass" },
+      disk: { status: "not finished" },
+    },
   });
 });
