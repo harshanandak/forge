@@ -668,9 +668,13 @@ export async function selectCloud(
             ? " The outcome is unknown. Reconcile before retrying."
             : ""),
       });
-      if (!sent && memory)
+      if (memory && (!sent || cacheWarnings.length))
         return {
-          ...failureEnvelope(request, timeout),
+          ...failureEnvelope(
+            request,
+            sent ? memory.failed(timeout) : timeout,
+            retry === "reconcile_first",
+          ),
           warnings: cacheWarnings,
         };
       throw timeout;

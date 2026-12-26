@@ -17,20 +17,24 @@ type Entry = {
   shared?: boolean;
 };
 
-async function locked<T>(files: DeviceFiles, run: (entries: Entry[]) => T) {
+async function locked<T>(
+  files: DeviceFiles,
+  signal: AbortSignal | undefined,
+  run: (entries: Entry[]) => T,
+) {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     let held;
     try {
       held = files.lock();
     } catch (error) {
       if (
-        !(
-          error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT"
-        ) ||
-        attempt >= 100
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "INPUT_CONFLICT"
       )
         throw error;
-      await wait(25);
+      if (attempt >= 100) throw new Error("Device lock unavailable");
+      await wait(25, undefined, { signal });
       continue;
     }
     try {
@@ -72,8 +76,7 @@ export async function pendingWrite(
     if (kept.length !== entries.length) files.write(file, JSON.stringify(kept));
   };
   try {
-    return await locked(files, (entries) => {
-      if (signal?.aborted) return undefined;
+    return await locked(files, signal, (entries) => {
       const old = entries.find((e) => e.key === key);
       if (
         old &&
@@ -96,8 +99,14 @@ export async function pendingWrite(
       }
       if (!old) {
         if (entries.length >= 128) {
-          unavailable();
-          return undefined;
+          const oldest = entries
+            .filter((e) => e.expires <= now)
+            .sort((a, b) => a.created - b.created)[0];
+          if (!oldest) {
+            unavailable();
+            return undefined;
+          }
+          entries.splice(entries.indexOf(oldest), 1);
         }
         entries.push({
           key,
@@ -118,7 +127,7 @@ export async function pendingWrite(
         recovered: !!old,
         async clear(outcome) {
           try {
-            await locked(files, (rows) => {
+            await locked(files, signal, (rows) => {
               if (
                 outcome === "unconfirmed" &&
                 rows.some(

@@ -2076,3 +2076,38 @@ test("slow write credential lookup times out before sending or recording", async
     await m.close();
   }
 });
+
+test("a sent note timeout keeps reconcile_first with a recovery warning", async () => {
+  const host = await cloudHost();
+  const m = await machine(
+    "laptop",
+    {
+      project: host.project,
+      fetch: async (_url, init) =>
+        new Promise<never>((_, reject) =>
+          init.signal?.addEventListener("abort", () =>
+            reject(new Error("timeout")),
+          ),
+        ),
+    },
+    await host.issue("laptop"),
+    undefined,
+    undefined,
+    500,
+  );
+  try {
+    await m.bind();
+    mkdirSync(join(m.home, ".forge", "cloud", "pending-writes.json"));
+    const reply = await m.call("memory.add", note);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT", retry: "reconcile_first" },
+    });
+    expect(reply.warnings.some((w) => w.code === "WRITE_RECOVERY_OFF")).toBe(
+      true,
+    );
+  } finally {
+    await m.close();
+    await host.close();
+  }
+}, 30000);
