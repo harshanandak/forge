@@ -452,6 +452,10 @@ for (const refused of [
 ] as const)
   test(`a refused cloud issue create (${refused.code}) followed by the same command does not replay the old refusal`, async () => {
     let refuse = true;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let overlap = false;
+    const lost = refused.code === "STORAGE_LIMIT_EXCEEDED";
     const seen: { requestId?: string; replayOnly?: boolean }[] = [];
     let backendOrigin = "";
     const proxy = createServer((req, res) => {
@@ -459,6 +463,7 @@ for (const refused of [
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk as Buffer);
         const body = Buffer.concat(chunks);
+        let drop = false;
         const isCommand =
           req.method === "POST" && req.url?.endsWith("/command");
         if (isCommand) {
@@ -476,6 +481,13 @@ for (const refused of [
                 ? {}
                 : { replayOnly: parsed.replayOnly }),
             });
+            if (overlap && !parsed.replayOnly) {
+              overlap = false;
+              started.resolve();
+              await release.promise;
+              drop = lost;
+              refuse = !lost;
+            }
             if (refuse) {
               refuse = false;
               const payload = JSON.stringify({
@@ -505,6 +517,10 @@ for (const refused of [
           ...(body.length > 0 ? { body } : {}),
         });
         const reply = Buffer.from(await upstream.arrayBuffer());
+        if (drop) {
+          res.destroy();
+          return;
+        }
         res.writeHead(upstream.status, {
           "content-type":
             upstream.headers.get("content-type") ?? "application/json",
@@ -557,6 +573,40 @@ for (const refused of [
         expect(seen[1]!.replayOnly).toBeUndefined();
         const list = await a.issue("list");
         expect(list["items"] as unknown[]).toHaveLength(1);
+        overlap = true;
+        const overlapping = [
+          "issue",
+          "create",
+          "--input",
+          JSON.stringify({ title: "overlap", kind: "task" }),
+        ];
+        const original = a.run(overlapping);
+        await started.promise;
+        try {
+          const replay = await a.run(overlapping);
+          expect(replay).toMatchObject({
+            ok: false,
+            error: { code: "INPUT_CONFLICT" },
+          });
+          expect(seen[3]).toMatchObject({
+            requestId: seen[2]!.requestId,
+            replayOnly: true,
+          });
+        } finally {
+          release.resolve();
+        }
+        const outcome = await original;
+        expect(outcome.ok).toBe(false);
+        if (lost)
+          expect(readPending(a.deviceRoot)).toContain(seen[2]!.requestId!);
+        else {
+          expect(outcome).toMatchObject({ error: { code: "QUOTA_EXHAUSTED" } });
+          expect(readPending(a.deviceRoot)).toBe("[]");
+        }
+        await a.call(overlapping);
+        expect(seen[4]!.replayOnly).toBe(lost ? true : undefined);
+        expect((await a.issue("list"))["items"]).toHaveLength(2);
+        const before = seen.length;
         const file = readdirSync(a.deviceRoot, {
           recursive: true,
           encoding: "utf8",
@@ -584,7 +634,7 @@ for (const refused of [
           "--input",
           JSON.stringify(input),
         ]);
-        expect(seen).toHaveLength(2);
+        expect(seen).toHaveLength(before);
         expect(blocked).toMatchObject({
           ok: false,
           error: { code: "UNAVAILABLE", retry: "never" },
@@ -593,7 +643,7 @@ for (const refused of [
           "Nothing was sent",
         );
         await a.issue("create", { ...input, intent_id: "deliberate" });
-        expect(seen).toHaveLength(3);
+        expect(seen).toHaveLength(before + 1);
       });
     } finally {
       await new Promise<void>((resolve) => proxy.close(() => resolve()));
