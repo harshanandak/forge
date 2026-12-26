@@ -1556,12 +1556,19 @@ function resolvedScope(config: MemoryConfig, services: Services): string {
   );
 }
 
+function expiryChange(value: NoteValue) {
+  const next = value.proposal?.validTo;
+  return next !== undefined && (next ?? undefined) !== value.validTo
+    ? next
+    : undefined;
+}
 interface DecideItem {
   readonly id: string;
   readonly revision: number;
   readonly text?: string;
   readonly removedOwnerTags?: readonly string[];
   readonly changedScope?: string | null;
+  readonly changedValidTo?: string | null;
 }
 interface DecideArgs {
   input: { items: DecideItem[]; approval?: Approval };
@@ -1658,6 +1665,11 @@ async function decide(
         expectedScope === undefined
           ? `${id} does not change its scope; ${outcome}. Retry without changedScope.`
           : `${id} changes its scope to ${JSON.stringify(expectedScope)}; ${outcome}. Retry with changedScope set to ${JSON.stringify(expectedScope)}.`,
+      );
+    if (decision === "accept" && item.changedValidTo !== expiryChange(old))
+      fail(
+        "PROPOSAL_CHANGED",
+        `${id} expiry differs; ${outcome}. Copy changedValidTo from memory.proposals.`,
       );
     if (written.has(id)) continue;
     written.add(id);
@@ -2436,6 +2448,9 @@ module.exports = {
           ...(removed === undefined
             ? []
             : [`removedOwnerTags [${dropped.join(", ")}]`]),
+          ...(nextValidTo !== old.validTo
+            ? [`changedValidTo ${JSON.stringify(nextValidTo ?? null)}`]
+            : []),
           ...(scope !== old.scope
             ? [`changedScope ${JSON.stringify(scope ?? null)}`]
             : []),
@@ -2727,7 +2742,7 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const skipText = parts[2] ?? "0";
+    const [skipText, deadline] = (parts[2] ?? "0").split("~");
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
@@ -2760,6 +2775,12 @@ module.exports = {
     });
     const wantedSet = new Set(wanted);
     const nowMs = Date.now();
+    if (deadline !== undefined && nowMs >= Number(deadline))
+      fail(
+        "INPUT_INVALID",
+        "A note expired. Restart the search without a cursor.",
+      );
+    let expires = Infinity;
     const candidates: {
       note: Note;
       source: Source;
@@ -2767,22 +2788,42 @@ module.exports = {
       served?: { text: string; trust: Trust };
     }[] = [];
     for (const page of pages) {
-      for (const note of page.records) {
-        if (note.value.deleted === true) continue;
-        if (input.includeExpired !== true && isExpired(note.value, nowMs))
-          continue;
-        if (
-          input.scope !== undefined &&
-          note.value.scope !== input.scope &&
-          note.value.proposal?.scope !== input.scope
-        )
-          continue;
-        if (
-          input.tag !== undefined &&
-          !note.value.tags.includes(input.tag) &&
-          note.value.proposal?.tags.includes(input.tag) !== true
-        )
-          continue;
+      for (const original of page.records) {
+        if (original.value.deleted === true) continue;
+        const { proposal, ...accepted } = original.value;
+        const eligible = (version: NoteValue | Proposal) =>
+          (input.scope === undefined || version.scope === input.scope) &&
+          (input.tag === undefined || version.tags.includes(input.tag)) &&
+          (input.includeExpired === true ||
+            typeof version.validTo !== "string" ||
+            Date.parse(version.validTo) > nowMs);
+        if (input.includeExpired !== true)
+          for (const end of [accepted.validTo, proposal?.validTo]) {
+            if (end && Date.parse(end) > nowMs)
+              expires = Math.min(expires, Date.parse(end));
+          }
+        const live = eligible(accepted);
+        const pending = proposal !== undefined && eligible(proposal);
+        if (!live && !pending) continue;
+        let note = original;
+        if (!pending && proposal !== undefined)
+          note = { ...original, value: accepted };
+        if (!live && proposal) {
+          const { scope: _scope, validTo: _expiry, ...base } = accepted;
+          note = {
+            ...original,
+            value: {
+              ...base,
+              text: proposal.text,
+              tags: proposal.tags,
+              status: "proposed",
+              ...(proposal.scope === undefined
+                ? {}
+                : { scope: proposal.scope }),
+              ...(proposal.validTo ? { validTo: proposal.validTo } : {}),
+            },
+          };
+        }
         if (input.trust !== undefined) {
           const served = searchText(note, wanted);
           if (served.trust !== input.trust) continue;
@@ -2858,7 +2899,7 @@ module.exports = {
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${at > 0 && Number.isFinite(expires) ? `~${expires}` : ""}`;
     const olderBounds = pages.map((page) => {
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
@@ -4313,6 +4354,7 @@ module.exports = {
       tags: readonly string[];
       removedOwnerTags: string[];
       changedScope?: string | null;
+      changedValidTo?: string | null;
       text: string;
       proposedBy: { kind: string; id: string };
       value: NoteValue;
@@ -4332,6 +4374,7 @@ module.exports = {
           const waiting = value.proposal;
           if (waiting === undefined && value.status !== "proposed") continue;
           const scope = waiting === undefined ? value.scope : waiting.scope;
+          const changedValidTo = expiryChange(value);
           entries.push({
             id,
             revision: record.revision,
@@ -4349,6 +4392,7 @@ module.exports = {
             waiting.scope !== value.scope
               ? { changedScope: waiting.scope ?? null }
               : {}),
+            ...(changedValidTo === undefined ? {} : { changedValidTo }),
             text: waiting === undefined ? value.text : waiting.text,
             value,
             proposedBy: {

@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { memoryOwnerAsk } from "../../../src/assembly/approval.ts";
 import { createHash } from "node:crypto";
 import {
   accepted,
@@ -422,10 +423,24 @@ test("editing validTo on an accepted owner-tagged note creates a pending proposa
   };
   expect(rulesBefore.receipt.selected.map((s) => s.id)).toContain(rule.id);
 
-  await call("memory.accept", {
-    items: await decisionItems(call, [rule.id]),
-    approval: ownerApproval,
-  });
+  async function confirmExpiry(changedValidTo: string | null) {
+    const queue = (await call("memory.proposals")) as {
+      groups: { items: { changedValidTo?: string | null }[] }[];
+    };
+    expect(queue.groups[0]?.items[0]?.changedValidTo).toBe(changedValidTo);
+    const items = await decisionItems(call, [rule.id]);
+    await expect(
+      Promise.resolve().then(() =>
+        call("memory.accept", { items, approval: ownerApproval }),
+      ),
+    ).rejects.toMatchObject({ error: { code: "PROPOSAL_CHANGED" } });
+    const confirmed = items.map((item) => ({ ...item, changedValidTo }));
+    expect(memoryOwnerAsk("memory.accept", { items: confirmed })).toContain(
+      changedValidTo ?? "no expiry",
+    );
+    await call("memory.accept", { items: confirmed, approval: ownerApproval });
+  }
+  await confirmExpiry(PAST);
   const afterAccept = (await call("memory.show", { id: rule.id })) as {
     note: { validTo?: string; revision: number };
   };
@@ -447,10 +462,7 @@ test("editing validTo on an accepted owner-tagged note creates a pending proposa
   expect(pendingClear.note.validTo).toBe(PAST);
   expect(pendingClear.note.proposal?.validTo).toBeNull();
 
-  await call("memory.accept", {
-    items: await decisionItems(call, [rule.id]),
-    approval: ownerApproval,
-  });
+  await confirmExpiry(null);
   const reactivated = (await call("memory.show", { id: rule.id })) as {
     note: { validTo?: string };
   };
@@ -584,3 +596,61 @@ test("expired rules do not block an identical addition or a proposed edit", asyn
     status: "added",
   });
 }, 30_000);
+
+test("search restricts each pending revision by expiry and scope", async () => {
+  const { call } = makeHarness(NOW_ISO);
+  const rule = await accepted<{ id: string }>(call, {
+    level: "device",
+    scope: "alpha",
+    text: "original marble",
+    tags: ["rule"],
+  });
+  await call("memory.add", {
+    id: rule.id,
+    expectRevision: 2,
+    text: "pending zircon",
+    scope: "beta",
+    validTo: PAST,
+  });
+  for (const filters of [
+    { scope: "alpha", includeExpired: true },
+    { scope: "beta" },
+  ]) {
+    expect(
+      await call("memory.search", { query: "zircon", ...filters }),
+    ).toMatchObject({ hits: [] });
+  }
+  expect(
+    await call("memory.search", {
+      query: "zircon",
+      scope: "beta",
+      includeExpired: true,
+    }),
+  ).toMatchObject({ matched: 1 });
+});
+test("search refuses an offset after expiry changes its window", async () => {
+  const clock = fixedDate(NOW_ISO);
+  const entry = loadEntry("memory", undefined, { Date: clock });
+  const state = memoryState();
+  const services = { state, levels: { ...state, inProject: false } };
+  const call = async (op: string, input: object) =>
+    entry[op]!({ input, config: {}, services });
+  await call("memory.add", {
+    level: "device",
+    text: "quartz distant mountain",
+    tags: ["fact"],
+  });
+  await call("memory.add", {
+    level: "device",
+    text: "quartz",
+    validTo: FUTURE,
+    tags: ["fact"],
+  });
+  const query = { query: "quartz", level: "device", limit: 1 };
+  const page = (await call("memory.search", query)) as { next: string };
+  expect(page.next).toBeDefined();
+  clock.now = () => Date.parse(FUTURE);
+  await expectInputInvalid(() =>
+    call("memory.search", { ...query, cursor: page.next }),
+  );
+});
