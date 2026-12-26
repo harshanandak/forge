@@ -34,7 +34,7 @@ interface Fields {
 // Walks the dependencies `id` would have, depth first and in order, as the local graph check does: a cycle
 // or a missing issue refuses the change, and a missing one is named before a cycle. Each issue is read once.
 function checkGraph(
-  owner: StateOwner,
+  read: DependencyReader,
   id: string,
   dependencies: readonly string[],
   prefix: string,
@@ -57,7 +57,7 @@ function checkGraph(
     if (state !== undefined) continue;
     if (++reads > MAX_SCAN_ROWS)
       throw fail("UNAVAILABLE", "Dependency graph is over its read budget");
-    const record = owner.get(NAMESPACE, `issue:${next}`);
+    const record = read(next);
     if (record === undefined) {
       missing ??= next;
       seen.set(next, "done");
@@ -66,7 +66,7 @@ function checkGraph(
     seen.set(next, "active");
     stack.push({
       id: next,
-      dependencies: checkedValue({ ...record }, next).dependsOn,
+      dependencies: record,
       index: 0,
     });
   }
@@ -74,6 +74,23 @@ function checkGraph(
     throw fail("NOT_FOUND", `Issue ${shownId(missing, prefix)} was not found`);
   if (cycle)
     throw fail("INPUT_CONFLICT", "Dependencies must not contain a cycle");
+}
+
+type DependencyReader = (id: string) => readonly string[] | undefined;
+
+export function checkedDepInput(input: unknown): Fields {
+ if (validateWithSchema(DepInput,input).length)
+ throw fail("INPUT_INVALID","input must be { id, target, action, expectRevision } with valid issue ids");
+ return input as Fields;
+}
+
+export function changedDependencies(
+ read: DependencyReader, id: string, current: readonly string[], target:string, action:Fields["action"], prefix:string
+){
+ const dependsOn = action === "add" ? [...new Set([...current,target])] : current.filter(dependency=>dependency!==target);
+ if(dependsOn.length>MAX_DEPENDENCIES) throw fail("INPUT_INVALID","At most 256 dependencies are allowed");
+ checkGraph(read,id,dependsOn,prefix);
+ return dependsOn;
 }
 
 /** Adds or removes one dependency of one issue, or returns the recorded answer while the caller still holds its lease. */
@@ -88,12 +105,7 @@ export function depIssue(
     "issue.dep",
     call,
     (input, prefix): Fields => {
-      if (validateWithSchema(DepInput, input).length > 0)
-        throw fail(
-          "INPUT_INVALID",
-          "input must be { id, target, action, expectRevision } with valid issue ids",
-        );
-      const { id: given, target, ...rest } = input as Fields;
+      const { id: given, target, ...rest } = checkedDepInput(input);
       const mint = minted(db);
       const id = storedId(given, prefix, mint);
       // The local order: an absent issue is named, as the caller wrote it, before the target is read.
@@ -107,13 +119,10 @@ export function depIssue(
         { ...owner.get(NAMESPACE, held.subject)! },
         id,
       );
-      const dependsOn =
-        action === "add"
-          ? [...new Set([...current.dependsOn, target])]
-          : current.dependsOn.filter((dependency) => dependency !== target);
-      if (dependsOn.length > MAX_DEPENDENCIES)
-        throw fail("INPUT_INVALID", "At most 256 dependencies are allowed");
-      checkGraph(owner, id, dependsOn, prefix);
+      const dependsOn = changedDependencies(next=>{
+ const record=owner.get(NAMESPACE,`issue:${next}`);
+ return record===undefined?undefined:checkedValue({...record},next).dependsOn;
+ },id,current.dependsOn,target,action,prefix);
       const written = owner.put(
         NAMESPACE,
         held.subject,
