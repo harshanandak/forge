@@ -1208,6 +1208,7 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (call.replayOnly) expiredReplay(false);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {

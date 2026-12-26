@@ -259,6 +259,21 @@ export function createMcpTransport(): McpTransportPort {
         const input = Readable.fromWeb(options.input);
         const output = Writable.fromWeb(options.output);
         const transport = new StdioServerTransport(input, output);
+        const pending = new Map<string | number, () => Promise<void>>();
+        const send = transport.send.bind(transport);
+        transport.send = async (message) => {
+          if (!("id" in message) || message.id == null || "method" in message)
+            return send(message);
+          const confirm = pending.get(message.id);
+          pending.delete(message.id);
+          await send(message);
+          if (confirm && "result" in message) {
+            await new Promise<void>((resolve, reject) =>
+              output.write("", (err) => (err ? reject(err) : resolve())),
+            );
+            await confirm();
+          }
+        };
         output.once("error", () => {
           input.destroy();
           options.onOutputError?.();
@@ -314,8 +329,12 @@ export function createMcpTransport(): McpTransportPort {
               );
               if (result === undefined)
                 throw new ProtocolError(-32602, "Unknown tool.");
+              const content = JSON.stringify(result);
+              const confirm = options.takeConfirmation?.(result);
+              if (confirm && !ctx.mcpReq.signal.aborted)
+                pending.set(ctx.mcpReq.id, confirm);
               return {
-                content: [{ type: "text", text: JSON.stringify(result) }],
+                content: [{ type: "text", text: content }],
                 structuredContent: { ...result },
                 isError: !result.ok,
               };
