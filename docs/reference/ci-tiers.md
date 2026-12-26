@@ -22,10 +22,12 @@ push a commit or reopen the pull request to run it again.
 Require Edited PR title through repository policy only if it is also arranged
 to report on every required event.
 
-On main, Changes skips Windows comment admission only after confirming successful
-main push CI for the exact previous tip and finding no guard inputs changed
-between that tip and the pushed commit. Missing history, a dropped run or an
-unavailable API keeps admission enabled. Manual full runs always include it.
+On main, Changes checks the 30 most recent successful main push CI runs,
+newest first. It uses the first local commit at or behind the previous tip
+on its ancestry chain. Windows comment admission skips only if no guard input
+differs between that commit and the new tip, including changes carried through
+failed or cancelled pushes. Missing history, no match or an unavailable API
+keeps admission enabled. Manual full runs always include it.
 
 Changes selects four Windows Node 24 source shards for ready code pull requests
 and merge groups unless every changed path is on the Linux-only allowlist and
