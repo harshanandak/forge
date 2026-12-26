@@ -5,10 +5,18 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
 import { mcpGuide } from "../contract/mcp-guide.ts";
 import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
-import type { McpTransportPort } from "../ports/mcp-transport.ts";
+import { pathIsDirectory } from "../adapters/store-sqlite/file-ops.ts";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nodeProjectPathProbe } from "../adapters/fs/project-files.ts";
+import type { Unavailable } from "../generated/types.ts";
+import type {
+  McpServeOptions,
+  McpTransportPort,
+} from "../ports/mcp-transport.ts";
 import type { Assembly } from "./index.ts";
 import { randomUUID } from "node:crypto";
-import { localContext, localSession } from "./index.ts";
+import { createAssembly, localContext, localSession } from "./index.ts";
 import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
 import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
@@ -27,9 +35,12 @@ export const COMPACT_MCP_OPERATIONS: readonly string[] = [
 ];
 
 /** Hidden, unadmitted names still reach the same runtime refusal through direct MCP calls. */
-export function assemblyMcp(assembly: Assembly): McpTransportPort {
+function providers(assembly: Assembly, options: McpServeOptions) {
   return {
-    async open(options) {
+    async prepare(): Promise<
+      | { ok: false; unavailable: Unavailable }
+      | { ok: true; value: McpServeOptions }
+    > {
       try {
         void assembly.exposure;
       } catch (error) {
@@ -196,12 +207,10 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
           return { prompts: created, initialInstructions: instructions() };
         },
       );
-      const { createMcpTransport } =
-        await import("../adapters/mcp-transport/index.ts");
       const pending = new WeakMap<object, () => Promise<void>>();
-      return createMcpTransport().open({
-        takeConfirmation: (result) => pending.get(result),
+      const value: McpServeOptions = {
         ...options,
+        takeConfirmation: (result) => pending.get(result),
         instructions: () => initialInstructions,
         skills: assembly.mcpSkills,
         contextDocs: createProjectContextResources(
@@ -286,7 +295,106 @@ export function assemblyMcp(assembly: Assembly): McpTransportPort {
             return answer;
           },
         },
+      };
+      return { ok: true, value };
+    },
+  };
+}
+
+function localDirectory(uri: string) {
+  try {
+    if (!/^file:\/\//i.test(uri)) return;
+    const url = new URL(uri);
+    if (url.host || url.pathname.startsWith("//")) return;
+    const root = nodeProjectPathProbe(fileURLToPath(url)).realRoot();
+    if (root && pathIsDirectory(root)) return root;
+  } catch {
+    return;
+  }
+}
+
+export function assemblyMcp(
+  assembly: Assembly,
+  discoverRoots = false,
+): McpTransportPort {
+  return {
+    async open(options) {
+      const start = await providers(assembly, options).prepare();
+      if (!start.ok) return start;
+      const { createMcpTransport } =
+        await import("../adapters/mcp-transport/index.ts");
+      const initial = start.value;
+      if (
+        !discoverRoots ||
+        nodeProjectPathProbe(assembly.root).realPath(
+          join(".forge", "config.yaml"),
+        )
+      )
+        return createMcpTransport().open(initial);
+      let selected: Assembly | undefined;
+      const ready = Promise.withResolvers<McpServeOptions>();
+      const bind = async (uri: string | undefined, reason: string) => {
+        const root = uri && localDirectory(uri);
+        if (!root) {
+          process.stderr.write(
+            `Forge MCP: ${reason} Using the start folder.\n`,
+          );
+          return initial;
+        }
+        selected = await createAssembly({
+          root,
+          deviceRoot: assembly.deviceRoot,
+          singleFlight: false,
+        });
+        const result = await providers(selected, options).prepare();
+        if (!result.ok) throw new Error("Project preparation failed.");
+        return result.value;
+      };
+      let selectedOptions: McpServeOptions | undefined;
+      const project = ready.promise.then((value) => {
+        selectedOptions = value;
+        return value;
       });
+      void project.catch(() => undefined);
+      const opened = await createMcpTransport((uri, reason) =>
+        ready.resolve(bind(uri, reason)),
+      ).open({
+        ...initial,
+        takeConfirmation: (result) =>
+          (selectedOptions ?? initial).takeConfirmation?.(result),
+        handlers: {
+          listTools: async () => (await project).handlers.listTools(),
+          callTool: async (...args) =>
+            (await project).handlers.callTool(...args),
+        },
+        prompts: {
+          list: async () => (await project).prompts!.list(),
+          get: async (...args) => (await project).prompts!.get(...args),
+        },
+        skills: {
+          catalog: async () => (await project).skills!.catalog(),
+          manifests: async (uri) => (await project).skills!.manifests(uri),
+        },
+        contextDocs: {
+          list: async () => (await project).contextDocs!.list(),
+          read: async (uri) => (await project).contextDocs!.read(uri),
+        },
+      });
+      if (!opened.ok) return opened;
+      let closing: Promise<void> | undefined;
+      const close = async () => {
+        ready.resolve(initial);
+        try {
+          await opened.handle.close();
+        } finally {
+          await project.catch(() => undefined);
+          await selected?.close();
+        }
+      };
+      return {
+        ok: true,
+        handle: { ...opened.handle, close: () => (closing ??= close()) },
+      };
     },
   };
 }

@@ -167,6 +167,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to run the built remote hold command outside a checkout.",
   "test/assembly/remote-ssh.integration.test.ts":
     "Launches selected Node for the built serve and remote commands over real OpenSSH.",
+  "test/assembly/live-sync.integration.test.ts":
+    "Exercises the selected Node CLI and its detached refresher over loopback.",
   "test/assembly/two-client-sync.integration.test.ts":
     "Launches selected Node for the loopback host and two isolated CLI clients.",
   "test/assembly/report-sender-launch.integration.test.ts":
@@ -277,6 +279,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/backup.integration.test.ts":
+    "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":
     "Launches selected Node to start built Serve commands at the same time.",
   "test/serve/reader.integration.test.ts":

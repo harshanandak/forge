@@ -4,10 +4,12 @@
   "additionalProperties": false,
   "properties": {
     "from": {
+      "description": "The result shows the backup time. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.",
       "type": "string",
       "minLength": 1
     },
     "dataDir": {
+      "description": "If interrupted, restore again into a clean, empty directory. Startup and admin commands refuse incomplete restores.",
       "type": "string",
       "minLength": 1
     }

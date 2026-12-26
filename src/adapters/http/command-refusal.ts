@@ -5,6 +5,7 @@ import {
   validateLeaseHolder,
   validateLeaseRecord,
 } from "../../generated/validators.ts";
+import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
 import type { LeaseConflict, LeaseHolder } from "../../generated/types.ts";
 import { storageDetailsOf, type StorageDetails } from "./storage-refusal.ts";
 
@@ -17,6 +18,7 @@ export interface RefusalDetails {
   readonly lease?: LeaseConflict;
   readonly observed?: { readonly blockers: readonly Blocker[] };
   readonly repair?: string;
+  readonly storageMessage?: string;
   readonly storage?: StorageDetails;
 }
 
@@ -117,6 +119,24 @@ const clean = (details: RefusalDetails, token: string) =>
     (text) => !DEVICE_TOKEN.test(text) && !/[\p{Cc}\p{Cf}]/u.test(text),
   );
 
+export function storageFields(
+  error: Record<string, unknown>,
+  token: string,
+): RefusalDetails {
+  const storage = storageDetailsOf(error.observed);
+  const message = error.message;
+  return {
+    ...(storage ? { storage } : {}),
+    ...(typeof message === "string" &&
+    message.trim() &&
+    message.length <= 2000 &&
+    redactDiagnosticPaths(message) === message &&
+    clean({ storageMessage: message }, token)
+      ? { storageMessage: message }
+      : {}),
+  };
+}
+
 /** The details this code carries for this call, or undefined when what the server sent is not usable. */
 export function refusalDetails(
   code: string,
@@ -149,8 +169,7 @@ export function refusalDetails(
   ) {
     if (call.op !== "issue.close") return undefined;
   } else if (code === "STORAGE_LIMIT_EXCEEDED") {
-    const storage = storageDetailsOf(error.observed);
-    if (storage !== undefined) details = { storage };
+    details = storageFields(error, token);
   } else if (code.startsWith("LEASE_")) {
     if (suffix === undefined) return undefined;
     const lease = conflictOf(

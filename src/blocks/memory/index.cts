@@ -45,6 +45,7 @@ const {
 
 type Level = "device" | "project";
 interface Services {
+  readonly commandsFor?: (declaredOp: string) => readonly string[];
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
@@ -1748,6 +1749,7 @@ module.exports = {
       updated: string;
       source: number;
       number: number;
+      groupKey: string;
     }[] = [];
     for (const [sourceIndex, source] of sources.entries()) {
       const replacements: Replacements = new Map();
@@ -1794,6 +1796,13 @@ module.exports = {
               id: note.id,
               revision: note.record.revision,
               updated: contentTime(source.state, note.record, note.value),
+              groupKey: JSON.stringify([
+                noteScope,
+                value.text,
+                trustOf(note.record, note.value),
+                value.kind ?? "note",
+                [...value.tags].sort(),
+              ]),
               source: sourceIndex,
               number: note.number,
             });
@@ -1830,6 +1839,7 @@ module.exports = {
         a.source - b.source ||
         a.number - b.number,
     );
+    const groups = new Map<string, { index: number; sources: string }>();
     for (const rule of rules) {
       const identity = {
         id: rule.id,
@@ -1837,8 +1847,16 @@ module.exports = {
         scope: rule.scope,
       };
       const note = rule.text.replace(/[\s\u0085]+/gu, " ").trim();
-      const line = `- [${rule.scope}] ${rule.id} (created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`}) ${note}`;
-      const size = line.length + (lines.length ? 1 : 0);
+      const key = rule.groupKey;
+      const group = groups.get(key);
+      const datesLabel = `(created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`})`;
+      const source = `${rule.id}@${rule.revision} ${datesLabel}`;
+      const sources = group ? `${group.sources}, ${source}` : source;
+      const label = group ? sources : `${rule.id} ${datesLabel}`;
+      const line = `- [${rule.scope}] ${label} ${note}`;
+      const size = group
+        ? line.length - lines[group.index]!.length
+        : line.length + (lines.length ? 1 : 0);
       if (used + size > 6000) {
         omittedCount++;
         if (omitted.length < 50)
@@ -1846,7 +1864,9 @@ module.exports = {
         continue;
       }
       used += size;
-      lines.push(line);
+      const index = group?.index ?? lines.length;
+      lines[index] = line;
+      groups.set(key, { index, sources });
       selected.push(identity);
     }
     if (omittedCount)
@@ -3354,7 +3374,7 @@ module.exports = {
         ...(stopped ? { stopped } : {}),
         ...(!complete
           ? {
-              next: `forge memory move --scope ${input.scope} --to project --limit ${limit}`,
+              next: `${services.commandsFor?.("memory.move")[0] ?? "forge memory move"} --scope ${input.scope} --to project --limit ${limit}`,
             }
           : {}),
       };

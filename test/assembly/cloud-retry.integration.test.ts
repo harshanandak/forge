@@ -1,3 +1,5 @@
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:http";
@@ -805,3 +807,65 @@ for (const mode of ["CLI", "MCP"])
       }),
     30000,
   );
+
+test(
+  "MCP confirms an issue create in the client root when started outside a project",
+  () =>
+    withLoopbackHost(async (a, origin, connect) => {
+      await connect(origin);
+      const child = spawn("node", [bin, "--mcp"], {
+        cwd: a.env.HOME,
+        env: a.env,
+        timeout: 20000,
+      });
+      const closed = once(child, "close");
+      child.stderr.resume();
+      const lines = createInterface({ input: child.stdout })[
+        Symbol.asyncIterator
+      ]();
+      const send = (frame: object) =>
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+      const next = async () => {
+        const line = await lines.next();
+        if (line.done) throw new Error("MCP closed before answering");
+        return JSON.parse(line.value) as { id: number; method?: string };
+      };
+      try {
+        send({
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: { roots: { listChanged: true } },
+            clientInfo: { name: "confirmation", version: "1" },
+          },
+        });
+        expect(await next()).toMatchObject({ id: 1 });
+        send({ method: "notifications/initialized" });
+        const roots = await next();
+        expect(roots.method).toBe("roots/list");
+        send({
+          id: roots.id,
+          result: { roots: [{ uri: pathToFileURL(a.cwd).href }] },
+        });
+        send({
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "issue_create",
+            arguments: { title: "client root", kind: "task" },
+          },
+        });
+        expect(await next()).toMatchObject({
+          id: 2,
+          result: { structuredContent: { ok: true, op: "issue.create" } },
+        });
+      } finally {
+        child.stdin.end();
+        await closed;
+      }
+      expect(child.exitCode).toBe(0);
+      expect(readPending(a.deviceRoot)).toBe("[]");
+    }),
+  30000,
+);
