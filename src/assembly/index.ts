@@ -2665,6 +2665,12 @@ async function assemble(
     ...(mcp
       ? {
           isForegroundOnly(op: string) {
+            if (
+              discoveryOperations.some(
+                (entry) => entry.op === op && entry.declaration.foregroundOnly,
+              )
+            )
+              return true;
             const call = callScope();
             return mcpSnapshot(call).candidates.some(
               (entry) => entry.op === op && entry.declaration.foregroundOnly,
@@ -2987,6 +2993,8 @@ async function assemble(
               entry.declaration,
               request.op,
             );
+          if (entry.declaration.foregroundOnly && !foreground)
+            throw new ForgeFailure(foregroundRequired);
           if (!entry.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
@@ -3387,6 +3395,35 @@ async function assemble(
               ...success(request.op, reconciled),
               warnings: call.warnings,
             };
+          }
+          if (request.op === "block.dev") {
+            const { runBlockDev } = await import("./block-dev.ts");
+            const result = await runBlockDev(
+              root,
+              {
+                path: String(input.path),
+                ...(typeof input.op === "string" ? { op: input.op } : {}),
+                ...(record(input.input) === undefined
+                  ? {}
+                  : { input: record(input.input)! }),
+                ...(typeof input.watch === "boolean"
+                  ? { watch: input.watch }
+                  : {}),
+                ...(typeof input.debounceMs === "number"
+                  ? { debounceMs: input.debounceMs }
+                  : {}),
+                ...(typeof input.maxReloads === "number"
+                  ? { maxReloads: input.maxReloads }
+                  : {}),
+              },
+              {
+                ...(signal === undefined ? {} : { signal }),
+                onEvent: (event) => {
+                  process.stderr.write(`${JSON.stringify(event)}\n`);
+                },
+              },
+            );
+            return { ...success(request.op, result), warnings: call.warnings };
           }
           if (request.op === "block.new") {
             checkCancellation(signal);

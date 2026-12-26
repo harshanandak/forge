@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "required": ["path", "reloads", "lastDigest", "cleanedUp", "events"],
+  "properties": {
+    "path": { "type": "string" },
+    "reloads": { "type": "integer", "minimum": 0 },
+    "lastDigest": { "type": ["string", "null"] },
+    "cleanedUp": { "type": "boolean" },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["event", "reload", "ok", "elapsedMs"],
+        "properties": {
+          "event": { "const": "reload" },
+          "reload": { "type": "integer", "minimum": 1 },
+          "ok": { "type": "boolean" },
+          "digest": { "type": "string" },
+          "result": {},
+          "error": { "type": "object" },
+          "elapsedMs": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -55,6 +55,11 @@
       "summary": "Write a five-file forge.block/1 starter directory and verify it with block.check without overwriting existing files.",
       "examples": [{ "input": { "path": "./my-block" } }]
     },
+    "block.dev": {
+      "title": "Develop a local block",
+      "summary": "Watch a local block directory, re-run block.check and invoke an optional operation in an isolated throwaway session with zero effects granted.",
+      "examples": [{ "input": { "path": "./my-block", "watch": false } }]
+    },
     "block.reconcile": {
       "title": "Reconcile custom blocks",
       "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",

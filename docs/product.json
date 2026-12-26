@@ -163,6 +163,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.dev",
+          "cli": "forge block dev",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "block.reconcile",
           "cli": "forge block reconcile",
           "mcp": { "exposure": "human-only" }
