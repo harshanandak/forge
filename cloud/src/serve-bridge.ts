@@ -70,7 +70,7 @@ import { exportV3 } from "./v3-export.ts";
 import {
   EXPORT_STREAM_CONTENT_TYPE,
   createExportNdjsonStream,
-  exportV3SinglePage,
+  wantsExportStream,
 } from "./v3-export-stream.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
 import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
@@ -1723,11 +1723,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (call.auth.kind !== "admin")
         throw fail("AUTH_INVALID", "An admin token is required");
       const projectIdentity = exportIdentityOf(body);
-      const streamRequested =
-        /(?:^|,)\s*application\/x-ndjson(?:\s*;|\s*,|\s*$)/i.test(
-          call.accept ?? "",
-        ) || new URLSearchParams(call.search).get("format") === "stream";
-      if (streamRequested)
+      if (wantsExportStream(call.accept, call.search))
         return {
           status: 200,
           body: undefined,
@@ -1752,26 +1748,6 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         undefined,
         undefined,
         projectIdentity,
-      );
-      return { status: 200, body: { ok: true, value } };
-    }
-    if (route === "export/page" && call.method === "GET") {
-      if (call.auth.kind !== "admin")
-        throw fail("AUTH_INVALID", "An admin token is required");
-      const params = new URLSearchParams(call.search);
-      const rawIndex = params.get("index") ?? "";
-      const index = /^[0-9]+$/.test(rawIndex) ? Number(rawIndex) : NaN;
-      const pin = params.get("pin") ?? "";
-      if (!Number.isSafeInteger(index))
-        throw fail("INPUT_INVALID", "index must be a non-negative integer");
-      if (pin === "") throw fail("INPUT_INVALID", "pin is required");
-      const value = exportV3SinglePage(
-        db,
-        seal,
-        call.project,
-        Project.admitLeaseRequest,
-        index,
-        pin,
       );
       return { status: 200, body: { ok: true, value } };
     }

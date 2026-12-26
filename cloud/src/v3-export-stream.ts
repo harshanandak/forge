@@ -2,21 +2,53 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
-import { createExportPageReader, exportV3Stream } from "./v3-export.ts";
+import { exportV3Stream } from "./v3-export.ts";
 import { hasRetainedV3Restore, hasV3Restore } from "./v3-restore.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
   COMMITS,
   readSealedRoot,
-  unavailable,
   type PortableBackingPages,
 } from "./v3-store.ts";
 
 export const EXPORT_STREAM_CONTENT_TYPE = "application/x-ndjson";
 export const EXPORT_STREAM_FORMAT = "forge-cloud-export-stream/1";
 
+export type ExportFrame =
+  | {
+      readonly type: "manifest";
+      readonly format: typeof EXPORT_STREAM_FORMAT;
+      readonly pin: string;
+      readonly manifest: ReturnType<typeof exportV3Stream>["manifest"];
+      readonly pageCount: number;
+    }
+  | {
+      readonly type: "page";
+      readonly index: number;
+      readonly id: string;
+      readonly body: string;
+    }
+  | { readonly type: "done"; readonly pin: string; readonly pageCount: number };
+
+export function wantsExportStream(
+  accept: string | undefined,
+  search: string,
+): boolean {
+  if (new URLSearchParams(search).get("format") === "stream") return true;
+  return (accept ?? "").split(",").some((entry) => {
+    const [media, ...parameters] = entry
+      .toLowerCase()
+      .split(";")
+      .map((part) => part.trim());
+    if (media !== EXPORT_STREAM_CONTENT_TYPE) return false;
+    const quality = parameters.find((parameter) => parameter.startsWith("q="));
+    return quality === undefined || Number(quality.slice(2)) > 0;
+  });
+}
+
 const encoder = new TextEncoder();
-const line = (value: unknown) => encoder.encode(`${JSON.stringify(value)}\n`);
+const line = (value: ExportFrame) =>
+  encoder.encode(`${JSON.stringify(value)}\n`);
 function fail(
   code: string,
   message: string,
@@ -136,54 +168,4 @@ export function createExportNdjsonStream(
     },
     { highWaterMark: 0 },
   );
-}
-
-export function exportV3SinglePage(
-  db: SqlDatabase,
-  seal: Seal,
-  source: string,
-  admit: AdmitLeaseRequest,
-  pageIndex: number,
-  expectedPin: string,
-  transcriptPages?: number,
-  bucketFillBytes?: number,
-  backing?: PortableBackingPages,
-) {
-  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0)
-    fail("INPUT_INVALID", "index must be a non-negative integer");
-  if (typeof expectedPin !== "string" || expectedPin === "")
-    fail("INPUT_INVALID", "pin is required");
-  const { manifest, pin, rootHash } = exportV3Stream(
-    db,
-    seal,
-    source,
-    admit,
-    transcriptPages,
-    bucketFillBytes,
-    backing,
-  );
-  if (pin !== expectedPin)
-    fail("INPUT_CONFLICT", "Cloud v3 export pin changed", "reconcile_first");
-  const { root } = readSealedRoot(db, seal);
-  assertUnchanged(db, seal, rootHash, root.coveredHead);
-  const entry = root.pages[pageIndex];
-  if (entry === undefined)
-    fail("NOT_FOUND", "Export page index is out of range");
-  const body = createExportPageReader(db, root, backing).read(entry.id);
-  if (
-    body === undefined ||
-    Buffer.byteLength(body) !== entry.bytes ||
-    digestBytes(body) !== entry.hash
-  )
-    throw unavailable();
-  assertUnchanged(db, seal, rootHash, root.coveredHead);
-  return {
-    pin,
-    index: pageIndex,
-    id: entry.id,
-    body,
-    bytes: entry.bytes,
-    hash: entry.hash,
-    pageCount: manifest.pages.length,
-  };
 }

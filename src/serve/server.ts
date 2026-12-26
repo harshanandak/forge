@@ -292,7 +292,24 @@ function uploadKey(project: string, auth: ServeAuth, route: string): string {
     : JSON.stringify([project, "admin", route]);
 }
 
-async function sendStream(
+function waitForDrain(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const resume = () => {
+      response.off("drain", resume);
+      response.off("close", resume);
+      request.off("aborted", resume);
+      resolve();
+    };
+    response.once("drain", resume);
+    response.once("close", resume);
+    request.once("aborted", resume);
+  });
+}
+
+export async function sendStream(
   request: IncomingMessage,
   response: ServerResponse,
   reply: ServeReply,
@@ -314,25 +331,18 @@ async function sendStream(
   };
   response.once("close", onClose);
   request.once("aborted", cancel);
-  response.writeHead(reply.status, {
-    "content-type": "application/x-ndjson",
-    ...(reply.headers ?? {}),
-    "cache-control": "no-store",
-    connection: "close",
-  });
   try {
+    response.writeHead(reply.status, {
+      "content-type": "application/x-ndjson",
+      ...(reply.headers ?? {}),
+      "cache-control": "no-store",
+      connection: "close",
+    });
     while (!stopped && !response.destroyed) {
       const chunk = await reader.read();
       if (chunk.done || stopped || response.destroyed) break;
       if (!response.write(chunk.value) && !stopped && !response.destroyed)
-        await new Promise<void>((resolve) => {
-          const done = () => (
-            response.off("drain", done),
-            response.off("close", done),
-            resolve()
-          );
-          response.once("drain", done).once("close", done);
-        });
+        await waitForDrain(request, response);
     }
     if (!stopped && !response.destroyed && !response.writableEnded)
       response.end();

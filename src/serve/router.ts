@@ -10,7 +10,6 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "status",
   "dump",
   "export",
-  "export/page",
   "restore",
   "restore/verify",
   "restore/promote",

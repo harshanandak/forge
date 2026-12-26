@@ -12,10 +12,26 @@ is one-way. Buffering full JSON exports exceeds the 128 MB Durable Object memory
 ## Decision
 
 Stream exports as NDJSON (`application/x-ndjson`, `forge-cloud-export-stream/1`):
-`manifest`, one `page` per pull, and `done`. Pair with pinned single-page reads
-(`GET /export/page?index=<n>&pin=<pin>`). Up-front failures return HTTP errors before
+`manifest`, one `page` per pull, and `done`.
+Up-front failures return HTTP errors before
 bytes; mid-stream failures omit `done`. Legacy JSON `POST /export` stays unchanged
 without `Accept: application/x-ndjson` or `?format=stream`.
+
+## Consistency and cancellation
+
+The server verifies the export once before sending headers. It releases the
+project queue before sending the manifest so a slow reader cannot block writes.
+Each pull checks the sealed root, restore state and commit tail. A concurrent
+write invalidates the export even if the checkpoint has not changed.
+
+The client must match the final pin and page count to the manifest and reject
+an incomplete response. Restart from a fresh manifest after an interruption.
+There is no page endpoint because verifying the export for every page would
+repeat the full scan.
+
+The server waits for HTTP drain before pulling another page. Disconnecting
+cancels the reader. Shutdown drains active requests before closing project
+databases.
 
 ## Rollout gate
 
