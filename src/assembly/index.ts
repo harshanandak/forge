@@ -1,3 +1,4 @@
+import { boardText } from "./board-text.ts";
 import {
   deviceRootOverride,
   privateLocation,
@@ -2516,6 +2517,7 @@ async function assemble(
         return undefined;
       }
     },
+    textLines: boardText,
     upgradeHint(op) {
       try {
         const parsed = parseOperationName(op);
