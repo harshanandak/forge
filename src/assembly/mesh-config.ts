@@ -1,14 +1,10 @@
-import {
-  lstatSync,
-  openSync,
-  constants,
-  closeSync,
-  fstatSync,
-  readSync,
-} from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
-import { sameFile, writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
+import {
+  readPrivateKeyText,
+  writePrivateTextAtomic,
+} from "../adapters/fs/durable-io.ts";
 import {
   defaultMeshNodeConfig,
   type MeshNodeConfig,
@@ -26,36 +22,13 @@ function inspect(path: string) {
 }
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   const path = join(deviceRoot, file);
-  const entry = inspect(path);
-  if (!entry) return defaultMeshNodeConfig();
-  const fd = openSync(
-    path,
-    constants.O_RDONLY |
-      (constants.O_NOFOLLOW ?? 0) |
-      (constants.O_NONBLOCK ?? 0),
-  );
   try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!sameFile(entry, opened) || !opened.isFile()) invalidMeshConfig();
-    const bytes = Buffer.alloc(limit + 1);
-    let size = 0;
-    while (size <= limit) {
-      const n = readSync(fd, bytes, size, bytes.length - size, null);
-      if (!n) break;
-      size += n;
-    }
-    if (size > limit) invalidMeshConfig();
-    return validateMeshNodeConfig(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          bytes.subarray(0, size),
-        ),
-      ),
-    );
+    if (!inspect(path)) return defaultMeshNodeConfig();
+    const result = readPrivateKeyText(deviceRoot, path, limit, true);
+    if (result.kind !== "ok") return invalidMeshConfig();
+    return validateMeshNodeConfig(JSON.parse(result.text));
   } catch {
     return invalidMeshConfig();
-  } finally {
-    closeSync(fd);
   }
 }
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {

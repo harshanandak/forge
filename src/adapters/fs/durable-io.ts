@@ -667,6 +667,7 @@ export function readPrivateText(
   limit: number,
   held?: BigIntStats,
   onOpened?: (opened: BigIntStats) => void,
+  strictUtf8 = false,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -708,6 +709,10 @@ export function readPrivateText(
       if (count <= 0) break;
       filled += count;
     }
+    if (strictUtf8)
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, filled),
+      );
     return buffer.toString("utf8", 0, filled);
   } finally {
     closeSync(fd);
@@ -736,6 +741,7 @@ export function readPrivateKeyText(
   deviceRoot: string,
   keyPath: string,
   limit: number,
+  strictUtf8 = false,
 ):
   | {
       readonly kind: "ok";
@@ -746,9 +752,16 @@ export function readPrivateKeyText(
   let identity: BigIntStats | undefined;
   let text: string;
   try {
-    text = readPrivateText(deviceRoot, keyPath, limit, undefined, (opened) => {
-      identity = opened;
-    });
+    text = readPrivateText(
+      deviceRoot,
+      keyPath,
+      limit,
+      undefined,
+      (opened) => {
+        identity = opened;
+      },
+      strictUtf8,
+    );
   } catch (error) {
     return { kind: errorCode(error) === "ENOENT" ? "absent" : "untrusted" };
   }

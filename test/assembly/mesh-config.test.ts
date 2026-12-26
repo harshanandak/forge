@@ -2,6 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
+  chmodSync,
+  linkSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -159,3 +161,25 @@ for (const kind of ["symlink", "directory", "oversize", "json", "shape"])
     },
     5000,
   );
+
+for (const kind of ["group", "world", "folder", "hardlink"])
+  test.skipIf(process.platform === "win32")(
+    "reject nonprivate config " + kind,
+    () => {
+      writeMeshNodeConfig(folder(), config);
+      const path = join(root, "mesh-node.json");
+      if (kind === "folder") chmodSync(root, 0o750);
+      else if (kind === "hardlink") linkSync(path, join(root, "alias"));
+      else chmodSync(path, kind === "group" ? 0o620 : 0o604);
+      expect(() => readMeshNodeConfig(root)).toThrow("INPUT_INVALID");
+    },
+    5000,
+  );
+
+test("reject invalid UTF-8 inside a valid JSON string", () => {
+  writeMeshNodeConfig(folder(), config);
+  const bytes = Buffer.from(JSON.stringify(config));
+  bytes[bytes.indexOf("hosts")] = 255;
+  writeFileSync(join(root, "mesh-node.json"), bytes);
+  expect(() => readMeshNodeConfig(root)).toThrow("INPUT_INVALID");
+}, 5000);
