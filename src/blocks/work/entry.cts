@@ -6218,11 +6218,8 @@ const cleanup = {
           );
         };
         const found = files.lane(worktree, root);
-        if (
-          tree
-            ? !atRoot || found !== "worktree"
-            : probe.exitCode === 0 || found !== "missing"
-        )
+        const missing = found === "missing" && probe.exitCode !== 0;
+        if (!missing && (!tree || !atRoot || found !== "worktree"))
           return incomplete(Boolean(tree), found);
         if (tree?.some((field) => /^locked(?: |$)/.test(field)))
           refuse("INPUT_CONFLICT", "Worktree is locked");
@@ -6285,7 +6282,8 @@ const cleanup = {
         const path = laneWorktreePath(worktree);
         if (tree) {
           await verifyFiles(pr.mergeCommit.oid, pr.headRefOid);
-          await checkClean(worktree, branch, pr.headRefOid, []);
+          if (!missing)
+            await checkClean(worktree, branch, pr.headRefOid, repeat);
           next = [repeat];
           if ((await execute(["worktree", "remove", worktree])).exitCode !== 0)
             return incomplete(
@@ -6307,7 +6305,7 @@ const cleanup = {
             return incomplete();
           }
           if (tip.stdout.trim() !== pr.headRefOid)
-            return { worktree: path, removed: true, keptBranch: branch };
+            return { worktree: path, removed: false, keptBranch: branch };
           await verifyFiles(pr.mergeCommit.oid, pr.headRefOid);
         }
         const remaining = await list();
@@ -6330,7 +6328,7 @@ const cleanup = {
           ).exitCode !== 0;
         return {
           worktree: path,
-          removed: true,
+          removed: Boolean(tree) || !keep,
           ...(keep ? { keptBranch: branch } : {}),
         };
       }

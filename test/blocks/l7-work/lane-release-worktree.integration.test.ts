@@ -18,49 +18,55 @@ import {
   pullFiles,
 } from "./lane-repository-fixture.ts";
 
+function mergedFixture(sandbox: string) {
+  const { repo, origin } = laneRepository(
+    sandbox,
+    ".worktrees/briefs/task.md",
+    { base: "main", ignore: "secret\nnode_modules/\n" },
+  );
+  const git = (...args: string[]) => laneGit(args, repo);
+  const url = "https://github.com/example/project";
+  git("config", `url.${origin}.insteadOf`, url);
+  git("remote", "set-url", "origin", url);
+  const branch = "feature",
+    worktree = join(repo, ".worktrees", "task");
+  git("worktree", "add", "-b", branch, worktree);
+  const local = (...args: string[]) => laneGit(args, worktree);
+  const tracked = join(worktree, "tracked");
+  writeFileSync(tracked, "feature\n");
+  local("commit", "-am", "feature");
+  const head = local("rev-parse", "HEAD");
+  const merge = git(
+    "commit-tree",
+    head + "^{tree}",
+    "-p",
+    "main",
+    "-m",
+    "squash",
+  );
+  const pull = (state = "MERGED", repository = url) =>
+    writeFileSync(
+      join(sandbox, "bin", "pull.json"),
+      JSON.stringify({
+        state,
+        headRefName: branch,
+        headRefOid: head,
+        baseRefName: "main",
+        mergeCommit: { oid: merge },
+        url: repository + "/pull/42",
+      }),
+    );
+  pullFiles(sandbox);
+  pull();
+  return { repo, git, branch, worktree, local, tracked, head, merge, pull };
+}
+
 test("release verifies a squash landing and refuses unsafe unregistered worktrees", async () => {
   const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "forge-release-")));
   let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
   try {
-    const { repo, origin } = laneRepository(
-      sandbox,
-      ".worktrees/briefs/task.md",
-      { base: "main", ignore: "secret\nnode_modules/\n" },
-    );
-    const git = (...args: string[]) => laneGit(args, repo);
-    const url = "https://github.com/example/project";
-    git("config", `url.${origin}.insteadOf`, url);
-    git("remote", "set-url", "origin", url);
-    const branch = "feature",
-      worktree = join(repo, ".worktrees", "task");
-    git("worktree", "add", "-b", branch, worktree);
-    const local = (...args: string[]) => laneGit(args, worktree);
-    const tracked = join(worktree, "tracked");
-    writeFileSync(tracked, "feature\n");
-    local("commit", "-am", "feature");
-    const head = local("rev-parse", "HEAD");
-    const merge = git(
-      "commit-tree",
-      head + "^{tree}",
-      "-p",
-      "main",
-      "-m",
-      "squash",
-    );
-    const pull = (state = "MERGED", repository = url) =>
-      writeFileSync(
-        join(sandbox, "bin", "pull.json"),
-        JSON.stringify({
-          state,
-          headRefName: branch,
-          headRefOid: head,
-          baseRefName: "main",
-          mergeCommit: { oid: merge },
-          url: repository + "/pull/42",
-        }),
-      );
-    pullFiles(sandbox);
-    pull();
+    const { repo, git, branch, worktree, local, tracked, head, merge, pull } =
+      mergedFixture(sandbox);
     const port = createProcessPort({
       supervision: {
         cleanupTimeoutMs: 5000,
@@ -165,10 +171,16 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     expect((await release(join(sandbox, "missing"))).ok).toBe(false);
     const holder = join(repo, ".worktrees", "holder");
     git("worktree", "add", holder, branch);
-    expect((await release()).result).toMatchObject({ keptBranch: branch });
+    expect((await release()).result).toMatchObject({
+      removed: false,
+      keptBranch: branch,
+    });
     git("worktree", "remove", holder);
     git("update-ref", "refs/heads/" + branch, extra, head);
-    expect((await release()).result).toMatchObject({ keptBranch: branch });
+    expect((await release()).result).toMatchObject({
+      removed: false,
+      keptBranch: branch,
+    });
     expect(git("rev-parse", branch)).toBe(extra);
     git("update-ref", "refs/heads/" + branch, head, extra);
     expect((await release(".worktrees/task")).result).toEqual({
@@ -189,4 +201,74 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     await commands?.dispose();
     rmSync(sandbox, { recursive: true, force: true });
   }
+}, 30000);
+
+async function releaseFixture(
+  check: (fixture: {
+    git: (...args: string[]) => string;
+    worktree: string;
+    release: () => ReturnType<Awaited<ReturnType<typeof laneCommands>>["cli"]>;
+  }) => Promise<void>,
+) {
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "forge-release-")));
+  let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
+  try {
+    const { repo, git, worktree, merge } = mergedFixture(sandbox);
+    git("push", "origin", merge + ":refs/heads/main");
+    commands = await laneCommands(sandbox, repo);
+    const { cli } = commands;
+    await check({
+      git,
+      worktree,
+      release: () =>
+        cli(["lane", "release", "--worktree", ".worktrees/task", "--pr", "42"]),
+    });
+  } finally {
+    await commands?.dispose();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+test("release clears only the missing merged worktree registration", async () => {
+  await releaseFixture(async ({ git, worktree, release }) => {
+    const sibling = worktree + "-other";
+    git("worktree", "add", "-b", "other", sibling);
+    rmSync(sibling, { recursive: true });
+    rmSync(worktree, { recursive: true });
+    const reply = await release();
+    expect(reply.ok, JSON.stringify(reply)).toBe(true);
+    expect(reply.result).toMatchObject({ removed: true });
+    expect(git("worktree", "list", "--porcelain")).toContain(sibling);
+    expect(git("branch", "--list", "feature")).toBe("");
+  });
+}, 30000);
+
+test("release reports no removal when another checkout holds the branch", async () => {
+  await releaseFixture(async ({ git, worktree, release }) => {
+    git("worktree", "move", worktree, worktree + "-holder");
+    expect((await release()).result).toMatchObject({
+      removed: false,
+      keptBranch: "feature",
+    });
+  });
+}, 30000);
+
+test("release suggests a complete command for discarded ignored files", async () => {
+  await releaseFixture(async ({ worktree, release }) => {
+    writeFileSync(join(worktree, "secret"), "private");
+    const reply = await release();
+    expect(reply.error?.message).toContain("ignored");
+    expect(JSON.stringify(reply.error)).toContain(
+      JSON.stringify([
+        "forge",
+        "lane",
+        "release",
+        "--worktree",
+        ".worktrees/task",
+        "--pr",
+        "42",
+        "--discard-ignored",
+      ]),
+    );
+  });
 }, 30000);
