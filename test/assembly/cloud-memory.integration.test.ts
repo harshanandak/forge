@@ -202,7 +202,7 @@ async function serveHost(): Promise<Host> {
   };
 }
 
-const memoryConfig = (searchMs?: number) =>
+const memoryConfig = (searchMs?: number, decisions?: object) =>
   JSON.stringify({
     schemaVersion: "forge.config/1",
     blocks: {
@@ -210,7 +210,7 @@ const memoryConfig = (searchMs?: number) =>
         source: { builtin: "forge/memory" },
         operationTimeouts:
           searchMs === undefined ? undefined : { "memory.search": searchMs },
-        config: { levels: { human: "nearest", agent: "project" } },
+        config: { decisions, levels: { human: "nearest", agent: "project" } },
       },
       cloud: { source: { builtin: "forge/cloud" } },
     },
@@ -223,16 +223,17 @@ async function machine(
   target: { project: string; fetch: CloudFetch },
   token: { id: string; token: string },
   searchMs?: number,
+  decisions?: object,
 ) {
   const s = fx.sandbox();
-  writeFileSync(join(s.root, ".forge", "config.yaml"), memoryConfig(searchMs));
-  const bind = async () => {
+  writeFileSync(join(s.root, ".forge", "config.yaml"), memoryConfig(searchMs, decisions));
+  const bind = async (now = Date.now()) => {
     writeFileSync(
       s.binding,
       JSON.stringify(fx.bindingFor({ project: target.project })),
     );
     await credentialStore(openCloudFiles(s.home)).save(
-      fx.entry(Date.now(), {
+      fx.entry(now, {
         project: target.project,
         device,
         localDevice: device,
@@ -1587,3 +1588,108 @@ test("combined search charges shared time to the configured deadline", async () 
     await m.close();
   }
 }, 5000);
+
+const proposal = { title: "Build once", text: "Reuse the tested artifact" };
+const projectLevel = { level: "project" };
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  test("shared decisions round trip through CLI and MCP on " + name, () =>
+    pair(open, async (a, b) => {
+      const input = { ...proposal, ...projectLevel, intent_id: "adr-1" };
+      const cli = async (m: Machine, verb: string, args: object) =>
+        done(
+          (
+            await runCli(
+              m.assembly.catalog,
+              ["decision", verb, "--input", JSON.stringify(args)],
+              {
+                caller: "human",
+                context: localContext(m.assembly, { kind: "human", id: "h1" }),
+              },
+            )
+          ).envelope,
+        );
+      const mcp = async (m: Machine, op: string, input: object) =>
+        done(
+          (await createMcpHandlers(
+            m.assembly.catalog,
+            { expose: [op] },
+            { context: m.context },
+          ).callTool("catalog_call", { op, input }))!,
+        );
+      const first = { id: "ADR-001", status: "proposed", revision: 1 };
+      expect(await cli(a, "propose", input)).toMatchObject(first);
+      expect(await cli(a, "propose", input)).toMatchObject(first);
+      expect(await mcp(b, "decision.list", projectLevel)).toMatchObject({
+        decisions: [{ ...first, text: { text: proposal.text } }],
+        truncated: false,
+      });
+      expect(
+        await mcp(a, "decision.propose", {
+          ...proposal,
+          ...projectLevel,
+          text: "Second decision",
+        }),
+      ).toMatchObject({ id: "ADR-002" });
+      expect(await cli(b, "list", { ...projectLevel, after: 1 })).toMatchObject({
+        decisions: [{ id: "ADR-002", text: { text: "Second decision" } }],
+      });
+    }));
+
+test("local decisions remain readable offline and only explicit project proposals can leave", async () => {
+  const m = await machine("laptop", { project: "a", fetch: never }, fx.entry(Date.now()), undefined, { idPattern: "ADR-NNN" });
+  try {
+    expect(done(await m.call("decision.propose", proposal))).toMatchObject({ id: "ADR-001" });
+    const local = await m.call("decision.list", {});
+    expect(done(local)).toMatchObject({ decisions: [{ id: "ADR-001" }] });
+    expect(local.warnings).toEqual([]);
+    await m.bind();
+    for (const input of [{}, { level: "device" }]) {
+      const listed = await m.call("decision.list", input);
+      expect(done(listed)).toEqual(done(local));
+      expect(JSON.stringify(listed.warnings)).toContain("level=project");
+      const refused = await m.call("decision.propose", { ...proposal, ...input });
+      expect(refused.ok).toBe(false);
+      expect(JSON.stringify(refused)).toContain("level=project");
+    }
+    expect(JSON.stringify(await m.call("decision.adopt", { id: "ADR-001" }))).toContain("not supported yet for shared decisions");
+    expect(m.calls).toEqual([]);
+  } finally {
+    await m.close();
+  }
+});
+
+for (const decisions of [{ idPattern: "D-NNN" }, { highest: 5 }, { count: 1 }])
+  test("incompatible decision numbering sends nothing " + JSON.stringify(decisions), async () => {
+    const m = await machine("laptop", { project: "a", fetch: never }, fx.entry(Date.now()), undefined, decisions);
+    try {
+      await m.bind();
+      for (const [op, input] of [
+        ["decision.propose", { ...proposal, ...projectLevel }],
+        ["decision.list", projectLevel],
+      ] as const) {
+        const result = await m.call(op, input);
+        expect(result.ok).toBe(false);
+        expect(JSON.stringify(result)).toContain("ADR-NNN");
+      }
+      expect(m.calls).toEqual([]);
+    } finally {
+      await m.close();
+    }
+  });
+
+test("unreachable and expired decision reads never return empty success", () =>
+  lone(never, async (m) => {
+    expect(await m.call("decision.list", projectLevel)).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+    await m.bind(Date.now() - 40 * 86_400_000);
+    expect(await m.call("decision.list", projectLevel)).toMatchObject({
+      ok: false,
+      error: { code: "AUTH_EXPIRED" },
+    });
+  }));
