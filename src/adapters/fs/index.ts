@@ -50,6 +50,7 @@ import {
   createPrivateFile,
   errorCode,
   publishExclusive,
+  publishExclusiveVisible,
   removeDurable,
   replaceDurable,
   sameFile,
@@ -641,7 +642,7 @@ export function nodeConfigFiles(
           closeSync(fd);
         }
         try {
-          publishExclusive(temporary, target);
+          publishExclusiveVisible(temporary, target);
         } catch (error) {
           if (errorCode(error) === "EEXIST") return false;
           throw error;
