@@ -255,17 +255,26 @@ function realStorePath(path: string): string {
 
 const deviceRecordOpenFailure = "Device record store could not be opened";
 
+function matchesDeviceMode(
+  actual: number,
+  expected: number,
+  sharedRead: boolean,
+): boolean {
+  return sharedRead ? (actual & 0o022) === 0 : (actual & 0o7777) === expected;
+}
+
 function enforceDeviceMode(
   path: string,
   info: Stats,
   mode: number,
   verifyOnly: boolean,
+  sharedRead: boolean,
 ): void {
   const uid = process.geteuid?.();
   if (uid === undefined) return;
   if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
-  if ((info.mode & 0o7777) === mode) return;
-  if (verifyOnly) throw new Error(deviceRecordOpenFailure);
+  if (matchesDeviceMode(info.mode, mode, sharedRead)) return;
+  if (verifyOnly || sharedRead) throw new Error(deviceRecordOpenFailure);
   const fd = acquireFile(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -393,6 +402,7 @@ async function deviceRecordPath(
   path: string,
   readOnly: boolean,
   strictRead: boolean,
+  sharedRead: boolean,
   root = realStorePath(dirname(path)),
   createMissingFile = false,
   verifySecurity?: () => PrivateFileGuard | undefined,
@@ -406,7 +416,7 @@ async function deviceRecordPath(
 
   const directory = lstatSync(root);
   if (!directory.isDirectory()) throw new Error(deviceRecordOpenFailure);
-  enforceDeviceMode(root, directory, 0o700, strictRead);
+  enforceDeviceMode(root, directory, 0o700, strictRead, sharedRead);
   if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
     throw new Error(deviceRecordOpenFailure);
   if (!existing && initialize && (!readOnly || createMissingFile)) {
@@ -434,7 +444,7 @@ async function deviceRecordPath(
     recoverDevicePublication(records, write, verifySecurity?.(), exit);
   }
   const file = deviceRecordEntry(records);
-  if (file) enforceDeviceMode(records, file, 0o600, strictRead);
+  if (file) enforceDeviceMode(records, file, 0o600, strictRead, sharedRead);
   if (!readOnly || file || createMissingFile) return records;
 }
 
@@ -442,6 +452,7 @@ function assertDeviceRecordIdentity(
   directoryPath: string,
   file: BigIntStats | undefined,
   expectedDirectory?: BigIntStats,
+  sharedRead = false,
 ): BigIntStats {
   const directory = lstatSync(directoryPath, { bigint: true });
   const uid = process.geteuid?.();
@@ -453,9 +464,10 @@ function assertDeviceRecordIdentity(
     (file && (!file.isFile() || file.nlink !== 1n)) ||
     (uid !== undefined &&
       (directory.uid !== BigInt(uid) ||
-        (directory.mode & 0o7777n) !== 0o700n ||
+        !matchesDeviceMode(Number(directory.mode), 0o700, sharedRead) ||
         (file &&
-          (file.uid !== BigInt(uid) || (file.mode & 0o7777n) !== 0o600n))))
+          (file.uid !== BigInt(uid) ||
+            !matchesDeviceMode(Number(file.mode), 0o600, sharedRead)))))
   )
     throw new Error(deviceRecordOpenFailure);
   return directory;
@@ -557,10 +569,13 @@ export async function openDeviceRecordStore(
           return;
         }
       }
+      const sharedRead =
+        process.platform === "linux" && readOnly && !strictRead;
       const records = await deviceRecordPath(
         path,
         noCreate,
         readOnly && strictRead,
+        sharedRead,
         root,
         existingOnly && !readOnly,
         () => getSecurity(true),
@@ -572,6 +587,7 @@ export async function openDeviceRecordStore(
         dirname(records),
         security ? { ...hooks, security } : hooks,
         true,
+        sharedRead,
       ).open({
         path: records,
         readOnly,
@@ -1122,6 +1138,7 @@ export function createSqliteStore(
   basePath: string,
   hooks: RestoreHooks = {},
   deviceRecords = false,
+  sharedRead = false,
 ): StorePort {
   if (!isAbsolute(basePath)) throw new Error("Store base must be absolute");
   if (hooks.security)
@@ -1166,7 +1183,12 @@ export function createSqliteStore(
                 ? statSync(path, { bigint: true })
                 : undefined;
         const directory = deviceRecords
-          ? assertDeviceRecordIdentity(dirname(path), expectedIdentity)
+          ? assertDeviceRecordIdentity(
+              dirname(path),
+              expectedIdentity,
+              undefined,
+              sharedRead && options.readOnly,
+            )
           : undefined;
         if (deviceRecords) {
           if (options.readOnly) hooks.security?.directory(dirname(path));
@@ -1200,6 +1222,7 @@ export function createSqliteStore(
             dirname(path),
             lstatSync(path, { bigint: true }),
             directory,
+            sharedRead && options.readOnly,
           );
         const verify = options.verifyExisting;
         const needsInspection =
@@ -1303,7 +1326,12 @@ export function createSqliteStore(
           path === ":memory:" ? undefined : statStore(path, { bigint: true });
         assertUnfenced();
         if (deviceRecords)
-          assertDeviceRecordIdentity(dirname(path), current, directory);
+          assertDeviceRecordIdentity(
+            dirname(path),
+            current,
+            directory,
+            sharedRead && options.readOnly,
+          );
         assertSingleLink(path, identity);
         assertSingleLink(path, current);
         if (
