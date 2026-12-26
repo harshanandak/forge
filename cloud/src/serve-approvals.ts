@@ -44,6 +44,53 @@ function invalid(): never {
 function refuse(): never {
   throw fail("INPUT_INVALID", "Device request unavailable");
 }
+function validEntry(entry: Entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const { id, expiresAt, status } = entry;
+  const size = Object.keys(entry).length;
+  if (
+    typeof id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+    !Number.isSafeInteger(expiresAt)
+  )
+    return false;
+  if (status === "denied") return size === 3;
+  const {
+    device,
+    fingerprint,
+    name,
+    requester,
+    session,
+    project,
+    agent,
+    harness,
+    ttlMs,
+  } = entry;
+  if (
+    ![device, fingerprint, name, requester, session, project].every(
+      (value) =>
+        typeof value === "string" && value.length > 0 && value.length <= 512,
+    ) ||
+    ![agent, harness].every(
+      (value) =>
+        value === null || (typeof value === "string" && value.length <= 512),
+    ) ||
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs <= 0
+  )
+    return false;
+  if (status === "pending") return size === 12;
+  return (
+    status === "approved" &&
+    size === 15 &&
+    entry.approverKind === "local-server-command" &&
+    Number.isSafeInteger(entry.approvedAt) &&
+    entry.approvedAt < expiresAt &&
+    (entry.tokenHash === null ||
+      (typeof entry.tokenHash === "string" &&
+        /^[a-f0-9]{64}$/.test(entry.tokenHash)))
+  );
+}
 function read(db: SqlDatabase, seal: string) {
   const entries = new Map<string, Entry>();
   const tokens = new Set<string>();
@@ -68,10 +115,17 @@ function read(db: SqlDatabase, seal: string) {
     !same(signature, mac(seal, data))
   )
     invalid();
-  const document = JSON.parse(data) as [string, Entry][];
+  let document: unknown;
+  try {
+    document = JSON.parse(data);
+  } catch {
+    invalid();
+  }
   if (!Array.isArray(document) || document.length > capacity) invalid();
-  for (const [id, entry] of document) {
-    if (typeof id !== "string" || entry.id !== id || entries.has(id)) invalid();
+  for (const pair of document) {
+    if (!Array.isArray(pair) || pair.length !== 2) invalid();
+    const [id, entry] = pair as [unknown, Entry];
+    if (!validEntry(entry) || entry.id !== id || entries.has(id)) invalid();
     if (entry.status === "approved" && entry.tokenHash !== null) {
       if (tokens.has(entry.tokenHash)) invalid();
       tokens.add(entry.tokenHash);
@@ -101,6 +155,35 @@ function write(
 ) {
   entries.set(entry.id, entry);
   prune(entries, now);
+  persist(db, seal, entries);
+}
+export function forgetApprovals(
+  db: SqlDatabase,
+  seal: string,
+  tokenHashes: readonly string[],
+  now: number,
+) {
+  checkTime(now);
+  const retired = new Set(tokenHashes);
+  db.transaction(() => {
+    const entries = read(db, seal);
+    let changed = false;
+    for (const [id, entry] of entries) {
+      if (
+        entry.status !== "approved" ||
+        entry.tokenHash === null ||
+        !retired.has(entry.tokenHash)
+      )
+        continue;
+      changed = true;
+      if (entry.expiresAt <= now) entries.delete(id);
+      else
+        entries.set(id, { id, expiresAt: entry.expiresAt, status: "denied" });
+    }
+    if (changed) persist(db, seal, entries);
+  });
+}
+function persist(db: SqlDatabase, seal: string, entries: Map<string, Entry>) {
   const data = JSON.stringify([...entries]);
   db.run(`DELETE FROM ${table}`);
   const result = db.run(`INSERT INTO ${table}(data,signature) VALUES(?,?)`, [
@@ -138,31 +221,7 @@ export function addPending(
       project,
       expiresAt,
     } = request;
-    if (
-      entries.size >= capacity ||
-      typeof id !== "string" ||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
-      ![device, fingerprint, name, requester, session, project].every(
-        (value) =>
-          typeof value === "string" && value.length > 0 && value.length <= 512,
-      ) ||
-      ![agent, harness].every(
-        (value) =>
-          value === null || (typeof value === "string" && value.length <= 512),
-      ) ||
-      !Number.isSafeInteger(ttlMs) ||
-      ttlMs <= 0 ||
-      !Number.isSafeInteger(expiresAt) ||
-      !(expiresAt > now) ||
-      entries.has(id) ||
-      Array.from(entries.values()).filter((entry) => live(entry, now)).length >=
-        16
-    )
-      refuse();
-    db.run(
-      `CREATE TABLE IF NOT EXISTS ${table}(data TEXT NOT NULL,signature TEXT NOT NULL)`,
-    );
-    write(db, seal, entries, now, {
+    const candidate: Pending = {
       id,
       device,
       fingerprint,
@@ -175,7 +234,20 @@ export function addPending(
       project,
       expiresAt,
       status: "pending",
-    });
+    };
+    if (
+      entries.size >= capacity ||
+      !validEntry(candidate) ||
+      !(expiresAt > now) ||
+      entries.has(id) ||
+      Array.from(entries.values()).filter((entry) => live(entry, now)).length >=
+        16
+    )
+      refuse();
+    db.run(
+      `CREATE TABLE IF NOT EXISTS ${table}(data TEXT NOT NULL,signature TEXT NOT NULL)`,
+    );
+    write(db, seal, entries, now, candidate);
   });
 }
 const safe = (s: string) =>
