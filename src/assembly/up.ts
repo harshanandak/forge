@@ -144,8 +144,18 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   };
 }
 
+function hideRoot(text: string, root: string): string {
+  const spelled = root
+    .split(/[\\/]+/u)
+    .map((part) => part.replace(/[.*+?^${}()|[\]]/gu, "\\$&"))
+    .join("[\\\\/]+");
+  return text.replace(new RegExp(spelled, "giu"), "[project]");
+}
+
 export function buildUpDeps(host: UpHost): UpDeps {
   const { manifestRoot, stateRoot } = host;
+  const hide = (text: string) =>
+    hideRoot(hideRoot(text, manifestRoot), stateRoot);
   const ask = (p: string) =>
     `Create ${PROJECT_MANIFEST} with a new random project id for ${p}.`;
   return {
@@ -182,19 +192,19 @@ export function buildUpDeps(host: UpHost): UpDeps {
         await host.checkLocalStore();
         return undefined;
       } catch (e) {
-        if (e instanceof ForgeFailure) return e.error.message;
+        if (e instanceof ForgeFailure) return hide(e.error.message);
         throw e;
       }
     },
     hasSkillsTargets: host.hasSkillsTargets,
     syncSkills: async () => {
       const res = await host.runOp("skills.sync", {});
-      return { ok: res.ok, detail: res.ok ? "synced" : res.error.message };
+      return { ok: res.ok, detail: res.ok ? "synced" : hide(res.error.message) };
     },
     reconcile: async () => {
       const res = await host.runOp("block.reconcile", {});
       if (!res.ok)
-        return { ready: false, error: res.error.message, blocks: [] };
+        return { ready: false, error: hide(res.error.message), blocks: [] };
       const v = rec(res.result);
       const rows = Array.isArray(v?.blocks) ? v.blocks : [];
       return {

@@ -192,7 +192,7 @@ test("forge up reports a busy or unreadable store error without suggesting reini
         Promise.reject(
           new ForgeFailure({
             code: "STORE_BUSY",
-            message: "SQLITE_BUSY: database is locked by another process",
+            message: `Project ${repo.root}: SQLITE_BUSY: database is locked by another process; close ${repo.root.replaceAll("\\", "/")}/.forge/state.sqlite`,
             repair: "Close the other Forge process, or run forge store reinit.",
             retry: "safe",
           }),
@@ -206,7 +206,8 @@ test("forge up reports a busy or unreadable store error without suggesting reini
     expect(result.steps.find((s) => s.id === "storage")).toEqual({
       id: "storage",
       status: "needs_action",
-      detail: "SQLITE_BUSY: database is locked by another process",
+      detail:
+        "Project [project]: SQLITE_BUSY: database is locked by another process; close [project]/.forge/state.sqlite",
     });
     expect(result.next).toEqual([]);
   } finally {
