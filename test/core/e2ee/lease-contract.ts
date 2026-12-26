@@ -28,6 +28,51 @@ function refuses(fn: () => unknown, code: string) {
   throw Error("Expected " + code);
 }
 export function leaseContract(factory: LeaseFactory): void {
+  const secret: Parameters<LeaseFactory>[0] = {
+    use: (fn) => fn(new Uint8Array([1])),
+  };
+  const clock = { now: () => 1, monotonic: () => 1 };
+  const policy = { deviceId: req.deviceId, digests: new Set([req.digest]) };
+  test("approved digest must itself be a string", () => {
+    const digest = [req.digest] as unknown as string;
+    const port = factory(
+      secret,
+      { ...policy, digests: new Set([digest]) },
+      () => req,
+      clock,
+    );
+    refuses(() => port.lease({ ...req, digest }), mismatch);
+  }, 5000);
+  test("factory refuses blank and non-string device ids", () => {
+    for (const deviceId of [" ", 1 as unknown as string])
+      refuses(
+        () => factory(secret, { ...policy, deviceId }, () => req, clock),
+        approval,
+      );
+  }, 5000);
+  const fault = (): never => {
+    throw Error(planted);
+  };
+  test("throwing clock permanently expires every lease", () => {
+    let broken = false;
+    const port = factory(secret, policy, () => req, {
+      ...clock,
+      now: () => (broken ? fault() : 1),
+    });
+    const one = port.lease(req),
+      two = port.lease(req);
+    broken = true;
+    refuses(() => one.use(Boolean), expired);
+    broken = false;
+    for (const lease of [one, two]) refuses(() => lease.use(Boolean), expired);
+  }, 5000);
+  test("throwing identity provider requires approval", () => {
+    const lease = factory(secret, policy, fault, clock).lease(req);
+    refuses(() => lease.use(Boolean), approval);
+  }, 5000);
+  test("missing request requires approval", () => {
+    refuses(() => setup().port.lease(null!), approval);
+  }, 5000);
   function setup(seconds = 300) {
     const clock = { wall: 1000, mono: 1000 };
     const identity: Binding = { ...req };
