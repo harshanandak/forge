@@ -10,4 +10,4 @@ That search reads up to 50 shared matches in server order, then the device and o
 
 If the server cannot answer, search returns local hits with a warning. Later pages of that search stay local; search again without a cursor after reconnecting.
 
-Use `forge memory projects` to find ids for cross-project searches. Pass `next` as `--cursor` for another page of up to eight projects. Use the id when names repeat. A missing or replaced store shows `reachable: false`. After moving a project, its next project memory write updates the registration.
+Use `forge memory projects` to find ids for cross-project searches. Pass the name-and-id value `next` as `--cursor` for another page of up to eight projects. Use the id when names repeat. A missing, replaced, unreadable, corrupt or busy store shows `reachable: false`. After moving a project, its next project memory write updates the registration.

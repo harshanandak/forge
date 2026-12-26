@@ -1,5 +1,14 @@
+import { Database } from "bun:sqlite";
 import { expect, test, afterAll, beforeAll } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  renameSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
 import { openLevels } from "../../../src/assembly/levels.ts";
@@ -1262,9 +1271,12 @@ test("integration: projects pages expose only identities and reachability withou
     );
     expect(existsSync(second.root)).toBe(false);
     const ids = [one.id.split("/")[1], two.id.split("/")[1]].sort();
-    for (const [cursor, id] of ids.entries()) {
+    let cursor = {};
+    for (const id of ids) {
       expect(
-        done(await here.call("memory.projects", { cursor, limit: 1 }, agent)),
+        done(
+          await here.call("memory.projects", { ...cursor, limit: 1 }, agent),
+        ),
       ).toEqual({
         projects: [
           {
@@ -1275,11 +1287,12 @@ test("integration: projects pages expose only identities and reachability withou
             hint: "Multiple projects share this name. Use the project id.",
           },
         ],
-        next: cursor + 1,
+        next: `app!${id}`,
       });
+      cursor = { cursor: `app!${id}` };
     }
     expect(
-      done(await here.call("memory.projects", { cursor: 2, limit: 1 }, agent)),
+      done(await here.call("memory.projects", { ...cursor, limit: 1 }, agent)),
     ).toEqual({
       projects: [
         {
@@ -1292,6 +1305,102 @@ test("integration: projects pages expose only identities and reachability withou
     });
   } finally {
     await first.close();
+    await here.close();
+  }
+}, 60_000);
+
+for (const failure of ["corrupt", "locked", "unreadable"]) {
+  test.skipIf(failure === "unreadable" && process.getuid?.() === 0)(
+    `integration: projects isolate a ${failure} store`,
+    async () => {
+      const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+      const peer = await openHarness(["memory"], POLICY, {
+        deviceRoot: here.deviceRoot,
+        project: "app",
+      });
+      const path = join(peer.root, ".forge", "state.sqlite");
+      let lock: Database | undefined;
+      try {
+        await add(here, "here", "project");
+        await add(peer, "there", "project");
+        if (failure === "corrupt") {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "not sqlite", { mode: 0o600 });
+        } else if (failure === "locked") {
+          renameSync(path, path + ".old");
+          copyFileSync(path + ".old", path);
+          lock = new Database(path);
+          lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+        } else chmodSync(path, 0);
+        const start = performance.now();
+        const response = await here.call("memory.projects", {}, agent);
+        expect(performance.now() - start).toBeLessThan(1500);
+        const result = done(response) as { projects: unknown[] };
+        expect(JSON.stringify(result)).not.toMatch(
+          /[/\\]|sqlite|EACCES|permission denied/i,
+        );
+        expect(result.projects).toMatchObject([
+          { name: "app", reachable: false },
+          { name: "zeta", reachable: true },
+        ]);
+      } finally {
+        lock?.close();
+        if (failure === "unreadable" && existsSync(path))
+          chmodSync(path, 0o600);
+        await peer.close();
+        await here.close();
+      }
+    },
+    60_000,
+  );
+}
+
+test("integration: projects resume after insertions and deletions before the cursor", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const peer = async (project: string) => {
+    const h = await openHarness(["memory"], POLICY, {
+      deviceRoot: here.deviceRoot,
+      project,
+    });
+    try {
+      return projectOf((await add(h, "note", "project")).id);
+    } finally {
+      await h.close();
+    }
+  };
+  try {
+    await add(here, "here", "project");
+    const id = await peer("bee");
+    await peer("cat");
+    const first = done(
+      await here.call("memory.projects", { limit: 1 }, agent),
+    ) as { next: string };
+    await peer("ant");
+    const second = done(
+      await here.call(
+        "memory.projects",
+        { cursor: first.next, limit: 1 },
+        agent,
+      ),
+    ) as { next: string; projects: unknown[] };
+    expect(second.projects).toMatchObject([{ name: "cat" }]);
+    const device = LocalState.deviceRecords(here.deviceRoot);
+    try {
+      const owner = (await device.open(true))!;
+      const entry = owner.get("forge/core-projects", `project/${id}`)!;
+      owner.delete(
+        "forge/core-projects",
+        entry.key,
+        { kind: "human", id: "tester" },
+        { expectRevision: entry.revision },
+      );
+    } finally {
+      await device.close();
+    }
+    expect(
+      done(await here.call("memory.projects", { cursor: second.next }, agent)),
+    ).toMatchObject({ projects: [{ name: "zeta" }] });
+  } finally {
     await here.close();
   }
 }, 60_000);
