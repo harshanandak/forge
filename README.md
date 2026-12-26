@@ -287,11 +287,20 @@ stores, including writes in other projects that use the shared device store.
 
 On `main` (unreleased on main), a write that has to upgrade an existing device
 store first saves `records.sqlite.before-<migration>-<id>` beside it and names
-that file in the result's `warnings`. If the backup fails, the write is refused
-and the store stays as it was. Project stores are upgraded without a backup.
-To go back, stop every Forge process, keep the upgraded `records.sqlite`
-elsewhere, and copy the backup to `records.sqlite`. Notes, claims and reports
-saved after the upgrade are not in the backup.
+that file in the result's `warnings`. A running `forge board serve` writes the
+notice to its stderr instead. If the backup fails, the write is refused and the
+store stays as it was. Project stores are upgraded without a backup.
+
+To go back to a backup:
+
+1. Stop every Forge process, including `forge board serve` and the daemon.
+2. Move `records.sqlite` and any `records.sqlite-journal`, `records.sqlite-wal`
+   or `records.sqlite-shm` beside it to another folder, together. A journal left
+   behind could be applied to the restored store.
+3. Leave every `records.sqlite.before-*` backup where it is.
+4. Copy the backup you chose to `records.sqlite`.
+
+Notes, claims and reports saved after the upgrade are not in the backup.
 
 To try another Forge build without touching your own device store, set
 `FORGE_DEVICE_ROOT` to a new, empty private folder outside any Git work tree.
