@@ -212,7 +212,9 @@ test("delivered write cleanup survives abort after the reply", async () => {
       true,
     );
     const waiting: (() => Promise<void>)[] = [];
-    await delivery.run(waiting, () => confirmWrite(pending!.clear));
+    await delivery.run(waiting, () =>
+      confirmWrite(pending!.clear.bind(pending)),
+    );
     controller.abort();
     await waiting[0]!();
     expect(files.read("pending-writes.json")).toBe("[]");
