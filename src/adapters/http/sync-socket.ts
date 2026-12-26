@@ -26,6 +26,7 @@ export interface NodeSyncSocketLike {
 export type NodeSyncSocketCreate = (
   url: string,
   bearer: string,
+  binding?: string,
 ) => NodeSyncSocketLike;
 
 export interface SyncSocketProbeInput {
@@ -44,9 +45,12 @@ export interface NodeSyncSocketFactoryOptions {
   readonly probeTimeoutMs?: number;
 }
 
-const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
+const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer, binding) => {
   const socket = new WebSocket(url, {
-    headers: { authorization: `Bearer ${bearer}` },
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      ...(binding ? { "X-Forge-Binding": binding } : {}),
+    },
   });
   socket.binaryType = "arraybuffer";
   return socket;
@@ -107,7 +111,11 @@ export function probeSyncRefusal(
         },
         (res) => {
           const status = res.statusCode ?? 0;
-          finish({ status });
+          finish(
+            status === 403 && res.headers?.["x-forge-sign-in"] === "required"
+              ? { status, code: "SIGN_IN_REQUIRED" }
+              : { status },
+          );
           res.destroy();
         },
       );
@@ -135,68 +143,96 @@ export function createNodeSyncSocketFactory(
     ((input: SyncSocketProbeInput) => probeSyncRefusal(input, timeoutMs));
   return {
     open(input) {
-      const socket = createSocket(input.url, input.bearer);
-      let opened = false;
-      let nativeClosed = false;
-      let notified = false;
       let disposed = false;
       let probeController: AbortController | undefined;
-      const notify = (close: SyncSocketClose) => {
-        if (notified || disposed) return;
-        notified = true;
-        input.events.close(close);
-      };
-      socket.addEventListener("open", () => {
-        if (disposed || nativeClosed) return;
-        opened = true;
-        input.events.open();
-      });
-      socket.addEventListener("message", (event) => {
-        if (disposed || nativeClosed || !opened) return;
-        input.events.frame(event.data);
-      });
-      socket.addEventListener("error", () => undefined);
-      socket.addEventListener("close", (event) => {
-        if (disposed || nativeClosed) return;
-        nativeClosed = true;
-        const close = {
-          code: event.code ?? 1006,
-          reason: event.reason ?? "",
+      let closed = false;
+      let socket = createSocket(input.url, input.bearer);
+      const attach = (current: NodeSyncSocketLike, retry: boolean) => {
+        let opened = false;
+        closed = false;
+        let notified = false;
+
+        const notify = (close: SyncSocketClose) => {
+          if (notified || disposed) return;
+          notified = true;
+          input.events.close(close);
         };
-        if (opened || close.code !== 1006) {
-          notify(close);
-          return;
-        }
-        const controller = new AbortController();
-        probeController = controller;
-        void Promise.resolve()
-          .then(() =>
-            probe({
-              url: input.url,
-              bearer: input.bearer,
-              signal: controller.signal,
-            }),
-          )
-          .then(
-            (refusal) => {
-              probeController = undefined;
-              notify({
-                ...close,
-                ...(refusal === undefined ? {} : { refusal }),
-              });
-            },
-            () => {
-              probeController = undefined;
-              notify(close);
-            },
-          );
-      });
+        current.addEventListener("open", () => {
+          if (disposed || current !== socket || closed) return;
+          opened = true;
+          input.events.open();
+        });
+        current.addEventListener("message", (event) => {
+          if (disposed || current !== socket || closed || !opened) return;
+          input.events.frame(event.data);
+        });
+        current.addEventListener("error", () => undefined);
+        current.addEventListener("close", (event) => {
+          if (disposed || current !== socket || closed) return;
+          closed = true;
+          const close = {
+            code: event.code ?? 1006,
+            reason: event.reason ?? "",
+          };
+          if (opened || close.code !== 1006) {
+            notify(close);
+            return;
+          }
+          const controller = new AbortController();
+          probeController = controller;
+          void Promise.resolve()
+            .then(() =>
+              probe({
+                url: input.url,
+                bearer: input.bearer,
+                signal: controller.signal,
+              }),
+            )
+            .then(
+              async (refusal) => {
+                if (
+                  !disposed &&
+                  retry &&
+                  refusal?.status === 403 &&
+                  refusal.code === "SIGN_IN_REQUIRED" &&
+                  input.binding
+                ) {
+                  try {
+                    const binding = await input.binding(
+                      AbortSignal.any([
+                        controller.signal,
+                        AbortSignal.timeout(10000),
+                      ]),
+                    );
+                    if (disposed) return;
+                    socket = createSocket(input.url, input.bearer, binding);
+                    attach(socket, false);
+                    return;
+                  } catch {
+                    notify({ ...close, refusal });
+                    return;
+                  }
+                }
+                probeController = undefined;
+                notify({
+                  ...close,
+                  ...(refusal === undefined ? {} : { refusal }),
+                });
+              },
+              () => {
+                probeController = undefined;
+                notify(close);
+              },
+            );
+        });
+      };
+      attach(socket, true);
       return {
         get readyState() {
           return socket.readyState;
         },
         send(data) {
-          if (disposed || nativeClosed) return;
+          if (disposed || closed) return;
           socket.send(data);
         },
         close() {

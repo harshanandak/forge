@@ -2,6 +2,7 @@ import { parseUntrustedJson } from "../contract/untrusted.ts";
 import type {
   SyncSocket,
   SyncSocketClose,
+  SyncSocketOpenInput,
   SyncSocketFactoryPort,
 } from "../ports/sync-socket.ts";
 
@@ -25,10 +26,12 @@ export interface SyncSocketHello {
   readonly head: number;
 }
 
+type SocketCredential =
+  string | undefined | Pick<SyncSocketOpenInput, "bearer" | "binding">;
 export interface SyncSocketSubscription {
   readonly origin: string;
   readonly project: string;
-  readonly credential: () => string | undefined | Promise<string | undefined>;
+  readonly credential: () => SocketCredential | Promise<SocketCredential>;
   readonly selected: () => boolean | Promise<boolean>;
   readonly hello?: () => SyncSocketHello | undefined;
   readonly onChanged: (change: SyncSocketChange) => void;
@@ -557,7 +560,7 @@ export function createSyncSocketHub(
       finishAttempt(entry, attempt);
       return;
     }
-    let bearer: string;
+    let auth: Pick<SyncSocketOpenInput, "bearer" | "binding">;
     try {
       const selected = await subscriber.input.selected();
       if (!current(entry, attempt)) return;
@@ -595,7 +598,8 @@ export function createSyncSocketHub(
         stop(entry, { kind: "relogin", cause: "missing" });
         return;
       }
-      bearer = credential;
+      auth =
+        typeof credential === "string" ? { bearer: credential } : credential;
     } catch {
       if (!current(entry, attempt)) return;
       finishAttempt(entry, attempt);
@@ -607,7 +611,7 @@ export function createSyncSocketHub(
     try {
       const socket = options.socketFactory.open({
         url: entry.url,
-        bearer,
+        ...auth,
         events: {
           open: () => {
             if (!current(entry, attempt) || attempt.closed) return;

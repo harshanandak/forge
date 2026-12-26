@@ -1,6 +1,11 @@
+import { deviceProof } from "./device-proof.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
+import {
+  challengeProof,
+  createCloudHttp,
+  type CloudFetch,
+} from "../adapters/http/index.ts";
 import {
   validateProject,
   validateStoredOrigin,
@@ -387,7 +392,20 @@ export async function runCloudReplyRefresherProcess(
         project: key.project,
         credential: async () => {
           try {
-            return (await resolveCredential(credentials, key, now())).token;
+            const credential = await resolveCredential(credentials, key, now());
+            const proof = deviceProof(credential);
+            if (!proof) return credential.token;
+            return {
+              bearer: credential.token,
+              binding: (signal: AbortSignal) =>
+                challengeProof(
+                  config.origin,
+                  key.project,
+                  credential.token,
+                  proof,
+                  signal,
+                ),
+            };
           } catch (error) {
             if (
               error instanceof ForgeFailure &&

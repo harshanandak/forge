@@ -24,6 +24,7 @@ export interface SyncSocket {
 export interface SyncSocketOpenInput {
   readonly url: string;
   readonly bearer: string;
+  readonly binding?: (signal: AbortSignal) => Promise<string>;
   readonly events: SyncSocketEvents;
 }
 

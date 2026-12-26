@@ -317,3 +317,28 @@ test("native hello send failures reach the caller for reconnect", () => {
   native.fire("open");
   expect(() => control.send("hello")).toThrow("send failed");
 });
+
+test("a sign-in refusal retries the upgrade once with fresh device proof", async () => {
+  const sockets = [nativeSocket(), nativeSocket()];
+  const bindings: (string | undefined)[] = [];
+  const observed = events();
+  createNodeSyncSocketFactory({
+    createSocket: (_url, _token, binding) => {
+      bindings.push(binding);
+      return sockets[bindings.length - 1]!;
+    },
+    probe: () => Promise.resolve({ status: 403, code: "SIGN_IN_REQUIRED" }),
+  }).open({
+    url: URL,
+    bearer: TOKEN,
+    binding: () => Promise.resolve("signed"),
+    events: observed.sink,
+  });
+  sockets[0]!.fire("close", { code: 1006 });
+  await flush();
+  expect(bindings).toEqual([undefined, "signed"]);
+  sockets[1]!.fire("close", { code: 1006 });
+  await flush();
+  expect(bindings).toHaveLength(2);
+  expect(observed.closes[0]?.refusal?.status).toBe(403);
+});
