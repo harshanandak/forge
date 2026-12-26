@@ -29,6 +29,7 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
   const error = new Error("Mesh session failed");
   let timer = setTimeout(expire, ms);
   const destroyRaw = () => raw.destroy();
+  const cancelProof = () => fail();
   function clientReady() {
     if (socket) {
       socket.off("error", fail);
@@ -40,7 +41,7 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     cleaned = true;
     clearTimeout(timer);
     sig.removeEventListener("abort", fail);
-    req?.removeEventListener("abort", fail);
+    req?.removeEventListener("abort", cancelProof);
     raw.off("end", destroyRaw).off("close", finish).off("error", fail);
     raw.on("error", noop);
     socket?.off("secureConnect", clientReady).off("data", receive);
@@ -107,7 +108,7 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
       throw error;
     }
     req = cancel;
-    cancel.addEventListener("abort", fail, { once: true });
+    cancel.addEventListener("abort", cancelProof, { once: true });
     socket?.write(Buffer.concat([Buffer.from([1]), nonce]));
     return proof.promise;
   }
@@ -128,7 +129,7 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     if (!id) {
       clearTimeout(timer);
       setImmediate(() => {
-        req?.removeEventListener("abort", fail);
+        req?.removeEventListener("abort", cancelProof);
         proof.resolve(bytes);
       });
       return;
