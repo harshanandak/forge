@@ -554,3 +554,57 @@ test("forge up --check reports a damaged local store and leaves it alone", () =>
     repo.close();
   }
 }, 30_000);
+
+test("forge up --check plans the same storage step a real run reports", async () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    const storage = async (check: boolean) =>
+      (await runUp(makeDeps(repo.root), { check })).steps.find(
+        (step) => step.id === "storage",
+      );
+    const planned = await storage(true);
+    expect(planned?.status).toBe("skipped");
+    expect(await storage(false)).toEqual(planned);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps block guidance when skills also need action", async () => {
+  const repo = tempRepo();
+  try {
+    const result = await runUp(
+      makeDeps(repo.root, {
+        syncSkills: () => Promise.resolve({ ok: false, detail: "blocked" }),
+        reconcile: () =>
+          Promise.resolve({
+            ready: false,
+            blocks: [{ status: "invalid", next: [] }],
+          }),
+      }),
+      {},
+    );
+    expect(result.next).toEqual(["forge skills sync", "forge block reconcile"]);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps the project folder out of configuration errors", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\n",
+    );
+    const { code, envelope } = invokeUp(repo.root, "--check");
+    expect(code).toBe(6);
+    const text = JSON.stringify(envelope);
+    expect(text).toContain("blocks: missing required field");
+    expect(text).not.toContain(JSON.stringify(repo.root).slice(1, -1));
+  } finally {
+    repo.close();
+  }
+}, 30_000);

@@ -108,8 +108,6 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   );
   const cloud = deps.isCloudBound();
   if (cloud) add("storage", "skipped", "cloud-bound; local store not created");
-  else if (dry && !deps.localStoreExists())
-    add("storage", "planned", "checked");
   else {
     const msg = await deps.checkLocalStore();
     if (msg !== undefined) add("storage", "needs_action", msg);
@@ -131,8 +129,9 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
     const n = r.blocks.length;
     add("blocks", n ? "done" : "skipped", n ? "ready" : "none configured");
   } else {
-    for (const b of r.blocks) if (b.status !== "ready") addUnique(next, b.next);
-    if (!next.length) addUnique(next, ["forge block reconcile"]);
+    const own: string[] = [];
+    for (const b of r.blocks) if (b.status !== "ready") addUnique(own, b.next);
+    addUnique(next, own.length ? own : ["forge block reconcile"]);
     add("blocks", "needs_action", "custom blocks require action");
   }
   return {
@@ -162,12 +161,16 @@ export function buildUpDeps(host: UpHost): UpDeps {
     showConfig: async () => {
       const res = await host.runOp("config.show", {});
       const v = rec(res.result);
-      if (!res.ok && v?.configured !== true) throw new ForgeFailure(res.error);
+      if (!res.ok && v?.configured !== true)
+        throw new ForgeFailure({
+          ...res.error,
+          message: hide(res.error.message),
+        });
       const p = strs(v?.problems);
       return {
         configured: v?.configured === true,
         valid: res.ok && v?.valid !== false,
-        problems: p.length ? p : res.ok ? [] : [res.error.message],
+        problems: (p.length ? p : res.ok ? [] : [res.error.message]).map(hide),
       };
     },
     importTemplate: async (template) => {
