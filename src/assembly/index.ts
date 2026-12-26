@@ -1240,6 +1240,15 @@ async function assemble(
       retry: failure?.retry ?? "never",
     });
   }
+  function commandsFor(
+    candidates: readonly McpCandidate[],
+    declaredOp: string,
+  ): readonly string[] {
+    return candidates
+      .filter((entry) => entry.declaredOp === declaredOp)
+      .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
+  }
+
   function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
     const ignoredConfig = new Map<
@@ -1332,10 +1341,8 @@ async function assemble(
       clock: { now: () => Date.now() },
       detect: () => [...projectObservations(), ...derived],
       templates: shipped,
-      commandsFor: (declaredOp: string): readonly string[] =>
-        snapshot(callScope())
-          .candidates.filter((entry) => entry.declaredOp === declaredOp)
-          .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`),
+      commandsFor: (declaredOp: string) =>
+        commandsFor(snapshot(callScope()).candidates, declaredOp),
       // what the enabled, loadable, admitted blocks declare they enforce, for laws.check
       enforcers: (): readonly Enforcer[] =>
         [...snapshot(callScope()).blocks].flatMap(([name, block]) => {
@@ -4469,6 +4476,17 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
+        const instanceCommands = (instance: string) => (declaredOp: string) =>
+          commandsFor(
+            current.candidates.filter(
+              (entry) =>
+                entry.builtin &&
+                entry.declaredOp === declaredOp &&
+                current.catalog.resolve(entry.op).operation.instance ===
+                  instance,
+            ),
+            declaredOp,
+          );
         let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
@@ -4477,6 +4495,8 @@ async function assemble(
           redactInput: configuring || showing || topping || promoting,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
+            if (current.blocks.get(instance)?.shipped)
+              clients.commandsFor = instanceCommands(instance);
             let namespace: string | undefined;
             if (
               workOperation === "lane.start" &&
@@ -5315,6 +5335,9 @@ async function assemble(
             record(result.result)?.status === "not_found"
           )
             await checkSharedForget(
+              instanceCommands(
+                current.catalog.resolve(request.op).operation.instance,
+              ),
               record(result.result)?.id,
               async () =>
                 (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
