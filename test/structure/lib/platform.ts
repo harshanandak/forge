@@ -1,4 +1,8 @@
 import { builtinModules } from "node:module";
+import { resolve } from "node:path";
+import * as ts from "typescript/unstable/ast";
+import { API } from "typescript/unstable/async";
+import { createVirtualFileSystem } from "typescript/unstable/fs";
 import type { SourceFile, Violation } from "./repo.ts";
 import { CODE_FILE, isTestFile } from "./repo.ts";
 
@@ -168,32 +172,6 @@ export function maskSource(text: string, maskStrings: boolean): string {
   return out.join("");
 }
 
-interface Found {
-  readonly specifier: string;
-  readonly form: string;
-  readonly line: number;
-}
-
-const lineOf = (text: string, index: number): number =>
-  text.slice(0, index).split("\n").length;
-
-/** Every module a file names, in any form: static, side-effect, re-export, dynamic `import()` and `require()`. */
-function namedModules(code: string): Found[] {
-  const found: Found[] = [];
-  const add = (regex: RegExp, form: string): void => {
-    for (const match of code.matchAll(regex)) {
-      const specifier = match[1];
-      if (specifier !== undefined)
-        found.push({ specifier, form, line: lineOf(code, match.index ?? 0) });
-    }
-  };
-  add(/\b(?:import|export)\b[^;'"`]*?\bfrom\s*["']([^"']+)["']/g, "import");
-  add(/\bimport\s*["']([^"']+)["']/g, "import");
-  add(/\bimport\s*\(\s*["']([^"']+)["']\s*[,)]/g, "dynamic import()");
-  add(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g, "require()");
-  return found;
-}
-
 function judge(specifier: string): string | undefined {
   if (specifier.startsWith(".") || specifier.startsWith("#")) return undefined;
   if (specifier === "bun" || specifier.startsWith("bun:")) {
@@ -209,63 +187,183 @@ function judge(specifier: string): string | undefined {
   return undefined;
 }
 
-/** Core, contract and ports import no platform module and read no ambient process state. */
-export function findPlatformViolations(
-  files: readonly SourceFile[],
-): Violation[] {
-  const violations: Violation[] = [];
-  for (const file of files.filter((f) => isPureFile(f.path))) {
-    const report = (line: number, message: string): void => {
-      violations.push({
-        rule: "platform-boundary",
-        file: file.path,
-        line,
-        message,
-      });
-    };
-    const withStrings = maskSource(file.text, false);
-    const codeOnly = maskSource(file.text, true);
+const cryptoNames = new Set([
+  "createHash",
+  "timingSafeEqual",
+  "createPublicKey",
+  "verify",
+  "sign",
+]);
 
-    for (const { specifier, form, line } of namedModules(withStrings)) {
-      const why = judge(specifier);
-      if (why !== undefined) {
-        report(
-          line,
-          `${form} of "${specifier}": ${why}; reach the OS through a port in src/ports implemented under src/adapters`,
-        );
+function pureCrypto(node: ts.Node): boolean {
+  const clause = ts.isImportDeclaration(node) ? node.importClause : undefined;
+  if (clause?.name) return false;
+  const bindings = ts.isExportDeclaration(node)
+    ? node.exportClause
+    : clause?.namedBindings;
+  if (
+    !bindings ||
+    !(ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
+  )
+    return false;
+  const types = ts.isExportDeclaration(node)
+    ? node.isTypeOnly
+    : clause?.phaseModifier === ts.SyntaxKind.TypeKeyword;
+  return (
+    bindings.elements.length > 0 &&
+    bindings.elements.every((item) => {
+      const name = (item.propertyName ?? item.name).text;
+      return (
+        cryptoNames.has(name) ||
+        (name === "KeyObject" && (types || item.isTypeOnly))
+      );
+    })
+  );
+}
+
+function member(node: ts.Node): string | undefined {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (
+    ts.isElementAccessExpression(node) &&
+    ts.isStringLiteralLikeNode(node.argumentExpression)
+  )
+    return node.argumentExpression.text;
+  return undefined;
+}
+
+function moduleReference(node: ts.Node): ts.Node | undefined {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+    return node.moduleSpecifier;
+  if (ts.isExternalModuleReference(node)) return node.expression;
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+    return node.argument.literal;
+  if (ts.isCallExpression(node)) {
+    const fn = node.expression;
+    if (
+      fn.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(fn) && fn.text === "require") ||
+      member(fn) === "require"
+    )
+      return node.arguments?.[0] ?? node;
+  }
+  return undefined;
+}
+
+export async function findPlatformViolations(
+  files: readonly SourceFile[],
+): Promise<Violation[]> {
+  const violations: Violation[] = [];
+  const pure = files.filter((f) => isPureFile(f.path));
+  if (!pure.length) return [];
+  const mount = resolve("/.platform-boundary").replaceAll("\\", "/");
+  const config = mount + "/tsconfig.json";
+  const inputs = pure.map((file, i) => ({
+    file,
+    path: mount + "/" + i + "-" + file.path.split("/").at(-1),
+  }));
+  const virtual = Object.fromEntries(
+    inputs.map(({ file, path }) => [path, file.text]),
+  );
+  virtual[config] = JSON.stringify({
+    compilerOptions: {
+      allowJs: true,
+      noLib: true,
+      noResolve: true,
+      types: [],
+      moduleDetection: "force",
+    },
+    files: inputs.map((input) => input.path),
+  });
+  const api = new API({ fs: createVirtualFileSystem(virtual) });
+  try {
+    const snapshot = await api.updateSnapshot({ openProjects: [config] });
+    const project = snapshot.getProject(config);
+    if (!project) throw new Error("Missing platform guard parser project");
+    for (const { file, path } of inputs) {
+      const source = await project.program.getSourceFile(path);
+      if (!source) throw new Error("Missing parser input: " + file.path);
+      const report = (node: ts.Node, message: string): void => {
+        violations.push({
+          rule: "platform-boundary",
+          file: file.path,
+          line:
+            source.getLineAndCharacterOfPosition(node.getStart(source)).line +
+            1,
+          message,
+        });
+      };
+      const references: ts.Identifier[] = [];
+      function visit(node: ts.Node): void {
+        const ref = moduleReference(node);
+        if (ref) {
+          if (!ts.isStringLiteralLikeNode(ref))
+            report(
+              node,
+              "dynamic import or require with a computed specifier cannot be checked; name the module literally",
+            );
+          else {
+            const why =
+              /^(?:node:)?crypto(?:\/|$)/.test(ref.text) && !pureCrypto(node)
+                ? "only named pure crypto operations are allowed"
+                : judge(ref.text);
+            if (why)
+              report(
+                node,
+                `"${ref.text}": ${why}; reach the OS through a port in src/ports implemented under src/adapters`,
+              );
+          }
+        }
+        if (ts.isIdentifier(node)) {
+          const name = node.text;
+          const parent = node.parent;
+          const property =
+            ts.isPropertyAccessExpression(parent) && parent.name === node;
+          const key = member(property ? parent.parent : parent);
+          if (name === "getBuiltinModule" || name === "createRequire")
+            report(
+              node,
+              `"${name}" loads platform modules past the import check`,
+            );
+          if (
+            name === "globalThis" &&
+            key &&
+            ["process", "Bun", "crypto"].includes(key)
+          )
+            report(node, `reads globalThis.${key}; use a port`);
+          if (
+            name === "globalThis" &&
+            ts.isVariableDeclaration(parent) &&
+            ts.isObjectBindingPattern(parent.name)
+          ) {
+            for (const item of parent.name.elements) {
+              const binding = item.propertyName ?? item.name;
+              if (!binding) continue;
+              if (
+                (ts.isIdentifier(binding) || ts.isStringLiteral(binding)) &&
+                ["process", "Bun", "crypto"].includes(binding.text)
+              )
+                report(item, `reads globalThis.${binding.text}; use a port`);
+            }
+          }
+          if (name === "process" || name === "Bun") {
+            if (key && (name === "Bun" || PROCESS_MEMBERS.includes(key)))
+              report(node, `reads ${name}.${key}; use a port`);
+            else if (!property) references.push(node);
+          }
+        }
+        node.forEachChild(visit);
+      }
+      visit(source);
+      if (references.length) {
+        const symbols = await project.checker.getSymbolAtLocation(references);
+        references.forEach((ref, index) => {
+          if (!symbols[index])
+            report(ref, `reads ambient ${ref.text}; use a port`);
+        });
       }
     }
-    for (const match of codeOnly.matchAll(
-      /\b(?:import|require)\s*\(\s*(?!["'`])/g,
-    )) {
-      report(
-        lineOf(codeOnly, match.index ?? 0),
-        "dynamic import or require with a computed specifier cannot be checked; name the module literally",
-      );
-    }
-    for (const match of codeOnly.matchAll(
-      /\b(?:getBuiltinModule|createRequire)\b/g,
-    )) {
-      report(
-        lineOf(codeOnly, match.index ?? 0),
-        `"${match[0]}" loads platform modules past the import check`,
-      );
-    }
-    const members = PROCESS_MEMBERS.join("|");
-    for (const match of codeOnly.matchAll(
-      new RegExp(`\\bprocess\\s*(?:\\?\\.|\\.)\\s*(${members})\\b`, "g"),
-    )) {
-      report(
-        lineOf(codeOnly, match.index ?? 0),
-        `reads process.${match[1]}; take it as an explicit argument or through a port`,
-      );
-    }
-    for (const match of codeOnly.matchAll(/\bBun\s*(?:\?\.|\.)\s*\w+/g)) {
-      report(
-        lineOf(codeOnly, match.index ?? 0),
-        `uses the Bun global (${match[0].replace(/\s+/g, "")}); Bun APIs belong in an adapter`,
-      );
-    }
+  } finally {
+    await api.close();
   }
   return violations;
 }
