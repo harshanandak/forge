@@ -4514,6 +4514,7 @@ async function assemble(
           redactInput: configuring || showing || topping || promoting,
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
+            let strictFilesVerified = false;
             if (current.blocks.get(instance)?.shipped)
               clients.commandsFor = instanceCommands(instance);
             let namespace: string | undefined;
@@ -4643,6 +4644,7 @@ async function assemble(
                     "Clone files require project context",
                   );
                   const lease = await providers.openFiles(scope);
+                  strictFilesVerified = scope.processContainment === "strict";
                   leases.push(lease);
                   clients[binding.slot] = lease.value;
                   continue;
@@ -4908,6 +4910,7 @@ async function assemble(
               return {
                 ownership: "owned",
                 value: Object.freeze(clients),
+                strictFilesVerified,
                 async close() {
                   for (const session of traceSessions) session.finish();
                   const closed = await Promise.allSettled(

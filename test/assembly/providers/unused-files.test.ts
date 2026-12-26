@@ -8,9 +8,49 @@ import * as providerModule from "../../../src/assembly/providers.ts";
 import { createAssemblyProviders } from "../../../src/assembly/providers.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 
-test("assembled pure crypto never opens the block's unused file service", async () => {
+import { gitResolutionFixture } from "../../fixtures/git-resolution.ts";
+
+async function assembled(strict: boolean) {
+  using git = gitResolutionFixture();
+  let available = false;
+  const modes: unknown[] = [];
   const root = mkdtempSync(join(tmpdir(), "pure-provider-"));
-  const providers = createAssemblyProviders(root, { env: {} });
+  const directory = join(root, ".git");
+  mkdirSync(directory);
+  const providers = createAssemblyProviders(
+    root,
+    {
+      env: git.env,
+      supervision: {
+        cleanupTimeoutMs: 100,
+        pollIntervalMs: 25,
+        drainTimeoutMs: 50,
+        maxConcurrent: 1,
+      },
+    },
+    {
+      capability: "forge.process/v1",
+      resolve: git.resolve,
+      containment: async () =>
+        available
+          ? { available: true, backend: "windows-job" }
+          : { available: false, reason: "fixture" },
+      run: async (_, args, options) => {
+        modes.push(options.containment);
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: args.includes("--absolute-git-dir")
+            ? `${directory}\n${directory}\n`
+            : "a".repeat(40),
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+          durationMs: 0,
+        };
+      },
+    },
+  );
   const openFiles = spyOn(providers, "openFiles");
   const factory = spyOn(
     providerModule,
@@ -25,13 +65,14 @@ test("assembled pure crypto never opens the block's unused file service", async 
   const block = join(root, "fixture");
   mkdirSync(block);
   const operations = Object.fromEntries(
-    ["crypto", "denied"].map((verb) => [
+    (strict ? ["strict"] : ["crypto", "denied"]).map((verb) => [
       `probe.${verb}`,
       {
         input: "value.json",
         output: "value.json",
         context: "project",
-        effects: [],
+        effects: strict ? ["files:read"] : [],
+        ...(strict ? { processContainment: "strict" } : {}),
         idempotent: true,
         callers: ["human", "agent"],
         stability: "experimental",
@@ -50,7 +91,7 @@ test("assembled pure crypto never opens the block's unused file service", async 
       entry: "entry.cjs",
       docs: "docs.json",
       requires: [
-        { slot: "crypto", interface: "forge.crypto@1" },
+        ...(strict ? [] : [{ slot: "crypto", interface: "forge.crypto@1" }]),
         { slot: "files", interface: "forge.files@1" },
       ],
       operations,
@@ -70,7 +111,9 @@ test("assembled pure crypto never opens the block's unused file service", async 
   writeFileSync(join(block, "value.json"), '{"type":"string"}');
   writeFileSync(
     join(block, "entry.cjs"),
-    "module.exports={'probe.crypto':({input,services})=>services.crypto.sha256(input),'probe.denied':({services})=>services.files.roots.project}",
+    strict
+      ? "module.exports={'probe.strict':async ({services})=>(await services.files.snapshot({paths:[],maxBytes:100,timeoutMs:5000,maxOutputBytes:100})).head}"
+      : "module.exports={'probe.crypto':({input,services})=>services.crypto.sha256(input),'probe.denied':({services})=>services.files.roots.project}",
   );
   const assembly = await createAssembly({
     root,
@@ -101,12 +144,34 @@ test("assembled pure crypto never opens the block's unused file service", async 
     expect(await relay(invoke, "block.admit", { digest })).toMatchObject({
       ok: true,
     });
+    if (strict) {
+      expect(
+        await relay(invoke, "config.grant", {
+          digest,
+          effects: ["files:read"],
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await invoke("probe.strict", "")).toMatchObject({
+        ok: false,
+        error: { code: "CONTAINMENT_UNAVAILABLE" },
+      });
+      expect(modes).toEqual([]);
+      available = true;
+      expect(await invoke("probe.strict", "")).toMatchObject({
+        ok: true,
+        result: "a".repeat(40),
+      });
+      expect(modes.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(modes)).toEqual(new Set(["strict"]));
+      return;
+    }
     expect(await invoke("probe.crypto", "fixture")).toMatchObject({
       ok: true,
       result: providers
         .crypto({
           op: "probe.crypto",
-          effects: [],
+          effects: strict ? ["files:read"] : [],
+          ...(strict ? { processContainment: "strict" } : {}),
           signal: new AbortController().signal,
           deadline: Date.now() + 10000,
           processContainment: "supervised",
@@ -130,7 +195,17 @@ test("assembled pure crypto never opens the block's unused file service", async 
     openFiles.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}
+test(
+  "assembled pure crypto never opens the block's unused file service",
+  () => assembled(false),
+  30000,
+);
+test(
+  "a strict files-only operation requires containment for Git discovery and snapshots",
+  () => assembled(true),
+  30000,
+);
 
 test("an operation without file effects starts no Git discovery and cannot use the slot", async () => {
   let starts = 0;
