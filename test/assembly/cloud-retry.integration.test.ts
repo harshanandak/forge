@@ -32,6 +32,7 @@ function profile(dir: string, name: string, blocks: string[]) {
     join(cwd, ".forge", "config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
+      ...(blocks.includes("work") ? { mcp: { expose: ["issue"] } } : {}),
       blocks: Object.fromEntries(
         blocks.map((b) => [b, { source: { builtin: "forge/" + b } }]),
       ),
