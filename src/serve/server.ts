@@ -320,6 +320,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     readonly device: string;
     readonly session: string | null;
     readonly expiresAt: number;
+    tokenReadFailed: boolean;
     helloed: boolean;
     alive: boolean;
     frames: number[];
@@ -377,8 +378,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
   };
 
+  const failTokenRead = (record: SyncRecord): void => {
+    record.tokenReadFailed = true;
+    closeSyncSocket(record.socket, "internalError");
+  };
+
   const sendText = (record: SyncRecord, text: string): void => {
-    if (record.closed || record.socket.readyState !== 1) return;
+    if (
+      record.closed ||
+      record.tokenReadFailed ||
+      record.socket.readyState !== 1
+    )
+      return;
     try {
       record.socket.send(text);
     } catch {
@@ -404,13 +415,19 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     for (const text of frames) {
-      if (record.closed || record.socket.readyState !== 1) return;
+      if (
+        record.closed ||
+        record.tokenReadFailed ||
+        record.socket.readyState !== 1
+      )
+        return;
       let state: string;
       try {
         const now = nowOf();
         state = record.expiresAt <= now ? "expired" : tokenStateOf(record, now);
       } catch {
-        state = "revoked";
+        failTokenRead(record);
+        return;
       }
       if (state !== "live") {
         closeSyncSocket(
@@ -461,13 +478,14 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
     }
     for (const record of allSyncRecords()) {
-      if (record.closed) continue;
+      if (record.closed || record.tokenReadFailed) continue;
       try {
         let state: string;
         try {
           state = tokenStateOf(record, now);
         } catch {
-          state = "revoked";
+          failTokenRead(record);
+          continue;
         }
         if (state === "revoked" || state === "missing") {
           closeSyncSocket(record.socket, "revoked");
@@ -616,22 +634,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
     data: unknown,
     isBinary: boolean,
   ): void => {
-    if (record.closed) return;
+    if (record.closed || record.tokenReadFailed) return;
     if (isBinary) {
       closeSyncSocket(record.socket, "badFrame");
       return;
     }
     let now: number;
-    let state: string;
     try {
       now = nowOf();
-      state = tokenStateOf(record, now);
     } catch {
       try {
         record.socket.terminate();
       } catch {
         return;
       }
+      return;
+    }
+    let state: string;
+    try {
+      state = tokenStateOf(record, now);
+    } catch {
+      failTokenRead(record);
       return;
     }
     if (state === "revoked" || state === "missing") {
@@ -720,6 +743,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       device: args.auth.device,
       session: args.auth.session,
       expiresAt: args.auth.expiresAt,
+      tokenReadFailed: false,
       helloed: false,
       alive: true,
       frames: [],
