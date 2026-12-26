@@ -18,6 +18,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   isCloudRefusalReasonId,
+  laneRefusalMessages,
   type CloudRefusalReasonId,
 } from "../blocks/work/cloud-refusal.ts";
 import type {
@@ -76,6 +77,7 @@ const UNAVAILABLE = "The Forge cloud gave no usable answer.";
 
 const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
+    ...laneRefusalMessages,
     "receipt.delivery_mismatch":
       "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
     "receipt.pr_open": "Pull request is not merged (it is open)",
