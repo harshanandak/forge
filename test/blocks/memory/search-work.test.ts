@@ -732,9 +732,14 @@ test("an FTS offset expires with the earliest matching note", async () => {
       },
       { expectRevision: 0 },
     );
+  let available = true;
   const searchIndex = {
     query: () =>
-      Promise.resolve({ status: "ok", hits, maxNumber: 3, hasMore: false }),
+      Promise.resolve(
+        !available
+          ? { status: "unavailable" }
+          : { status: "ok", hits, maxNumber: 3, hasMore: false },
+      ),
   };
   const search = async (cursor?: string) =>
     (await entry["memory.search"]!({
@@ -744,6 +749,11 @@ test("an FTS offset expires with the earliest matching note", async () => {
     })) as { next: string };
   const page = await search();
   expect(page.next).toBeDefined();
+  available = false;
+  await expect(search(page.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+  available = true;
   now = 200;
   await expect(search(page.next)).rejects.toMatchObject({
     error: { code: "INPUT_INVALID" },

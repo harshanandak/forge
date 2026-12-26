@@ -1325,8 +1325,23 @@ async function ftsQuerySources(
     );
     const live: Note[] = [];
     let purged = false;
+    const numbers = outcome.hits.map((hit) => hit.number);
+    const first = Math.min(...numbers);
+    const last = Math.max(...numbers);
+    const range =
+      numbers.length > 1 && last - first + 1 === numbers.length
+        ? new Map(
+            notePage(source, {
+              after: first - 1,
+              limit: numbers.length,
+              descending: false,
+            }).map((note) => [note.number, note.record]),
+          )
+        : undefined;
     for (const hit of outcome.hits) {
-      const record = source.state.get(noteKey(hit.number));
+      const record = range
+        ? range.get(hit.number)
+        : source.state.get(noteKey(hit.number));
       if (!record) continue;
       const note = noteOf(source, record);
       if (note.value.deleted === true) {
@@ -2728,7 +2743,10 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const [skipText, deadline] = (parts[2] ?? "0").split("~");
+    const indexed = parts[2]?.endsWith("i") === true;
+    const [skipText, deadline] = (parts[2] ?? "0")
+      .replace(/i$/u, "")
+      .split("~");
     let expires = deadline === undefined ? Infinity : Number(deadline);
     if (Date.now() >= expires) fail("INPUT_INVALID", cursorMismatch);
     const bounds =
@@ -2744,7 +2762,10 @@ module.exports = {
       Math.floor(SEARCH_WINDOW / Math.max(1, sources.length)),
     );
     const fts =
-      services.searchIndex !== undefined && rawTerms.length > 0
+      (input.cursor === undefined || indexed) &&
+      services.searchIndex !== undefined &&
+      rawTerms.length > 0 &&
+      sources.some((source) => source.state.namespaceRevision?.() !== 0)
         ? await ftsQuerySources(
             services.searchIndex,
             sources,
@@ -2754,6 +2775,7 @@ module.exports = {
             sources.length === 1 ? Math.floor(skip / window) * window : 0,
           )
         : undefined;
+    if (indexed && !fts) fail("INPUT_INVALID", cursorMismatch);
     const pages = sources.map((source, index) => {
       const bound = bounds[index]!;
       const records = fts
@@ -2914,7 +2936,7 @@ module.exports = {
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${Number.isFinite(expires) ? `~${expires}` : ""}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${Number.isFinite(expires) ? `~${expires}` : ""}${fts ? "i" : ""}`;
     const olderBounds = pages.map((page) => {
       if (fts) return -1;
       const oldest = page.records[page.records.length - 1];
