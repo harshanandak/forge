@@ -17,6 +17,8 @@ and failed or cancelled required jobs fail the gate.
 
 Title and description edits run only Edited PR title in a separate concurrency
 group. They publish no CI Gate. Changing the base branch still runs CI.
+If CI Gate failed because of a bad title, fixing the title won't refresh it, so
+push a commit or reopen the pull request to run it again.
 Require Edited PR title through repository policy only if it is also arranged
 to report on every required event.
 

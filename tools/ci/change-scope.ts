@@ -592,12 +592,7 @@ export function classifyChange(
       scope: "full",
       windows: true,
       comment_guard:
-        paths === null ||
-        paths.some((path) =>
-          guardPaths.some(
-            (guard) => path === guard || path.startsWith(guard + "/"),
-          ),
-        ),
+        paths === null || windowsRisk(paths, guardPaths).comment_guard,
       ...subsystemScope(null),
       native: true,
       native_packages: true,
