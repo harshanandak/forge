@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -117,6 +118,32 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     });
     expect(existsSync(worktree)).toBe(false);
     expect(git("branch", "--list", branch)).toBe("");
+    mkdirSync(worktree);
+    await refused(/forge lane release --worktree .* --pr 42/);
+    rmSync(worktree, { recursive: true });
+    git("branch", branch, head);
+    pull("OPEN");
+    expect((await release()).error?.message).toMatch(/MERGED/);
+    expect(git("rev-parse", branch)).toBe(head);
+    pull();
+    expect((await release(join(sandbox, "missing"))).ok).toBe(false);
+    const holder = join(repo, ".worktrees", "holder");
+    git("worktree", "add", holder, branch);
+    expect((await release()).result).toMatchObject({ keptBranch: branch });
+    git("worktree", "remove", holder);
+    git("update-ref", "refs/heads/" + branch, extra, head);
+    expect((await release()).result).toMatchObject({ keptBranch: branch });
+    expect(git("rev-parse", branch)).toBe(extra);
+    git("update-ref", "refs/heads/" + branch, head, extra);
+    expect((await release(".worktrees/task")).result).toEqual({
+      removed: true,
+      worktree: ".worktrees/task",
+    });
+    expect(git("branch", "--list", branch)).toBe("");
+    expect((await release()).result).toEqual({
+      removed: false,
+      worktree: ".worktrees/task",
+    });
     git("worktree", "add", "-b", "other", worktree, head);
     const other = await release(".worktrees/task");
     expect(other.ok, JSON.stringify(other)).toBe(true);

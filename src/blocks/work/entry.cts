@@ -6171,26 +6171,57 @@ const cleanup = {
         const root = slash(checkout) + "/.worktrees";
         const flags = ["rev-parse", "--show-toplevel", "--show-prefix"];
         const probe = await execute(["-C", input.worktree, ...flags]);
-        const worktree = probe.stdout.replace(/(?:\r?\n){2}$/, "");
+        const requested = slash(input.worktree).replace(/^\.\//, "");
+        const top = probe.stdout.replace(/(?:\r?\n){2}$/, "");
+        const atRoot = probe.exitCode === 0 && !/[\r\n]/.test(top);
+        const worktree = atRoot
+          ? top
+          : requested.startsWith(".worktrees/")
+            ? slash(checkout) + "/" + requested
+            : requested;
         const matches = (fields: string[]) =>
           pathKey(porcelain(fields, "worktree") ?? "") === pathKey(worktree);
         const tree = trees.find(matches);
         if (
-          probe.exitCode !== 0 ||
           /[\r\n]/.test(worktree) ||
           !checkout ||
-          !tree ||
           tree === trees[0] ||
           !pathKey(worktree).startsWith(pathKey(root) + "/") ||
-          files.lane(worktree, root) !== "worktree"
+          worktree
+            .slice(root.length + 1)
+            .split("/")
+            .some((part) => !part || part === "." || part === "..")
         )
           return refuse("INPUT_CONFLICT", "Worktree outside .worktrees");
-        if (tree.some((field) => /^locked(?: |$)/.test(field)))
+        const repeat = [
+          "forge",
+          "lane",
+          "release",
+          "--worktree",
+          input.worktree,
+          "--pr",
+          String(input.pr),
+          ...(input.discardIgnored ? ["--discard-ignored"] : []),
+        ];
+        const incomplete = () => {
+          next = [repeat];
+          return refuse(
+            "INPUT_CONFLICT",
+            `Worktree removal incomplete. Retry ${repeat.join(" ")}`,
+          );
+        };
+        const found = files.lane(worktree, root);
+        if (
+          tree
+            ? !atRoot || found !== "worktree"
+            : probe.exitCode === 0 || found !== "missing"
+        )
+          return incomplete();
+        if (tree?.some((field) => /^locked(?: |$)/.test(field)))
           refuse("INPUT_CONFLICT", "Worktree is locked");
-        const ref = porcelain(tree, "branch"),
-          branch = ref?.slice(11),
-          head = porcelain(tree, "HEAD");
-        if (!isCommit(head) || !branch || !ref?.startsWith("refs/heads/"))
+        const ref = tree && porcelain(tree, "branch"),
+          head = tree && porcelain(tree, "HEAD");
+        if (tree && (!isCommit(head) || !ref?.startsWith("refs/heads/")))
           return refuse("INPUT_CONFLICT", "Expected a local topic branch");
         const name = slash(worktree).split("/").pop()!;
         const state = client(services),
@@ -6199,7 +6230,7 @@ const cleanup = {
           saved.lanes.some(
             (lane) =>
               pathKey(lane.worktree) === pathKey(worktree) ||
-              lane.branch === branch,
+              (ref && lane.branch === ref.slice(11)),
           ) ||
           pendingCloseList(files, ids).some(
             (row) => row.worktree === laneWorktreePath(worktree),
@@ -6220,10 +6251,12 @@ const cleanup = {
         if (!pin)
           return refuse("INPUT_CONFLICT", "Cannot pin origin repository");
         const pr = await viewPull(input.pr, pin);
+        const branch = tree ? ref?.slice(11) : pr?.headRefName;
         if (
           !pr ||
+          !isCommit(pr.headRefOid) ||
           pr.state !== "MERGED" ||
-          pr.headRefOid !== head ||
+          (tree && pr.headRefOid !== head) ||
           typeof pr.url !== "string" ||
           repositoryPin(pr.url) !== pin ||
           !pr.url.endsWith("/pull/" + input.pr) ||
@@ -6233,22 +6266,59 @@ const cleanup = {
             "PR_NOT_MERGED",
             `Expected a MERGED origin PR at HEAD; kept ${branch}`,
           );
+        if (!branch || typeof branch !== "string")
+          return refuse("INPUT_CONFLICT", "Expected a local topic branch");
+        const topic = "refs/heads/" + branch;
+        if (!tree) {
+          await run(["check-ref-format", topic]);
+          if (saved.lanes.some((lane) => lane.branch === branch))
+            refuse("INPUT_CONFLICT", "Registered lane or pending close");
+        }
         await proveMain(pr.baseRefName, pr.mergeCommit.oid);
-        await verifyFiles(pr.mergeCommit.oid, head);
-        await checkClean(worktree, branch, head, []);
-        await run(["worktree", "remove", worktree]);
+        const path = laneWorktreePath(worktree);
+        if (tree) {
+          await verifyFiles(pr.mergeCommit.oid, pr.headRefOid);
+          await checkClean(worktree, branch, pr.headRefOid, []);
+          next = [repeat];
+          if ((await execute(["worktree", "remove", worktree])).exitCode !== 0)
+            return incomplete();
+        }
+        if (!tree) {
+          const tip = await execute(["show-ref", "--verify", "--hash", topic]);
+          if (tip.exitCode !== 0) {
+            const exists = await execute([
+              "show-ref",
+              "--verify",
+              "--quiet",
+              topic,
+            ]);
+            if (exists.exitCode === 1)
+              return { worktree: path, removed: false };
+            return incomplete();
+          }
+          if (tip.stdout.trim() !== pr.headRefOid)
+            return { worktree: path, removed: true, keptBranch: branch };
+          await verifyFiles(pr.mergeCommit.oid, pr.headRefOid);
+        }
         const remaining = await list();
         if (files.lane(worktree, root) !== "missing" || remaining.some(matches))
-          refuse("INPUT_CONFLICT", "Worktree removal incomplete");
+          return incomplete();
         const keep =
           /^(main|master)$/.test(branch) ||
           branch !== pr.headRefName ||
           branch === pr.baseRefName ||
-          remaining.some((row) => porcelain(row, "branch") === ref) ||
-          (await execute(["update-ref", "--no-deref", "-d", ref, head]))
-            .exitCode !== 0;
+          remaining.some((row) => porcelain(row, "branch") === topic) ||
+          (
+            await execute([
+              "update-ref",
+              "--no-deref",
+              "-d",
+              topic,
+              pr.headRefOid,
+            ])
+          ).exitCode !== 0;
         return {
-          worktree: laneWorktreePath(worktree),
+          worktree: path,
           removed: true,
           ...(keep ? { keptBranch: branch } : {}),
         };
