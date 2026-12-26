@@ -600,6 +600,7 @@ export function authorityFault(
   const command =
     create ||
     operation === "issue.apply" ||
+    operation === "issue.dep" ||
     operation === "issue.update" ||
     operation === "issue.comment" ||
     operation === "issue.link" ||
