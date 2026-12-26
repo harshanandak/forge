@@ -37,6 +37,7 @@ export type HistoryNoteValue = {
   readonly proposal?: unknown;
   readonly proposedForget?: true;
   readonly movedTo?: string;
+  readonly from?: string;
   readonly approval?: unknown;
   readonly status?: string;
 };
@@ -174,17 +175,21 @@ export async function memoryDiff(
       at: value.textAt ?? record.updatedAt,
     },
   ];
-  const retained =
-    events.length < 2 &&
-    stored.length > 1 &&
-    stored.at(-1)!.revision >= record.revision;
-  const fromBeforeMove = retained && stored.at(-1)!.revision > record.revision;
+  const moved = value.from !== undefined;
   const named = [input.from, input.to].filter((rev) => rev !== undefined);
-  const namesRecord =
-    fromBeforeMove &&
-    record.revision > 1 &&
-    named.length > 0 &&
-    named.every((rev) => rev <= record.revision);
+  const usesTextVersions =
+    moved &&
+    stored.length > 1 &&
+    (named.length === 0
+      ? events.length < 2
+      : record.revision === 1 || named.some((rev) => rev > record.revision));
+  const usesRecordRevisions = moved && !usesTextVersions;
+  const retained =
+    usesTextVersions ||
+    (!moved &&
+      events.length < 2 &&
+      stored.length > 1 &&
+      stored.at(-1)!.revision >= record.revision);
   const byRev = new Map(events.map((event) => [event.revision, event]));
   const load = (rev: number): Snapshot | undefined => {
     let event = byRev.get(rev);
@@ -196,10 +201,10 @@ export async function memoryDiff(
       })[0];
       if (hit?.revision === rev) event = hit;
     }
-    const version = namesRecord
+    const version = usesRecordRevisions
       ? undefined
       : stored.find((entry) => entry.revision === rev);
-    if (fromBeforeMove && version) return storedSnapshot(version);
+    if (usesTextVersions) return version && storedSnapshot(version);
     if (
       retained &&
       version &&
@@ -241,7 +246,8 @@ export async function memoryDiff(
       ? Math.max(1, toRev - 1)
       : retained
         ? stored.at(-2)!.revision
-        : (events[1]?.revision ?? stored.at(-1)!.revision));
+        : (events[1]?.revision ??
+          (moved ? record.revision : stored.at(-1)!.revision)));
   const fromSnap = load(fromRev);
   const toSnap = load(toRev);
   if (!fromSnap || !toSnap)
