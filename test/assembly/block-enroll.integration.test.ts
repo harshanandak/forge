@@ -496,3 +496,23 @@ test("block.revoke removes only named effects and keeps admission", async () => 
     }
   });
 }, 30_000);
+
+test("block.revoke works as the first command after a restart", async () => {
+  await inSandbox(async (sandbox) => {
+    const first = await open(sandbox, "one");
+    try {
+      await first.admit();
+      await first.grant();
+    } finally {
+      await first.close();
+    }
+    const second = await open(sandbox, "one");
+    try {
+      expect(
+        (await second.relayed("block.revoke", { digest: first.digest })).result,
+      ).toMatchObject({ changed: true, admitted: false, effects: [] });
+    } finally {
+      await second.close();
+    }
+  });
+}, 30_000);
