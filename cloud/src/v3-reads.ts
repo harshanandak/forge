@@ -818,19 +818,17 @@ function list(
       return picked;
     }
     const source = onlyOpen ? openRowsOf(index) : index.rows;
-    const ordered =
-      labelOrder.length === 0
-        ? source
-        : source.toSorted(
-            (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
-          );
     const picked: IndexedRow[] = [];
-    for (const row of ordered) {
+    for (const row of source) {
       if (!accepts(row)) continue;
       picked.push(row);
-      if (picked.length > limit) break;
+      if (labelOrder.length === 0 && picked.length > limit) break;
     }
-    return picked;
+    return labelOrder.length === 0
+      ? picked
+      : picked.toSorted(
+          (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
+        );
   })();
   const page = ranked.slice(0, limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)

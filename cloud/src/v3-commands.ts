@@ -1140,7 +1140,6 @@ export function commandV3(
   const call = api.parseCommand(
     host.fillHeldLease === true ? filledHeldLease(db, image, text, host) : text,
     host,
-    true,
   );
   if (call.context.variant === "leased") {
     const { actor, session } = call.context;
@@ -1175,26 +1174,22 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    if (op === "issue.ready") {
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
       const header = host.labelOrderHeader;
-      if (header === "negotiate" && call.labelOrder === undefined)
-        return Response.json({ acceptLabelOrder: true });
-      const order = call.labelOrder;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header));
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
       if (
-        order !== undefined &&
+        !order ||
         validateWithSchema(workConfig.properties.labelOrder, order).length
       )
         throw store.fail("INPUT_INVALID", "Invalid label order");
     }
-    const value = read(
-      db,
-      image,
-      input,
-      now,
-      prefix,
-      host.project,
-      call.labelOrder as string[] | undefined,
-    );
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

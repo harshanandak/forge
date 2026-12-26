@@ -106,6 +106,11 @@ export type LeaseResult =
       /** Present for the four LEASE_* refusals, with the details the server named. */
       readonly lease?: LeaseConflict;
     };
+export function readyOrderHeader(order: readonly string[]): string | undefined {
+  const encoded = encodeURIComponent(JSON.stringify(order));
+  return encoded.length <= 4096 ? encoded : undefined;
+}
+
 /** What a typed command sends; the adapter sends exactly these fields. */
 export interface CommandWire {
   readonly labelOrder?: readonly string[];
@@ -764,27 +769,17 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
       const { labelOrder, ...command } = body;
-      const sendCommand = (payload: CommandWire, probe?: string) =>
-        exchange(
-          "POST",
-          "command",
-          JSON.stringify(payload),
-          token,
-          signal,
-          commandMax,
-          unknownCloudRetry(body.op),
-          probe,
-        );
-      const answer = await sendCommand(
-        command,
-        labelOrder ? "negotiate" : undefined,
+      const wire = JSON.stringify(command);
+      const answer = await exchange(
+        "POST",
+        "command",
+        wire,
+        token,
+        signal,
+        commandMax,
+        unknownCloudRetry(body.op),
+        labelOrder ? readyOrderHeader(labelOrder) : undefined,
       );
-      if (
-        labelOrder &&
-        answer.status === 200 &&
-        answer.value.acceptLabelOrder === true
-      )
-        return decodeCommand(await sendCommand(body), body, token);
       return decodeCommand(answer, body, token);
     },
   };

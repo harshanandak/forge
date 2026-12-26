@@ -414,9 +414,15 @@ test(
             services,
             config: { labelOrder },
           });
-          const remote = await b.run({
-            ...read("issue.ready", input),
-            labelOrder,
+          const remote = await b.f.send("command", read("issue.ready", input), {
+            ...bearer(b.token),
+            ...(labelOrder
+              ? {
+                  "x-forge-label-order": encodeURIComponent(
+                    JSON.stringify(labelOrder),
+                  ),
+                }
+              : {}),
           });
           expect(remote.status).toBe(200);
           expect(idsOf(resultOf(remote))).toBe(idsOf(local));
@@ -597,39 +603,44 @@ test(
 );
 
 test(
-  "ready negotiates only on v3 and rejects invalid transport orders",
+  "only v3 ready reads a validated label order header",
   async () => {
     for (const kind of ["v2", "v3"] as const) {
       const b = await open(kind);
       using _db = b.f.db;
-      await seed(b, graph);
+      const label = "优先, high";
+      await seed(b, [...graph, { n: 7, over: { labels: [label] } }]);
       const body = read("issue.ready", { limit: 1 });
-      const answer = await b.f.send("command", body, {
-        ...bearer(b.token),
-        "x-forge-label-order": "negotiate",
-      });
-      if (kind === "v2") {
-        expect(idsOf(resultOf(answer))).toBe("1+");
-        continue;
-      }
-      expect(answer.body).toEqual({ acceptLabelOrder: true });
-      expect(idsOf(resultOf(await b.run(body)))).toBe("1+");
-      expect(idsOf(resultOf(await b.run({ ...body, labelOrder: ["b"] })))).toBe(
-        "5+",
+      const send = (header: string, command: object = body) =>
+        b.f.send("command", command, {
+          ...bearer(b.token),
+          "x-forge-label-order": header,
+        });
+      const answer = await send(encodeURIComponent(JSON.stringify([label])));
+      expect(idsOf(resultOf(answer))).toBe(kind === "v2" ? "1+" : "7+");
+      expect((await send("%", read("issue.list", {}))).body).toEqual(
+        (await b.run(read("issue.list", {}))).body,
       );
-      for (const labelOrder of [
-        null,
-        1,
-        "b",
-        [""],
-        [false],
-        ["x", "x"],
-        ["x".repeat(101)],
-        Array.from({ length: 65 }, (_, i) => String(i)),
+      if (kind === "v2") continue;
+      expect(codeOf(await b.run({ ...body, labelOrder: ["b"] }))).toBe(
+        "INPUT_INVALID",
+      );
+      for (const header of [
+        "%",
+        "bad",
+        "%20".repeat(1400) + "[]",
+        ...[
+          null,
+          1,
+          "b",
+          [""],
+          [false],
+          ["x", "x"],
+          ["x".repeat(101)],
+          Array.from({ length: 65 }, (_, i) => String(i)),
+        ].map((value) => encodeURIComponent(JSON.stringify(value))),
       ])
-        expect(codeOf(await b.run({ ...body, labelOrder }))).toBe(
-          "INPUT_INVALID",
-        );
+        expect(codeOf(await send(header))).toBe("INPUT_INVALID");
     }
   },
   timeout,

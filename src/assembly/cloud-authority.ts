@@ -445,6 +445,16 @@ export async function selectCloud(
       : undefined;
   const ranked = !!labelOrder?.length;
   const cacheInput = ranked ? [request.input, labelOrder] : request.input;
+  const orderWarnings =
+    ranked && !(await loadHttp()).readyOrderHeader(labelOrder)
+      ? [
+          {
+            code: "LABEL_ORDER_TOO_LONG",
+            message:
+              "The configured label order is too long, so the server uses its stored order.",
+          },
+        ]
+      : [];
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
@@ -548,6 +558,7 @@ export async function selectCloud(
               code: "CLOUD_REPLY_CACHED",
               message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
             },
+            ...orderWarnings,
             ...cacheWarnings.map((warning) => ({
               ...warning,
               message:
@@ -733,6 +744,7 @@ export async function selectCloud(
         };
       throw timeout;
     }
+    cacheWarnings.push(...orderWarnings);
     const saved = pending;
     if (saved) await confirmWrite((outcome) => saved.clear(outcome));
     if (saved?.recovered)

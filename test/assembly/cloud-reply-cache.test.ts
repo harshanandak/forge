@@ -1671,22 +1671,48 @@ test("a fresh hit whose stamp write fails carries both warnings and returns the 
   }
 });
 
-test("ready cache separates configured orders and accepts a legacy reply without sending an extra field", async () => {
-  const labelOrder = ["a", "b"];
-  const probe = () => fx.json({ acceptLabelOrder: true });
+test("ready sends one request per cache miss and accepts legacy replies", async () => {
+  const labelOrder = ["优先, high", "b"];
   const page = () => answer(PAGE, "issue.ready");
-  const r = await rig({ labelOrder, steps: [probe, page, probe, page, page] });
+  const r = await rig({ labelOrder, steps: [page, page] });
   try {
-    await r.select("issue.ready", {});
-    await r.select("issue.ready", {});
-    labelOrder.reverse();
-    await r.select("issue.ready", {});
-    labelOrder.push("c");
-    await r.select("issue.ready", {});
-    expect(
-      r.net.calls.map((c) => (c.body as { labelOrder?: string[] }).labelOrder),
-    ).toEqual([undefined, ["a", "b"], undefined, ["b", "a"], undefined]);
-    expect(r.net.calls[4]?.headers["x-forge-label-order"]).toBe("negotiate");
+    for (const count of [1, 2]) {
+      const reply = await r.select("issue.ready", {});
+      expect(reply).toMatchObject({ ok: true, result: PAGE });
+      expect(r.net.calls).toHaveLength(count);
+      const call = r.net.calls[count - 1]!;
+      expect(call.body).not.toHaveProperty("labelOrder");
+      expect(call.headers["x-forge-label-order"]).toBe(
+        encodeURIComponent(JSON.stringify(labelOrder)),
+      );
+      await r.select("issue.ready", {});
+      expect(r.net.calls).toHaveLength(count);
+      labelOrder.reverse();
+    }
+  } finally {
+    r.close();
+  }
+}, 30000);
+
+test("oversized ready orders warn on fresh and cached replies", async () => {
+  const labelOrder = Array.from({ length: 64 }, (_, i) =>
+    String(i).padStart(100, "x"),
+  );
+  const r = await rig({
+    labelOrder,
+    steps: [() => answer(PAGE, "issue.ready")],
+  });
+  try {
+    for (const _ of [1, 2]) {
+      const reply = (await r.select("issue.ready", {})) as {
+        warnings: { message: string }[];
+      };
+      expect(
+        reply.warnings.some((w) => /too long.*stored order/.test(w.message)),
+      ).toBe(true);
+      expect(r.net.calls).toHaveLength(1);
+      expect(r.net.calls[0]!.headers["x-forge-label-order"]).toBeUndefined();
+    }
   } finally {
     r.close();
   }
