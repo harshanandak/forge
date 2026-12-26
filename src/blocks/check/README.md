@@ -232,6 +232,9 @@ untracked selected inputs) and HEAD. It refuses escapes, unsafe file types and o
 snapshots rather than returning partial evidence. Select inputs deliberately: command
 outputs and Forge state should not be inputs unless a changed-input result is intended.
 Tracked changes keep run status; TRACKED_INPUTS_DIRTY marks head ineligibility and paths for gate and close.
+Forge compares tracked file size, nanosecond mtime and ctime, and inode across the run.
+Even an identical rewrite can disqualify a run. On Windows, file IDs and timestamps
+depend on the filesystem. Restored bytes with unchanged metadata can escape detection.
 Forge's own config is excluded unless declared as an input.
 Internal HEAD lookups reserve 66 output bytes for a complete 64-character object id and
 CRLF, independently of the declared command output cap.

@@ -584,7 +584,9 @@ function createCheck(
         frozenInput.checks,
       );
       validateBudgets(budgetConfig);
-      const before = structuredClone(await services.snapshot());
+      const { trackedFiles, ...before } = structuredClone(
+        await services.snapshot(),
+      );
       active();
       const declarations = names.map((name) => {
         const command = Object.hasOwn(frozenConfig.commands, name)
@@ -764,13 +766,20 @@ function createCheck(
       const changed =
         before.head !== after.head || before.filesDigest !== after.filesDigest;
       const inputs = frozenConfig.inputs.map((path) => path.toLowerCase());
+      const eligiblePath = (path: string) =>
+        path !== ".forge/config.yaml" || inputs.includes(path);
       const dirtyPaths = [
         ...new Set([...(before.dirtyPaths ?? []), ...(after.dirtyPaths ?? [])]),
       ]
-        .filter(
-          (path) => path !== ".forge/config.yaml" || inputs.includes(path),
-        )
+        .filter(eligiblePath)
         .sort();
+      const changedFile = Object.keys(trackedFiles ?? {}).find(
+        (path) =>
+          eligiblePath(path) &&
+          trackedFiles?.[path] !== after.trackedFiles?.[path],
+      );
+      if (changedFile && !dirtyPaths.includes(changedFile))
+        dirtyPaths.unshift(changedFile);
       const status = changed ? "INCOMPLETE" : aggregate(runs);
       let reason = changed
         ? "Project inputs changed while checks ran"
