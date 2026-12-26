@@ -8,6 +8,7 @@ import type {
   BoundContext,
   LeaseHolder,
   LeaseRecord,
+  StateEvent,
   StateRecord,
 } from "../generated/types.ts";
 import type {
@@ -58,6 +59,13 @@ export interface LeaseStateClient extends DeletableStateClient {
   formatComment(base: string, entries: readonly string[]): string;
   lease(subject: string): LeaseRecord | undefined;
   leases?(prefix?: string): readonly LeaseRecord[] | undefined;
+  listPrefixes?(
+    prefixes: readonly string[],
+  ): ReadonlyMap<string, readonly StateRecord[]>;
+  latestNumbered?(
+    prefixes: readonly string[],
+  ): ReadonlyMap<string, StateRecord>;
+  latestHistory?(keys: readonly string[]): ReadonlyMap<string, StateEvent>;
   acquire(
     subject: string,
     durationMs: number,
@@ -259,6 +267,12 @@ export function createStateClient(options: {
     events: (key?: string) => owner?.events(namespace, key) ?? [],
     lease: (subject: string) => owner?.lease(namespace, subject),
     leases: (prefix?: string) => owner?.leases(namespace, prefix) ?? [],
+    listPrefixes: (prefixes: readonly string[]) =>
+      owner?.listPrefixes(namespace, prefixes) ?? new Map(),
+    latestNumbered: (prefixes: readonly string[]) =>
+      owner?.latestNumbered(namespace, prefixes) ?? new Map(),
+    latestHistory: (keys: readonly string[]) =>
+      owner?.latestHistory(namespace, keys) ?? new Map(),
     appendLandingComment(input: LandingCommentInput, options?: BatchOptions) {
       const state = writable();
       const held = fence(`issue:${input.id}`);

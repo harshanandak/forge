@@ -1148,6 +1148,7 @@ function readiness(
 }
 const BOARD_PAGE_BYTES = 524288;
 const BOARD_LIST_LIMIT = 20;
+const BOARD_FETCH_CHUNK = 32;
 function board(services: unknown, input: BoardInput, config: unknown) {
   const state = client(services),
     crypto = (services as { crypto?: CryptoService }).crypto;
@@ -1170,29 +1171,49 @@ function board(services: unknown, input: BoardInput, config: unknown) {
       reverse.set(dependency, rows);
     }
   }
-  const latest = (prefix: string) =>
-    state.get(`${prefix}${state.maxNumber(prefix)}`);
-  const ordered = (
+  const candidates = (
     input.id ? [get(state, ids.stored(input.id), input.id)] : records
-  )
-    .filter((record) => {
-      const value = stored(record);
-      return (
-        input.id ||
-        (value.status === "open" &&
-          holder(snapshot, value.id).holder !== undefined)
-      );
-    })
+  ).filter((record) => {
+    const value = stored(record);
+    return (
+      input.id ||
+      (value.status === "open" &&
+        holder(snapshot, value.id).holder !== undefined)
+    );
+  });
+  const canBulkActivity =
+    !input.id &&
+    candidates.length > 1 &&
+    typeof state.latestNumbered === "function" &&
+    typeof state.latestHistory === "function";
+  const latestRecords = canBulkActivity
+    ? state.latestNumbered!(
+        candidates.flatMap((record) => {
+          const id = stored(record).id;
+          return [`comment:${id}:`, `link:${id}:`];
+        }),
+      )
+    : undefined;
+  const latestEvents = canBulkActivity
+    ? state.latestHistory!(candidates.map((record) => key(stored(record).id)))
+    : undefined;
+  const latest = (prefix: string) => {
+    if (latestRecords !== undefined) return latestRecords.get(prefix);
+    const max = state.maxNumber(prefix);
+    return max > 0 ? state.get(`${prefix}${max}`) : undefined;
+  };
+  const latestEventAt = (id: string) =>
+    latestEvents !== undefined
+      ? latestEvents.get(key(id))?.at
+      : state.history({ key: key(id), limit: 1 })[0]?.at;
+  const ordered = candidates
     .map((record) => {
       const id = stored(record).id;
       const activity = Math.max(
         ...[record, latest(`comment:${id}:`), latest(`link:${id}:`)].map((r) =>
           r ? Date.parse(r.updatedAt) : 0,
         ),
-        Date.parse(
-          state.history({ key: key(id), limit: 1 })[0]?.at ??
-            "1970-01-01T00:00:00Z",
-        ),
+        Date.parse(latestEventAt(id) ?? "1970-01-01T00:00:00Z"),
       );
       return { record, id, activity };
     })
@@ -1221,14 +1242,33 @@ function board(services: unknown, input: BoardInput, config: unknown) {
     offset = cursor[1] as number;
     if (offset > ordered.length) fail("INPUT_INVALID", "Invalid board cursor");
   }
-  const page = ordered.slice(offset, offset + (input.limit ?? 100));
-  const items = page.map(({ record, id }) => {
+  const end = Math.min(ordered.length, offset + (input.limit ?? 100));
+  const canBulkPrefixes = !input.id && typeof state.listPrefixes === "function";
+  const chunkSize = canBulkPrefixes ? BOARD_FETCH_CHUNK : 1;
+  const buildRow = (
+    record: StateRecord,
+    id: string,
+    prefetched?: ReadonlyMap<string, readonly StateRecord[]>,
+  ) => {
     const value = stored(record),
-      lease = unreleased(snapshot, id);
-    const checkpoint = recoveryOf(state, id);
-    const pr = deliveryLinks(state, id).at(-1);
+      lease = unreleased(snapshot, id),
+      commentPrefix = `comment:${id}:`,
+      linkPrefix = `link:${id}:`;
+    const checkpoint =
+      prefetched !== undefined
+        ? recovery(
+            sortAppended(prefetched.get(commentPrefix) ?? [], commentPrefix),
+          )
+        : recoveryOf(state, id);
+    const pr = (
+      prefetched !== undefined
+        ? sortAppended(prefetched.get(linkPrefix) ?? [], linkPrefix)
+            .map((row) => row.value as LinkInput)
+            .filter((link) => link.relation === "delivers")
+        : deliveryLinks(state, id)
+    ).at(-1);
     const notReadyBecause = readiness(snapshot, graph, value, ids);
-    return {
+    const row = {
       id: ids.shown(id),
       title: value.title,
       ...holder(snapshot, id),
@@ -1247,9 +1287,7 @@ function board(services: unknown, input: BoardInput, config: unknown) {
       ready: notReadyBecause.length === 0,
       notReadyBecause,
     };
-  });
-  if (!input.id) {
-    for (const row of items) {
+    if (!input.id) {
       if (row.blockers.length > BOARD_LIST_LIMIT) {
         Object.assign(row, {
           blockersTotal: row.blockers.length,
@@ -1268,24 +1306,39 @@ function board(services: unknown, input: BoardInput, config: unknown) {
         row.dependents = row.dependents.slice(0, BOARD_LIST_LIMIT);
       }
     }
-  }
-  let bytes = 0;
-  for (let index = 0; index < items.length; index++) {
-    const next = (index === 0 ? 0 : 1) + jsonBytes(items[index]);
-    if (index > 0 && bytes + next > BOARD_PAGE_BYTES) {
-      items.splice(index);
-      page.splice(index);
-      break;
+    return row;
+  };
+  const items: ReturnType<typeof buildRow>[] = [];
+  let bytes = 0,
+    taken = 0,
+    budgetFull = false;
+  for (let start = offset; start < end && !budgetFull; start += chunkSize) {
+    const slice = ordered.slice(start, Math.min(end, start + chunkSize));
+    const prefetched =
+      canBulkPrefixes && slice.length > 0
+        ? state.listPrefixes!(
+            slice.flatMap(({ id }) => [`comment:${id}:`, `link:${id}:`]),
+          )
+        : undefined;
+    for (const { record, id } of slice) {
+      const row = buildRow(record, id, prefetched);
+      const next = (items.length === 0 ? 0 : 1) + jsonBytes(row);
+      if (items.length > 0 && bytes + next > BOARD_PAGE_BYTES) {
+        budgetFull = true;
+        break;
+      }
+      items.push(row);
+      bytes += next;
+      taken += 1;
     }
-    bytes += next;
   }
-  const truncated = ordered.length > offset + page.length;
+  const truncated = ordered.length > offset + taken;
   return {
     items,
     snapshotAt: new Date(now).toISOString(),
     truncated,
     ...(truncated
-      ? { cursor: JSON.stringify([fingerprint, offset + page.length]) }
+      ? { cursor: JSON.stringify([fingerprint, offset + taken]) }
       : {}),
   };
 }
@@ -1415,18 +1468,22 @@ function update(
   );
 }
 const COMMENTS_PAGE_BYTES = 1_044_480;
+function sortAppended(
+  rows: readonly StateRecord[],
+  prefix: string,
+): readonly StateRecord[] {
+  return rows.toSorted(
+    (a, b) =>
+      (Number(a.key.slice(prefix.length)) || 0) -
+      (Number(b.key.slice(prefix.length)) || 0),
+  );
+}
 function appended(
   state: LeaseStateClient,
   prefix: string,
 ): readonly StateRecord[] {
   // Successful create-if-absent appends allocate successive numeric suffixes.
-  return state
-    .list(prefix)
-    .toSorted(
-      (a, b) =>
-        (Number(a.key.slice(prefix.length)) || 0) -
-        (Number(b.key.slice(prefix.length)) || 0),
-    );
+  return sortAppended(state.list(prefix), prefix);
 }
 const CALL_WINDOW = 30 * 3600_000;
 /** Release reads the whole index to check flags: 32 MiB covers about 750,000 tracked files. */
@@ -6986,8 +7043,9 @@ const operations: Operations<WorkOperations> = {
     ),
   "issue.list": listOperation(),
   "issue.tree": ({ input, services, config }) => {
-    const { state, ids } = bind(services, config);
-    const records = state.list("issue:");
+    const { state: rawState, ids } = bind(services, config);
+    const records = rawState.list("issue:");
+    const state = records.length > 0 ? withLeaseSnapshot(rawState) : rawState;
     const byId = new Map(records.map((record) => [stored(record).id, record]));
     const children = new Map<string, StateRecord[]>();
     for (const record of records) {

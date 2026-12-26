@@ -2006,6 +2006,104 @@ export class StateOwner {
       .map((row) => body<StateRecord>(row)!)
       .filter((record) => record.key.startsWith(prefix));
   }
+  #partitionPrefixes(
+    prefixes: readonly string[],
+    label: string,
+  ): { bounded: [string, string][]; unbounded: string[] } {
+    const bounded: [string, string][] = [];
+    const unbounded: string[] = [];
+    for (const prefix of new Set(prefixes)) {
+      wellFormedText(prefix, label);
+      const upper = upperBound(prefix);
+      if (upper === undefined) unbounded.push(prefix);
+      else bounded.push([prefix, upper]);
+    }
+    return { bounded, unbounded };
+  }
+  listPrefixes(
+    namespace: string,
+    prefixes: readonly string[],
+  ): ReadonlyMap<string, readonly StateRecord[]> {
+    namespaceValid(namespace);
+    const { bounded, unbounded } = this.#partitionPrefixes(
+      prefixes,
+      "List prefix",
+    );
+    const grouped = new Map<string, StateRecord[]>();
+    for (const prefix of unbounded) {
+      const rows = [...this.list(namespace, prefix)];
+      if (rows.length) grouped.set(prefix, rows);
+    }
+    for (let from = 0; from < bounded.length; from += READ_SET_BATCH) {
+      const batch = bounded.slice(from, from + READ_SET_BATCH);
+      for (const row of this.#db.all(
+        "SELECT json_extract(w.value,'$[0]') AS prefix, r.body AS body FROM json_each(?) w CROSS JOIN state_records r ON r.namespace=? AND r.key>=json_extract(w.value,'$[0]') AND r.key<json_extract(w.value,'$[1]')",
+        [JSON.stringify(batch), namespace],
+      )) {
+        const prefix = String(row.prefix);
+        const record = body<StateRecord>(row);
+        if (record === undefined || !record.key.startsWith(prefix)) continue;
+        const bucket = grouped.get(prefix);
+        if (bucket === undefined) grouped.set(prefix, [record]);
+        else bucket.push(record);
+      }
+    }
+    return grouped;
+  }
+  latestNumbered(
+    namespace: string,
+    prefixes: readonly string[],
+  ): ReadonlyMap<string, StateRecord> {
+    namespaceValid(namespace);
+    const { bounded, unbounded } = this.#partitionPrefixes(
+      prefixes,
+      "Aggregate prefix",
+    );
+    const found = new Map<string, StateRecord>();
+    for (const prefix of unbounded) {
+      const max = this.maxNumber(namespace, prefix);
+      const record =
+        max > 0 ? this.get(namespace, `${prefix}${max}`) : undefined;
+      if (record !== undefined) found.set(prefix, record);
+    }
+    const suffix = "substr(r.key,length(json_extract(w.value,'$[0]'))+1)";
+    for (let from = 0; from < bounded.length; from += READ_SET_BATCH) {
+      const batch = bounded.slice(from, from + READ_SET_BATCH);
+      for (const row of this.#db.all(
+        `SELECT json_extract(w.value,'$[0]') AS prefix,(SELECT r.body FROM state_records r WHERE r.namespace=? AND r.key>=json_extract(w.value,'$[0]') AND r.key<json_extract(w.value,'$[1]') AND ${suffix} GLOB '[0-9]*' AND ${suffix} NOT GLOB '*[^0-9]*' AND (${suffix}='0' OR ${suffix} NOT GLOB '0*') ORDER BY length(r.key) DESC, r.key DESC LIMIT 1) AS body FROM json_each(?) w`,
+        [namespace, JSON.stringify(batch)],
+      )) {
+        if (row.body === null || row.body === undefined) continue;
+        const prefix = String(row.prefix);
+        const record = body<StateRecord>(row);
+        if (record !== undefined && record.key.startsWith(prefix))
+          found.set(prefix, record);
+      }
+    }
+    return found;
+  }
+  latestHistory(
+    namespace: string,
+    keys: readonly string[],
+  ): ReadonlyMap<string, StateEvent> {
+    namespaceValid(namespace);
+    this.#historyAvailable(namespace);
+    const unique = [...new Set(keys)];
+    for (const key of unique) keyValid(key);
+    const found = new Map<string, StateEvent>();
+    for (let from = 0; from < unique.length; from += READ_SET_BATCH) {
+      const batch = unique.slice(from, from + READ_SET_BATCH);
+      for (const row of this.#db.all(
+        "SELECT w.value AS key,(SELECT e.body FROM state_events e WHERE e.namespace=? AND e.key=w.value ORDER BY e.sequence DESC LIMIT 1) AS body FROM json_each(?) w",
+        [namespace, JSON.stringify(batch)],
+      )) {
+        if (row.body === null || row.body === undefined) continue;
+        const event = body<StateEvent>(row);
+        if (event !== undefined) found.set(String(row.key), event);
+      }
+    }
+    return found;
+  }
   count(namespace: string, prefix: string, maxKeys?: number): number {
     return this.#aggregate(namespace, prefix, "COUNT(*)", maxKeys);
   }
