@@ -374,7 +374,9 @@ const idleCheckpointAt = (
     snapshot.newestCommitTime === null
   )
     return null;
-  return Math.min(snapshot.newestCommitTime, now) + V3_IDLE_CHECKPOINT_MS;
+  return snapshot.newestCommitTime > now
+    ? now
+    : snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
 };
 
 const checkpointIsDue = (
@@ -666,7 +668,8 @@ export async function checkpointArmAt(input: {
   const entry = state[CHECKPOINT];
   if (entry !== undefined && entry.until > input.now) return null;
   if (checkpointDuty.blocked?.(context) === true) return null;
-  if (checkpointDuty.due(context)) return input.now + V3_ARM_FLOOR_MS;
+  const writeTime = Math.max(input.now, snapshot?.newestCommitTime ?? input.now);
+  if (checkpointIsDue(snapshot, writeTime)) return input.now + V3_ARM_FLOOR_MS;
   return snapshot !== undefined && !snapshot.activation && snapshot.tailRows > 0
     ? input.now + V3_IDLE_CHECKPOINT_MS
     : null;
