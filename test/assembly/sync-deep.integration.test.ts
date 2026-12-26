@@ -177,7 +177,7 @@ test("deep sync", async () => {
         const rows = (await a.issue("list"))["items"] as { title: string }[];
         console.log(
           hours,
-          reply.ok ? "ok" : reply.error.code,
+          reply.ok ? "ok" : [reply.error.code, reply.error.message],
           rows.filter((x) => x.title === "clock" + hours).length,
         );
       }
@@ -190,16 +190,29 @@ test("deep sync", async () => {
       expect((await a.issue("list"))["items"]).toHaveLength(1);
     }
     if (area === "dep") {
+      const help = await spawnCapture(
+        "node",
+        [bin, "issue", "dep", "--help", "--json"],
+        { cwd: a.cwd, env: a.env, timeout: 6000 },
+      );
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("issue.dep");
       const target = await create(b, "target");
       await a.issue("claim", { id });
       const reply = await a.run([
         "issue",
         "dep",
-        "--input",
-        JSON.stringify({ id, target, expectRevision: 1, action: "add" }),
+        "--id",
+        id,
+        "--target",
+        target,
+        "--action",
+        "add",
+        "--expect-revision",
+        "1",
       ]);
       console.log(
-        reply.ok ? "ok" : reply.error.code,
+        reply.ok ? "ok" : [reply.error.code, reply.error.message],
         (await b.issue("show", { id }))["dependsOn"],
       );
     }
@@ -265,6 +278,7 @@ require("node:module").syncBuiltinESMExports()`,
         expect(await count()).toBe(1);
         await a.call(args);
         console.log("retry count", await count());
+        expect(await count()).toBe(keyed ? 1 : 2);
       }
     }
     if (area === "gap") {
