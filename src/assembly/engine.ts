@@ -1,3 +1,4 @@
+import { accessRoot, countRefusal } from "./device.ts";
 import { deviceOperation } from "./device-command.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
@@ -149,7 +150,12 @@ export function createForgeEngine(
     let opened = workspaces.get(key);
     workspaces.delete(key);
     if (opened === undefined) {
-      const created = createAssembly({ root, deviceRoot, singleFlight: true });
+      const created = createAssembly({
+        root,
+        deviceRoot,
+        accessStorage: () => accessRoot(env),
+        singleFlight: true,
+      });
       created.catch(() => {
         if (workspaces.get(key) === created) workspaces.delete(key);
       });
@@ -165,8 +171,11 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
-    if (deviceOperation(call.argv))
+    const op = deviceOperation(call.argv);
+    if (op) {
+      countRefusal(accessRoot(call.env), op);
       return { v: 1, kind: "decline", reason: "foreground" };
+    }
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
     if (inputStdinIndex(call.argv) !== undefined)

@@ -12,7 +12,9 @@ const remote = new Set([
 export function localLogin(
   env: Readonly<Record<string, string | undefined>>,
   pid: number,
-  read: (pid: number) => { name: string; parent: number } | undefined,
+  read: (
+    pid: number,
+  ) => { name: string; words?: readonly string[]; parent: number } | undefined,
 ): boolean {
   const marker =
     /^(SSH_|TMUX|STY$|XRDP|VNC|REMOTEHOST|VSCODE|CODESPACES|GITPOD|WETTY|TTYD|WEBTERM)/i;
@@ -26,9 +28,12 @@ export function localLogin(
     const entry = read(pid);
     if (
       !entry ||
-      remote.has(entry.name.split(" ")[0] ?? "") ||
-      /tmux|screen|xrdp|vnc|code-server|vscode|wetty|ttyd|webterm|shellinabox|gotty|jetbrains|remote-dev/i.test(
-        entry.name,
+      [entry.name, ...(entry.words ?? [])].some(
+        (word) =>
+          remote.has(word.split("/").at(-1)!) ||
+          /tmux|screen|xrdp|vnc|code-server|vscode|wetty|ttyd|webterm|shellinabox|gotty|jetbrains|remote-dev/i.test(
+            word,
+          ),
       )
     )
       return false;
@@ -116,4 +121,25 @@ export function chosen(
   );
   if (decision.allowed)
     return { path: stored.path, folderId: decision.request.folderId };
+}
+
+export function forgetRecord(files: Files): {
+  raw: string | undefined;
+  path: string | undefined;
+} {
+  const raw = files.read(key);
+  let path: string | undefined;
+  try {
+    const data: unknown = JSON.parse(raw ?? "null");
+    if (
+      data &&
+      typeof data === "object" &&
+      "path" in data &&
+      typeof data.path === "string"
+    )
+      path = data.path;
+  } catch {
+    path = undefined;
+  }
+  return { raw, path };
 }

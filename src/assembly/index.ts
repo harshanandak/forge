@@ -2708,35 +2708,12 @@ async function assemble(
     },
     async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
-      if (deviceCommands.some((entry) => entry.op === request.op))
-        return deviceCall(
-          request,
-          foreground,
-          options.accessStorage?.() ?? deviceRoot,
-          root,
-          async (bound, ask) => {
-            let deadline = 0;
-            const answer = await codeConfirmation(ask, (text, code, limit) => {
-              deadline = limit;
-              return readAttendedCode(
-                text,
-                code,
-                limit,
-                signal,
-                "Confirmation",
-              );
-            });
-            if (answer !== "confirmed") return;
-            const { direct } = await openApproval(bound);
-            checkCancellation(signal);
-            return directApproval({
-              ...direct,
-              ask: bound.op,
-              method: "attended-code",
-              deadline,
-            });
-          },
+      if (deviceCommands.some((entry) => entry.op === request.op)) {
+        const storage = options.accessStorage?.() ?? deviceRoot;
+        return deviceCall(request, foreground, storage, root, (bound, ask) =>
+          confirmDevice(bound, ask, storage, root, signal),
         );
+      }
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
         : undefined;
@@ -5909,4 +5886,47 @@ export function localCall(
       process.stdin.isTTY === true,
     ),
   };
+}
+
+export async function confirmDevice(
+  request: Parameters<Assembly["catalog"]["invoke"]>[0],
+  ask: string,
+  deviceRoot: string,
+  projectRoot: string,
+  signal?: AbortSignal,
+  read: Parameters<typeof codeConfirmation>[1] = (text, code, limit) =>
+    readAttendedCode(text, code, limit, signal, "Confirmation"),
+): Promise<ReturnType<typeof directApproval> | undefined> {
+  let deadline = 0;
+  const answer = await codeConfirmation(ask, (text, code, limit) => {
+    deadline = limit;
+    return read(text, code, limit);
+  });
+  if (answer !== "confirmed") return;
+  const trust = LocalState.deviceTrust(deviceRoot);
+  try {
+    const owner = await trust.open(true, signal);
+    checkCancellation(signal);
+    if (!owner) return;
+    return directApproval({
+      state: owner.client("forge/core-approvals", request.context.actor!),
+      op: request.op,
+      input: request.input as Record<string, unknown>,
+      deviceRoot,
+      projectRoot,
+      relay: {
+        harness: harnessIdentity(process.env),
+        id: sessionIdentity(
+          process.env,
+          request.context.session?.id ?? "local-cli",
+        ),
+        pid: process.pid,
+      },
+      ask: request.op,
+      method: "attended-code",
+      deadline,
+    });
+  } finally {
+    await trust.close();
+  }
 }

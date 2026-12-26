@@ -14,36 +14,6 @@ function bounded(path: string) {
     closeSync(fd);
   }
 }
-function program(line: string, executable: string) {
-  const [exe, ...args] = line.split("\0");
-  if (!exe) throw new Error("Missing executable");
-  if (
-    !/(?:^|\/)(?:node(?:js)?|bun|deno|python[.\d]*|ruby|perl|php)$/i.test(
-      executable,
-    ) &&
-    !/(?:^|\/)(?:node(?:js)?|bun|deno|python[.\d]*|ruby|perl|php)$/i.test(exe)
-  )
-    return exe;
-  for (let i = 0; i < args.length; i++) {
-    const flag = args[i]!;
-    if (
-      [
-        "-r",
-        "--require",
-        "--import",
-        "--loader",
-        "--experimental-loader",
-        "-W",
-        "-X",
-      ].includes(flag)
-    ) {
-      i++;
-      continue;
-    }
-    if (!flag.startsWith("-")) return exe + " " + flag;
-  }
-  return exe;
-}
 import { localLogin } from "../../blocks/device/folder.ts";
 export function localSeat(
   env: NodeJS.ProcessEnv,
@@ -70,10 +40,25 @@ export function localSeat(
         const stat = read(`/proc/${current}/stat`);
         const fields = /^(\d+) \((.+)\) \S (\d+) /s.exec(stat);
         if (!fields?.[2] || Number(fields[1]) !== current) return;
-        const binary = executable(`/proc/${current}/exe`);
-        const args =
-          binary + " " + program(read(`/proc/${current}/cmdline`), binary);
-        return { name: fields[2] + " " + args, parent: Number(fields[3]) };
+        const words = read(`/proc/${current}/cmdline`).split("\0");
+        if (!words[0]) return;
+        try {
+          const binary = executable(`/proc/${current}/exe`);
+          if (!binary) return;
+          words.push(binary.split("/").at(-1)!);
+        } catch (error) {
+          if (!(
+            error instanceof Error &&
+            "code" in error &&
+            (error.code === "EACCES" || error.code === "EPERM")
+          ))
+            return;
+          const owner = /^Uid:\s+(\d+)\b/m.exec(
+            read(`/proc/${current}/status`),
+          );
+          if (!owner || Number(owner[1]) === uid) return;
+        }
+        return { name: fields[2], words, parent: Number(fields[3]) };
       })
     );
   } catch {

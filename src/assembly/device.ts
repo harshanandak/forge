@@ -1,3 +1,4 @@
+import { deviceRootOverride } from "../adapters/fs/private-location.ts";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,7 +16,12 @@ import { randomUUID } from "node:crypto";
 import { classify } from "../core/classify/classify.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
 import { localSeat } from "../adapters/fs/device-session.ts";
-import { chosen, choose, forget } from "../blocks/device/folder.ts";
+import {
+  chosen,
+  choose,
+  forget,
+  forgetRecord,
+} from "../blocks/device/folder.ts";
 import { eligibleFolder, plainChildName } from "../blocks/device/paths.ts";
 import { deviceCommands } from "../blocks/device/commands.ts";
 import { digest, type OwnerApproval } from "../core/trust/index.ts";
@@ -31,7 +37,7 @@ export function accessRoot(
   env: NodeJS.ProcessEnv = process.env,
   account: () => { homedir: string } = userInfo,
 ): string {
-  return env.FORGE_DEVICE_ROOT ?? join(account().homedir, ".forge");
+  return deviceRootOverride(env) ?? join(account().homedir, ".forge");
 }
 function codeDigest() {
   const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -108,7 +114,12 @@ export async function deviceCall(
     const value = files.read(counter) ?? "0000000000 0000000000000";
     if (!/^\d{10} \d{13}$/.test(value)) return denied;
     const count = Number(value.slice(0, 10));
-    if (!foreground || request.caller !== "human") {
+    if (
+      !foreground ||
+      request.caller !== "human" ||
+      platform !== "linux" ||
+      !session.attended()
+    ) {
       const next = String(Math.min(count + 1, 9999999999)).padStart(10, "0");
       files.write(counter, next + " " + Date.now());
       return denied;
@@ -122,8 +133,7 @@ export async function deviceCall(
       held?.release();
       held = undefined;
       const device = nodeDeviceIdentity(deviceRoot).acquire();
-      if (request.dryRun || platform !== "linux" || !session.attended())
-        return denied;
+      if (request.dryRun) return denied;
       if (!input || typeof input !== "object" || Array.isArray(input))
         return denied;
       const path = "path" in input ? input.path : undefined;
@@ -150,19 +160,19 @@ export async function deviceCall(
       const target = grant?.path ?? path;
       if (op !== "device.forget" && typeof target !== "string") return denied;
       const home = session.home;
-      const roots = {
+      const roots = () => ({
         home,
         protectedRoots: protectedFolders([
           deviceRoot,
           join(home, ".forge"),
           join(root, ".forge"),
-          process.env.FORGE_HOME ?? join(home, ".forge"),
+          ...(process.env.FORGE_HOME?.trim() ? [process.env.FORGE_HOME] : []),
         ]),
-      };
+      });
       if (
         typeof target === "string" &&
         (!eligibleFolder(target, {
-          ...roots,
+          ...roots(),
           resolvedPath: target,
           filesystem: "local",
         }) ||
@@ -171,7 +181,11 @@ export async function deviceCall(
         return denied;
       if (typeof name === "string" && classify(name).hasNonPiiFinding)
         return denied;
+      const record = op === "device.forget" ? forgetRecord(files) : undefined;
+      const storage = deviceRootOverride(process.env) ? deviceRoot : undefined;
       const binding = {
+        record: record?.raw === undefined ? null : digest(record.raw),
+        storage: storage ?? null,
         ...input,
         identity,
         folderId: grant?.folderId ?? null,
@@ -180,7 +194,14 @@ export async function deviceCall(
       const proof = await approve(
         { ...request, input: binding },
         terminalConfirmation +
-          escapeDisplayText(JSON.stringify({ op, folder: target, file: name })),
+          escapeDisplayText(
+            JSON.stringify({
+              op,
+              folder: record?.path ?? target,
+              file: name,
+              storage,
+            }),
+          ),
       );
       held = files.lock();
       if (
@@ -190,6 +211,7 @@ export async function deviceCall(
       )
         return denied;
       if (op === "device.forget") {
+        if (forgetRecord(files).raw !== record?.raw) return denied;
         forget(files);
         return success({ removed: true });
       }
@@ -203,7 +225,7 @@ export async function deviceCall(
       const reader = linuxDeviceFiles();
       if (!reader.supported) return denied;
       const opened = await reader.openChosenFolder(target, (evidence) =>
-        eligibleFolder(target, { ...roots, ...evidence }),
+        eligibleFolder(target, { ...roots(), ...evidence }),
       );
       if (!opened.ok) return denied;
       const { folder } = opened;
