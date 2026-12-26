@@ -57,6 +57,14 @@ const ledger = (path: string) =>
       .map(({ id }) => id),
   );
 
+function downgrade(path: string) {
+  query(path, (db) => {
+    db.run("DROP TABLE state_store_generation");
+    db.run("DELETE FROM state_migrations WHERE id=?", [newest]);
+  });
+  expect(ledger(path).at(-1)).toBe(previous);
+}
+
 const counts = (path: string) =>
   query(path, (db) =>
     ["state_records", "state_events", "state_requests", "state_leases"].map(
@@ -174,11 +182,7 @@ function fixture() {
     serve,
     async old() {
       expect((await call(add("Before the upgrade"))).exit).toBe(0);
-      query(records, (db) => {
-        db.run("DROP TABLE state_store_generation");
-        db.run("DELETE FROM state_migrations WHERE id=?", [newest]);
-      });
-      expect(ledger(records).at(-1)).toBe(previous);
+      downgrade(records);
     },
     extras: () =>
       readdirSync(device).filter((name) => /\.(?:before|upgrade)-/.test(name)),
@@ -346,6 +350,25 @@ test("an upgrade during a Board request is told once, on the server's stderr onl
     expect(reply).not.toContain(".before-");
     expect(reply).not.toContain("upgraded");
   }
+});
+
+test("a project store upgrade during a Board request is told once, on the server's stderr", async () => {
+  using f = fixture();
+  const store = join(f.root, ".forge/state.sqlite");
+  await f.serve(async (post) => void (await post("first")));
+  downgrade(store);
+  const { result, stderr } = await f.serve(async (post) => {
+    expect(ledger(store).at(-1)).toBe(previous);
+    await post("second");
+    expect(ledger(store).at(-1)).toBe(newest);
+  });
+  const [backup, ...others] = readdirSync(
+    join(f.root, ".forge/state-backups"),
+  ).filter((name) => name !== ".gitignore");
+  expect(others).toEqual([]);
+  expect(upgrades(result)).toEqual([]);
+  expect(stderr.split(`.forge/state-backups/${backup}`)).toHaveLength(2);
+  expect(stderr).not.toContain(f.folder);
 });
 
 test("an upgrade before Board answers its startup is told once, in that answer", async () => {

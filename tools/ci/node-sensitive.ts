@@ -129,6 +129,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to run the built CLI and check that stale decision snapshots are refused.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
+  "test/assembly/project-trust-store-upgrade.integration.test.ts":
+    "Runs the packaged CLI under Node to upgrade the project and trust stores.",
   "test/assembly/project-preflight.integration.test.ts":
     "Launches selected Node for project preflight CLI and stdio MCP coverage.",
   "test/assembly/memory-search-input.integration.test.ts":
