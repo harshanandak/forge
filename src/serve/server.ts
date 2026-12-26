@@ -69,6 +69,7 @@ export interface ServeCall {
   readonly presented: string | undefined;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -289,6 +290,70 @@ function uploadKey(project: string, auth: ServeAuth, route: string): string {
   return auth.kind === "device"
     ? JSON.stringify([project, "device", auth.tokenId])
     : JSON.stringify([project, "admin", route]);
+}
+
+function waitForDrain(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const resume = () => {
+      response.off("drain", resume);
+      response.off("close", resume);
+      request.off("aborted", resume);
+      resolve();
+    };
+    response.once("drain", resume);
+    response.once("close", resume);
+    request.once("aborted", resume);
+  });
+}
+
+export async function sendStream(
+  request: IncomingMessage,
+  response: ServerResponse,
+  reply: ServeReply,
+): Promise<void> {
+  const stream = reply.stream!;
+  if (response.destroyed || response.writableEnded) {
+    await stream.cancel().catch(() => undefined);
+    return;
+  }
+  const reader = stream.getReader();
+  let stopped = false;
+  const cancel = () => {
+    if (stopped) return;
+    stopped = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const onClose = () => {
+    if (!response.writableEnded) cancel();
+  };
+  response.once("close", onClose);
+  request.once("aborted", cancel);
+  try {
+    response.writeHead(reply.status, {
+      "content-type": "application/x-ndjson",
+      ...(reply.headers ?? {}),
+      "cache-control": "no-store",
+      connection: "close",
+    });
+    while (!stopped && !response.destroyed) {
+      const chunk = await reader.read();
+      if (chunk.done || stopped || response.destroyed) break;
+      if (!response.write(chunk.value) && !stopped && !response.destroyed)
+        await waitForDrain(request, response);
+    }
+    if (!stopped && !response.destroyed && !response.writableEnded)
+      response.end();
+  } catch {
+    cancel();
+    if (!response.destroyed) response.destroy();
+  } finally {
+    response.off("close", onClose);
+    request.off("aborted", cancel);
+    reader.releaseLock();
+  }
 }
 
 function manifestDigestOf(request: IncomingMessage) {
@@ -1011,6 +1076,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
           presented,
           ...(route.kind === "project" ? manifestDigestOf(request) : {}),
           ...(routeName === "hold" ? holdDeviceOf(request) : {}),
+          ...(routeName === "export" &&
+          typeof request.headers.accept === "string"
+            ? { accept: request.headers.accept }
+            : {}),
         });
       };
       let reply: ServeReply;
@@ -1031,7 +1100,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
       } else {
         reply = await queue.run(projectId, () => finish(undefined, ""));
       }
-      send(request, response, reply, discard);
+      if (reply.stream !== undefined)
+        await sendStream(request, response, reply);
+      else send(request, response, reply, discard);
     } catch (error) {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;

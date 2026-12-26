@@ -11,7 +11,94 @@ import {
   type DecisionValue,
   type NoteValue,
 } from "./v3-memory.ts";
+import {
+  canUseReadCache,
+  createBoundedImageCache,
+  type ReadImageStamp,
+  readStampOf,
+  sameReadStamp,
+} from "./v3-read-cache.ts";
 import * as store from "./v3-store.ts";
+
+const MEMORY_KEY_CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
+const MEMORY_COLLECTIONS = ["memory"] as const;
+interface NumberedKey {
+  readonly number: number;
+  readonly key: string;
+}
+interface MemoryKeyIndex {
+  readonly stamp: ReadImageStamp;
+  noteKeysDesc?: readonly NumberedKey[];
+  decisionKeysAsc?: readonly NumberedKey[];
+}
+const memoryKeyIndexes = createBoundedImageCache<MemoryKeyIndex>(
+  MEMORY_KEY_CACHE_BUDGET_BYTES,
+  true,
+);
+
+function cachedMemoryKeys(
+  image: store.V3Image,
+  slot: "noteKeysDesc" | "decisionKeysAsc",
+  build: () => readonly NumberedKey[],
+): readonly NumberedKey[] {
+  const cacheable = canUseReadCache(image);
+  let index = cacheable ? memoryKeyIndexes.get(image) : undefined;
+  if (
+    index === undefined ||
+    !sameReadStamp(index.stamp, image, MEMORY_COLLECTIONS)
+  )
+    index = { stamp: readStampOf(image, MEMORY_COLLECTIONS) };
+  const hit = index[slot];
+  if (hit !== undefined) return hit;
+  const built = build();
+  index[slot] = built;
+  if (cacheable && memoryKeyIndexes.get(image) !== index)
+    memoryKeyIndexes.set(image, index, 128 + image.entries.memory.size * 80);
+  return built;
+}
+
+const noteKeysDescOf = (image: store.V3Image) =>
+  cachedMemoryKeys(image, "noteKeysDesc", () => {
+    const keys: NumberedKey[] = [];
+    for (const key of image.entries.memory.keys()) {
+      if (!key.startsWith("note-")) continue;
+      const number = noteNumber(key);
+      if (number === undefined) throw store.unavailable();
+      keys.push({ number, key });
+    }
+    return keys.sort((a, b) => b.number - a.number);
+  });
+
+const decisionKeysAscOf = (image: store.V3Image) =>
+  cachedMemoryKeys(image, "decisionKeysAsc", () => {
+    const keys: NumberedKey[] = [];
+    for (const key of image.entries.memory.keys()) {
+      if (!key.startsWith("decision-")) continue;
+      const number = Number(key.slice("decision-".length));
+      if (
+        !Number.isSafeInteger(number) ||
+        number < 1 ||
+        key !== `decision-${number}`
+      )
+        throw store.unavailable();
+      keys.push({ number, key });
+    }
+    return keys.sort((a, b) => a.number - b.number);
+  });
+
+function firstMatch(
+  keys: readonly NumberedKey[],
+  pred: (number: number) => boolean,
+): number {
+  let low = 0;
+  let high = keys.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (pred(keys[mid]!.number)) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
 
 const noteNumber = (id: string): number | undefined => {
   const match =
@@ -175,19 +262,17 @@ export function listV3Notes(
     )
   )
     throw fail("INPUT_INVALID", "Invalid memory list input");
-  const keys: { readonly number: number; readonly key: string }[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("note-")) continue;
-    const number = noteNumber(key);
-    if (number === undefined) throw store.unavailable();
-    if (cursor === undefined || number < cursor) keys.push({ number, key });
-  }
-  keys.sort((a, b) => b.number - a.number);
+  const allKeys = noteKeysDescOf(image);
+  const start =
+    cursor === undefined ? 0 : firstMatch(allKeys, (n) => n < cursor);
+  const remaining = allKeys.length - start;
+  const end = start + Math.min(remaining, MAX_SCAN_ROWS);
   const page: NoteValue[] = [];
   let bytes = 64;
   let resume: number | undefined;
   let truncated = false;
-  for (const row of keys.slice(0, MAX_SCAN_ROWS)) {
+  for (let i = start; i < end; i++) {
+    const row = allKeys[i]!;
     const value = store.readV3Value(db, image, "memory", row.key);
     if (
       value === undefined ||
@@ -217,7 +302,7 @@ export function listV3Notes(
     bytes += size;
     resume = row.number;
   }
-  if (keys.length > MAX_SCAN_ROWS) truncated = true;
+  if (remaining > MAX_SCAN_ROWS) truncated = true;
   const result = {
     truncated,
     ...(truncated && resume !== undefined ? { next: `n:${resume}` } : {}),
@@ -259,24 +344,17 @@ export function listV3Decisions(
     )
   )
     throw fail("INPUT_INVALID", "Invalid decision list input");
-  const keys: { readonly number: number; readonly key: string }[] = [];
-  for (const key of image.entries.memory.keys()) {
-    if (!key.startsWith("decision-")) continue;
-    const number = Number(key.slice("decision-".length));
-    if (
-      !Number.isSafeInteger(number) ||
-      number < 1 ||
-      key !== `decision-${number}`
-    )
-      throw store.unavailable();
-    if (newest ? after === 0 || number < after : number > after)
-      keys.push({ number, key });
-  }
-  keys.sort((a, b) => (newest ? b.number - a.number : a.number - b.number));
+  const allKeys = decisionKeysAscOf(image);
   const page: DecisionValue[] = [];
   let bytes = 64;
   let truncated = false;
-  for (const { key } of keys) {
+  const step = newest ? -1 : 1;
+  const start = newest
+    ? (after === 0 ? allKeys.length : firstMatch(allKeys, (n) => n >= after)) -
+      1
+    : firstMatch(allKeys, (n) => n > after);
+  for (let i = start; newest ? i >= 0 : i < allKeys.length; i += step) {
+    const { key } = allKeys[i]!;
     if (page.length >= limit) {
       truncated = true;
       break;
