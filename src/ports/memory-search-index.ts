@@ -19,6 +19,8 @@ export interface FtsQueryRequest {
 export interface FtsHit {
   readonly number: number;
   readonly score: number;
+  readonly current: boolean;
+  readonly pending: boolean;
 }
 export type FtsSearchOutcome =
   | {

@@ -16,6 +16,11 @@ import { sanitizeFtsTerms } from "./fts-query.ts";
 import { privateEntry, type PrivateFileGuard } from "./private-files.ts";
 import { loadBinding } from "./index.ts";
 export const MEMORY_FTS_SCHEMA_VERSION = 1;
+const normalize = (text: string) =>
+  text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/(?<=\p{L})['\u2019][a-z](?![\p{L}\p{N}])/gu, "");
 const SYNC_PAGE_SIZE = 200;
 const SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const REBUILD_CODES = new Set(["SQLITE_CORRUPT", "SQLITE_NOTADB"]);
@@ -66,11 +71,11 @@ async function readStamp(sourcePath: string | undefined) {
     db = (await loadBinding())(sourcePath, true);
     const row = one(
       db,
-      "SELECT identity, generation, (SELECT COALESCE(MAX(sequence), 0) FROM state_events) AS seq, COUNT(key) AS n, COALESCE(SUM(revision), 0) AS r FROM state_store_generation LEFT JOIN state_records ON namespace='forge/memory' AND key >= 'note/' AND key < 'note/\u{10FFFF}' WHERE state_store_generation.id=1 GROUP BY identity, generation",
+      "SELECT identity, CAST(generation AS TEXT) AS generation, (SELECT CAST(sequence AS TEXT) FROM state_namespace_watermarks WHERE namespace='forge/memory') AS seq, EXISTS(SELECT 1 FROM state_records WHERE namespace='forge/memory' AND key >= 'note/' AND key < 'note0') AS has_notes FROM state_store_generation WHERE id=1",
     );
     if (!row) return undefined;
     return {
-      noteCount: Number(row.n),
+      hasNotes: Boolean(row.has_notes),
       value: JSON.stringify(Object.values(row).map(String)),
     };
   } catch {
@@ -102,9 +107,13 @@ export function createMemorySearchIndex(
     options.warn?.(warning);
     return warning;
   };
-  const purgeFiles = (path: string, key: string): FtsPurgeOutcome => {
+  const purgeFiles = (
+    path: string,
+    key: string,
+    leftoversOnly = false,
+  ): FtsPurgeOutcome => {
     let failed = 0;
-    for (const s of SUFFIXES) failed += tryRemove(path + s);
+    if (!leftoversOnly) for (const s of SUFFIXES) failed += tryRemove(path + s);
     const dir = dirname(path);
     const prefix = `${basename(path)}.rebuild-`;
     try {
@@ -121,13 +130,10 @@ export function createMemorySearchIndex(
     pending.add(key);
     return { ok: false, warning: warnPurge(key) };
   };
-  const cleanup = (path: string) => {
-    for (const s of SUFFIXES) {
-      try {
-        removeDurable(path + s, { force: true });
-      } catch {
-        continue;
-      }
+  const cleanup = (path: string, key: string) => {
+    if (SUFFIXES.map((s) => tryRemove(path + s)).some(Boolean)) {
+      pending.add(key);
+      warnPurge(key);
     }
   };
   const noFts5 = (e: unknown) =>
@@ -149,12 +155,12 @@ export function createMemorySearchIndex(
       const q = sanitizeFtsTerms(req.terms);
       if (q === undefined) return { status: "unavailable" };
       const path = memoryFtsPath(options.deviceRoot, storeKey);
-      if (pending.has(storeKey) && !purgeFiles(path, storeKey).ok)
+      if (!purgeFiles(path, storeKey, !pending.has(storeKey)).ok)
         return { status: "unavailable" };
       const stamp = await readStamp(options.storePaths.get(storeKey));
       if (!stamp) return { status: "unavailable" };
-      if (stamp.noteCount === 0) {
-        if (pathExists(path)) purgeFiles(path, storeKey);
+      if (!stamp.hasNotes) {
+        if (!purgeFiles(path, storeKey).ok) return { status: "unavailable" };
         return { status: "ok", hits: [], maxNumber: 0, hasMore: false };
       }
       try {
@@ -171,8 +177,13 @@ export function createMemorySearchIndex(
         if (
           Number(uv) !== MEMORY_FTS_SCHEMA_VERSION ||
           meta(db, "store_stamp") !== stamp.value
-        )
-          return { status: "stale" };
+        ) {
+          closeDb(db);
+          db = undefined;
+          return purgeFiles(path, storeKey).ok
+            ? { status: "stale" }
+            : { status: "unavailable" };
+        }
         const maxNumber = Number(meta(db, "max_number") ?? 0);
         const maxExclusive = req.maxNumberExclusive;
         const bounded = maxExclusive !== undefined && maxExclusive > 0;
@@ -180,7 +191,9 @@ export function createMemorySearchIndex(
           req.limit && req.limit > 0 ? Math.floor(req.limit) : undefined;
         const offset = Math.max(0, Math.floor(req.offset ?? 0));
         const sql =
-          `SELECT CAST(note_number AS INTEGER) AS n, -bm25(notes_fts) AS s FROM notes_fts WHERE notes_fts MATCH ?` +
+          `SELECT CAST(note_number AS INTEGER) AS n, -bm25(notes_fts) AS s,
+ (highlight(notes_fts,1,'[',']')<>text OR highlight(notes_fts,2,'[',']')<>tags) AS current_match,
+ (highlight(notes_fts,3,'[',']')<>proposal_text OR highlight(notes_fts,4,'[',']')<>proposal_tags) AS pending_match FROM notes_fts WHERE notes_fts MATCH ?` +
           (bounded ? " AND CAST(note_number AS INTEGER) < ?" : "") +
           " ORDER BY s DESC, n DESC" +
           (limit !== undefined ? " LIMIT ? OFFSET ?" : "");
@@ -192,6 +205,8 @@ export function createMemorySearchIndex(
           const rows = stmt.all(...params) as readonly {
             n?: unknown;
             s?: unknown;
+            current_match: number;
+            pending_match: number;
           }[];
           const hasMore = limit !== undefined && rows.length > limit;
           const sliced = hasMore ? rows.slice(0, limit) : rows;
@@ -200,6 +215,8 @@ export function createMemorySearchIndex(
             hits: sliced.map((r) => ({
               number: Number(r.n),
               score: Number(r.s),
+              current: Boolean(r.current_match),
+              pending: Boolean(r.pending_match),
             })),
             maxNumber,
             hasMore,
@@ -229,14 +246,11 @@ export function createMemorySearchIndex(
       options.checkActive?.();
       if (unavailable) return false;
       const path = memoryFtsPath(options.deviceRoot, storeKey);
-      if (pending.has(storeKey) && !purgeFiles(path, storeKey).ok) return false;
+      if (!purgeFiles(path, storeKey).ok) return false;
       const sourcePath = options.storePaths.get(storeKey);
       const stamp = await readStamp(sourcePath);
       if (!stamp) return false;
-      if (stamp.noteCount === 0) {
-        if (pathExists(path)) purgeFiles(path, storeKey);
-        return true;
-      }
+      if (!stamp.hasNotes) return true;
       const dir = cacheDir(options.deviceRoot);
       const tmp = `${path}.rebuild-${process.pid}-${randomUUID()}`;
       let db: Binding | undefined;
@@ -264,10 +278,10 @@ export function createMemorySearchIndex(
             for (const doc of page.docs) {
               insert.run(
                 doc.number,
-                doc.text,
-                doc.tags.join(" "),
-                doc.proposalText ?? "",
-                doc.proposalTags?.join(" ") ?? "",
+                normalize(doc.text),
+                normalize(doc.tags.join(" ")),
+                normalize(doc.proposalText ?? ""),
+                normalize(doc.proposalTags?.join(" ") ?? ""),
               );
               live += 1;
               if (doc.number > maxNumber) maxNumber = doc.number;
@@ -297,13 +311,13 @@ export function createMemorySearchIndex(
         db.close();
         db = undefined;
         if (live === 0) {
-          cleanup(tmp);
+          cleanup(tmp, storeKey);
           if (pathExists(path)) purgeFiles(path, storeKey);
           return false;
         }
         const pre = await readStamp(sourcePath);
-        if (!pre || pre.value !== stamp.value) {
-          cleanup(tmp);
+        if (pending.has(storeKey) || !pre || pre.value !== stamp.value) {
+          cleanup(tmp, storeKey);
           return false;
         }
         renameDurable(tmp, path);
@@ -324,7 +338,7 @@ export function createMemorySearchIndex(
         return true;
       } catch (e) {
         closeDb(db);
-        cleanup(tmp);
+        cleanup(tmp, storeKey);
         if (noFts5(e)) unavailable = true;
         return false;
       }

@@ -16,7 +16,10 @@ import type {
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
-import type { MemorySearchIndex } from "../../ports/memory-search-index.ts";
+import type {
+  MemorySearchIndex,
+  FtsHit,
+} from "../../ports/memory-search-index.ts";
 import type {
   DocSyncEnvironment,
   DocSyncProcess,
@@ -69,6 +72,7 @@ interface Version {
   readonly approval?: Approval & { readonly at: string };
 }
 interface NoteValue {
+  readonly validTo?: string;
   readonly text: string;
   readonly createdAt?: string;
   readonly createdAtApprox?: true;
@@ -125,6 +129,7 @@ interface RestoredProposal {
   };
 }
 interface Proposal {
+  readonly validTo?: string | null;
   readonly text: string;
   readonly scope?: string;
   readonly kind?: "note" | "brainstorm";
@@ -1286,7 +1291,7 @@ async function ftsQuerySources(
   };
   const pinned: number[] = [];
   const records: Note[][] = [];
-  const scores = new Map<Note, number>();
+  const matches = new Map<string, FtsHit>();
   let hasMore = false;
   for (let index = 0; index < sources.length; index += 1) {
     const source = sources[index]!;
@@ -1329,12 +1334,12 @@ async function ftsQuerySources(
         }
         continue;
       }
-      scores.set(note, hit.score);
+      matches.set(note.id, hit);
       live.push(note);
     }
     records.push(live);
   }
-  return { records, scores, pinned, hasMore, offset };
+  return { records, matches, pinned, hasMore, offset };
 }
 
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
@@ -2756,6 +2761,7 @@ module.exports = {
       };
     });
     const wantedSet = new Set(wanted);
+    const nowMs = Date.now();
     const candidates: {
       note: Note;
       source: Source;
@@ -2763,20 +2769,45 @@ module.exports = {
       served?: { text: string; trust: Trust };
     }[] = [];
     for (const page of pages) {
-      for (const note of page.records) {
-        if (note.value.deleted === true) continue;
-        if (
-          input.scope !== undefined &&
-          note.value.scope !== input.scope &&
-          note.value.proposal?.scope !== input.scope
-        )
-          continue;
-        if (
-          input.tag !== undefined &&
-          !note.value.tags.includes(input.tag) &&
-          note.value.proposal?.tags.includes(input.tag) !== true
-        )
-          continue;
+      for (const original of page.records) {
+        if (original.value.deleted === true) continue;
+        const { proposal, ...accepted } = original.value;
+        const eligible = (version: NoteValue | Proposal) =>
+          (input.scope === undefined || version.scope === input.scope) &&
+          (input.tag === undefined || version.tags.includes(input.tag)) &&
+          (typeof version.validTo !== "string" ||
+            Date.parse(version.validTo) > nowMs);
+        const hit = fts?.matches.get(original.id);
+        const live =
+          eligible(accepted) &&
+          hit?.current !== false &&
+          (input.trust === undefined ||
+            input.trust === trustOf(original.record, accepted));
+        const pending =
+          proposal !== undefined &&
+          eligible(proposal) &&
+          hit?.pending !== false &&
+          (input.trust === undefined || input.trust === "unreviewed");
+        if (!live && !pending) continue;
+        let note = original;
+        if ((!pending || hit) && live && proposal !== undefined)
+          note = { ...original, value: accepted };
+        if (!live && proposal) {
+          const { scope: _scope, validTo: _expiry, ...base } = accepted;
+          note = {
+            ...original,
+            value: {
+              ...base,
+              text: proposal.text,
+              tags: proposal.tags,
+              status: "proposed",
+              ...(proposal.scope === undefined
+                ? {}
+                : { scope: proposal.scope }),
+              ...(proposal.validTo ? { validTo: proposal.validTo } : {}),
+            },
+          };
+        }
         if (input.trust !== undefined) {
           const served = searchText(note, wanted);
           if (served.trust !== input.trust) continue;
@@ -2817,7 +2848,7 @@ module.exports = {
       fts
         ? candidates.map((document) => ({
             document,
-            score: fts.scores.get(document.note) ?? 0,
+            score: fts.matches.get(document.note.id)!.score,
           }))
         : scoreDocuments(documents, wanted)
     ).sort((a, b) => {
