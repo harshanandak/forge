@@ -271,6 +271,7 @@ const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -1261,6 +1262,13 @@ async function assemble(
       .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
   }
 
+  function agentObservations(show: ShowResult) {
+    return show.instances.flatMap(({ enabled, source, name }) =>
+      enabled && "builtin" in source && source.builtin === "forge/agent"
+        ? agentAdapterObservation(name)
+        : [],
+    );
+  }
   function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
     const ignoredConfig = new Map<
@@ -2853,7 +2861,6 @@ async function assemble(
             (entry) => entry.op === request.op,
           );
         if (core) derived.push(...(await prefix()));
-        let workEnabled = false;
         const loaded = deviceMemory
           ? snapshot(call, true).show
           : preview
@@ -2884,15 +2891,10 @@ async function assemble(
             message: `The configured issue prefix forge overrides this project's derived prefix ${detectedPrefix.value}. If this pin was copied, preview its removal with config.preview --input '${preview}', then run config.apply --input '${apply}'. Existing numbers and minted-prefix aliases are preserved. To restore the prior prefix, use config.apply to set ${prefixPath} to forge at the latest config revision. No config was changed by this read.`,
           });
         }
-        for (const instance of loaded.instances) {
-          workEnabled ||= instance.enabled && instance.name === "work";
-          if (
-            instance.enabled &&
-            "builtin" in instance.source &&
-            instance.source.builtin === "forge/agent"
-          )
-            derived.push(...agentAdapterObservation(instance.name));
-        }
+        const workEnabled = loaded.instances.some(
+          (i) => i.enabled && i.name === "work",
+        );
+        derived.push(...agentObservations(loaded));
         const blockCatalog =
           core || workEnabled
             ? undefined
@@ -3033,7 +3035,11 @@ async function assemble(
                 entry.declaration.args,
               ),
             );
-          if (request.dryRun && entry.declaration.effects.length)
+          if (
+            request.dryRun &&
+            entry.declaration.effects.length &&
+            request.op !== "project.up"
+          )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
           if (request.op === "store.reinit") {
@@ -3134,6 +3140,76 @@ async function assemble(
               ...(made.name === undefined ? {} : { name: made.name }),
               path: PROJECT_MANIFEST,
             });
+          }
+          if (request.op === "project.up") {
+            if (
+              !foreground ||
+              !entry.declaration.callers.includes(request.caller)
+            )
+              throw new ForgeFailure(foregroundRequired);
+            if (bound.context.variant !== "project")
+              refuse("CONTEXT_MISSING", "Project setup requires a project");
+            const { executeUp } = await loadUp();
+            const binding = cloudBindingMod ?? (await loadCloudBinding());
+            const setupScope = () =>
+              callScope(agentObservations(callScope().config.show()));
+            const result = await executeUp(
+              {
+                manifestRoot,
+                stateRoot,
+                runOp: (op, opInput) =>
+                  direct.invoke(
+                    setupScope(),
+                    { ...request, op, input: opInput, dryRun: false },
+                    false,
+                    false,
+                    undefined,
+                    signal,
+                  ),
+                approve: async (ask, displayAsk) => {
+                  await approve(request, ask, displayAsk);
+                },
+                isCloudBound: () =>
+                  binding.cloudBinding(root, location, undefined, stateRoot)
+                    .kind === "bound",
+                checkLocalStore: async () => {
+                  const lease = await projectState.acquire(false, signal);
+                  await lease.close();
+                },
+                hasSkillsTargets: () => {
+                  const fresh = setupScope();
+                  const show = fresh.config.show();
+                  if (!show.configured || !show.valid) return false;
+                  const cur = snapshot(fresh, false, false, show);
+                  return Object.entries(composition(show).blocks).some(
+                    ([n, b]) =>
+                      b.enabled !== false &&
+                      cur.blocks.get(n)?.manifest.id === "forge/agent" &&
+                      Array.isArray(record(b.config)?.adapters) &&
+                      (record(b.config)!.adapters as unknown[]).some(
+                        (a) => typeof record(a)?.skills === "string",
+                      ),
+                  );
+                },
+                checkCancelled: () => checkCancellation(signal),
+              },
+              input,
+              request.dryRun,
+            );
+            if (result.steps.some((step) => step.status === "needs_action"))
+              return {
+                ok: false,
+                op: request.op,
+                status: "INCOMPLETE",
+                result,
+                error: {
+                  code: "CHECK_INCOMPLETE",
+                  message: "Project setup requires action",
+                  retry: "reconcile_first",
+                },
+                warnings: call.warnings,
+              };
+            return { ...success(request.op, result), warnings: call.warnings };
           }
           const configHandler = call.configOperations[request.op];
           if (configHandler) {

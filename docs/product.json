@@ -223,6 +223,12 @@
           "declaredOp": "project.init",
           "cli": "forge project init",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "project.up",
+          "cli": "forge up",
+          "mcp": { "exposure": "human-only" }
         }
       ],
       "evidence": {

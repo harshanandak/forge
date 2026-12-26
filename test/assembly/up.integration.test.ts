@@ -1,0 +1,610 @@
+import { expect, test } from "bun:test";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAssembly } from "../../src/assembly/index.ts";
+import {
+  PROJECT_MANIFEST,
+  initProjectManifest,
+  projectManifestExists,
+  readProjectManifest,
+} from "../../src/assembly/project-manifest.ts";
+import { isUpCommand } from "../../src/assembly/up-command.ts";
+import {
+  buildUpDeps,
+  runUp,
+  type UpDeps,
+  type UpResult,
+} from "../../src/assembly/up.ts";
+import {
+  ForgeFailure,
+  foregroundRequired,
+} from "../../src/contract/failure.ts";
+import { fakeProcess } from "../adapters/process/fake-process.ts";
+
+function tempRepo(): { root: string; close: () => void } {
+  const root = mkdtempSync(join(tmpdir(), "forge-up-"));
+  return {
+    root,
+    close: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+function makeDeps(root: string, overrides: Partial<UpDeps> = {}): UpDeps {
+  const configPath = join(root, ".forge", "config.yaml");
+  const skillsPath = join(root, ".agents", "skills", "forge-loop", "SKILL.md");
+  return {
+    showConfig: () =>
+      Promise.resolve({
+        configured: existsSync(configPath),
+        valid: true,
+        problems: [],
+      }),
+    importTemplate: (template) => {
+      mkdirSync(join(root, ".forge"), { recursive: true });
+      writeFileSync(
+        configPath,
+        `schemaVersion: forge.config/1\ntemplate: ${template}\n`,
+      );
+      return Promise.resolve();
+    },
+    manifestExists: () => projectManifestExists(root),
+    readManifest: () => readProjectManifest(root),
+    approveManifest: () => Promise.resolve(),
+    initManifest: (name) => initProjectManifest(root, name),
+    isCloudBound: () => existsSync(join(root, ".forge", "cloud.json")),
+    localStoreExists: () => existsSync(join(root, ".forge", "state.sqlite")),
+    checkLocalStore: () => Promise.resolve(undefined),
+    hasSkillsTargets: () => true,
+    syncSkills: () => {
+      mkdirSync(join(root, ".agents", "skills", "forge-loop"), {
+        recursive: true,
+      });
+      writeFileSync(skillsPath, "synced\n");
+      return Promise.resolve({ ok: true, detail: "skills synced" });
+    },
+    reconcile: () => Promise.resolve({ ready: true, blocks: [] }),
+    ...overrides,
+  };
+}
+
+test("forge up initializes config, project manifest, and skills in a fresh repo and is idempotent on rerun", async () => {
+  const repo = tempRepo();
+  try {
+    const first = await runUp(makeDeps(repo.root), { name: "demo-app" });
+    expect(first.ready).toBe(true);
+    expect(first.storage).toBe("local");
+    expect(first.next).toEqual([]);
+    expect(first.projectId).toBeString();
+    expect(existsSync(join(repo.root, ".forge", "config.yaml"))).toBe(true);
+    expect(existsSync(join(repo.root, PROJECT_MANIFEST))).toBe(true);
+    expect(
+      existsSync(
+        join(repo.root, ".agents", "skills", "forge-loop", "SKILL.md"),
+      ),
+    ).toBe(true);
+    const configBefore = readFileSync(
+      join(repo.root, ".forge", "config.yaml"),
+      "utf8",
+    );
+    const manifestBefore = readProjectManifest(repo.root);
+    const second = await runUp(makeDeps(repo.root), { name: "other-name" });
+    expect(second.ready).toBe(true);
+    expect(second.projectId).toBe(manifestBefore?.id);
+    expect(second.steps.find((s) => s.id === "config")?.status).toBe("skipped");
+    expect(second.steps.find((s) => s.id === "manifest")?.status).toBe(
+      "skipped",
+    );
+    expect(readFileSync(join(repo.root, ".forge", "config.yaml"), "utf8")).toBe(
+      configBefore,
+    );
+    expect(readProjectManifest(repo.root)).toEqual(manifestBefore);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up --dry-run plans setup steps without creating .forge files", async () => {
+  const repo = tempRepo();
+  try {
+    const result = await runUp(makeDeps(repo.root), { dryRun: true });
+    expect(result.ready).toBe(false);
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
+    expect(existsSync(join(repo.root, ".agents"))).toBe(false);
+    expect(result.steps.find((s) => s.id === "config")?.status).toBe("planned");
+    expect(result.steps.find((s) => s.id === "manifest")?.status).toBe(
+      "planned",
+    );
+    expect(result.steps.find((s) => s.id === "skills")?.status).toBe("planned");
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up asks approval before writing anything so refusal leaves no files", async () => {
+  const repo = tempRepo();
+  try {
+    let thrown: unknown;
+    try {
+      await runUp(
+        makeDeps(repo.root, {
+          approveManifest: () =>
+            Promise.reject(
+              new ForgeFailure({
+                code: "APPROVAL_REQUIRED",
+                message: "Owner approval required",
+                retry: "never",
+              }),
+            ),
+        }),
+        { name: "demo-app" },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(existsSync(join(repo.root, ".forge", "config.yaml"))).toBe(false);
+    expect(existsSync(join(repo.root, PROJECT_MANIFEST))).toBe(false);
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up reports a busy or unreadable store error without suggesting reinit", async () => {
+  const repo = tempRepo();
+  try {
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    const deps = buildUpDeps({
+      manifestRoot: repo.root,
+      stateRoot: repo.root,
+      runOp: (op) =>
+        Promise.resolve(
+          op === "config.show"
+            ? {
+                ok: true,
+                op,
+                status: "OK",
+                result: { configured: true, valid: true, problems: [] },
+                warnings: [],
+              }
+            : {
+                ok: true,
+                op,
+                status: "OK",
+                result: { ready: true, blocks: [] },
+                warnings: [],
+              },
+        ),
+      approve: () => Promise.resolve(),
+      isCloudBound: () => false,
+      checkLocalStore: () =>
+        Promise.reject(
+          new ForgeFailure({
+            code: "STORE_BUSY",
+            message: `Project ${repo.root}: SQLITE_BUSY: database is locked by another process; close ${repo.root.replaceAll("\\", "/")}/.forge/state.sqlite`,
+            repair: "Close the other Forge process, or run forge store reinit.",
+            retry: "safe",
+          }),
+        ),
+      hasSkillsTargets: () => false,
+      checkCancelled: () => {},
+    });
+    initProjectManifest(repo.root);
+    const result = await runUp(deps, {});
+    expect(result.ready).toBe(false);
+    expect(result.steps.find((s) => s.id === "storage")).toEqual({
+      id: "storage",
+      status: "needs_action",
+      detail:
+        "Project [project]: SQLITE_BUSY: database is locked by another process; close [project]/.forge/state.sqlite",
+    });
+    expect(result.next).toEqual([]);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up reports skipped skills and block next steps, and hides template paths", async () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    const skipped = `left alone because Forge did not write them: ${repo.root}/.agents/skills/mine`;
+    const next = ["forge block admit sha256:abc"];
+    const deps = buildUpDeps({
+      manifestRoot: repo.root,
+      stateRoot: repo.root,
+      runOp: (op) =>
+        Promise.resolve(
+          op === "block.reconcile"
+            ? {
+                ok: false,
+                op,
+                status: "INCOMPLETE",
+                result: {
+                  ready: false,
+                  blocks: [{ status: "admission_required", next }],
+                },
+                error: {
+                  code: "BLOCKS_NOT_READY",
+                  message: "Follow the next steps in result.blocks.",
+                  retry: "never",
+                },
+                warnings: [],
+              }
+            : {
+                ok: true,
+                op,
+                status: "OK",
+                result: { configured: false },
+                warnings:
+                  op === "skills.sync"
+                    ? [{ code: "SKILLS_SKIPPED", message: skipped }]
+                    : [],
+              },
+        ),
+      approve: () => Promise.resolve(),
+      isCloudBound: () => false,
+      checkLocalStore: () => Promise.resolve(),
+      hasSkillsTargets: () => true,
+      checkCancelled: () => {},
+    });
+    const template = join(repo.root, "private template.yaml");
+    const result = await runUp(deps, { template });
+    const step = (id: string) => result.steps.find((item) => item.id === id);
+    expect(step("config")?.detail).toBe("imported the given template");
+    expect(step("skills")).toEqual({
+      id: "skills",
+      status: "needs_action",
+      detail:
+        "left alone because Forge did not write them: [project]/.agents/skills/mine",
+    });
+    expect(step("blocks")?.detail).toBe("custom blocks require action");
+    expect(result.ready).toBe(false);
+    expect(result.next).toEqual(["forge skills sync", ...next]);
+    const planned = await runUp(deps, { template, check: true });
+    expect(JSON.stringify(planned)).not.toContain("private template");
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up reports the real block reconcile failure message", async () => {
+  const repo = tempRepo();
+  try {
+    const result = await runUp(
+      makeDeps(repo.root, {
+        reconcile: () =>
+          Promise.resolve({
+            ready: false,
+            error: "trust database is unreadable",
+            blocks: [],
+          }),
+      }),
+      {},
+    );
+    expect(result.ready).toBe(false);
+    expect(result.steps.find((s) => s.id === "blocks")).toEqual({
+      id: "blocks",
+      status: "needs_action",
+      detail: "trust database is unreadable",
+    });
+    expect(result.next).toEqual([]);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up preserves existing config and reports custom blocks needing admission in next", async () => {
+  const repo = tempRepo();
+  try {
+    const configPath = join(repo.root, ".forge", "config.yaml");
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    const original = "schemaVersion: forge.config/1\nblocks: {}\n";
+    writeFileSync(configPath, original);
+    const result = await runUp(
+      makeDeps(repo.root, {
+        reconcile: () =>
+          Promise.resolve({
+            ready: false,
+            blocks: [
+              {
+                status: "admission_required",
+                next: ["forge block admit sha256:abc"],
+              },
+            ],
+          }),
+      }),
+      {},
+    );
+    expect(result.ready).toBe(false);
+    expect(readFileSync(configPath, "utf8")).toBe(original);
+    expect(result.steps.find((s) => s.id === "config")?.status).toBe("skipped");
+    expect(result.steps.find((s) => s.id === "blocks")?.status).toBe(
+      "needs_action",
+    );
+    expect(result.next).toEqual(["forge block admit sha256:abc"]);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up refuses to create a local store on a cloud-bound project", async () => {
+  const repo = tempRepo();
+  try {
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    writeFileSync(join(repo.root, ".forge", "cloud.json"), "{}\n");
+    let localChecked = false;
+    const result = await runUp(
+      makeDeps(repo.root, {
+        checkLocalStore: () => {
+          localChecked = true;
+          return Promise.resolve(undefined);
+        },
+      }),
+      {},
+    );
+    expect(result.ready).toBe(true);
+    expect(result.storage).toBe("cloud");
+    expect(localChecked).toBe(false);
+    expect(existsSync(join(repo.root, ".forge", "state.sqlite"))).toBe(false);
+    expect(result.steps.find((s) => s.id === "storage")?.status).toBe(
+      "skipped",
+    );
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("isUpCommand handles plain up, leading flags, --input values, --, and other commands", () => {
+  expect(isUpCommand(["up"])).toBe(true);
+  for (const flag of ["--project", "--format", "--request-id"]) {
+    expect(isUpCommand([flag, "value", "up"])).toBe(true);
+    expect(isUpCommand([flag, "up", "status"])).toBe(false);
+  }
+  expect(isUpCommand(["project.up"])).toBe(true);
+  expect(isUpCommand(["--check", "up"])).toBe(true);
+  expect(isUpCommand(["--dry-run", "--input", '{"name":"x"}', "up"])).toBe(
+    true,
+  );
+  expect(isUpCommand(["--input=up", "status"])).toBe(false);
+  expect(isUpCommand(["--input", "up", "status"])).toBe(false);
+  expect(isUpCommand(["--", "up"])).toBe(true);
+  expect(isUpCommand(["--", "project.up"])).toBe(true);
+  expect(isUpCommand(["--", "issue", "up"])).toBe(false);
+  expect(isUpCommand(["issue", "create", "up"])).toBe(false);
+  expect(isUpCommand(["catalog", "describe", "up"])).toBe(false);
+  expect(isUpCommand([])).toBe(false);
+}, 30_000);
+
+test("forge up refuses invalid existing config and non-foreground catalog calls", async () => {
+  const repo = tempRepo();
+  try {
+    let thrown: unknown;
+    try {
+      await runUp(
+        makeDeps(repo.root, {
+          showConfig: () =>
+            Promise.resolve({
+              configured: true,
+              valid: false,
+              problems: ["bad config field"],
+            }),
+        }),
+        {},
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      error: { code: "INPUT_INVALID", message: "bad config field" },
+    });
+
+    const assembly = await createAssembly({
+      root: repo.root,
+      deviceRoot: join(repo.root, "device"),
+      project: true,
+      providers: { processPort: fakeProcess([]), env: {} },
+    });
+    try {
+      const entry = assembly.catalog
+        .list("project.up")
+        .find((item) => item.op === "project.up");
+      expect(entry?.declaration).toMatchObject({
+        cli: "up",
+        foregroundOnly: true,
+        callers: ["human"],
+        effects: ["project:write", "skills:write"],
+      });
+      const refused = await assembly.catalog.invoke({
+        schemaVersion: "forge.invocation/1",
+        op: "project.up",
+        input: {},
+        caller: "human",
+        context: {
+          actor: { id: "owner", kind: "human" },
+          project: { id: repo.root },
+        },
+        requestId: "up-non-fg",
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: foregroundRequired.message },
+      });
+    } finally {
+      await assembly.close();
+    }
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+function invokeUp(root: string, ...args: string[]) {
+  const folder = () => mkdtempSync(join(root, "home-"));
+  const child = Bun.spawnSync({
+    cmd: [
+      "node",
+      join(import.meta.dir, "../../dist/bin/forge.js"),
+      "up",
+      ...args,
+      "--json",
+    ],
+    cwd: root,
+    env: {
+      ...process.env,
+      HOME: folder(),
+      FORGE_HOME: folder(),
+      FORGE_DEVICE_ROOT: folder(),
+    },
+  });
+  return {
+    code: child.exitCode,
+    envelope: JSON.parse(child.stdout.toString()) as { result: UpResult },
+  };
+}
+
+test("forge up installs delivery skills from the template config", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, "package.json"),
+      JSON.stringify({
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node --test" },
+      }),
+    );
+    const { envelope } = invokeUp(repo.root);
+    expect(
+      envelope.result.steps.find((step) => step.id === "skills")?.status,
+    ).toBe("done");
+    expect(
+      existsSync(
+        join(repo.root, ".agents", "skills", "forge-loop", "SKILL.md"),
+      ),
+    ).toBe(true);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps the admission receipt and exits incomplete", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    cpSync(
+      join(import.meta.dir, "../../examples/hello-block"),
+      join(repo.root, "hello"),
+      { recursive: true },
+    );
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  hello:\n    source:\n      path: ./hello\n",
+    );
+    for (const args of [["--check"], []]) {
+      const { code, envelope } = invokeUp(repo.root, ...args);
+      expect(
+        envelope.result.next.some((command) => command.includes("admit")),
+      ).toBe(true);
+      expect(
+        envelope.result.steps.find((step) => step.id === "blocks")?.status,
+      ).toBe("needs_action");
+      expect(code).toBe(2);
+      expect(envelope).toMatchObject({
+        ok: false,
+        status: "INCOMPLETE",
+        result: {
+          ready: false,
+          storage: "local",
+        },
+      });
+    }
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up --check reports a damaged local store and leaves it alone", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks: {}\n",
+    );
+    const store = join(repo.root, ".forge/state.sqlite");
+    writeFileSync(store, "not a database");
+    const { code, envelope } = invokeUp(repo.root, "--check");
+    expect(
+      envelope.result.steps.find((step) => step.id === "storage")?.status,
+    ).toBe("needs_action");
+    expect(code).toBe(2);
+    expect(readFileSync(store, "utf8")).toBe("not a database");
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up --check plans the same storage step a real run reports", async () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    const storage = async (check: boolean) =>
+      (await runUp(makeDeps(repo.root), { check })).steps.find(
+        (step) => step.id === "storage",
+      );
+    const planned = await storage(true);
+    expect(planned?.status).toBe("skipped");
+    expect(await storage(false)).toEqual(planned);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps block guidance when skills also need action", async () => {
+  const repo = tempRepo();
+  try {
+    const result = await runUp(
+      makeDeps(repo.root, {
+        syncSkills: () => Promise.resolve({ ok: false, detail: "blocked" }),
+        reconcile: () =>
+          Promise.resolve({
+            ready: false,
+            blocks: [{ status: "invalid", next: [] }],
+          }),
+      }),
+      {},
+    );
+    expect(result.next).toEqual(["forge skills sync", "forge block reconcile"]);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps the project folder out of configuration errors", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\n",
+    );
+    const { code, envelope } = invokeUp(repo.root, "--check");
+    expect(code).toBe(6);
+    const text = JSON.stringify(envelope);
+    expect(text).toContain("blocks: missing required field");
+    expect(text).not.toContain(JSON.stringify(repo.root).slice(1, -1));
+  } finally {
+    repo.close();
+  }
+}, 30_000);
