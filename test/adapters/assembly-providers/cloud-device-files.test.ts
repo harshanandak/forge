@@ -154,12 +154,20 @@ test.skipIf(!posix)(
       files.write(NAME, "a");
       expect(existsSync(s.file)).toBe(true);
       chmodSync(s.file, 0o644);
-      integrity(() => files.read(NAME));
+      permissionRepair(
+        integrity(() => files.read(NAME)),
+        s.home,
+        "cloud",
+      );
       integrity(() => files.write(NAME, "b"));
       expect(readFileSync(s.file, "utf8")).toBe("a");
       chmodSync(s.file, 0o600);
       chmodSync(s.cloud, 0o755);
-      integrity(() => files.read(NAME));
+      permissionRepair(
+        integrity(() => files.read(NAME)),
+        s.home,
+        "cloud",
+      );
       integrity(() => files.write(NAME, "b"));
       chmodSync(s.cloud, 0o700);
       expect(readFileSync(s.file, "utf8")).toBe("a");
@@ -505,7 +513,11 @@ test("accounts translate native permission failures without disclosing paths", (
       s.home,
       hook(() => true),
     );
-    expect(integrity(() => files.read("record")).message).not.toContain(s.home);
+    permissionRepair(
+      integrity(() => files.read("record")),
+      s.home,
+      "accounts",
+    );
     integrity(() => files.write("record", "b"));
     const denied = createDeviceFiles(s.home, {
       directory() {
@@ -625,3 +637,64 @@ for (const folder of ["accounts", "cloud"] as const)
       s.close();
     }
   }, 5_000);
+
+function permissionRepair(failure: ForgeFailure, home: string, folder: string) {
+  expect(JSON.stringify(failure.error)).not.toContain(home);
+  expect(failure.error.retry).toBe("never");
+  expect(failure.error.message).toContain(folder);
+  expect(failure.error.message).toContain("wrong user or are open to others");
+  expect(failure.error.repair).toContain("0700");
+  expect(failure.error.repair).toContain("0600");
+  expect(failure.error.repair).toContain("Windows");
+  expect(failure.error.repair).toContain("current user only");
+}
+
+test("a legacy audit staging file survives the first append untouched", () => {
+  const s = sandbox();
+  try {
+    const files = createDeviceFiles(s.home, host());
+    files.lock().release();
+    const stale = join(s.home, ".forge", "accounts", "audit.jsonl.new");
+    writeFileSync(stale, "old");
+    files.appendAudit!("first");
+    expect(files.read("audit.jsonl")).toBe("first\n");
+    expect(readFileSync(stale, "utf8")).toBe("old");
+  } finally {
+    s.close();
+  }
+});
+
+test("a failed first audit write cleans up and permits a new append", () => {
+  const s = sandbox();
+  try {
+    const files = createDeviceFiles(
+      s.home,
+      hook(() => true),
+    );
+    integrity(() => files.appendAudit!("failed"));
+    expect(readdirSync(join(s.home, ".forge", "accounts"))).toEqual([]);
+    const next = createDeviceFiles(s.home, host());
+    next.appendAudit!("next");
+    expect(next.read("audit.jsonl")).toBe("next\n");
+  } finally {
+    s.close();
+  }
+});
+
+test("two unlocked first audit writers preserve both records", () => {
+  const s = sandbox();
+  try {
+    const other = createDeviceFiles(s.home, host());
+    const files = createDeviceFiles(
+      s.home,
+      hook((path) => {
+        if (path.endsWith(".new")) other.appendAudit!("winner");
+        return false;
+      }),
+    );
+    files.appendAudit!("second");
+    expect(other.read("audit.jsonl")).toBe("winner\nsecond\n");
+  } finally {
+    s.close();
+  }
+});

@@ -178,6 +178,15 @@ export function createDeviceFiles(
   const parent = privateRoot(home),
     root = join(parent, folder);
   const strict = folder === "cloud";
+  const permissions = (): never => {
+    throw new ForgeFailure({
+      code: "ACCOUNT_INTEGRITY",
+      message: `Files in the ${folder} folder inside Forge's private folder belong to the wrong user or are open to others.`,
+      repair:
+        "On Linux and macOS, set the current user as owner and use 0700 for folders and 0600 for files. On Windows, allow access for the current user only.",
+      retry: "never",
+    });
+  };
   const foreign = (st: { readonly uid: number | bigint }) =>
     typeof process.getuid === "function" && Number(st.uid) !== process.getuid();
   /** A native security failure is an integrity refusal, not an ordinary error that could name a path. */
@@ -185,7 +194,7 @@ export function createDeviceFiles(
     try {
       check();
     } catch {
-      refuse();
+      permissions();
     }
   };
   // Temp roots are often symlinks (/var on macOS): compare real paths.
@@ -218,9 +227,9 @@ export function createDeviceFiles(
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
     if (owned) {
-      if (foreign(st)) refuse();
+      if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
-      else if ((st.mode & 0o077) !== 0) refuse();
+      else if ((st.mode & 0o077) !== 0) permissions();
     }
     return true;
   }
@@ -237,12 +246,12 @@ export function createDeviceFiles(
       !st.isFile() ||
       st.isSymbolicLink() ||
       st.nlink !== 1n ||
-      (maxBytes !== null && st.size > BigInt(maxBytes)) ||
-      foreign(st)
+      (maxBytes !== null && st.size > BigInt(maxBytes))
     )
       refuse();
+    if (foreign(st)) permissions();
     if (security) secure(() => security.file(path));
-    else if ((Number(st.mode) & 0o077) !== 0) refuse();
+    else if ((Number(st.mode) & 0o077) !== 0) permissions();
     return st;
   }
   function openVerified(
@@ -261,11 +270,11 @@ export function createDeviceFiles(
         !opened.isFile() ||
         opened.nlink !== 1n ||
         !sameFile(before, opened) ||
-        foreign(opened) ||
-        (maxBytes !== null && opened.size > BigInt(maxBytes)) ||
-        (!security && (Number(opened.mode) & 0o077) !== 0)
+        (maxBytes !== null && opened.size > BigInt(maxBytes))
       )
         refuse();
+      if (foreign(opened) || (!security && (Number(opened.mode) & 0o077) !== 0))
+        permissions();
       return { fd, size: Number(opened.size) };
     } catch (error) {
       closeSync(fd);
@@ -447,16 +456,25 @@ export function createDeviceFiles(
       ready(true);
       const path = target(AUDIT_FILE);
       if (!present(path)) {
-        const temporary = path + ".new";
+        const temporary = `${path}.${randomUUID()}.new`;
         const fd = createPrivateFile(temporary, false);
         try {
-          writeAllSync(fd, Buffer.from(`${line}\n`));
-          fsyncSync(fd);
+          try {
+            writeAllSync(fd, Buffer.from(`${line}\n`));
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+          checkFile(temporary);
+          try {
+            publishExclusive(temporary, path);
+            return;
+          } catch (error) {
+            if (code(error) !== "EEXIST") throw error;
+          }
         } finally {
-          closeSync(fd);
+          removeDurable(temporary);
         }
-        replaceDurable(temporary, path);
-        return;
       }
       const { fd, size } = openVerified(path, constants.O_RDWR, null);
       try {
