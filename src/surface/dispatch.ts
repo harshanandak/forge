@@ -577,7 +577,7 @@ async function dispatchRaw(
           repair:
             acquire === undefined
               ? "Take the lease again and try again."
-              : `Run \`${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
+              : `Run \`forge ${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
         },
       };
     }
@@ -671,10 +671,12 @@ function acquireById(
   op: string,
 ): McpCandidate | undefined {
   const noun = `${op.split(".")[0]}.`;
-  return catalog.list().find(({ op: candidate, declaration, inputSchema }) => {
+  const entries = catalog.list();
+  const owner = entries.find((entry) => entry.op === op)?.blockId;
+  const choices = entries.filter(({ blockId, declaration, inputSchema }) => {
     const { required } = inputSchema;
     return (
-      candidate.startsWith(noun) &&
+      blockId === owner &&
       declaration.context === "leased" &&
       declaration.leaseMode === "acquire" &&
       declaration.args?.[0] === "id" &&
@@ -683,6 +685,15 @@ function acquireById(
       required[0] === "id"
     );
   });
+  const local = choices.find((entry) => entry.op.startsWith(noun));
+  if (local || !owner) return local;
+  const shared = choices.filter((entry) =>
+    entries.some(
+      (read) =>
+        read.blockId === owner && read.op === `${entry.op.split(".")[0]}.show`,
+    ),
+  );
+  return shared.length === 1 ? shared[0] : undefined;
 }
 
 /**
@@ -729,17 +740,25 @@ async function heldContext(
       context,
     } as const;
     shown = await catalog.invoke(request, options.signal);
+    if (!shown.ok) {
+      const acquire = acquireById(catalog, op);
+      const source = `${acquire?.op.split(".")[0]}.show`;
+      if (!acquire || source === show) return { context };
+      const subject = await catalog.invoke(
+        { ...request, requestId: randomUUID(), op: source, input: { id } },
+        options.signal,
+      );
+      return subject.ok && !record(subject.result)?.lease
+        ? { context, leaseMissing: true }
+        : { context };
+    }
   } catch {
     return { context };
   }
-  const generation = shown.ok
-    ? record(record(shown.result)?.lease)?.generation
-    : undefined;
+  const generation = record(record(shown.result)?.lease)?.generation;
   return typeof generation === "number"
     ? { context: { ...context, leaseGeneration: generation } }
-    : shown.ok
-      ? { context, leaseMissing: true }
-      : { context };
+    : { context, leaseMissing: true };
 }
 
 export function record(
