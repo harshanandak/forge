@@ -3718,7 +3718,7 @@ export class Project {
         });
       }
       // Nothing awaits between the check above and the first writable opening in #write.
-      const value = this.#write(
+      const value = await this.#write(
         route as "claim" | "renew" | "release",
         body,
         device,
@@ -3734,10 +3734,6 @@ export class Project {
         token?.expiresAt ??
           Number(request.headers.get("X-Forge-Owner-Expires")),
       );
-      if (owner !== null && !this.#provisioned) {
-        this.#provisioned = true;
-        await this.#storage.put(PROVISIONED, true);
-      }
       return Response.json({ ok: true, value });
     } catch (caught) {
       const reconcile =
@@ -4345,7 +4341,7 @@ export class Project {
     return Response.json({ ok: true, value });
   }
 
-  #write(
+  async #write(
     route: "claim" | "renew" | "release",
     body: string,
     device: string,
@@ -4354,25 +4350,36 @@ export class Project {
     recheck: () => void,
     requireArm: () => void,
     expiresAt?: number,
-  ): LeaseRecord {
+  ): Promise<LeaseRecord> {
     const checkExpiry = () => {
       recheck();
       tokenLive(expiresAt);
     };
     recheck();
-    return this.#lease(
-      Project.admitLeaseRequest(
-        route,
-        body,
-        device,
-        tokenSession,
-        principal,
+    let pending: Promise<void> | undefined;
+    const provision = () => {
+      if (principal[0] !== "owner" || this.#provisioned) return;
+      if (this.#storage.kv) this.#storage.kv.put(PROVISIONED, true);
+      else pending = this.#storage.put(PROVISIONED, true);
+    };
+    try {
+      return this.#lease(
+        Project.admitLeaseRequest(
+          route,
+          body,
+          device,
+          tokenSession,
+          principal,
+          expiresAt,
+        ),
+        checkExpiry,
+        provision,
+        requireArm,
         expiresAt,
-      ),
-      checkExpiry,
-      requireArm,
-      expiresAt,
-    );
+      );
+    } finally {
+      if (pending) await pending;
+    }
   }
 
   static admitLeaseRequest(
@@ -4442,6 +4449,7 @@ export class Project {
   #lease(
     command: LeaseCommand,
     checkExpiry: () => void,
+    provision: () => void,
     requireArm: () => void,
     expiresAt?: number,
   ): LeaseRecord {
@@ -4469,8 +4477,20 @@ export class Project {
       );
     }
     requireArm();
-    const commit = <T>(work: () => T) =>
-      withDenialCapacity(this.#open().db, expiresAt, checkExpiry, work);
+    const commit = <T>(work: () => T) => {
+      const result = withDenialCapacity(
+        this.#open().db,
+        expiresAt,
+        checkExpiry,
+        () => {
+          const value = work();
+          provision();
+          return value;
+        },
+      );
+      if (this.#storage.kv) this.#provisioned = true;
+      return result;
+    };
     try {
       // The change and its receipt commit together: if the receipt insert fails, the change rolls
       // back, so a retry after the 500 starts from the state the caller last saw.
