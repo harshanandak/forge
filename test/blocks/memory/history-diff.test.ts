@@ -234,6 +234,30 @@ test("diff keeps device text revisions across a move", async () => {
     });
 });
 
+test("diff of a moved note never credits the mover for an unchanged earlier text", async () => {
+  const { call, setActor } = setupHistory({ withProject: true });
+  setActor({ kind: "agent", id: "author" });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "same text",
+    tags: ["fact"],
+  });
+  await call("memory.add", {
+    id,
+    text: "same text",
+    tags: ["fact", "new"],
+    expectRevision: 1,
+  });
+  setActor({ kind: "human", id: "mover" });
+  await call("memory.move", { id, to: "project", expectRevision: 2 });
+  const out = (await call("memory.diff", { id, from: 1, to: 2 })) as {
+    fromVersion: { source: string; actor?: Actor };
+  };
+  expect(out.fromVersion.source).toBe("record");
+  expect(out.fromVersion.actor).toBeUndefined();
+});
+
 async function pendingEdit() {
   const store = setupHistory();
   const { call } = store;
