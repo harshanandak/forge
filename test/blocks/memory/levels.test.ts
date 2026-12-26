@@ -1267,3 +1267,48 @@ test("integration: existing project identity keeps registration, manifest confli
     await peer.close();
   }
 }, 60_000);
+
+test("integration: a hexadecimal project name resolves by name or id and reports collisions", async () => {
+  const name = "abcdef0123456789";
+  const first = await openHarness(["memory"], POLICY, { project: name });
+  const on = { deviceRoot: first.deviceRoot };
+  const reader = await openHarness(["memory"], POLICY, {
+    ...on,
+    project: "reader",
+  });
+  try {
+    const note = await add(first, "hexadecimal albatross", "project");
+    const id = projectOf(note.id);
+    const find = (ref: string) =>
+      search(reader, { query: "albatross", projects: [ref] });
+    for (const ref of [id, name]) {
+      const result = await find(ref);
+      expect(result.hits.map((hit) => hit.id)).toEqual([note.id]);
+      expect(result.hits[0]!.origin).toMatchObject({ project: { id, name } });
+    }
+    const second = await openHarness(["memory"], POLICY, {
+      ...on,
+      project: id,
+    });
+    try {
+      const other = await add(second, "second albatross", "project");
+      const result = await find(id);
+      expect(result.hits).toEqual([]);
+      expect(result.unreachable).toEqual([
+        {
+          ref: id,
+          status: "ambiguous",
+          candidates: [
+            { id, name },
+            { id: projectOf(other.id), name: id },
+          ].sort((a, b) => a.id.localeCompare(b.id)),
+        },
+      ]);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await reader.close();
+    await first.close();
+  }
+}, 60_000);

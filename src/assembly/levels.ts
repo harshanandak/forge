@@ -457,19 +457,8 @@ export function openLevels(options: {
     | { status: "registered"; identity: ProjectIdentity; root: string }
   > {
     const device = await deviceOwner();
-    if (PROJECT_ID.test(ref)) {
-      const entry = registered(
-        device?.get(REGISTRY_NAMESPACE, `${REGISTRY_PREFIX}${ref}`)?.value,
-      );
-      return entry
-        ? {
-            status: "registered",
-            identity: { id: ref, name: entry.name },
-            root: entry.root,
-          }
-        : { status: "not_found", ref };
-    }
-    const matches: { id: string; root: string }[] = [];
+    const matches: { id: string; name: string; root: string }[] = [];
+    const byId = PROJECT_ID.test(ref);
     let from = REGISTRY_PREFIX;
     while (device) {
       const page = device.listRange(REGISTRY_NAMESPACE, {
@@ -479,11 +468,9 @@ export function openLevels(options: {
       });
       for (const record of page) {
         const entry = registered(record.value);
-        if (entry?.name === ref)
-          matches.push({
-            id: record.key.slice(REGISTRY_PREFIX.length),
-            root: entry.root,
-          });
+        const id = record.key.slice(REGISTRY_PREFIX.length);
+        if (entry && (entry.name === ref || (byId && id === ref)))
+          matches.push({ id, ...entry });
       }
       if (page.length < REGISTRY_PAGE) break;
       from = `${page.at(-1)!.key}\0`;
@@ -493,12 +480,12 @@ export function openLevels(options: {
       return {
         status: "ambiguous",
         ref,
-        candidates: matches.map((match) => ({ id: match.id, name: ref })),
+        candidates: matches.map(({ id, name }) => ({ id, name })),
       };
     const [match] = matches;
     return {
       status: "registered",
-      identity: { id: match!.id, name: ref },
+      identity: { id: match!.id, name: match!.name },
       root: match!.root,
     };
   }
