@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { entryKind } from "../adapters/fs/index.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -85,7 +84,7 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   const hasManifest = deps.manifestExists();
   if (shown.configured && !shown.valid)
     throw new ForgeFailure({
-      code: "CONFIG_INVALID",
+      code: "INPUT_INVALID",
       message: shown.problems.join("\n") || "Configuration is invalid",
       retry: "never",
     });
@@ -180,7 +179,7 @@ export function buildUpDeps(host: UpHost): UpDeps {
     initManifest: (name) => initProjectManifest(manifestRoot, name),
     isCloudBound: host.isCloudBound,
     localStoreExists: () =>
-      existsSync(join(stateRoot, ".forge", "state.sqlite")),
+      entryKind(stateRoot, ".forge/state.sqlite") === "file",
     checkLocalStore: async () => {
       try {
         await host.checkLocalStore();
