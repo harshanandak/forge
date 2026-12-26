@@ -9,6 +9,7 @@ import { failure, respond } from "./result.ts";
 import { inputStdinLimitMessage, substituteInputStdin } from "./stdin-input.ts";
 
 export interface CommandOptions {
+  readonly confirmations?: readonly (() => Promise<void>)[];
   readonly catalog: SurfaceCatalog;
   readonly version: string;
   readonly call?: CallOptions;
@@ -110,6 +111,13 @@ export async function runCommand(
           options.coreHelpNouns,
           options.rootHelpDescription,
         );
-  output.write(escapeDisplayText(response.stdout));
+  const text = escapeDisplayText(response.stdout);
+  if (response.envelope.ok && options.confirmations?.length) {
+    const written = await new Promise<boolean>((resolve) => {
+      output.write(text, (error) => resolve(!error));
+    });
+    if (!written) return 1;
+    for (const confirm of options.confirmations) await confirm();
+  } else output.write(text);
   return response.exitCode;
 }
