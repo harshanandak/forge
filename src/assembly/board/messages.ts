@@ -302,6 +302,9 @@ async function post(
   if (!caller.allows("read", channel))
     return input.re === undefined ? forbidden : missing;
   if (!caller.allows("post", channel)) return forbidden;
+  const keys = Object.keys(input.labels);
+  if (keys.some((key) => key.startsWith("board."))) return reservedLabel;
+  if (keys.length && !caller.allows("label", channel)) return forbidden;
   for (let retried = false; ; retried = true) {
     try {
       return await store(true, caller.actor, signal, (owner) =>

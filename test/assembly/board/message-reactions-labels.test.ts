@@ -723,3 +723,20 @@ test(
   },
   timeout,
 );
+
+test("posting labels checks channel permission and reserved keys before storage", async () => {
+  const { routes, close } = await openStore();
+  try {
+    const caller = callerFor("team");
+    const limited = callerFor("team", (permission, channel) => permission !== "label" || channel !== "ops");
+    const post = (actor: BoardCaller, labels: object) =>
+      call(routes, actor, "POST", "/messages", { channel: "ops", text: "note", labels });
+    expect(await Promise.all([post(limited, { owner: "me" }), post(caller, { "board.owner": "me" })])).toMatchObject([
+      { status: 403 },
+      { status: 400, body: { error: { code: "reserved_label" } } },
+    ]);
+    expect((await postAs(routes, limited, "ops", "allowed")).id).toBe("1");
+  } finally {
+    await close();
+  }
+}, timeout);
