@@ -96,7 +96,21 @@ function read(path: string, options: ReadOptions) {
   return readSameBytes(path, info);
 }
 
-export function folderArtifactStore(folder: string): ArtifactStore {
+export function folderArtifactStore(
+  folder: string,
+  platform = process.platform,
+): ArtifactStore {
+  if (process.platform === "win32" || platform === "win32") {
+    const refuse = () =>
+      Promise.reject<never>(new BlobError("BLOB_UNAVAILABLE"));
+    return {
+      stat: refuse,
+      batchStat: refuse,
+      get: refuse,
+      delete: refuse,
+      put: refuse,
+    };
+  }
   const root = resolve(folder);
   async function access<T>(
     key: string,
