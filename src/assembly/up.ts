@@ -199,7 +199,10 @@ export function buildUpDeps(host: UpHost): UpDeps {
     hasSkillsTargets: host.hasSkillsTargets,
     syncSkills: async () => {
       const res = await host.runOp("skills.sync", {});
-      return { ok: res.ok, detail: res.ok ? "synced" : hide(res.error.message) };
+      return {
+        ok: res.ok,
+        detail: res.ok ? "synced" : hide(res.error.message),
+      };
     },
     reconcile: async () => {
       const res = await host.runOp("block.reconcile", {});
