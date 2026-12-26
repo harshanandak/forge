@@ -30,6 +30,7 @@ export function checkFileDeclarationBudget(value: object): void {
 }
 
 export interface WriteCall {
+  readonly replayOnly?: true;
   readonly principal: ReceiptPrincipal;
   readonly requestId: string;
   readonly input: unknown;
@@ -86,7 +87,12 @@ export function receipted<Fields, Result>(
   return commandWrite(
     db,
     owner,
-    { identity, recheck, expiresAt: call.expiresAt },
+    {
+      identity,
+      recheck,
+      expiresAt: call.expiresAt,
+      replayOnly: call.replayOnly,
+    },
     () => check(input, prefix),
     (fields) => write(fields, actor, prefix, context, identity.requestId),
     replayed === undefined ? undefined : (prior) => replayed(prior, context),

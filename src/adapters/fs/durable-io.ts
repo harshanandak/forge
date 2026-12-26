@@ -180,7 +180,7 @@ const linuxFilesystem = {
   tmpfs: 0x01021994,
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
-const inspect = (path: string): BigIntStats | undefined =>
+export const inspect = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
 interface NamespaceIo {
   rename: typeof renameSync;
@@ -667,6 +667,7 @@ export function readPrivateText(
   limit: number,
   held?: BigIntStats,
   onOpened?: (opened: BigIntStats) => void,
+  strictUtf8 = false,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -708,6 +709,10 @@ export function readPrivateText(
       if (count <= 0) break;
       filled += count;
     }
+    if (strictUtf8)
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, filled),
+      );
     return buffer.toString("utf8", 0, filled);
   } finally {
     closeSync(fd);
