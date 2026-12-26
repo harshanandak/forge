@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 
 type BlobCode =
-  | "BLOB_BATCH_LIMIT" | "BLOB_INVALID_RANGE" | "BLOB_MISSING"
+  | "BLOB_BATCH_LIMIT"
+  | "BLOB_INVALID_RANGE"
+  | "BLOB_MISSING"
   | "BLOB_DIGEST_MISMATCH"
   | "BLOB_TOO_LARGE"
   | "BLOB_UPLOAD_INTERRUPTED"
@@ -15,12 +17,14 @@ export class BlobError extends Error {
   }
 }
 
-export interface ReadOptions { maxBytes:number; range?:{start:number;end:number};
+export interface ReadOptions {
+  maxBytes: number;
+  range?: { start: number; end: number };
   expectedDigest?: string;
   signal?: AbortSignal;
 }
 
-export interface PutOptions extends Omit<ReadOptions,"range"> {
+export interface PutOptions extends Omit<ReadOptions, "range"> {
   expectedDigest: string;
   maxBytes: number;
 }
@@ -36,23 +40,41 @@ export interface ArtifactStore {
     key: string,
     options: ReadOptions,
   ): Promise<{ size: number; body: Uint8Array }>;
-stat(key:string):Promise<BlobStat|undefined>;
-batchStat(keys:readonly string[]):Promise<Map<string,BlobStat>>;
-presign?(key:string,expiresInSeconds:number):Promise<string>;
+  stat(key: string): Promise<BlobStat | undefined>;
+  batchStat(keys: readonly string[]): Promise<Map<string, BlobStat>>;
+  presign?(key: string, expiresInSeconds: number): Promise<string>;
   delete(key: string): Promise<boolean>;
 }
 
-interface BlobStat {key:string;size:number}
-export async function batchStat(keys:readonly string[],stat:ArtifactStore["stat"]){
-if(keys.length>100) throw new BlobError("BLOB_BATCH_LIMIT");
-const result=new Map<string,BlobStat>();
-for(const key of keys){const entry=await stat(key); if(entry)result.set(key,entry);}
-return result;
+interface BlobStat {
+  key: string;
+  size: number;
 }
-export function checkRead(size:number,options:ReadOptions){
-if(!Number.isSafeInteger(options?.maxBytes)||size>options.maxBytes)throw new BlobError("BLOB_TOO_LARGE");
-const r=options.range;
-if(r!==undefined && (!Number.isSafeInteger(r?.start)||!Number.isSafeInteger(r.end)||r.start<0||r.start>=r.end||r.end>size))throw new BlobError("BLOB_INVALID_RANGE");
+export async function batchStat(
+  keys: readonly string[],
+  stat: ArtifactStore["stat"],
+) {
+  if (keys.length > 100) throw new BlobError("BLOB_BATCH_LIMIT");
+  const result = new Map<string, BlobStat>();
+  for (const key of keys) {
+    const entry = await stat(key);
+    if (entry) result.set(key, entry);
+  }
+  return result;
+}
+export function checkRead(size: number, options: ReadOptions) {
+  if (!Number.isSafeInteger(options?.maxBytes) || size > options.maxBytes)
+    throw new BlobError("BLOB_TOO_LARGE");
+  const r = options.range;
+  if (
+    r !== undefined &&
+    (!Number.isSafeInteger(r?.start) ||
+      !Number.isSafeInteger(r.end) ||
+      r.start < 0 ||
+      r.start >= r.end ||
+      r.end > size)
+  )
+    throw new BlobError("BLOB_INVALID_RANGE");
 }
 export function checkKey(key: string): void {
   if (
@@ -76,7 +98,8 @@ export function checkedBody(
       "sha256:" + createHash("sha256").update(body).digest("hex")
   )
     throw new BlobError("BLOB_DIGEST_MISMATCH");
-  if(options.range)body=body.subarray(options.range.start,options.range.end);
+  if (options.range)
+    body = body.subarray(options.range.start, options.range.end);
   return { body, size: body.length };
 }
 

@@ -36,7 +36,7 @@ export function conformance(factory: () => Fixture) {
     "empty and binary round trip after deletion",
     async ({ store }, key) => {
       expect(await store.delete(key)).toBe(false);
-      await expect(store.get(key,options())).rejects.toThrow("BLOB_MISSING");
+      await expect(store.get(key, options())).rejects.toThrow("BLOB_MISSING");
       for (const body of [new Uint8Array(), data]) {
         const opts = options(body);
         expect(await store.put(key, body, opts)).toEqual({
@@ -49,25 +49,35 @@ export function conformance(factory: () => Fixture) {
       }
     },
   );
-  scenario("Windows and Linux paths and bad keys touch nothing", async ({ store, names }, key) => {
-    for (const invalid of [
-      "",
-      key.toUpperCase(),
-      key + "\n",
-      "../" + key,
-      "a".repeat(64),
-      "CON",
-      "..\\"+key, "C:\\"+key, "/"+key,
-    ]) {
-      await expect(store.put(invalid, data, options())).rejects.toThrow(
-        "BLOB_UNAVAILABLE",
-      );
-      await expect(store.get(invalid,options())).rejects.toThrow("BLOB_UNAVAILABLE");
-      await expect(store.stat(invalid)).rejects.toThrow("BLOB_UNAVAILABLE"); await expect(store.batchStat([invalid])).rejects.toThrow("BLOB_UNAVAILABLE");
-      await expect(store.delete(invalid)).rejects.toThrow("BLOB_UNAVAILABLE");
-    }
-    expect(names()).toEqual([]);
-  });
+  scenario(
+    "Windows and Linux paths and bad keys touch nothing",
+    async ({ store, names }, key) => {
+      for (const invalid of [
+        "",
+        key.toUpperCase(),
+        key + "\n",
+        "../" + key,
+        "a".repeat(64),
+        "CON",
+        "..\\" + key,
+        "C:\\" + key,
+        "/" + key,
+      ]) {
+        await expect(store.put(invalid, data, options())).rejects.toThrow(
+          "BLOB_UNAVAILABLE",
+        );
+        await expect(store.get(invalid, options())).rejects.toThrow(
+          "BLOB_UNAVAILABLE",
+        );
+        await expect(store.stat(invalid)).rejects.toThrow("BLOB_UNAVAILABLE");
+        await expect(store.batchStat([invalid])).rejects.toThrow(
+          "BLOB_UNAVAILABLE",
+        );
+        await expect(store.delete(invalid)).rejects.toThrow("BLOB_UNAVAILABLE");
+      }
+      expect(names()).toEqual([]);
+    },
+  );
   scenario("wrong digest", async ({ store, names }, key) => {
     await expect(
       store.put(key, data, options(new Uint8Array(3))),
@@ -120,12 +130,12 @@ export function conformance(factory: () => Fixture) {
     const writing = store.put(key, parts(), options());
     await ready.promise;
     try {
-      await expect(store.get(key,options())).rejects.toThrow("BLOB_MISSING");
+      await expect(store.get(key, options())).rejects.toThrow("BLOB_MISSING");
     } finally {
       resume.resolve();
     }
     expect((await writing).created).toBe(true);
-    expect((await store.get(key,options())).body).toEqual(data);
+    expect((await store.get(key, options())).body).toEqual(data);
   });
   scenario(
     "concurrent and repeated puts preserve original",
@@ -138,7 +148,7 @@ export function conformance(factory: () => Fixture) {
       await expect(store.put(key, other, options(other))).rejects.toThrow(
         "BLOB_DIGEST_MISMATCH",
       );
-      expect((await store.get(key,options())).body).toEqual(data);
+      expect((await store.get(key, options())).body).toEqual(data);
     },
   );
   scenario(
@@ -151,32 +161,72 @@ export function conformance(factory: () => Fixture) {
       );
     },
   );
-scenario("stat and bounded batch omit missing keys",async({store},key)=>{
-expect(await store.stat(key)).toBeUndefined();
-await store.put(key,data,options());
-const info={key,size:3};
-expect(await store.stat(key)).toEqual(info);
-expect(await store.batchStat([randomUUID(),key])).toEqual(new Map([[key,info]]));
-expect((await store.batchStat(Array.from({length:100},()=>key))).size).toBe(1);
-await expect(store.batchStat(Array.from({length:101},()=>key))).rejects.toThrow("BLOB_BATCH_LIMIT");
-});
-scenario("size cap before reading or checking digest even for ranges",async({store},key)=>{
-await store.put(key,data,options());
-for(const maxBytes of [2,NaN,3.5,Infinity]){
-await expect(store.get(key,{maxBytes,expectedDigest:"wrong",range:{start:0,end:1}})).rejects.toThrow("BLOB_TOO_LARGE");
-}
-});
-scenario("both range edges and verification outside range",async({store},key)=>{
-await store.put(key,data,options());
-for(const start of [0,2]){
-const range={start,end:start+1};
-expect(await store.get(key,{...options(),range})).toEqual({size:1,body:data.slice(start,start+1)});
-await expect(store.get(key,{...options(),expectedDigest:options(data.slice(start,start+1)).expectedDigest,range})).rejects.toThrow("BLOB_DIGEST_MISMATCH");
-}
-});
-scenario("rejects invalid ranges",async({store},key)=>{
-await store.put(key,data,options());
-for(const [start,end] of [[-1,1],[0,4],[2,1],[1,1],[0.5,2],[0,1.5]] as const)
-await expect(store.get(key,{maxBytes:3,range:{start,end}})).rejects.toThrow("BLOB_INVALID_RANGE");
-});
+  scenario(
+    "stat and bounded batch omit missing keys",
+    async ({ store }, key) => {
+      expect(await store.stat(key)).toBeUndefined();
+      await store.put(key, data, options());
+      const info = { key, size: 3 };
+      expect(await store.stat(key)).toEqual(info);
+      expect(await store.batchStat([randomUUID(), key])).toEqual(
+        new Map([[key, info]]),
+      );
+      expect(
+        (await store.batchStat(Array.from({ length: 100 }, () => key))).size,
+      ).toBe(1);
+      await expect(
+        store.batchStat(Array.from({ length: 101 }, () => key)),
+      ).rejects.toThrow("BLOB_BATCH_LIMIT");
+    },
+  );
+  scenario(
+    "size cap before reading or checking digest even for ranges",
+    async ({ store }, key) => {
+      await store.put(key, data, options());
+      for (const maxBytes of [2, NaN, 3.5, Infinity]) {
+        await expect(
+          store.get(key, {
+            maxBytes,
+            expectedDigest: "wrong",
+            range: { start: 0, end: 1 },
+          }),
+        ).rejects.toThrow("BLOB_TOO_LARGE");
+      }
+    },
+  );
+  scenario(
+    "both range edges and verification outside range",
+    async ({ store }, key) => {
+      await store.put(key, data, options());
+      for (const start of [0, 2]) {
+        const range = { start, end: start + 1 };
+        expect(await store.get(key, { ...options(), range })).toEqual({
+          size: 1,
+          body: data.slice(start, start + 1),
+        });
+        await expect(
+          store.get(key, {
+            ...options(),
+            expectedDigest: options(data.slice(start, start + 1))
+              .expectedDigest,
+            range,
+          }),
+        ).rejects.toThrow("BLOB_DIGEST_MISMATCH");
+      }
+    },
+  );
+  scenario("rejects invalid ranges", async ({ store }, key) => {
+    await store.put(key, data, options());
+    for (const [start, end] of [
+      [-1, 1],
+      [0, 4],
+      [2, 1],
+      [1, 1],
+      [0.5, 2],
+      [0, 1.5],
+    ] as const)
+      await expect(
+        store.get(key, { maxBytes: 3, range: { start, end } }),
+      ).rejects.toThrow("BLOB_INVALID_RANGE");
+  });
 }
