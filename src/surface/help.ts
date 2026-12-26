@@ -139,7 +139,7 @@ export function renderHelp(
               ? property.description.replace(/\s+/g, " ").trim()
               : `Set ${key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}.`;
           const argument =
-            property?.["x-cli-switch"] === true
+            property?.const === true || property?.["x-cli-switch"] === true
               ? ""
               : ` <${schemaType(value)}>`;
           const flag = inputFlag(key);
