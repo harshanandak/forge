@@ -204,6 +204,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   STATE_FAMILY_AMBIGUOUS: ["never"],
   STATE_FAMILY_DECLARATION: ["never"],
   STATE_FAMILY_UNDECLARED: ["never"],
+  STORE_DURABILITY: ["never"],
   STORE_NEWER: ["never"],
   STORE_NOT_IGNORED: ["never"],
   STORE_TRACKED: ["never"],

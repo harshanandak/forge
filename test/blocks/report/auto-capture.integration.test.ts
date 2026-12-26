@@ -50,14 +50,22 @@ function internalCatalog() {
   return { answer, catalog: fakeCatalog([candidate()], answer) };
 }
 
+function unsafeAnswer(answer: ReturnType<typeof failure>) {
+  return {
+    ...answer,
+    error: { ...answer.error, disposition: { retry: "unsafe" as const } },
+  };
+}
+
 test("auto-capture-internal-error-preserves-result-and-exit", async () => {
   using f = reportFixture();
   mkdirSync(f.device, { recursive: true });
   const { answer, catalog } = internalCatalog();
+  const expected = unsafeAnswer(answer);
   await f.withAssembly(async ({ options }) => {
     const response = await runCli(catalog, [internalOp, "x"], options);
-    expect(response.envelope).toEqual(answer);
-    expect(response.stdout).toBe(`${JSON.stringify(answer)}\n`);
+    expect(response.envelope).toEqual(expected);
+    expect(response.stdout).toBe(`${JSON.stringify(expected)}\n`);
     expect(response.exitCode).toBe(1);
   });
   const key = fingerprint(internalOp, "INTERNAL", "bug", internalSummary);
@@ -83,7 +91,7 @@ test("auto-capture-refusal-records-nothing", async () => {
       [internalOp, "x"],
       options,
     );
-    expect(response.envelope).toEqual(answer);
+    expect(response.envelope).toEqual(unsafeAnswer(answer));
     expect(response.exitCode).toBe(6);
   });
   expect(await reportRows(f.device)).toEqual([]);
@@ -181,7 +189,7 @@ test("capture-failure-never-recurses", async () => {
   const { answer, catalog } = internalCatalog();
   await f.withAssembly(async ({ options }) => {
     const response = await runCli(catalog, [internalOp, "x"], options);
-    expect(response.envelope).toEqual(answer);
+    expect(response.envelope).toEqual(unsafeAnswer(answer));
     expect(response.exitCode).toBe(1);
   });
 });
@@ -499,7 +507,7 @@ test("capture_under_held_writer_lock_adds_no_wait", async () => {
     await f.withAssembly(async ({ options }) => {
       const started = Date.now();
       const response = await runCli(catalog, [internalOp, "x"], options);
-      expect(response.envelope).toEqual(answer);
+      expect(response.envelope).toEqual(unsafeAnswer(answer));
       expect(response.exitCode).toBe(1);
       expect(Date.now() - started).toBeLessThan(1500);
     });
