@@ -500,8 +500,8 @@ function revokeV2Token(
       continue;
     if (
       db.get(
-        `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
-        [String(token.device), session.id, now],
+        `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>=?`,
+        [String(token.device), session.id, Date.parse(lease.expiresAt)],
       ) !== undefined
     )
       continue;
@@ -3305,8 +3305,12 @@ export class Project {
                 continue;
               if (
                 db.get(
-                  `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
-                  [String(token.device), session.id, now],
+                  `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>=?`,
+                  [
+                    String(token.device),
+                    session.id,
+                    Date.parse(lease.expiresAt),
+                  ],
                 ) !== undefined
               )
                 continue;
@@ -4378,6 +4382,7 @@ export class Project {
         JSON.parse(String(prior.result)),
         () => this.#open().owner.lease(NAMESPACE, subject),
         Date.now(),
+        expiresAt,
       );
     }
     requireArm();

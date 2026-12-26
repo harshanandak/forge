@@ -1293,6 +1293,25 @@ row(
   },
 );
 
+row("a shorter-lived sibling releases the longer lease", async (f, t) => {
+  await claimedIssue(f, t);
+  await issue(f, "laptop", "fixture", { ttlMs: 30_000 });
+  released(await revoke(f, t), [firstSubject]);
+});
+
+row(
+  "a sibling with exactly the same expiry avoids opening the image",
+  async (f, t) => {
+    await claimedIssue(f, t);
+    const sibling = await issue(f);
+    expect(tokenRow(f, sibling).expires_at).toBe(tokenRow(f, t).expires_at);
+    f.restart();
+    const { reply, seen } = await traceStatements(f, () => revoke(f, t));
+    kept(reply);
+    expectNoImageRead(withoutRearm(seen));
+  },
+);
+
 row(
   "4 revoked, expired and foreign siblings leave the last live holder releasable",
   async (f, t) => {

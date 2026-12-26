@@ -3527,7 +3527,7 @@ export function revokeV3Leases(
   db: SqlDatabase,
   seal: Seal,
   image: V3Image,
-  token: TokenFields,
+  token: TokenFields & { coveredUntil?: number },
   now: number,
 ) {
   return revokeV3LeasesForTokens(db, seal, image, [token], now);
@@ -3537,7 +3537,7 @@ export function revokeV3LeasesForTokens(
   db: SqlDatabase,
   seal: Seal,
   image: V3Image,
-  tokens: readonly TokenFields[],
+  tokens: readonly (TokenFields & { coveredUntil?: number })[],
   now: number,
 ) {
   const family = "lease" as const;
@@ -3561,7 +3561,11 @@ export function revokeV3LeasesForTokens(
       if (!prior || prior.releasedAt !== undefined) continue;
       const held = prior.holder.session;
       const retryUntil = Date.parse(prior.expiresAt);
-      if (held.device !== device || held.id !== session || !(retryUntil > now))
+      if (
+        held.device !== device ||
+        held.id !== session ||
+        !(retryUntil > (token.coveredUntil ?? now))
+      )
         continue;
       const input = { ...prior, rawId, requestId, scope };
       const command = { ...input, route: "release" as const, ttlMs: null };
@@ -4013,6 +4017,7 @@ export function leaseV3(
             prior.outcome.result ?? prior.lease,
             read,
             now,
+            expiresAt,
           ),
         };
       }

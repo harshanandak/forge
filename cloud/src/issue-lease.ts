@@ -16,7 +16,7 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, minted, schemas, shownId, storedId } from "./issue-read.ts";
 import { fence } from "./issue-update.ts";
 import { receipted, type WriteCall } from "./issue-write.ts";
-import { checkTtl } from "./lease-ttl.ts";
+import { checkReplayExpiry, checkTtl } from "./lease-ttl.ts";
 
 const NAMESPACE = "forge/work";
 // The cloud has no claimTtlSeconds setting: the local default applies.
@@ -106,9 +106,11 @@ export function renewIssue(
       // The recorded grant is the live lease only while it is held and not renewed since.
       if (
         decideLease(current, { mode: "held", ...held, nowMs: Date.now() }).ok &&
-        current?.expiresAt === prior.expiresAt
-      )
-        return;
+        current !== undefined
+      ) {
+        checkReplayExpiry(current.expiresAt, call.expiresAt);
+        if (current.expiresAt === prior.expiresAt) return;
+      }
       throw new ForgeFailure({
         code: "LEASE_STALE",
         message: `Request no longer matches the current lease on ${held.subject}`,
