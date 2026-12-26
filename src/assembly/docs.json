@@ -52,7 +52,7 @@
     },
     "block.new": {
       "title": "Create a block scaffold",
-      "summary": "Write a five-file forge.block/1 starter directory and verify it with block.check without overwriting existing files.",
+      "summary": "Create and check a starter block in a new directory.",
       "examples": [{ "input": { "path": "./my-block" } }]
     },
     "block.dev": {

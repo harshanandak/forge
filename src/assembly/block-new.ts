@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { writeNewDirectoryFiles } from "../adapters/fs/scaffold.ts";
+import { writeNewDirectoryFiles } from "../adapters/fs/index.ts";
 import {
   isReservedPublisher,
   nounRefusal,
