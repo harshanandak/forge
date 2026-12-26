@@ -150,6 +150,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   PATH_UNSAFE: ["never"],
   PIN_INVALID: ["never"],
   PIN_UNVERIFIED: ["never"],
+  POLICY_STATE_CLOSE_FAILED: ["never"],
   POLICY_UNAVAILABLE: ["never"],
   PORTABLE_OBJECT_UNAVAILABLE: ["never"],
   PROCESS_LIMIT_EXCEEDED: ["never"],
