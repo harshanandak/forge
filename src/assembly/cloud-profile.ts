@@ -1,3 +1,4 @@
+import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 import { isValidHostId } from "../contract/scope-binding.ts";
 import {
   checkPin,
@@ -241,7 +242,7 @@ const keyOf = (key: CredentialKey): string =>
 
 /** The home's cloud folder as private device files, with the host's native checks on Windows. */
 export function openCloudFiles(
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   security?: PrivateChecks,
   /** Inspection only: the folder is verified, never rewritten. `native` stands in for the Windows calls. */
   inspect?: { readonly native?: (() => PrivateFiles) | undefined },

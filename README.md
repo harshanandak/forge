@@ -201,7 +201,9 @@ for the hosted pilot, its unified `/mcp` endpoint, and its limits. See the
   project folder, and the device store at `~/.forge` by default
   (`%USERPROFILE%\.forge` on Windows; override with `FORGE_DEVICE_ROOT`). The
   device store holds device identity, sessions, claims, device memory and
-  reports. Do not commit either store. In containers and cloud machines, put
+  reports. Cloud credentials, host pins and the reply cache also live there.
+  If you already set `FORGE_DEVICE_ROOT` to a different directory, log in or
+  connect again under that root. Do not commit either store. In containers and cloud machines, put
   `FORGE_DEVICE_ROOT` on a disk that survives restarts; otherwise each restart
   becomes a new device that cannot renew or release its earlier claims. Leave
   `device-id` out of images and snapshots: clones that share it count as one

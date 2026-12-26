@@ -1,3 +1,4 @@
+import { privateLocation } from "../adapters/fs/private-location.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
@@ -240,6 +241,7 @@ export async function runCloudReplyRefresherProcess(
   const parsed = readCloudReplyRefresherConfig(env);
   if (parsed === undefined) return "ignored";
   const config: ParsedCloudReplyRefresherConfig = parsed;
+  const location = privateLocation(env, config.home)!;
   const now = options.now ?? Date.now;
   const wait = options.wait ?? sleep;
   const supervisor = createCloudReplyRefreshPause(wait);
@@ -252,8 +254,8 @@ export async function runCloudReplyRefresherProcess(
   try {
     acquired = lockDirectory(
       config.schema === 1
-        ? replyCacheRefresherLockPath(config.home, initialKeys[0]!)
-        : replyCacheOriginRefresherLockPath(config.home, config.origin),
+        ? replyCacheRefresherLockPath(location, initialKeys[0]!)
+        : replyCacheOriginRefresherLockPath(location, config.origin),
     );
   } catch (error) {
     return lockConflict(error) ? "attached" : "lock-unavailable";
@@ -264,7 +266,7 @@ export async function runCloudReplyRefresherProcess(
   let capacity: CloudReplyRefreshCapacity;
   let hub: SyncSocketHub;
   try {
-    credentials = cloudCredentialStore(openCloudFiles(config.home), {
+    credentials = cloudCredentialStore(openCloudFiles(location), {
       root: process.cwd(),
       home: config.home,
       env,
@@ -312,9 +314,7 @@ export async function runCloudReplyRefresherProcess(
     let legacyLock: { release(): void } | undefined;
     if (config.schema === 2) {
       try {
-        legacyLock = lockDirectory(
-          replyCacheRefresherLockPath(config.home, key),
-        );
+        legacyLock = lockDirectory(replyCacheRefresherLockPath(location, key));
       } catch (error) {
         return lockConflict(error) ? "attached" : "lock-unavailable";
       }
@@ -322,7 +322,7 @@ export async function runCloudReplyRefresherProcess(
     let cache: ReplyCache | undefined;
     try {
       cache = await openReplyCache(
-        config.home,
+        location,
         key,
         cloudReplyCacheSecurity(),
         true,

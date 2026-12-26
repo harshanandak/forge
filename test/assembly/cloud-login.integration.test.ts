@@ -73,8 +73,9 @@ function fixture() {
   return {
     root,
     home,
+    deviceRoot: join(dir, "device"),
     binding: join(root, ".forge", "cloud.json"),
-    credentials: join(home, ".forge", "cloud", "credentials.json"),
+    credentials: join(dir, "device", "cloud", "credentials.json"),
     manifest() {
       writeFileSync(
         join(root, ".forge", "project.json"),
@@ -197,7 +198,7 @@ test("a binding edited to another origin than the saved credential is refused wi
   const f = fixture();
   try {
     f.manifest();
-    await credentialStore(openCloudFiles(f.home), {
+    await credentialStore(openCloudFiles({ deviceRoot: f.deviceRoot }), {
       wait: () => Promise.resolve(),
     }).save(entry(Date.now()));
     writeFileSync(

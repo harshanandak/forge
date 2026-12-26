@@ -226,7 +226,10 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     };
     await select();
     expect(requestsBy("measure-read")).toBe(1);
-    const cache = await openReplyCache(String(f.env.HOME), key);
+    const cache = await openReplyCache(
+      { deviceRoot: String(f.env.FORGE_DEVICE_ROOT) },
+      key,
+    );
     if (cache === undefined) throw new Error("reply cache did not open");
     const durations: number[] = [];
     const rowReads: number[] = [];
@@ -287,7 +290,9 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     }
     const pid = children.at(-1)?.process.pid;
     const stats = pid === undefined ? NO_STATS : linuxStats(pid);
-    const diskBytes = cacheBytes(replyCachePath(String(f.env.HOME), key));
+    const diskBytes = cacheBytes(
+      replyCachePath({ deviceRoot: String(f.env.FORGE_DEVICE_ROOT) }, key),
+    );
     durations.sort((a, b) => a - b);
     rowReads.sort((a, b) => a - b);
     const p95 = durations[Math.floor(durations.length * 0.95)]!;

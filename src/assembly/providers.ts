@@ -1,3 +1,4 @@
+import { privateLocation } from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -684,6 +685,7 @@ export function createAssemblyProviders(
   suppliedProcess?: ProcessPort,
 ): AssemblyProviders {
   const env = hostEnv(options);
+  const cloudHome = env.HOME ?? env.USERPROFILE ?? env.FORGE_DEVICE_ROOT;
   const port =
     suppliedProcess ??
     options.processPort ??
@@ -693,7 +695,7 @@ export function createAssemblyProviders(
   const providers: InternalProviders = {
     processPort: port,
     deviceFiles(scope) {
-      const home = env.HOME ?? env.USERPROFILE;
+      const home = privateLocation(env);
       if (!home)
         refuse("UNAVAILABLE", "Private device files require a home directory");
       let security: ReturnType<typeof privateFileGuard> | undefined;
@@ -774,7 +776,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               ...(scope.effects.includes("external:process")
@@ -796,7 +798,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,
@@ -826,7 +828,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               process: port,
@@ -846,7 +848,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot: options.deviceRoot ?? root,
               env,
               readTokenFile: (path) => readFileSync(path, "utf8"),
@@ -877,7 +879,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               process: port,
@@ -897,7 +899,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,
@@ -919,7 +921,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,

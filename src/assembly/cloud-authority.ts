@@ -1,3 +1,7 @@
+import {
+  type PrivateLocation,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
@@ -118,7 +122,7 @@ function refresherOptions(
 /** Recheck authority for every writable owner, including an already cached owner. */
 export function refuseUnsupportedProjectWrite(
   root: string,
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   stateRoot?: string,
 ): void {
   if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
@@ -135,7 +139,7 @@ export function refuseUnsupportedProjectWrite(
 /** Selected lazily, only after device registration proves a store was lost. */
 export function boundMissingStoreRemedy(
   root: string,
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   path: string,
   stateRoot?: string,
 ): string | undefined {
@@ -176,7 +180,7 @@ const noDispatchBinding = () =>
 type ProjectAuthority = Pick<CloudAuthorityDeps, "root" | "stateRoot" | "env">;
 
 const projectBinding = ({ root, stateRoot, env }: ProjectAuthority) =>
-  cloudBinding(root, env.HOME ?? env.USERPROFILE, undefined, stateRoot);
+  cloudBinding(root, privateLocation(env), undefined, stateRoot);
 
 export function cloudRoute(
   blockId: string,
@@ -328,7 +332,9 @@ export async function selectCloud(
 ): Promise<ResultEnvelope | undefined> {
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
-  const home = deps.env.HOME ?? deps.env.USERPROFILE;
+  const location = privateLocation(deps.env);
+  const home =
+    deps.env.HOME ?? deps.env.USERPROFILE ?? deps.env.FORGE_DEVICE_ROOT;
   const binding = () => projectBinding(deps);
   if (isDispatch(blockId, declaredOp) && binding().kind === "unbound")
     throw noDispatchBinding();
@@ -450,7 +456,7 @@ export async function selectCloud(
         ? await (
             await loadReplyCache()
           ).replyCacheSession(
-            home,
+            location,
             { origin, identity, project },
             security,
             cacheable,
@@ -463,7 +469,7 @@ export async function selectCloud(
         memory ? memory.answer(value) : value,
       );
     const credentials = cloudCredentialStore(
-      openCloudFiles(home, security, {}),
+      openCloudFiles(location, security, {}),
       {
         root: deps.root,
         home: home!,

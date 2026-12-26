@@ -1,3 +1,4 @@
+import { type PrivateLocation, privateRoot } from "./private-location.ts";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -166,14 +167,14 @@ function isPlainObjectJson(text: string): boolean {
 }
 export type DeviceFilesDirectory = "accounts" | "cloud";
 export function createDeviceFiles(
-  home: string,
+  home: PrivateLocation,
   security?: {
     directory(path: string, created?: boolean): void;
     file(path: string): void;
   },
   folder: DeviceFilesDirectory = "accounts",
 ): DeviceFiles {
-  const parent = join(home, ".forge"),
+  const parent = privateRoot(home),
     root = join(parent, folder);
   // Cloud credentials get the stricter checks; account files keep their existing behaviour.
   const strict = folder === "cloud";

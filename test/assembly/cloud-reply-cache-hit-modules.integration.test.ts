@@ -65,7 +65,7 @@ test("a warm reply-cache hit loads neither the http adapter nor the cloud lease 
       revision: 3,
     };
     expect(validateTrackerItem(item).ok).toBe(true);
-    await credentialStore(openCloudFiles(home, security, {})).save({
+    await credentialStore(openCloudFiles({ deviceRoot }, security, {})).save({
       origin: ORIGIN,
       identity: PROJECT_ID,
       project: PROJECT,
@@ -76,7 +76,7 @@ test("a warm reply-cache hit loads neither the http adapter nor the cloud lease 
       expiresAt: new Date(fixed + 30 * 86_400_000).toISOString(),
     });
     const key = { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT };
-    const cache = await openReplyCache(home, key, security);
+    const cache = await openReplyCache({ deviceRoot }, key, security);
     if (cache === undefined) throw new Error("reply cache did not open");
     cache.write(
       "issue.show",

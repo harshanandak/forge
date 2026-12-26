@@ -1,3 +1,4 @@
+import { type PrivateLocation, privateRoot } from "../fs/private-location.ts";
 import { createHash, randomInt } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
@@ -32,14 +33,14 @@ export interface ReplyCacheSecurity {
 }
 
 export function replyCacheRefresherLockPath(
-  home: string,
+  home: PrivateLocation,
   key: ReplyCacheKey,
 ): string {
   return `${replyCachePath(home, key)}.refresher.lock`;
 }
 
 export function replyCacheOriginRefresherLockPath(
-  home: string,
+  home: PrivateLocation,
   origin: string,
 ): string {
   const digest = createHash("sha256")
@@ -47,20 +48,22 @@ export function replyCacheOriginRefresherLockPath(
     .digest("hex")
     .slice(0, 32);
   return join(
-    home,
-    ".forge",
+    privateRoot(home),
     "cache",
     "cloud",
     `${digest}.sqlite.origin.refresher.lock`,
   );
 }
 
-export function replyCachePath(home: string, key: ReplyCacheKey): string {
+export function replyCachePath(
+  home: PrivateLocation,
+  key: ReplyCacheKey,
+): string {
   const digest = createHash("sha256")
     .update(`${SCHEMA_VERSION}|${key.origin}|${key.identity}|${key.project}`)
     .digest("hex")
     .slice(0, 32);
-  return join(home, ".forge", "cache", "cloud", `${digest}.sqlite`);
+  return join(privateRoot(home), "cache", "cloud", `${digest}.sqlite`);
 }
 
 const SIDECAR_SUFFIXES: readonly string[] = ["-wal", "-shm"];
@@ -325,7 +328,7 @@ async function openOnce(
 }
 
 export async function openReplyCache(
-  home: string,
+  home: PrivateLocation,
   key: ReplyCacheKey,
   security?: ReplyCacheSecurity,
   create: boolean = true,
