@@ -256,7 +256,7 @@ test("audit detects a cut tail only against a saved head", () => {
 test("audit checks the first record before parsing later records", () => {
   using f = fixture();
   expect(audit(f, "{}\n{")).toMatchObject({
-    envelope: { error: { message: expect.stringContaining("Entry 1") } },
+    envelope: { error: { message: "Entry 1: Sequence gap" } },
   });
 });
 for (const kind of ["policy", "anchor", "array", "line"]) {
@@ -275,7 +275,7 @@ for (const kind of ["policy", "anchor", "array", "line"]) {
           : f.cli(f.args);
     expect(result).toMatchObject(failure());
     expect(result.envelope).toMatchObject({
-      error: { message: expect.stringContaining("bytes") },
+      error: { message: "JSON input or NDJSON record exceeds 1048576 bytes." },
     });
   });
 }

@@ -174,7 +174,10 @@ async function audit(file: string, expectedHead: unknown) {
     if (blank) refuse("VERIFY_FAILED", "Blank audit record.");
     if (!started && tail.startsWith("[")) {
       bounded(leading + pending.length);
-      check(JSON.parse(tail));
+      const rows: unknown = JSON.parse(tail);
+      if (!Array.isArray(rows))
+        refuse("VERIFY_FAILED", "Expected an audit array.");
+      check(rows);
     } else check([JSON.parse(tail)]);
   }
   if (expectedHead !== undefined && result.headHash !== expectedHead)
