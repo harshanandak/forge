@@ -237,3 +237,41 @@ test("token capacity refuses a start before creating a request", async () => {
   await expect(f.start()).rejects.toThrow("64 device tokens");
   expect(local.pending(f.db, seal, 1000)).toEqual([]);
 });
+
+test("bad keys, expired codes and full queues give distinct refusals without approval prompts", async () => {
+  await using f = fixture();
+  for (const publicKey of [undefined, "bad", "!"]) {
+    const reply = await f.post({ ...fields, publicKey });
+    expect(reply.body).toMatchObject({ error: { code: "DEVICE_KEY_INVALID" } });
+  }
+  const claim = await f.start();
+  for (let i = 1; i < 16; i++) await f.start();
+  expect((await f.post(fields)).body).toMatchObject({
+    error: { code: "DEVICE_QUEUE_FULL" },
+  });
+  expect((await f.post(claim, 901000)).body).toMatchObject({
+    error: { code: "DEVICE_CODE_INVALID" },
+  });
+  expect((await f.post({ ...claim, deviceCode: "bad" })).body).toMatchObject({
+    error: { code: "DEVICE_CODE_INVALID" },
+  });
+});
+test("altering approval history invalidates a linked token", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+  const { value } = (await f.post(claim)).body as { value: { token: string } };
+  await f.host.tokens.authorize(f.db, seal, value.token, 1001, "p");
+  f.db.run("UPDATE serve_approval_details SET data='{}'");
+  await expect(
+    f.host.tokens.authorize(f.db, seal, value.token, 1001, "p"),
+  ).rejects.toThrow("server owner");
+});
+test("altering a request seal refuses listing", async () => {
+  await using f = fixture();
+  await f.start();
+  f.db.run("UPDATE serve_device_requests SET mac=zeroblob(64)");
+  expect(() => local.pending(f.db, seal, 1000)).toThrow(
+    "Invalid device request store",
+  );
+});

@@ -21,7 +21,11 @@ const mac = (seal: string, data: string) =>
 function read(db: SqlDatabase, seal: string): ChallengeState {
   const row = db.get(`SELECT data,mac FROM ${table} WHERE id=1`);
   if (!row) return { challenges: [], attempts: {} };
-  if (typeof row.data !== "string" || row.mac !== mac(seal, row.data))
+  if (
+    typeof row.data !== "string" ||
+    typeof row.mac !== "string" ||
+    !same(row.mac, mac(seal, row.data))
+  )
     throw fail("UNAVAILABLE", "Invalid device request store");
   return JSON.parse(row.data) as ChallengeState;
 }
@@ -117,8 +121,45 @@ export function approve(
       id,
       JSON.stringify(result),
     ]);
+    db.run(
+      "CREATE TABLE IF NOT EXISTS serve_approval_seals(request_id TEXT PRIMARY KEY,mac TEXT NOT NULL)",
+    );
+    db.run("INSERT INTO serve_approval_seals VALUES(?,?)", [
+      id,
+      historySeal(db, seal, id),
+    ]);
     return result;
   });
+}
+function historySeal(db: SqlDatabase, seal: string, id: string) {
+  const row = db.get(
+    "SELECT a.request_id,a.approver_kind,a.fingerprint,a.device,a.approved_at,d.data FROM serve_device_approvals a JOIN serve_approval_details d USING(request_id) WHERE a.request_id=?",
+    [id],
+  );
+  if (!row) throw fail("UNAVAILABLE", "Missing device approval history");
+  return mac(
+    seal,
+    JSON.stringify([
+      "approval",
+      row.request_id,
+      row.approver_kind,
+      row.fingerprint,
+      row.device,
+      Number(row.approved_at),
+      row.data,
+    ]),
+  );
+}
+function authenticHistory(db: SqlDatabase, seal: string, id: string) {
+  if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_approval_seals'"))
+    return false;
+  const row = db.get(
+    "SELECT mac FROM serve_approval_seals WHERE request_id=?",
+    [id],
+  );
+  return (
+    typeof row?.mac === "string" && same(row.mac, historySeal(db, seal, id))
+  );
 }
 const refusal = {
   ok: false,
@@ -128,7 +169,19 @@ const refusal = {
       "The server owner must run forge serve device approve on the server.",
   },
 };
-const denied = { status: 403, body: refusal };
+const rejection = (code: string, message: string, status = 403) => ({
+  status,
+  body: { ok: false, error: { code, message } },
+});
+const badKey = rejection(
+  "DEVICE_KEY_INVALID",
+  "Supply a readable Ed25519 public key.",
+);
+const badCode = rejection(
+  "DEVICE_CODE_INVALID",
+  "Invalid or expired device code",
+);
+
 const digest = (data: string | Buffer) =>
   createHash("sha256").update(data).digest("hex");
 export class InvalidDeviceCode extends Error {}
@@ -165,7 +218,16 @@ export async function requireLocalApproval(
     !/^[A-Za-z0-9_-]{43}$/.test(publicKey) ||
     Buffer.from(publicKey, "base64url").toString("base64url") !== publicKey
   )
-    return denied;
+    return badKey;
+  let key;
+  try {
+    key = createPublicKey({
+      format: "jwk",
+      key: { kty: "OKP", crv: "Ed25519", x: publicKey },
+    });
+  } catch {
+    return badKey;
+  }
   const label = JSON.stringify([
     device,
     name,
@@ -183,11 +245,7 @@ export async function requireLocalApproval(
       typeof signature !== "string" ||
       !/^[A-Za-z0-9_-]{86}$/.test(signature)
     )
-      return denied;
-    const key = createPublicKey({
-      format: "jwk",
-      key: { kty: "OKP", crv: "Ed25519", x: publicKey },
-    });
+      return badCode;
     if (
       !verify(
         null,
@@ -196,11 +254,11 @@ export async function requireLocalApproval(
         Buffer.from(signature, "base64url"),
       )
     )
-      return denied;
+      return badCode;
     return (token: string) =>
       update(db, seal, (state) => {
-        const row: ChallengeRecord | undefined = state.challenges.find(
-          (r) => r.deviceHash === digest(deviceCode),
+        const row: ChallengeRecord | undefined = state.challenges.find((r) =>
+          same(r.deviceHash, digest(deviceCode)),
         );
         if (
           !row ||
@@ -211,6 +269,8 @@ export async function requireLocalApproval(
           throw new InvalidDeviceCode("Invalid or expired device code");
         if (!consumeDeviceApproval(row, now, kind))
           throw new InvalidDeviceCode("Invalid or expired device code");
+        if (!authenticHistory(db, seal, row.id!))
+          throw fail("UNAVAILABLE", "Invalid device approval history");
         linkApproval(db, seal, token, row.id!);
       });
   }
@@ -257,7 +317,11 @@ export async function requireLocalApproval(
       error instanceof DeviceLoginFailure &&
       error.code === "capacity_exceeded"
     )
-      return { status: 429, body: refusal };
+      return rejection(
+        "DEVICE_QUEUE_FULL",
+        "Device request queue or start limit reached. Retry later.",
+        429,
+      );
     throw error;
   }
 }
@@ -286,6 +350,8 @@ export function hasApproval(db: SqlDatabase, seal: string, token: string) {
   );
   return (
     typeof row?.mac === "string" &&
-    same(row.mac, mac(seal, JSON.stringify([token, row.request])))
+    same(row.mac, mac(seal, JSON.stringify([token, row.request]))) &&
+    typeof row.request === "string" &&
+    authenticHistory(db, seal, row.request)
   );
 }
