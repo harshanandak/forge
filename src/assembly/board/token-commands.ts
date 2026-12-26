@@ -75,8 +75,10 @@ const handler =
     if (!project) refuse("CONTEXT_MISSING", "Initialize the Board project.");
     const write = target.declaration.effects.length > 0;
     const warnings: Warning[] = [];
-    const device = LocalState.deviceRecords(deviceRoot, true, (warning) =>
-      warnings.push(warning),
+    const device = LocalState.deviceRecords(
+      deviceRoot,
+      true,
+      paths.noteUpgrade,
     );
     const state = await device.acquire(write, signal);
     try {

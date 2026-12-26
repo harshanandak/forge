@@ -672,9 +672,13 @@ async function assemble(
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
-  const upgradeWarnings: Array<ResultEnvelope["warnings"][number]> = [];
-  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) =>
-    void upgradeWarnings.push(warning);
+  type Notices = { list: ResultEnvelope["warnings"][number][]; open: boolean };
+  const outermostCall = new AsyncLocalStorage<Notices>();
+  const unclaimedNotices: Notices["list"] = [];
+  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) => {
+    const call = outermostCall.getStore();
+    (call?.open ? call.list : unclaimedNotices).push(warning);
+  };
   const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
   const getObservations = lazy(async () => {
@@ -1175,13 +1179,23 @@ async function assemble(
       ...catalog,
       async invoke(request, signal, invoked) {
         invoking += 1;
+        const nested = outermostCall.getStore()?.open === true;
+        const notices: Notices = { list: [], open: true };
+        const run = () => catalog.invoke(request, signal, invoked);
         try {
-          const result = await catalog.invoke(request, signal, invoked);
-          const upgraded = upgradeWarnings.splice(0);
+          if (nested) return await run();
+          const result = await outermostCall
+            .run(notices, run)
+            .catch((error: unknown) => {
+              if (notices.list.length === 0) throw error;
+              return failure(request.op, error);
+            });
+          const upgraded = [...unclaimedNotices.splice(0), ...notices.list];
           return upgraded.length === 0
             ? result
             : { ...result, warnings: [...upgraded, ...result.warnings] };
         } finally {
+          notices.open = false;
           invoking -= 1;
           if (invoking === 0) beforeExecution = undefined;
         }
@@ -3600,6 +3614,7 @@ async function assemble(
                   stateRoot,
                   manifestRoot,
                   deviceRoot,
+                  noteUpgrade,
                   attendedApproval: (ask, displayAsk = ask) =>
                     attendedApproval(request, ask, displayAsk, signal),
                 },

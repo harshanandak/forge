@@ -1,6 +1,10 @@
 import type { McpCandidate } from "../contract/mcp.ts";
 import type { OwnerApproval } from "../core/trust/index.ts";
-import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
+import type {
+  InvocationRequest,
+  ResultEnvelope,
+  Warning,
+} from "../generated/types.ts";
 
 /**
  * Shipped blocks are opt-in sources; registration never enables one. Once enabled they run
@@ -41,6 +45,7 @@ export type ForegroundHandler = (
     stateRoot: string;
     manifestRoot: string;
     deviceRoot: string;
+    noteUpgrade?: (warning: Warning) => void;
     attendedApproval?: (
       ask: string,
       displayAsk?: string,
