@@ -22,6 +22,7 @@
     "project": { "type": "string", "maxLength": 64 },
     "approval": { "$ref": "defs.json#/$defs/ApprovalAudit" },
     "compacted": { "type": "boolean" },
+    "metadataUnavailable": { "type": "boolean" },
     "missing": {
       "type": "array",
       "items": { "type": "integer", "minimum": 1 }

@@ -214,3 +214,72 @@ test("memory diff input schema rejects missing id and invalid revisions", () => 
   expect(diffIn({})).not.toEqual([]);
   expect(diffIn({ id: "device/note-1", from: 0 })).not.toEqual([]);
 });
+
+test("diff keeps device text revisions across a move", async () => {
+  const { call } = setupHistory({ withProject: true });
+  const { id } = (await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  })) as { id: string };
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  await call("memory.move", { id, to: "project", expectRevision: 2 });
+  for (const range of [{}, { from: 1, to: 2 }])
+    expect(await call("memory.diff", { id, ...range })).toMatchObject({
+      changed: true,
+      fields: {
+        text: { before: { text: "first" }, after: { text: "second" } },
+      },
+    });
+});
+
+async function pendingEdit() {
+  const store = setupHistory();
+  const { call } = store;
+  const id = "device/note-1";
+  store.device.state.put(
+    "note/000000001",
+    {
+      text: "accepted",
+      scope: "alpha",
+      tags: ["rule"],
+      links: [],
+      previous: [],
+    },
+    { expectRevision: 0 },
+  );
+  await call("memory.add", { id, text: "pending", expectRevision: 1 });
+  return { ...store, id };
+}
+
+test("diff fences pending edits as unreviewed", async () => {
+  const { call, id } = await pendingEdit();
+  expect(await call("memory.diff", { id })).toMatchObject({
+    changed: true,
+    fields: {
+      proposal: {
+        before: null,
+        after: {
+          trust: "unreviewed",
+          text: { kind: "untrusted", text: "pending" },
+        },
+      },
+    },
+  });
+});
+
+test("diff keeps the current record revision after compaction and flags missing metadata", async () => {
+  const { call, id, setCompacted } = await pendingEdit();
+  setCompacted(true);
+  const out = await call("memory.diff", { id, from: 1, to: 2 });
+  expect(out).toMatchObject({
+    status: "found",
+    metadataUnavailable: true,
+    fromVersion: { revision: 1 },
+    toVersion: { revision: 2 },
+  });
+  expect(
+    blockSchema("memory", "diff.output.json")(structuredClone(out)),
+  ).toEqual([]);
+});

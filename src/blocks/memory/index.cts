@@ -4839,6 +4839,7 @@ const historyDeps: import("./history.ts").HistoryDeps = {
   noteKey,
   label: (source) => label(source),
   fence: (text, source, at) => fence(text, source, at),
+  proposal: (value, id) => shownProposal(value as Proposal, id),
   audit: (approval, source) => audit(approval as NoteValue["approval"], source),
   qualified,
   qualifiedLinks,

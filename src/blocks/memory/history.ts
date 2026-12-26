@@ -34,6 +34,7 @@ export type HistoryNoteValue = {
   }[];
   readonly textRevision?: number;
   readonly deleted?: true;
+  readonly proposal?: unknown;
   readonly proposedForget?: true;
   readonly movedTo?: string;
   readonly approval?: unknown;
@@ -68,6 +69,7 @@ export type HistoryDeps = {
   noteKey(n: number): string;
   label(source: HistorySource): Record<string, unknown>;
   fence(text: string, source: string, at?: string): unknown;
+  proposal(value: unknown, id: string): Record<string, unknown>;
   audit(approval: unknown, source: string): Record<string, unknown>;
   qualified(id: string): string;
   qualifiedLinks(links: readonly string[]): string[];
@@ -93,6 +95,7 @@ const COMPARE = [
   "rawTrail",
   "status",
   "proposedForget",
+  "proposal",
 ] as const;
 
 export function isCheckpointRequired(error: unknown): boolean {
@@ -173,6 +176,14 @@ export async function memoryDiff(
       })[0];
       if (hit?.revision === rev) event = hit;
     }
+    const version = stored.find((entry) => entry.revision === rev);
+    if (
+      version &&
+      event &&
+      eventValue(event)?.text !== version.text &&
+      !eventValue(event)?.deleted
+    )
+      event = undefined;
     if (event) {
       const snap = eventValue(event);
       const forgotten = snap?.deleted === true && snap.movedTo === undefined;
@@ -186,35 +197,37 @@ export async function memoryDiff(
         text: forgotten ? "" : (snap?.text ?? ""),
       };
     }
-    const version = stored.find((entry) => entry.revision === rev);
+    if (rev === record.revision && (!version || version.text === value.text))
+      return {
+        revision: rev,
+        at: record.updatedAt,
+        actor: actorOf(record.updatedBy),
+        source: "record",
+        text: value.text,
+        value,
+      };
     if (!version) return undefined;
-    const knownActor =
-      rev === record.revision &&
-      (value.textRevision === undefined ||
-        value.textRevision === record.revision);
     return {
       revision: rev,
       ...(version.at === undefined ? {} : { at: version.at }),
-      ...(knownActor ? { actor: actorOf(record.updatedBy) } : {}),
       source: "record",
       text: version.text,
     };
   };
 
+  const retained =
+    events.length < 2 &&
+    stored.length > 1 &&
+    stored.at(-1)!.revision >= record.revision;
   const toRev =
-    input.to ??
-    (!compacted && events[0]
-      ? events[0].revision
-      : (stored.at(-1)?.revision ?? record.revision));
+    input.to ?? (retained ? stored.at(-1)!.revision : record.revision);
   const fromRev =
     input.from ??
     (input.to !== undefined
-      ? Math.max(1, input.to - 1)
-      : !compacted && events[1]
-        ? events[1].revision
-        : !compacted && events[0]
-          ? events[0].revision
-          : (stored.at(-2)?.revision ?? toRev));
+      ? Math.max(1, toRev - 1)
+      : retained
+        ? stored.at(-2)!.revision
+        : (events[1]?.revision ?? stored.at(-1)!.revision));
   const fromSnap = load(fromRev);
   const toSnap = load(toRev);
   if (!fromSnap || !toSnap)
@@ -244,15 +257,19 @@ export async function memoryDiff(
       ),
     };
   const pick = (v: HistoryNoteValue, f: (typeof COMPARE)[number]) =>
-    f === "links"
-      ? deps.qualifiedLinks(v.links)
-      : f === "tags"
-        ? [...v.tags]
-        : f === "rawTrail"
-          ? [...(v.rawTrail ?? [])]
-          : f === "proposedForget"
-            ? v.proposedForget === true
-            : (v[f] ?? null);
+    f === "proposal"
+      ? v.proposal === undefined
+        ? null
+        : { ...deps.proposal(v.proposal, id), trust: "unreviewed" }
+      : f === "links"
+        ? deps.qualifiedLinks(v.links)
+        : f === "tags"
+          ? [...v.tags]
+          : f === "rawTrail"
+            ? [...(v.rawTrail ?? [])]
+            : f === "proposedForget"
+              ? v.proposedForget === true
+              : (v[f] ?? null);
   if (fromSnap.value && toSnap.value)
     for (const f of COMPARE) {
       const before = pick(fromSnap.value, f);
@@ -275,6 +292,7 @@ export async function memoryDiff(
     compacted,
     fromVersion: meta(fromSnap),
     toVersion: meta(toSnap),
+    ...(!fromSnap.value || !toSnap.value ? { metadataUnavailable: true } : {}),
     changed: Object.keys(fields).length > 0,
     fields,
   };
