@@ -1,12 +1,15 @@
-import { randomUUID, verify } from "node:crypto";
+import { KeyObject, randomBytes, verify } from "node:crypto";
 import {
   priorities,
+  meshTranscript,
   type MeshChannel,
   type MeshTarget,
   type TransportAdapter,
 } from "../ports/node-mesh.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 function mismatch() {
-  return Object.assign(new Error("Peer identity mismatch"), {
+  return new ForgeFailure({
+    message: "Peer identity mismatch",
     code: "PEER_IDENTITY_MISMATCH",
     retry: "never",
   });
@@ -16,7 +19,7 @@ async function bounded<T>(
   ms: number,
   work: (signal: AbortSignal) => Promise<T>,
   expired: T,
-  discard?: (value: T) => void,
+  discard?: (value: T) => Promise<void>,
 ) {
   parent.throwIfAborted();
   const control = new AbortController();
@@ -32,13 +35,47 @@ async function bounded<T>(
     });
     const value = await Promise.race([limit, work(control.signal)]);
     if (parent.aborted) {
-      discard?.(value);
+      await discard?.(value);
       parent.throwIfAborted();
     }
     return value;
   } finally {
     clearTimeout(timeout);
     parent.removeEventListener("abort", cancel);
+  }
+}
+
+async function close(channel: MeshChannel, ms: number) {
+  await bounded(
+    new AbortController().signal,
+    ms,
+    async () => channel.close(),
+    undefined,
+  ).catch(() => undefined);
+}
+async function reachable<T>(signal: AbortSignal, attempt: () => Promise<T>) {
+  try {
+    return await attempt();
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  }
+}
+async function release<T>(signal: AbortSignal, send: () => T) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers<never>();
+  const cancel = () => stopped.reject(signal.reason);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await Promise.race([
+      stopped.promise,
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return send();
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
 }
 export async function openMesh<C extends MeshChannel, T>(
@@ -48,8 +85,10 @@ export async function openMesh<C extends MeshChannel, T>(
   credentials: (channel: C, signal: AbortSignal) => T,
   timeoutMs = 1500,
 ): Promise<T> {
+  signal.throwIfAborted();
   if (
-    target.role === "relay" ||
+    (target.role !== "worker" && target.role !== "hub") ||
+    !(target.publicKey instanceof KeyObject) ||
     target.publicKey.asymmetricKeyType !== "ed25519" ||
     target.publicKey.type !== "public"
   )
@@ -63,24 +102,30 @@ export async function openMesh<C extends MeshChannel, T>(
     const batch = sorted.slice(i, i + 2);
     const ready = await Promise.all(
       batch.map((route) =>
-        bounded(signal, ms, (s) => route.probe(target, ms, s), false),
+        reachable(signal, () =>
+          bounded(signal, ms, (s) => route.probe(target, ms, s), false),
+        ),
       ),
     );
     for (const [index, route] of batch.entries()) {
       if (!ready[index]) continue;
-      const channel = await bounded(
-        signal,
-        ms,
-        async (s) => {
-          const opened = await route.connect(target, s);
-          if (s.aborted) {
-            opened?.close();
-            return undefined;
-          }
-          return opened;
-        },
-        undefined,
-        (opened) => opened?.close(),
+      const channel = await reachable(signal, () =>
+        bounded<C | undefined>(
+          signal,
+          ms,
+          async (s) => {
+            const opened = await route.connect(target, s);
+            if (s.aborted) {
+              if (opened) await close(opened, ms);
+              return undefined;
+            }
+            return opened;
+          },
+          undefined,
+          async (opened) => {
+            if (opened) await close(opened, ms);
+          },
+        ),
       );
       if (!channel) {
         signal.throwIfAborted();
@@ -92,21 +137,15 @@ export async function openMesh<C extends MeshChannel, T>(
           if (
             channel.encrypted !== true ||
             typeof binding !== "string" ||
-            !binding
+            !binding.trim()
           )
             throw mismatch();
-          const challenge = Buffer.from(
-            JSON.stringify([
-              "forge-mesh-v1",
-              target.role,
-              binding,
-              randomUUID(),
-            ]),
-          );
+          const nonce = randomBytes(32);
+          const challenge = meshTranscript(target, binding, nonce);
           const proof = await bounded(
             signal,
             ms,
-            (s) => channel.prove(Uint8Array.from(challenge), s),
+            (s) => channel.prove(nonce, s),
             undefined,
           );
           if (
@@ -120,14 +159,15 @@ export async function openMesh<C extends MeshChannel, T>(
           throw mismatch();
         }
         signal.throwIfAborted();
-        return await credentials(channel, signal);
+        return await release(signal, () => credentials(channel, signal));
       } finally {
-        channel.close();
+        await close(channel, ms);
       }
     }
   }
   signal.throwIfAborted();
-  throw Object.assign(new Error("Transport unreachable"), {
+  throw new ForgeFailure({
+    message: "Transport unreachable",
     code: "TRANSPORT_UNREACHABLE",
     retry: "safe",
   });

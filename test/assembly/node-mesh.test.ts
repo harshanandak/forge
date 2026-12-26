@@ -1,15 +1,31 @@
-import { expect, test, setDefaultTimeout } from "bun:test";
+import { meshContract } from "./node-mesh.contract.ts";
+import { spyOn, expect, test, setDefaultTimeout } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { openMesh } from "../../src/assembly/node-mesh.ts";
 import {
   priorities,
+  signMeshProof,
   type TransportAdapter,
   type MeshChannel,
 } from "../../src/ports/node-mesh.ts";
 setDefaultTimeout(3000);
+const identity = {
+  name: "ForgeFailure",
+  error: { code: "PEER_IDENTITY_MISMATCH", retry: "never" },
+};
+const unreachable = {
+  name: "ForgeFailure",
+  error: { code: "TRANSPORT_UNREACHABLE", retry: "safe" },
+};
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const target = { role: "worker", publicKey } as const;
-const answer = (bytes: Uint8Array) => sign(null, bytes, privateKey);
+const answer = (bytes: Uint8Array) =>
+  signMeshProof(
+    { binding: "encrypted-session" },
+    target.role,
+    privateKey,
+    bytes,
+  );
 function fixture() {
   const events: string[] = [];
   const channel: MeshChannel = {
@@ -17,7 +33,9 @@ function fixture() {
     binding: "encrypted-session",
     prove(bytes) {
       events.push("proof");
-      return Promise.resolve(answer(bytes));
+      return Promise.resolve(
+        signMeshProof(this, target.role, privateKey, bytes),
+      );
     },
     close() {
       events.push("close");
@@ -26,7 +44,7 @@ function fixture() {
   function route(kind: keyof typeof priorities): TransportAdapter {
     return {
       kind,
-      priority: priorities[kind],
+
       probe() {
         return Promise.resolve(true);
       },
@@ -65,15 +83,17 @@ test("unreachable falls through", async () => {
     {
       ...route("lan-mdns"),
       connect() {
+        events.push("lan-mdns");
         return Promise.resolve(undefined);
       },
     },
     route("tailscale"),
   );
-  expect(events[0]).toBe("tailscale");
+  expect(events.slice(0, 2)).toEqual(["lan-mdns", "tailscale"]);
 });
 for (const fault of [
   "wrong key",
+  "wrong role",
   "malformed",
   "timeout",
   "plaintext",
@@ -95,7 +115,12 @@ for (const fault of [
     if (fault === "wrong key")
       channel.prove = (bytes) =>
         Promise.resolve(
-          sign(null, bytes, generateKeyPairSync("ed25519").privateKey),
+          signMeshProof(
+            channel,
+            target.role,
+            generateKeyPairSync("ed25519").privateKey,
+            bytes,
+          ),
         );
     if (fault === "malformed")
       channel.prove = () => Promise.resolve(new Uint8Array(1));
@@ -104,14 +129,16 @@ for (const fault of [
     if (fault === "cross connection")
       channel.prove = (bytes) =>
         Promise.resolve(
-          answer(
-            Buffer.from(
-              Buffer.from(bytes)
-                .toString()
-                .replace("encrypted-session", "another-session"),
-            ),
+          signMeshProof(
+            { binding: "another-session" },
+            target.role,
+            privateKey,
+            bytes,
           ),
         );
+    if (fault === "wrong role")
+      channel.prove = (bytes) =>
+        Promise.resolve(signMeshProof(channel, "hub", privateKey, bytes));
     if (fault === "non Ed25519") {
       const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
       peer = { ...target, publicKey: pair.publicKey };
@@ -131,7 +158,7 @@ for (const fault of [
         () => events.push("credential"),
         30,
       ),
-    ).rejects.toMatchObject({ code: "PEER_IDENTITY_MISMATCH" });
+    ).rejects.toMatchObject(identity);
     if (fault === "non Ed25519" || fault === "relay")
       expect(events).toEqual([]);
     expect(events).not.toContain("credential");
@@ -170,18 +197,14 @@ test("probe concurrency and deadline", async () => {
       );
     },
   };
-  await expect(run(slow, slow, slow)).rejects.toMatchObject({
-    code: "TRANSPORT_UNREACHABLE",
-  });
+  await expect(run(slow, slow, slow)).rejects.toMatchObject(unreachable);
   expect(peak).toBe(2);
   expect(live).toBe(0);
 });
 test("unprotected channel with a name cannot carry credentials", async () => {
   const { channel, route, run, events } = fixture();
   channel.encrypted = false;
-  await expect(run(route("lan-mdns"))).rejects.toMatchObject({
-    code: "PEER_IDENTITY_MISMATCH",
-  });
+  await expect(run(route("lan-mdns"))).rejects.toMatchObject(identity);
   expect(events).toEqual(["lan-mdns", "close"]);
 });
 test("late connection closes after cancellation", async () => {
@@ -206,7 +229,7 @@ test("private keys cannot be peer identifiers", async () => {
       controller.signal,
       () => events.push("credential"),
     ),
-  ).rejects.toMatchObject({ code: "PEER_IDENTITY_MISMATCH" });
+  ).rejects.toMatchObject(identity);
   expect(events).toEqual([]);
 });
 test("cancel during probe preserves cancellation instead of reporting unreachable", async () => {
@@ -221,4 +244,172 @@ test("cancel during probe preserves cancellation instead of reporting unreachabl
     }),
   ).rejects.toThrow("cancel probe");
   expect(events).toEqual([]);
+});
+test("a middle channel forwarding the nonce cannot borrow the real peer proof", async () => {
+  const { channel, route, run, events } = fixture();
+  const real = { ...channel };
+  channel.binding = "intercepted";
+  channel.prove = (nonce, s) => real.prove(nonce, s);
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+  expect(events).toEqual(["tailscale", "proof", "close"]);
+});
+test("abort releases a hanging credential callback exactly once", async () => {
+  const { controller, events, route } = fixture();
+  await expect(
+    openMesh(target, [route("tailscale")], controller.signal, () => {
+      controller.abort(new Error("stop"));
+      return new Promise(() => {});
+    }),
+  ).rejects.toThrow("stop");
+  expect(events).toEqual(["tailscale", "proof", "close"]);
+});
+for (const step of ["probe", "connect"] as const)
+  test(step + " refusal allows fallback", async () => {
+    const { route, run, events } = fixture();
+    const first = route("lan-mdns");
+    first[step] = () => {
+      events.push("refused");
+      throw new Error("refused");
+    };
+    await run(first, route("tailscale"));
+    expect(events).toEqual([
+      "refused",
+      "tailscale",
+      "proof",
+      "credential",
+      "close",
+    ]);
+  });
+test("waits for async close", async () => {
+  const { route, channel, events, run } = fixture();
+  channel.close = async () => {
+    await Bun.sleep(5);
+    events.push("closed");
+  };
+  await run(route("tailscale"));
+  expect(events.at(-1)).toBe("closed");
+});
+test("close failure preserves identity error", async () => {
+  const { route, channel, run } = fixture();
+  channel.encrypted = false;
+  channel.close = () => {
+    throw new Error("cleanup");
+  };
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+});
+test("close deadline bounds cleanup", async () => {
+  const { route, channel, run } = fixture();
+  channel.close = () => new Promise<void>(() => {});
+  await run(route("tailscale"));
+});
+for (const peer of [{ role: "worker" }, { ...target, role: "unknown" }])
+  test("reject invalid target " + peer.role, async () => {
+    const { route, controller, events } = fixture();
+    await expect(
+      openMesh(
+        peer as typeof target,
+        [route("tailscale")],
+        controller.signal,
+        () => events.push("credential"),
+      ),
+    ).rejects.toMatchObject(identity);
+    expect(events).toEqual([]);
+  });
+test("blank binding fails before proof", async () => {
+  const { route, run, channel, events } = fixture();
+  channel.binding = "  ";
+  await expect(run(route("tailscale"))).rejects.toMatchObject(identity);
+  expect(events).toEqual(["tailscale", "close"]);
+});
+test("already aborted skips probing", async () => {
+  const { route, controller, run, events } = fixture();
+  controller.abort(new Error("before"));
+  await expect(
+    run({
+      ...route("tailscale"),
+      probe() {
+        events.push("probe");
+        return Promise.resolve(true);
+      },
+    }),
+  ).rejects.toThrow("before");
+  expect(events).toEqual([]);
+});
+test("abort after signing prevents credential", async () => {
+  const { route, controller, run, events, channel } = fixture();
+  const prove = channel.prove.bind(channel);
+  channel.prove = async (n, s) => {
+    const proof = await prove(n, s);
+    queueMicrotask(() => controller.abort(new Error("after")));
+    return proof;
+  };
+  await expect(run(route("tailscale"))).rejects.toThrow("after");
+  expect(events).toEqual(["tailscale", "proof", "close"]);
+});
+test("late channel after timeout closes once", async () => {
+  const { route, run, channel, events } = fixture();
+  const late = Promise.withResolvers<MeshChannel>();
+  await expect(
+    run({ ...route("tailscale"), connect: () => late.promise }),
+  ).rejects.toMatchObject(unreachable);
+  late.resolve(channel);
+  await Bun.sleep(1);
+  expect(events).toEqual(["close"]);
+});
+for (const [requested, limit] of [
+  [-5, 1],
+  [20000, 10000],
+] as const)
+  test("probe deadline clamps to " + limit, async () => {
+    const { route, controller } = fixture();
+    let observed = 0;
+    await expect(
+      openMesh(
+        target,
+        [
+          {
+            ...route("tailscale"),
+            probe(_, ms) {
+              observed = ms;
+              return Promise.resolve(false);
+            },
+          },
+        ],
+        controller.signal,
+        () => 0,
+        requested,
+      ),
+    ).rejects.toMatchObject(unreachable);
+    expect(observed).toBe(limit);
+  });
+for (const outcome of ["success", "timeout", "abort"])
+  test("clears every mesh timer on " + outcome, async () => {
+    const { run, route, channel, controller } = fixture();
+    if (outcome !== "success")
+      channel.prove = () => {
+        if (outcome === "abort") controller.abort(new Error("cancel"));
+        return new Promise(() => {});
+      };
+    const scheduled = spyOn(globalThis, "setTimeout");
+    const cleared = spyOn(globalThis, "clearTimeout");
+    try {
+      const result = run(route("tailscale"));
+      if (outcome === "success") await result;
+      else if (outcome === "abort")
+        await expect(result).rejects.toThrow("cancel");
+      else await expect(result).rejects.toMatchObject(identity);
+      expect(scheduled.mock.results.length).toBeGreaterThan(0);
+      for (const timer of scheduled.mock.results)
+        expect(cleared).toHaveBeenCalledWith(timer.value);
+    } finally {
+      scheduled.mockRestore();
+      cleared.mockRestore();
+    }
+  });
+
+meshContract((peer, key) => {
+  const { channel, route } = fixture();
+  channel.prove = (nonce) =>
+    Promise.resolve(signMeshProof(channel, peer.role, key, nonce));
+  return route("tailscale");
 });
