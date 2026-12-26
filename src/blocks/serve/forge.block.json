@@ -43,6 +43,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.device-list": {
+      "cli": "serve.device.list",
+      "input": "schemas/register-input.json",
+      "output": "schemas/device-list-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-approve": {
+      "cli": "serve.device.approve",
+      "input": "schemas/device-revoke-input.json",
+      "output": "schemas/device-approve-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.device-revoke": {
       "cli": "serve.device.revoke",
       "input": "schemas/device-revoke-input.json",

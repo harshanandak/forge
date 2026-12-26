@@ -38,6 +38,31 @@
         }
       ]
     },
+    "serve.device-list": {
+      "title": "List devices and pending requests",
+      "summary": "List devices and pending requests. Device names and requester labels are supplied by the requester.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
+    },
+    "serve.device-approve": {
+      "title": "Approve a pending device request",
+      "summary": "Approve the exact request id on the server. This records access to the server account and does not identify a person.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "0123456789abcdef"
+          }
+        }
+      ]
+    },
     "serve.device-revoke": {
       "title": "Revoke a serve device token",
       "summary": "Revoke a minted device token by id for a registered project.",

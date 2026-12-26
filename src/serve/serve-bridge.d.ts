@@ -123,3 +123,32 @@ export interface ServeStorage {
 export declare function createV3Host(options?: V3HostOptions): V3Host;
 
 export declare function serveStorageFor(db: SqlDatabase): ServeStorage;
+
+interface PendingDevice {
+  readonly id: string;
+  readonly name: string;
+  readonly device: string;
+  readonly requester: string;
+  readonly fingerprint: string;
+  readonly expiresAt: number;
+}
+export declare function pending(
+  db: SqlDatabase,
+  seal: string,
+  now: number,
+): PendingDevice[];
+export declare function approve(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+): PendingDevice & { approverKind: string };
+export declare function standaloneDevices(
+  db: SqlDatabase,
+  seal: string,
+): readonly {
+  id: string;
+  device: string;
+  expiresAt: number;
+  revokedAt: number | null;
+}[];

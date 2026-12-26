@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "device": {
+      "type": "string"
+    },
+    "requester": {
+      "type": "string"
+    },
+    "fingerprint": {
+      "type": "string"
+    },
+    "expiresAt": {
+      "type": "integer"
+    },
+    "approverKind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "device",
+    "requester",
+    "fingerprint",
+    "expiresAt",
+    "approverKind"
+  ]
+}

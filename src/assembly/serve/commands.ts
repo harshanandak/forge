@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   ensurePrivateDirectory,
@@ -345,6 +346,32 @@ const offlineHandler =
     return { ok: true, op, status: "OK", result, warnings };
   };
 
+const deviceAdmin = (approve: boolean) =>
+  handler(async (meta, args) => {
+    requireInitialized(meta);
+    const project = requireProjectName(stringArg(args, "project"));
+    const record = meta.registry.project(project);
+    if (!record) refuse("INPUT_INVALID", "Project is not registered");
+    if (!approve && record && !existsSync(record.path))
+      return { pending: [], devices: [] };
+    const bridge = await import("#serve-bridge");
+    const stores = await projectStores(meta);
+    try {
+      const { db, seal } = await stores.open(project);
+      const pending = bridge.pending(db, seal, Date.now());
+      if (!approve)
+        return { pending, devices: bridge.standaloneDevices(db, seal) };
+      const id = stringArg(args, "id");
+      const request = pending.find((row) => row.id === id);
+      if (!request)
+        refuse("INPUT_INVALID", "No matching pending device request");
+      process.stderr.write(JSON.stringify(request) + "\n");
+      return bridge.approve(db, seal, id, Date.now());
+    } finally {
+      await stores.closeAll();
+    }
+  });
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "serve.init",
@@ -411,6 +438,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       return result!;
     }),
   ],
+  ["serve.device-list", deviceAdmin(false)],
+  ["serve.device-approve", deviceAdmin(true)],
   [
     "serve.device-revoke",
     handler(async (meta, args, _signal, warnings) => {

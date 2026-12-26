@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +31,8 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
+  "serve.device-list": registerInput,
+  "serve.device-approve": revokeInput,
   "serve.start": startInput,
 };
 
@@ -510,3 +513,88 @@ test("serve.start passes the process environment to evidence-verified issue clos
     }
   }
 }, 30_000);
+
+test("local commands approve the first device on a running server, list and revoke it", async () => {
+  const previous = process.env.FORGE_BINDING_PROJECTS;
+  process.env.FORGE_BINDING_PROJECTS = "proj";
+  try {
+    await withTempDir(async (dataDir) => {
+      const args = { dataDir, project: "proj" };
+      const admin = resultOf(
+        await invoke("serve.init", { dataDir }),
+      ).adminToken;
+      await invoke("serve.register", args);
+      const port = await freePort();
+      const controller = new AbortController();
+      const started = invoke(
+        "serve.start",
+        { dataDir, port },
+        { signal: controller.signal },
+      );
+      const base = `http://127.0.0.1:${port}`;
+      try {
+        for (let i = 0; i < 60; i++) {
+          if (
+            await fetch(base + "/healthz")
+              .then((r) => r.ok)
+              .catch(() => false)
+          )
+            break;
+          await Bun.sleep(100);
+        }
+        const pair = generateKeyPairSync("ed25519");
+        const fields = {
+          device: "dev",
+          session: "one",
+          ttlMs: 60000,
+          publicKey: pair.publicKey.export({ format: "jwk" }).x,
+        };
+        const post = (body: object) =>
+          fetch(base + "/p/proj/devices", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${admin}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(body),
+          });
+        const first = await post(fields);
+        expect(first.status).toBe(403);
+        const { deviceCode } = (await first.json()) as { deviceCode: string };
+        const list = async () =>
+          resultOf(await invoke("serve.device-list", args)) as {
+            pending: { id: string }[];
+            devices: { id: string; revokedAt: number | null }[];
+          };
+        const before = await list();
+        expect(before.devices).toEqual([]);
+        const id = before.pending[0]!.id;
+        expect(
+          resultOf(await invoke("serve.device-approve", { ...args, id })),
+        ).toMatchObject({ id, approverKind: "local-server-command" });
+        const signature = sign(
+          null,
+          Buffer.from("forge/serve/device/v1:" + deviceCode),
+          pair.privateKey,
+        ).toString("base64url");
+        expect((await post({ ...fields, deviceCode, signature })).status).toBe(
+          200,
+        );
+        const issued = await list();
+        expect(issued.pending).toEqual([]);
+        expect(issued.devices).toHaveLength(1);
+        await invoke("serve.device-revoke", {
+          ...args,
+          id: issued.devices[0]!.id,
+        });
+        expect((await list()).devices[0]!.revokedAt).toBeNumber();
+      } finally {
+        controller.abort();
+        await started;
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = previous;
+  }
+}, 30000);
