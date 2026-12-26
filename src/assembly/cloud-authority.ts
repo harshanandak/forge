@@ -716,7 +716,7 @@ export async function selectCloud(
       throw timeout;
     }
     const saved = pending;
-    if (saved) await confirmWrite(() => saved.clear());
+    if (saved) await confirmWrite((outcome) => saved.clear(outcome));
     if (saved?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",

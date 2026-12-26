@@ -62,7 +62,7 @@ export async function pendingWrite(
   | {
       requestId: string;
       recovered: boolean;
-      clear(outcome?: "unconfirmed"): Promise<void>;
+      clear(outcome?: "unconfirmed" | "delivered"): Promise<void>;
     }
   | undefined
 > {
@@ -132,18 +132,26 @@ export async function pendingWrite(
         recovered: !!old,
         async clear(outcome) {
           try {
-            await locked(files, signal, (rows) => {
-              if (
-                outcome === "unconfirmed" &&
-                rows.some(
-                  (e) => e.key === key && e.requestId === id && e.shared,
+            await locked(
+              files,
+              outcome === "delivered" ? undefined : signal,
+              (rows) => {
+                if (
+                  outcome === "unconfirmed" &&
+                  rows.some(
+                    (e) => e.key === key && e.requestId === id && e.shared,
+                  )
                 )
-              )
-                return;
-              remove(rows, id);
-            });
+                  return;
+                remove(rows, id);
+              },
+            );
           } catch {
-            unavailable();
+            if (outcome === "delivered")
+              process.stderr.write(
+                "WRITE_RECOVERY_OFF: The write succeeded, but Forge couldn't clear its recovery record. Repeating the same command may return this result instead of writing again. Use a new intent_id to make a deliberate second copy.\n",
+              );
+            else unavailable();
           }
         },
       };

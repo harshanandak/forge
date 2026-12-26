@@ -5,8 +5,10 @@ export const delivery: AsyncLocalStorage<Confirm[]> = new AsyncLocalStorage<
   Confirm[]
 >();
 
-export async function confirmWrite(clear: Confirm): Promise<void> {
+export async function confirmWrite(
+  clear: (outcome?: "delivered") => Promise<void>,
+): Promise<void> {
   const waiting = delivery.getStore();
-  if (waiting) waiting.push(clear);
+  if (waiting) waiting.push(() => clear("delivered"));
   else await clear();
 }
