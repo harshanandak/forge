@@ -9,11 +9,16 @@ function assemble(version: string, former?: string) {
     Object.entries(work.operations).map(([name, declaration]) => [
       name,
       former === undefined ||
-      (former === "issue.claim" && name !== "issue.create")
+      (former !== "issue.old" && name !== "issue.create")
         ? declaration
         : { ...declaration, formerly: [former] },
     ]),
   );
+  if (former === "board.token")
+    operations["board.token-list"] = {
+      ...operations["issue.claim"]!,
+      cli: "board.token.list",
+    };
   const block = new CapturedBlock(
     new Map(
       Object.values(operations).flatMap((d) =>
@@ -58,3 +63,11 @@ test("catalog refuses current and multiply claimed former names", () => {
     expect(() => assemble("1.0.0", former)).toThrow(/collision/i);
   }
 }, 5000);
+
+for (const former of ["project.init", "owner.policy", "board.token"]) {
+  test(`catalog refuses former name ${former} overlapping a command path`, () => {
+    expect(() => assemble("1.0.0", former)).toThrow(
+      former === "board.token" ? "board.token.list" : former,
+    );
+  }, 5000);
+}

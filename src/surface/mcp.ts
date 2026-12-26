@@ -367,7 +367,9 @@ export function createMcpHandlers(
   const restricted: SurfaceCatalog = {
     list: () => exposed,
     isForegroundOnly(op) {
-      const entry = catalogCandidates.find((candidate) => candidate.op === op);
+      const entry =
+        catalogCandidates.find((candidate) => candidate.op === op) ??
+        formerTarget(catalogCandidates, op);
       return entry
         ? entry.declaration.foregroundOnly === true
         : catalog.isForegroundOnly?.(op) === true;

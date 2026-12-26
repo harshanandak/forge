@@ -8,6 +8,7 @@ import type {
   InterfaceDocument,
   OperationDeclaration,
 } from "../generated/types.ts";
+import { discoveryOperations } from "../generated/core-discovery.ts";
 import { cliOperation, renamedOperation } from "./mcp.ts";
 import {
   CORE_NOUNS,
@@ -163,19 +164,27 @@ export function resolveComposition(
       });
     }
   }
-  const names = new Set(operations.keys());
+  const names = new Set([
+    ...operations.keys(),
+    ...discoveryOperations.map(({ op }) => op),
+    ...CORE_NOUNS,
+    ...SURFACE_NOUNS,
+  ]);
   for (const operation of operations.values())
     names.add(cliOperation(operation));
   for (const { instance, declaration } of operations.values()) {
     for (const former of declaration.formerly ?? []) {
       const alias = renamedOperation(former, config.blocks[instance]?.rename);
-      if (
-        names.has(alias) ||
-        [...CORE_NOUNS, ...SURFACE_NOUNS].includes(alias.split(".")[0]!)
-      ) {
+      const clash = [...names].find(
+        (name) =>
+          name === alias ||
+          name.startsWith(alias + ".") ||
+          alias.startsWith(name + "."),
+      );
+      if (clash !== undefined) {
         errors.push({
           code: "NOUN_COLLISION",
-          message: `Former name collision: ${alias}`,
+          message: `Former name collision: ${alias} conflicts with ${clash}`,
           retry: "never",
         });
       }

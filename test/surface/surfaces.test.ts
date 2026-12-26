@@ -747,3 +747,35 @@ test("renamed former CLI calls keep value output clean and warn on stderr", asyn
   expect(String(output.read())).toBe('{"value":"hello"}\n');
   expect(String(errorOutput.read())).toContain("local.echo");
 }, 5000);
+
+test("hook resolves a former operation before dispatch", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { formerly: ["sample.old"] }),
+  ]);
+  const answer = await runHook(
+    catalog,
+    "sample.old",
+    chunks('{"value":"hello"}'),
+  );
+  expect(answer.envelope).toMatchObject({
+    ok: true,
+    op: "sample.echo",
+    warnings: [{ code: "OPERATION_DEPRECATED" }],
+  });
+}, 5000);
+
+test("MCP refuses former foreground names before catalog call validation", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", {
+      formerly: ["sample.old"],
+      foregroundOnly: true,
+    }),
+  ]);
+  const handlers = createMcpHandlers(catalog);
+  for (const op of ["sample.echo", "sample.old"])
+    expect(await handlers.callTool("catalog_call", { op })).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+  expect(catalog.calls).toHaveLength(0);
+}, 5000);
