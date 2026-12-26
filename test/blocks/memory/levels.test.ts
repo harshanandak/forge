@@ -1355,6 +1355,30 @@ for (const failure of ["corrupt", "locked", "unreadable"]) {
   );
 }
 
+test("integration: projects still lists the others when the current store is damaged", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const peer = await openHarness(["memory"], POLICY, {
+    deviceRoot: here.deviceRoot,
+    project: "app",
+  });
+  const path = join(here.root, ".forge", "state.sqlite");
+  try {
+    await add(here, "here", "project");
+    await add(peer, "there", "project");
+    renameSync(path, path + ".old");
+    writeFileSync(path, "not sqlite", { mode: 0o600 });
+    expect(done(await here.call("memory.projects", {}, agent))).toMatchObject({
+      projects: [
+        { name: "app", current: false, reachable: true },
+        { name: "zeta", current: true, reachable: false },
+      ],
+    });
+  } finally {
+    await peer.close();
+    await here.close();
+  }
+}, 60_000);
+
 test("integration: projects resume after insertions and deletions before the cursor", async () => {
   const here = await openHarness(["memory"], POLICY, { project: "zeta" });
   const peer = async (project: string) => {

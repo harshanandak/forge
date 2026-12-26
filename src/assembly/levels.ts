@@ -101,7 +101,7 @@ export interface StoreLevels {
    * the project has no identity yet.
    */
   project(options?: ProjectStoreOptions): Promise<ProjectStore | undefined>;
-  projects(): Promise<ProjectIdentity[]>;
+  projects(): Promise<(ProjectIdentity & { current: boolean })[]>;
   /** Another project on this device, read-only. */
   peer(ref: string, probe?: boolean): Promise<PeerLookup>;
 }
@@ -583,7 +583,10 @@ export function openLevels(options: {
     },
     async projects() {
       const device = await deviceOwner();
-      const projects: ProjectIdentity[] = [];
+      const projects: (ProjectIdentity & { current: boolean })[] = [];
+      const own = options.servesProject
+        ? canonicalRoot(options.stateRoot)
+        : undefined;
       let from = REGISTRY_PREFIX;
       while (device) {
         signal?.throwIfAborted();
@@ -600,7 +603,11 @@ export function openLevels(options: {
             entry &&
             /^[A-Za-z0-9._-]{1,64}$/.test(entry.name)
           )
-            projects.push({ id, name: entry.name });
+            projects.push({
+              id,
+              name: entry.name,
+              current: own !== undefined && relative(entry.root, own) === "",
+            });
         }
         if (page.length < REGISTRY_PAGE) break;
         from = `${page.at(-1)!.key}\0`;

@@ -1886,16 +1886,15 @@ async function listProjects({
   const start = all.findIndex((project) => key(project) > (input.cursor ?? ""));
   if (start < 0) return { projects: [] };
   const end = start + (input.limit ?? 8);
-  const current = (await levels.project())?.identity.id;
   const projects = [];
   for (let i = start; i < Math.min(end, all.length); i++) {
-    const { id, name } = all[i]!;
+    const { id, name, current } = all[i]!;
     const duplicate = all[i - 1]?.name === name || all[i + 1]?.name === name;
     const peer = await levels.peer(id, true);
     projects.push({
       id,
       name,
-      current: id === current,
+      current,
       reachable: peer.status === "found",
       ...(duplicate && {
         hint: "Multiple projects share this name. Use the project id.",
