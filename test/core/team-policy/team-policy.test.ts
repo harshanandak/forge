@@ -637,3 +637,35 @@ test("the signed bytes of a policy stay fixed", () => {
       '"},"remoteExecution":{"allowedRoles":["owner","admin"],"enabled":false},"roles":{"admin":{"allow":[],"deny":[]},"agent":{"allow":[],"deny":[]},"member":{"allow":[],"deny":[]},"owner":{"allow":[],"deny":[]},"viewer":{"allow":["memory.read"],"deny":[]}},"schemaVersion":"forge.team-policy/1","stateEnrollment":{"allowedRoles":["owner","admin","member"],"requireDeviceApproval":true}}',
   );
 });
+
+test("signing an already signed policy covers the same bytes", () => {
+  const signers = [makeSigner("admin-1"), makeSigner("admin-2")];
+  const unsigned = makeUnsigned(signers.map(({ key }) => key));
+  expect(teamPolicySigningPayload(signPolicy(unsigned, signers))).toEqual(
+    teamPolicySigningPayload(unsigned),
+  );
+});
+
+test("lowering the threshold still needs the previous number of signers", () => {
+  const signers = ["admin-1", "admin-2", "admin-3"].map((id) => makeSigner(id));
+  const adminKeys = signers.map(({ key }) => key);
+  const previousPolicy = verifyTeamPolicy(
+    signPolicy(
+      makeUnsigned(adminKeys, { quorum: { threshold: 3, adminKeys } }),
+      signers,
+    ),
+    { pinnedAnchor: { threshold: 3, adminKeys } },
+  );
+  const next = makeUnsigned(adminKeys, { epoch: 2 });
+  expectFailureCode(
+    () =>
+      verifyTeamPolicy(signPolicy(next, signers.slice(0, 2)), {
+        previousPolicy,
+      }),
+    "POLICY_QUORUM_UNMET",
+  );
+  expect(
+    verifyTeamPolicy(signPolicy(next, signers), { previousPolicy }).quorum
+      .threshold,
+  ).toBe(2);
+});
