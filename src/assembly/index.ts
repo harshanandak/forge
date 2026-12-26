@@ -3184,37 +3184,59 @@ async function assemble(
             return { ...success(request.op, result), warnings: call.warnings };
           }
           if (request.op === "project.status") {
-            const { readStatusSnapshot } = await loadStatus();
+            const watching = input.watch === true;
+            if (watching && (!foreground || request.caller !== "human"))
+              throw new ForgeFailure(foregroundRequired);
+            const { readStatusSnapshot, watchStatus } = await loadStatus();
             const binding = cloudBindingMod ?? (await loadCloudBinding());
-            const snap = await readStatusSnapshot(
-              {
-                manifestRoot,
-                stateRoot,
-                readConfig: () => callScope().config.show(),
-                cloudBinding: () =>
-                  binding.cloudBinding(root, location, undefined, stateRoot),
-                reconcile: (rs) =>
-                  direct.invoke(
-                    callScope(),
-                    {
-                      ...request,
-                      caller: "human",
-                      op: "block.reconcile",
-                      input: {},
-                      dryRun: false,
-                    },
-                    false,
-                    false,
-                    undefined,
-                    rs,
-                    undefined,
-                    false,
-                    {},
-                  ),
-                acquireWork: (ws) => projectState.acquire(false, ws),
-              },
-              signal ?? new AbortController().signal,
-            );
+            const mark = watching
+              ? (await import("./command.ts")).markStreamedOutput
+              : undefined;
+            const read = (s: AbortSignal) =>
+              readStatusSnapshot(
+                {
+                  manifestRoot,
+                  stateRoot,
+                  readConfig: () => callScope().config.show(),
+                  cloudBinding: () =>
+                    binding.cloudBinding(root, location, undefined, stateRoot),
+                  reconcile: (rs) =>
+                    direct.invoke(
+                      callScope(),
+                      {
+                        ...request,
+                        caller: "human",
+                        op: "block.reconcile",
+                        input: {},
+                        dryRun: false,
+                      },
+                      false,
+                      false,
+                      undefined,
+                      rs,
+                      undefined,
+                      false,
+                      {},
+                    ),
+                  acquireWork: (ws) => projectState.acquire(false, ws),
+                },
+                s,
+              );
+            const snap = watching
+              ? await watchStatus(read, {
+                  ...(typeof input.intervalMs === "number"
+                    ? { intervalMs: input.intervalMs }
+                    : {}),
+                  ...(typeof input.maxTicks === "number"
+                    ? { maxTicks: input.maxTicks }
+                    : {}),
+                  ...(signal ? { signal } : {}),
+                  emit: (frame) => {
+                    mark?.();
+                    process.stdout.write(`${JSON.stringify(frame)}\n`);
+                  },
+                })
+              : await read(signal ?? new AbortController().signal);
             return { ...success(request.op, snap), warnings: call.warnings };
           }
           const configHandler = call.configOperations[request.op];

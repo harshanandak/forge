@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Writable } from "node:stream";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
@@ -6,6 +8,13 @@ import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
+
+const streamContext = new AsyncLocalStorage<{ streamed: boolean }>();
+
+export function markStreamedOutput(): void {
+  const store = streamContext.getStore();
+  if (store !== undefined) store.streamed = true;
+}
 
 /** Keep host bootstrap and its failures inside the CLI's response boundary. */
 export async function runLocalCommand(
@@ -50,10 +59,20 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
-  return runCommand(argv, {
-    ...localCommandOptions(assembly, catalog),
-    ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
+  const store = { streamed: false };
+  const output = new Writable({
+    write(chunk: Buffer | string, _encoding, done) {
+      if (store.streamed) done();
+      else process.stdout.write(chunk, done);
+    },
   });
+  return streamContext.run(store, () =>
+    runCommand(argv, {
+      ...localCommandOptions(assembly, catalog),
+      output,
+      ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
+    }),
+  );
 }
 
 export async function localCommandResult(
