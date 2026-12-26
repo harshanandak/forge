@@ -1,3 +1,5 @@
+import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
+import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
 import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -893,6 +895,28 @@ const reads: Readonly<
     ) => unknown
   >
 > = {
+  "lane.control": (db, image, input, _now, prefix) => {
+    if (validateWithSchema(ControlInput, input).length > 0)
+      throw store.fail(
+        "INPUT_INVALID",
+        "Expected a canonical issue id or all lanes",
+      );
+    const { id: given } = input as { id?: string };
+    let id = given;
+    if (given !== undefined && !/^work-[1-9][0-9]*$/.test(given)) {
+      configured(prefix);
+      id = storedId(given, prefix, minted(image));
+    }
+    const result = readLaneControl(
+      store.readV3GlobalControl(db, image),
+      id === undefined
+        ? undefined
+        : store.readV3Value(db, image, "control", `issue:${id}`),
+      id === undefined ? {} : { id },
+    );
+    if (!result.ok) throw new ForgeFailure(result.error);
+    return result.result;
+  },
   "issue.show": showV3Issue,
   "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
