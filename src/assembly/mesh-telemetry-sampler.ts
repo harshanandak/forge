@@ -1,5 +1,5 @@
 import { cpus } from "node:os";
-import { statfs } from "node:fs/promises";
+import { diskSpace } from "../adapters/fs/disk-space.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { Metrics } from "../contract/mesh-telemetry.ts";
@@ -46,7 +46,7 @@ export async function sampleMeshTelemetry(
     cpus,
     platform: process.platform,
     availableMemory: () => process.availableMemory(),
-    disk: (p) => statfs(p, { bigint: true }),
+    disk: diskSpace,
   },
 ): Promise<Metrics> {
   try {
