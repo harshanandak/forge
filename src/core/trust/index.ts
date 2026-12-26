@@ -24,9 +24,11 @@ export interface TrustRecord {
 
 /** The embedding binds persistence to its state owner; reads never create storage. */
 export interface TrustRecords {
-  get(digest: string): TrustRecord | undefined;
-  set(digest: string, record: TrustRecord): void;
-  delete(digest: string): void;
+  get(
+    digest: string,
+  ): (TrustRecord & { readonly revision?: number }) | undefined;
+  set(digest: string, record: TrustRecord, expectRevision: number): void;
+  delete(digest: string, expectRevision: number): void;
 }
 
 declare const ownerApproval: unique symbol;
@@ -55,16 +57,48 @@ export class TrustStore {
   admit(approval: OwnerApproval, capturedDigest: string): void {
     if (!this.#approve(approval, "block.admit", { digest: capturedDigest }))
       refuse("APPROVAL_REQUIRED", "Admission requires an owner approval proof");
-    this.#records.set(capturedDigest, {
-      admitted: true,
-      effects: this.#records.get(capturedDigest)?.effects ?? [],
-    });
+    const previous = this.#records.get(capturedDigest);
+    this.#records.set(
+      capturedDigest,
+      { admitted: true, effects: previous?.effects ?? [] },
+      previous?.revision ?? 0,
+    );
   }
 
   revoke(caller: Caller, capturedDigest: string): void {
     if (caller !== "human")
       refuse("GRANT_REQUIRED", "only a human may revoke trust");
-    this.#records.delete(capturedDigest);
+    const record = this.#records.get(capturedDigest);
+    if (record) this.#records.delete(capturedDigest, record.revision ?? 0);
+  }
+
+  withdraw(
+    approval: OwnerApproval,
+    digest: string,
+    effects?: readonly string[],
+  ): boolean {
+    const input = effects === undefined ? { digest } : { digest, effects };
+    if (!this.#approve(approval, "block.revoke", input))
+      refuse(
+        "APPROVAL_REQUIRED",
+        "Withdrawal requires an owner approval proof",
+      );
+    const record = this.#records.get(digest);
+    if (!record) return false;
+    if (effects === undefined) {
+      this.#records.delete(digest, record.revision ?? 0);
+      return true;
+    }
+    const remaining = record.effects.filter(
+      (effect) => !effects.includes(effect),
+    );
+    if (remaining.length === record.effects.length) return false;
+    this.#records.set(
+      digest,
+      { admitted: record.admitted, effects: remaining },
+      record.revision ?? 0,
+    );
+    return true;
   }
 
   grant(
@@ -80,20 +114,29 @@ export class TrustStore {
     )
       refuse("APPROVAL_REQUIRED", "Grant requires an owner approval proof");
     const previous = this.#records.get(capturedDigest);
-    this.#records.set(capturedDigest, {
-      admitted: previous?.admitted ?? false,
-      effects: [...new Set([...(previous?.effects ?? []), ...effects])],
-    });
+    this.#records.set(
+      capturedDigest,
+      {
+        admitted: previous?.admitted ?? false,
+        effects: [...new Set([...(previous?.effects ?? []), ...effects])],
+      },
+      previous?.revision ?? 0,
+    );
   }
 
   check(capturedDigest: string, effects: readonly string[]): void {
     const record = this.#records.get(capturedDigest);
     if (record?.admitted !== true)
-      refuse("ADMISSION_REQUIRED", "captured bytes need human admission");
+      refuse("ADMISSION_REQUIRED", "captured bytes need human admission", {
+        repair: `forge block admit ${capturedDigest}`,
+      });
     if (effects.some((effect) => !record.effects.includes(effect))) {
       refuse(
         "GRANT_REQUIRED",
         "declared effects need human grants for these captured bytes",
+        {
+          repair: `forge config grant ${capturedDigest} --effects '${JSON.stringify(effects.filter((effect) => !record.effects.includes(effect)))}'`,
+        },
       );
     }
   }

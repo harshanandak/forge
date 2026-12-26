@@ -12,6 +12,16 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "trust/admit.input.schema.json",
     callers: ["human"],
   },
+  "block.revoke": {
+    args: ["digest"],
+    output: "trust/revoke.output.schema.json",
+    context: "device",
+    idempotent: true,
+    stability: "stable",
+    effects: ["block:write"],
+    input: "trust/revoke.input.schema.json",
+    callers: ["human"],
+  },
   "block.enroll": {
     args: ["id"],
     output: "trust/enroll.output.schema.json",

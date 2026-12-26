@@ -65,6 +65,17 @@
       "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",
       "examples": [{ "input": {} }]
     },
+    "block.revoke": {
+      "title": "Withdraw block trust",
+      "summary": "Remove admission and all grants for a digest on this device. Supply --effects to remove only those grants and keep admission. Shipped blocks keep their built-in trust.",
+      "examples": [
+        {
+          "input": {
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ]
+    },
     "block.admit": {
       "title": "Admit a block",
       "summary": "Admit captured block bytes for this device.",
