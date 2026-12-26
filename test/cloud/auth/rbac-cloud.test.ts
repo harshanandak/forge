@@ -1,5 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import * as commands from "../../../cloud/src/v3-commands.ts";
+import * as policy from "../../../cloud/src/merge-policy.ts";
 import { Project } from "../../../cloud/src/project.ts";
 import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
@@ -219,12 +221,20 @@ function fixture(v3 = true) {
     expire: () => {
       expire = true;
     },
+    original: directoryObject.fetch.bind(directoryObject),
+    restore: (subject: string) =>
+      directoryDb.run(
+        "UPDATE domain_cloud_members SET revoked_at=NULL WHERE subject=?",
+        [subject],
+      ),
     lookups: spyOn(directoryObject, "fetch"),
-    change: (subject: string, role: "removed" | "viewer") => {
+    change: (subject: string, role: "removed" | "viewer" | "member") => {
       directoryDb.run(
         role === "removed"
           ? "UPDATE domain_cloud_members SET revoked_at=1 WHERE subject=?"
-          : "UPDATE domain_cloud_members SET role='viewer' WHERE subject=?",
+          : role === "member"
+            ? "UPDATE domain_cloud_members SET role='member' WHERE subject=?"
+            : "UPDATE domain_cloud_members SET role='viewer' WHERE subject=?",
         [subject],
       );
       t += 60_000;
@@ -671,20 +681,28 @@ for (const change of [
   "removed",
   "viewer",
   "removed on replay",
+  "viewer on replay",
+  "promoted",
+  "v2 removed",
+  "MCP removed",
   "unchanged",
 ] as const) {
   test(`command checks membership after streaming when ${change}`, async () => {
-    const f = fixture();
+    const f = fixture(change !== "v2 removed");
+    const prepare = spyOn(commands, "prepareCloseProof");
     try {
-      await f.provision();
-      const { token, subject } = await f.enroll("user_Stream", "member");
+      if (change !== "v2 removed") await f.provision();
+      const { token, subject, approver } = await f.enroll(
+        "user_Stream",
+        change === "promoted" ? "viewer" : "member",
+      );
       const json = {
         requestId: "rbac-stream-write",
         op: "issue.create",
         input: { title: "Streamed" },
         context: { actor: { kind: "human", id: "member" } },
       };
-      if (change === "removed on replay")
+      if (change.endsWith("on replay"))
         expect((await f.send("/p/p/command", { token, json })).status).toBe(
           200,
         );
@@ -693,7 +711,14 @@ for (const change of [
         {
           pull(controller) {
             if (change !== "unchanged")
-              f.change(subject, change === "viewer" ? "viewer" : "removed");
+              f.change(
+                subject,
+                change === "promoted"
+                  ? "member"
+                  : change.startsWith("viewer")
+                    ? "viewer"
+                    : "removed",
+              );
             controller.enqueue(new TextEncoder().encode(JSON.stringify(json)));
             controller.close();
           },
@@ -701,13 +726,25 @@ for (const change of [
         { highWaterMark: 0 },
       );
       const reply = await f.project.fetch(
-        new Request(ORIGIN + "/p/p/command", {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body,
-        }),
+        new Request(
+          ORIGIN + (change === "MCP removed" ? "/p/p/mcp" : "/p/p/command"),
+          {
+            method: "POST",
+            headers:
+              change === "MCP removed"
+                ? {
+                    "X-Forge-Owner": approver,
+                    "X-Forge-Owner-Expires": String(start + day),
+                  }
+                : { authorization: `Bearer ${token}` },
+            body,
+          },
+        ),
       );
-      if (change === "unchanged") {
+      if (change === "promoted") {
+        expect(reply.status).toBe(200);
+        expect(prepare).toHaveBeenCalledTimes(1);
+      } else if (change === "unchanged") {
         expect(reply.status).toBe(200);
         expect(
           f.lookups.mock.calls.filter(
@@ -721,6 +758,7 @@ for (const change of [
         ]).toEqual([403, "AUTH_FORBIDDEN"]);
       }
     } finally {
+      prepare.mockRestore();
       f.close();
     }
   }, 30_000);
@@ -750,3 +788,107 @@ test("expired membership at command recheck permits safe retry", async () => {
     f.close();
   }
 }, 30_000);
+for (const same of [true, false]) {
+  test(`membership churn for ${same ? "same" : "other"} member bounds directory reads`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const member = await f.enroll("user_Stream", "member");
+      const target = same ? member : await f.enroll("user_Other", "member");
+      const observer = await f.enroll("user_Observer", "viewer");
+      let reads = 0;
+      f.lookups.mockImplementation(async (request) => {
+        const response = await f.original(request);
+        if (
+          new URL(request.url).pathname === "/approver-member" &&
+          ++reads <= 4
+        ) {
+          const revoked = await f.send("/p/p/members/revoke", {
+            token: ADMIN_TOKEN,
+            json: { issuer: ISSUER, subject: target.subject },
+          });
+          expect(revoked.status).toBe(200);
+          f.restore(target.subject);
+        }
+        return response;
+      });
+      const reply = await f.project.fetch(
+        new Request(ORIGIN + "/p/p/mcp", {
+          method: "POST",
+          headers: {
+            "X-Forge-Owner": member.approver,
+            "X-Forge-Owner-Expires": String(start + day),
+          },
+          body: JSON.stringify({
+            op: "issue.create",
+            requestId: "rbac-churn",
+            input: { title: "Churn" },
+            context: { actor: { kind: "human", id: "member" } },
+          }),
+        }),
+      );
+      expect(reply.status).toBe(same ? 503 : 200);
+      expect(reads).toBe(same ? 3 : 1);
+      if (same)
+        expect(f.jsonOf(await reply.text()).error).toMatchObject({
+          code: "UNAVAILABLE",
+          retry: "safe",
+        });
+      f.lookups.mockImplementation(f.original);
+      const list = await f.send("/p/p/command", {
+        token: observer.token,
+        json: {
+          op: "issue.list",
+          requestId: "rbac-observe",
+          input: {},
+          context: { actor: { kind: "human", id: "viewer" } },
+        },
+      });
+      expect(list.status).toBe(200);
+      expect(list.text.includes("Churn")).toBe(!same);
+    } finally {
+      f.close();
+    }
+  }, 30000);
+}
+test("delivery policy read rejects membership lost at recheck", async () => {
+  const f = fixture(false);
+  const original = policy.readMergePolicy;
+  const read = spyOn(policy, "readMergePolicy");
+  try {
+    const { token, subject } = await f.enroll("user_Stream", "member");
+    const context = { actor: { kind: "human", id: "member" } };
+    const created = await f.send("/p/p/command", {
+      token,
+      json: {
+        op: "issue.create",
+        requestId: "rbac-policy-create",
+        input: { title: "Policy" },
+        context,
+      },
+    });
+    expect(created.status).toBe(200);
+    read.mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      f.change(subject, "removed");
+      return result;
+    });
+    const reply = await f.send("/p/p/command", {
+      token,
+      json: {
+        op: "issue.links",
+        requestId: "rbac-policy-read",
+        includeDeliveryPolicy: true,
+        input: { id: f.jsonOf(created.text).result?.id },
+        context,
+      },
+    });
+    expect(f.jsonOf(reply.text).error).toMatchObject({
+      code: "UNAVAILABLE",
+      message: "Membership check expired. Try again.",
+    });
+  } finally {
+    read.mockRestore();
+    f.close();
+  }
+}, 30000);

@@ -942,7 +942,7 @@ export class Project {
     string,
     { until: number; role: MemberRole | undefined }
   >();
-  #membershipEpoch = 0;
+  readonly #pendingMembers = new Map<string, { readers: number }>();
   #configuredOwner: string | undefined;
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
@@ -1379,7 +1379,7 @@ export class Project {
   }
 
   #invalidateMember(project: string, approver: string): void {
-    this.#membershipEpoch++;
+    this.#pendingMembers.delete(`${project}\0${approver}`);
     this.#memberCache.delete(`${project}\0${approver}`);
   }
 
@@ -1396,6 +1396,22 @@ export class Project {
         "Membership is no longer granted for this project",
       );
     return !roleAllows(entry.role, "write");
+  }
+
+  #currentReadOnly(
+    project: string,
+    approver: string | null | undefined,
+  ): boolean {
+    const current = this.#cachedReadOnly(project, approver);
+    if (current === undefined) throw this.#membershipExpired();
+    return current;
+  }
+  #membershipExpired() {
+    return new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: "Membership check expired. Try again.",
+      retry: "safe",
+    });
   }
 
   async #assertApproverCurrent(
@@ -1430,34 +1446,46 @@ export class Project {
         message: "The member directory is unavailable",
         retry: "safe",
       });
-    const epoch = this.#membershipEpoch;
-    let role: MemberRole | undefined;
-    try {
-      role =
-        directory.approverRole !== undefined
-          ? await directory.approverRole(project, approver)
-          : (await directory.isApproverMember!(project, approver))
-            ? MEMBER_ROLE
-            : undefined;
-    } catch {
-      throw new ForgeFailure({
-        code: "UNAVAILABLE",
-        message: "The member directory is unavailable",
-        retry: "safe",
-      });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pending = this.#pendingMembers.get(cacheKey) ?? { readers: 0 };
+      pending.readers++;
+      this.#pendingMembers.set(cacheKey, pending);
+      try {
+        let role: MemberRole | undefined;
+        try {
+          role =
+            directory.approverRole !== undefined
+              ? await directory.approverRole(project, approver)
+              : (await directory.isApproverMember!(project, approver))
+                ? MEMBER_ROLE
+                : undefined;
+        } catch {
+          throw new ForgeFailure({
+            code: "UNAVAILABLE",
+            message: "The member directory is unavailable",
+            retry: "safe",
+          });
+        }
+        if (this.#pendingMembers.get(cacheKey) !== pending) continue;
+        this.#memberCache.set(cacheKey, {
+          until: Date.now() + MEMBER_RECHECK_MS,
+          role,
+        });
+        if (role === undefined)
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Membership is no longer granted for this project",
+          );
+        return role;
+      } finally {
+        if (
+          --pending.readers === 0 &&
+          this.#pendingMembers.get(cacheKey) === pending
+        )
+          this.#pendingMembers.delete(cacheKey);
+      }
     }
-    if (epoch !== this.#membershipEpoch)
-      return this.#assertApproverCurrent(project, approver, fresh);
-    this.#memberCache.set(cacheKey, {
-      until: Date.now() + MEMBER_RECHECK_MS,
-      role,
-    });
-    if (role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    return role;
+    throw this.#membershipExpired();
   }
 
   #requireRole(
@@ -4012,11 +4040,8 @@ export class Project {
         : owner;
       await this.#assertApproverCurrent(project, approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
-      let mcpReadOnly;
-      while (
-        (mcpReadOnly = this.#cachedReadOnly(project, approver)) === undefined
-      )
-        await this.#assertApproverCurrent(project, approver);
+      await this.#assertApproverCurrent(project, approver);
+      const mcpReadOnly = this.#currentReadOnly(project, approver);
       let op: unknown;
       try {
         op = (JSON.parse(body) as { op?: unknown }).op;
@@ -4097,13 +4122,11 @@ export class Project {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
         const checked = authorizeV3Token(db, seal, parts, Date.now());
-        const commandRole = await this.#assertApproverCurrent(
-          commandProject(request)!,
-          checked.approver,
-        );
-        const readOnly =
-          commandRole !== undefined && !roleAllows(commandRole, "write");
+        const project = commandProject(request)!;
+        await this.#assertApproverCurrent(project, checked.approver);
         const body = await bounded(request, MAX_COMMAND_BODY);
+        await this.#assertApproverCurrent(project, checked.approver);
+        const readOnly = this.#currentReadOnly(project, checked.approver);
         const now = this.#clock();
         const token = authorizeV3Token(db, seal, parts, now);
         const kind = commandKind(body);
@@ -4139,17 +4162,14 @@ export class Project {
             ? undefined
             : await prepareCloseProof(db, image, body, host);
           let fresh: { now: number; expiresAt: number } | undefined;
-          let currentReadOnly;
-          let refreshed = false;
-          while (
-            (currentReadOnly = this.#cachedReadOnly(
-              host.project,
-              checked.approver,
-            )) === undefined
-          ) {
-            await this.#assertApproverCurrent(host.project, checked.approver);
-            refreshed = true;
-          }
+          const refreshed =
+            this.#cachedReadOnly(project, checked.approver) === undefined;
+          if (refreshed)
+            await this.#assertApproverCurrent(project, checked.approver);
+          const currentReadOnly = this.#currentReadOnly(
+            project,
+            checked.approver,
+          );
           if (refreshed || closeProof !== undefined) {
             const after = Date.now();
             const token = authorizeV3Token(db, seal, parts, after);
@@ -4177,12 +4197,8 @@ export class Project {
       const project = commandProject(request)!;
       await this.#assertApproverCurrent(project, checked.approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
-      let v2ReadOnly;
-      while (
-        (v2ReadOnly = this.#cachedReadOnly(project, checked.approver)) ===
-        undefined
-      )
-        await this.#assertApproverCurrent(project, checked.approver);
+      await this.#assertApproverCurrent(project, checked.approver);
+      const v2ReadOnly = this.#currentReadOnly(project, checked.approver);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const now = this.#clock();
       const token = authorizeToken(db, parts, now, this.#auditKey());
@@ -4207,15 +4223,8 @@ export class Project {
           now,
           recheck: () => {
             authorize(db, parts, Date.now(), this.#auditKey());
-            if (kind === "read") return;
-            const readOnly = this.#cachedReadOnly(project, checked.approver);
-            if (readOnly === undefined)
-              throw new ForgeFailure({
-                code: "UNAVAILABLE",
-                message: "Membership check expired. Try again.",
-                retry: "safe",
-              });
-            if (readOnly)
+            const readOnly = this.#currentReadOnly(project, checked.approver);
+            if (kind !== "read" && readOnly)
               throw fail(
                 "AUTH_FORBIDDEN",
                 "Write permission is no longer current",
