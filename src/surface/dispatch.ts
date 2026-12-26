@@ -19,7 +19,7 @@ import type {
   OperationDeclaration,
 } from "../generated/types.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { validateInvocationRequest } from "../generated/validators.ts";
@@ -264,7 +264,16 @@ export async function dispatch(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const result = await dispatchKeyed(catalog, op, input, options);
+  const args = op === "catalog.call" ? record(input) : undefined;
+  const former =
+    typeof args?.op === "string"
+      ? formerTarget(catalog.list(args.op), args.op)
+      : undefined;
+  if (former) input = { ...args, op: former.op };
+  const result = warnFormer(
+    await dispatchKeyed(catalog, op, input, options),
+    former,
+  );
   if (
     options.dryRun !== true &&
     !options.captureSilentNouns?.includes(op.split(".")[0]!)

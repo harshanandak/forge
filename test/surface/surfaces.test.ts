@@ -670,3 +670,80 @@ test("catalog_search refuses empty queries, returns empty on no match, caps outp
   });
   expect(secondRun).toEqual(cappedMax);
 }, 30_000);
+
+test("former names dispatch only the current operation on both surfaces", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { formerly: ["sample.old"] }),
+  ]);
+  const handlers = createMcpHandlers(catalog, { expose: ["sample.echo"] });
+  expect(
+    handlers
+      .listTools()
+      .map((t) => t.name)
+      .filter((n) => n.startsWith("sample_")),
+  ).toEqual(["sample_echo"]);
+  const listing = await handlers.callTool("catalog_list", {});
+  expect(listing?.ok && JSON.stringify(listing.result)).not.toContain(
+    "sample.old",
+  );
+  for (const result of [
+    (await runCli(catalog, ["sample", "old", "hello"])).envelope,
+    await handlers.callTool("sample_old", { value: "hello" }),
+    await handlers.callTool("catalog_call", {
+      op: "sample.old",
+      input: { value: "hello" },
+    }),
+  ]) {
+    expect(result).toMatchObject({
+      ok: true,
+      op: "sample.echo",
+      result: { value: "hello" },
+    });
+    expect(result?.warnings[0]?.message).toContain("sample.echo");
+  }
+  expect(catalog.calls.map((c) => c.op)).toEqual(
+    Array<string>(3).fill("sample.echo"),
+  );
+}, 5000);
+
+test("former names cannot bypass MCP exposure or compact write restrictions", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", {
+      formerly: ["sample.old"],
+      effects: ["sample:write"],
+    }),
+  ]);
+  const hidden = createMcpHandlers(catalog, { expose: ["sample.old"] });
+  expect(await hidden.callTool("sample_old", {})).toBeUndefined();
+  expect(
+    await hidden.callTool("catalog_call", { op: "sample.old" }),
+  ).toMatchObject({ ok: false });
+  const compact = createMcpHandlers(catalog, { profile: "compact" });
+  expect(
+    await compact.callTool("catalog_call", { op: "sample.old" }),
+  ).toMatchObject({ ok: false, op: "sample.echo" });
+  expect(catalog.calls).toHaveLength(0);
+}, 5000);
+
+test("renamed former CLI calls keep value output clean and warn on stderr", async () => {
+  const catalog = fakeCatalog([
+    {
+      ...candidate("local.echo", { formerly: ["sample.old"] }),
+      declaredOp: "sample.echo",
+      rename: { sample: "local" },
+      outputSchema: { "x-cli-output": "value" },
+    },
+  ]);
+  const output = new PassThrough();
+  const errorOutput = new PassThrough();
+  expect(
+    await runCommand(["local.old", "hello"], {
+      catalog,
+      version: "1.0.0",
+      output,
+      errorOutput,
+    }),
+  ).toBe(0);
+  expect(String(output.read())).toBe('{"value":"hello"}\n');
+  expect(String(errorOutput.read())).toContain("local.echo");
+}, 5000);

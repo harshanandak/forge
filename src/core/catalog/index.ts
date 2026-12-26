@@ -664,10 +664,18 @@ export class Catalog {
       }
       for (const provided of manifest.provides ?? []) {
         const provision = parseInterfaceVersionRef(provided.interface);
-        const document = INTERFACE_DOCUMENTS.find(
+        const supported = INTERFACE_DOCUMENTS.filter(
           (doc) => doc.id === provision?.id,
         );
-        if (document === undefined) continue;
+        if (!supported.length) continue;
+        const document = supported.find(
+          (doc) => doc.version === provided.interface.split("@")[1],
+        );
+        if (!document)
+          refuse(
+            "INTERFACE_INCOMPATIBLE",
+            `Unsupported ${provided.interface}. Supported versions: ${supported.map((doc) => doc.version).join(", ")}`,
+          );
         const nouns =
           provided.noun === undefined
             ? [

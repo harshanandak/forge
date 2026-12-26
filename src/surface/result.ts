@@ -116,6 +116,7 @@ export function renderText(value: unknown, depth = 0): string {
 export interface SurfaceResponse {
   readonly envelope: ResultEnvelope;
   readonly stdout: string;
+  readonly stderr?: string;
   readonly exitCode: number;
 }
 

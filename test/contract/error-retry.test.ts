@@ -144,6 +144,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   MISSING_POLICY: ["never"],
   NAME_RESERVED: ["never"],
   NOT_FOUND: permanentOrUncertainWrite,
+  OPERATION_DEPRECATED: ["never"],
   NOUN_COLLISION: ["never"],
   NO_ELIGIBLE_TARGET: ["never"],
   OUTPUT_INVALID: ["never"],

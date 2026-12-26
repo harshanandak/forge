@@ -1,4 +1,4 @@
-import type { McpCandidate } from "../contract/mcp.ts";
+import { renamedOperation, type McpCandidate } from "../contract/mcp.ts";
 import type {
   ForgeError,
   InvocationRequest,
@@ -33,6 +33,35 @@ export interface SurfaceCatalog {
     signal?: AbortSignal,
     options?: InvokeOptions,
   ): Promise<ResultEnvelope>;
+}
+
+export function formerTarget(
+  entries: readonly McpCandidate[],
+  name: string | undefined,
+): McpCandidate | undefined {
+  if (!name) return undefined;
+  return entries.find((entry) =>
+    entry.declaration.formerly?.some(
+      (former) => renamedOperation(former, entry.rename) === name,
+    ),
+  );
+}
+
+export function warnFormer(
+  result: ResultEnvelope,
+  target?: McpCandidate,
+): ResultEnvelope {
+  if (!target) return result;
+  return {
+    ...result,
+    warnings: [
+      {
+        code: "OPERATION_DEPRECATED",
+        message: `This name is deprecated. Use ${target.op}.`,
+      },
+      ...result.warnings.slice(0, 31),
+    ],
+  };
 }
 
 export interface InvokeOptions {
