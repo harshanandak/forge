@@ -1,3 +1,4 @@
+import { deviceCommands, deviceCall } from "./device.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -2693,6 +2694,10 @@ async function assemble(
     },
     async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
+      if (deviceCommands.some((entry) => entry.op === request.op))
+        return deviceCall(request, foreground, deviceRoot, root, (bound, ask) =>
+          attendedApproval(bound, ask, ask, signal),
+        );
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
         : undefined;
@@ -5845,7 +5850,10 @@ export function localCall(
       return typedConfirmation(op);
     },
     onReportFailure: (failure) => {
-      if (!belongsToReport(assembly.catalog, failure.op))
+      if (
+        !deviceCommands.some((entry) => entry.op === failure.op) &&
+        !belongsToReport(assembly.catalog, failure.op)
+      )
         assembly.reportCapture.capture(failure, "cli");
     },
     captureSilentNouns: [REPORT_OP.split(".")[0]!],

@@ -42,7 +42,12 @@ async function main(): Promise<void> {
   }
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
+  if (
+    argv[0] !== "device" &&
+    daemonMode !== "0" &&
+    argv[0] !== "--mcp" &&
+    argv[0] !== "--hook"
+  ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
@@ -76,11 +81,13 @@ async function main(): Promise<void> {
     process.stdin.destroy();
     return;
   }
+  const { deviceCommands } = await import("../src/assembly/device.ts");
   const { withLocalCommandAssembly } = await import("../src/assembly/index.ts");
   process.exitCode = await localCommandResult(argv, () =>
     withLocalCommandAssembly(true, (assembly) =>
       dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
+        list: (op) => [...deviceCommands, ...assembly.catalog.list(op)],
         invoke(request, signal, invoked) {
           directRequests.add(request);
           guard?.invoking(request.op, () =>
