@@ -291,7 +291,11 @@ test("block.dev refuses declared effects and reports handler crash errors", asyn
       { approve: allowApproval },
     );
     expect(crashResult.events[0]?.ok).toBe(false);
-    expect(crashResult.events[0]?.error?.message).toContain("boom");
+    expect(crashResult.reloads).toBe(1);
+    expect(crashResult.events[0]?.error).toMatchObject({
+      code: "BLOCK_EXECUTION_FAILED",
+      message: "Block execution failed",
+    });
   });
 });
 

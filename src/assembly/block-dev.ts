@@ -175,8 +175,6 @@ export async function runBlockDev(
       if (dedupe && !lastFailed && captured.digest === lastDigest) return;
       lastDigest = captured.digest;
       lastFailed = false;
-      reloads += 1;
-      const reload = reloads;
       const controller = new AbortController();
       inflightController = controller;
       const result =
@@ -189,9 +187,10 @@ export async function runBlockDev(
               controller.signal,
             );
       if (inflightController === controller) inflightController = undefined;
+      reloads += 1;
       emit({
         event: "reload",
-        reload,
+        reload: reloads,
         ok: true,
         digest: captured.digest,
         ...(result === undefined ? {} : { result }),
