@@ -955,3 +955,101 @@ test("dead-pid cleanup recognizes a missing worktree through Windows path casing
     f.remove();
   }
 });
+
+test("identical registry dependency manifests reuse node_modules while still wiping ignored caches", () => {
+  const base = mkdtempSync(join(tmpdir(), "forge-admit-reuse-")),
+    root = join(base, "repo");
+  try {
+    mkdirSync(root);
+    const env = privateEnvironment(base),
+      trace = join(base, "trace.jsonl");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        env,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim();
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Reuse fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        blocks: {
+          check: {
+            config: {
+              commands: { guard: { argv: ["node", "check.cjs"] } },
+              report: "exit-code",
+              timeoutMs: 10000,
+            },
+          },
+        },
+      }),
+    );
+    writeFileSync(join(root, ".gitignore"), "cache/\nnode_modules/\n");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({
+        name: "admission-reuse-fixture",
+        private: true,
+        version: "1.0.0",
+      }),
+    );
+    writeFileSync(
+      join(root, "check.cjs"),
+      `
+const fs = require('node:fs');
+const value = fs.readFileSync('source.txt', 'utf8').trim();
+const cacheSeen = fs.existsSync('cache/seen');
+fs.mkdirSync('cache', { recursive: true });
+fs.writeFileSync('cache/seen', value);
+fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ value, cacheSeen }) + '\\n');
+process.exitCode = value === 'BROKEN' ? 1 : 0;
+`,
+    );
+    for (const content of ["old", "previous", "tip"]) {
+      writeFileSync(join(root, "source.txt"), content + "\n");
+      git("add", ".");
+      git("commit", "-m", content);
+    }
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"));
+    const patch = join(base, "break.patch");
+    writeFileSync(
+      patch,
+      "diff --git a/source.txt b/source.txt\n--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-tip\n+BROKEN\n",
+    );
+    const result = invoke(
+      {
+        root,
+        name: "guard",
+        patch,
+        guard: ["check.cjs", "package.json"],
+        replay: 2,
+        maxSeconds: 120,
+      },
+      env,
+    );
+    expect(result).toMatchObject({ verdict: "admit", exitCode: 0 });
+    const entries = readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { value: string; cacheSeen: boolean });
+    expect(entries.map((entry) => entry.value)).toEqual([
+      "tip",
+      "BROKEN",
+      "tip",
+      "previous",
+      "old",
+    ]);
+    expect(entries.every((entry) => entry.cacheSeen === false)).toBe(true);
+  } finally {
+    rmSync(base, {
+      recursive: true,
+      force: true,
+      maxRetries: 20,
+      retryDelay: 50,
+    });
+  }
+});
