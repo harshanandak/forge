@@ -164,6 +164,31 @@ if (process.platform !== "linux") {
     }
   }, 10000);
 
+  test("a repeated directory entry during rename counts once", async () => {
+    await exercise(async (dir, folder) => {
+      writeFileSync(join(dir, "plain"), "text");
+      const original = linuxDeviceFs.opendir;
+      const open = spyOn(linuxDeviceFs, "opendir").mockImplementation(
+        (path) => {
+          const stream = original(path);
+          const entry = stream.readSync();
+          let remaining = 2;
+          stream.readSync = () => (remaining-- > 0 ? entry : null);
+          return stream;
+        },
+      );
+      try {
+        expect(await folder.list(1)).toEqual({
+          ok: true,
+          value: [{ name: "plain", value: "file" }],
+          truncated: false,
+        });
+      } finally {
+        open.mockRestore();
+      }
+    });
+  }, 10000);
+
   test("unknown entries require a verified regular file without following links", async () => {
     await exercise(async (dir, folder) => {
       writeFileSync(join(dir, "plain"), "text");
@@ -579,8 +604,7 @@ if (process.platform !== "linux") {
         " ".repeat(MAX_DEVICE_READ_BYTES - fake.length) + fake,
         " ".repeat(MAX_DEVICE_READ_BYTES + 1),
         marker + "reader@example.invalid",
-        "reader@example.invalid",
-        "212-555-0100",
+        "ghp_" + "Ab3d".repeat(9) + "@example.test",
         "a\0b",
         Buffer.from([0xff]),
         Buffer.from([0xe2, 0x82]),
@@ -595,6 +619,8 @@ if (process.platform !== "linux") {
     await exercise(async (dir, folder) => {
       for (const data of [
         "",
+        "reader@example.invalid",
+        "212-555-0100",
         "plain caf\u00e9",
         " ".repeat(MAX_DEVICE_READ_BYTES - 3) + "\u20ac",
       ]) {

@@ -175,7 +175,7 @@ export function createLinuxDeviceFiles(
           inFlight++;
           try {
             const dir = linuxDeviceFs.opendir(`/proc/self/fd/${dirFd}`);
-            const names: string[] = [];
+            const names = new Set<string>();
             let truncated = false;
             try {
               for (let i = 0; ; i++) {
@@ -196,14 +196,14 @@ export function createLinuxDeviceFiles(
                   entry.isCharacterDevice()
                 )
                   continue;
-                if (plainChildName(entry.name)) names.push(entry.name);
+                if (plainChildName(entry.name)) names.add(entry.name);
               }
             } finally {
               dir.closeSync();
             }
             const value: DeviceChild<"file">[] = [];
             let checked = 0;
-            for (const name of names.sort()) {
+            for (const name of [...names].sort()) {
               if (++checked % 64 === 0) await yieldTurn();
               if (closed) return DENIED;
               const fd = openPlainChild(name);
@@ -249,7 +249,7 @@ export function createLinuxDeviceFiles(
             const text = new TextDecoder("utf-8", { fatal: true }).decode(
               bytes,
             );
-            if (classify(text).findings.length) return DENIED;
+            if (classify(text).hasNonPiiFinding) return DENIED;
             return {
               ok: true,
               value: {
