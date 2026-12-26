@@ -6203,7 +6203,14 @@ const cleanup = {
           String(input.pr),
           ...(input.discardIgnored ? ["--discard-ignored"] : []),
         ];
-        const incomplete = () => {
+        const incomplete = (registered = true, folder = "missing") => {
+          if (!registered && folder !== "missing") {
+            next = [];
+            return refuse(
+              "INPUT_CONFLICT",
+              "Git no longer tracks this folder as a worktree. Inspect its contents and save any work, delete the folder yourself, then run the release again.",
+            );
+          }
           next = [repeat];
           return refuse(
             "INPUT_CONFLICT",
@@ -6216,7 +6223,7 @@ const cleanup = {
             ? !atRoot || found !== "worktree"
             : probe.exitCode === 0 || found !== "missing"
         )
-          return incomplete();
+          return incomplete(Boolean(tree), found);
         if (tree?.some((field) => /^locked(?: |$)/.test(field)))
           refuse("INPUT_CONFLICT", "Worktree is locked");
         const ref = tree && porcelain(tree, "branch"),
@@ -6281,7 +6288,10 @@ const cleanup = {
           await checkClean(worktree, branch, pr.headRefOid, []);
           next = [repeat];
           if ((await execute(["worktree", "remove", worktree])).exitCode !== 0)
-            return incomplete();
+            return incomplete(
+              (await list()).some(matches),
+              files.lane(worktree, root),
+            );
         }
         if (!tree) {
           const tip = await execute(["show-ref", "--verify", "--hash", topic]);
@@ -6301,8 +6311,9 @@ const cleanup = {
           await verifyFiles(pr.mergeCommit.oid, pr.headRefOid);
         }
         const remaining = await list();
-        if (files.lane(worktree, root) !== "missing" || remaining.some(matches))
-          return incomplete();
+        const folder = files.lane(worktree, root);
+        if (folder !== "missing" || remaining.some(matches))
+          return incomplete(remaining.some(matches), folder);
         const keep =
           /^(main|master)$/.test(branch) ||
           branch !== pr.headRefName ||

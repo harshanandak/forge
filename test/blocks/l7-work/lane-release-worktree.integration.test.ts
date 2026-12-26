@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -10,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createProcessPort,
   laneCommands,
   laneGit,
   laneRepository,
@@ -59,7 +61,29 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
       );
     pullFiles(sandbox);
     pull();
-    commands = await laneCommands(sandbox, repo);
+    const port = createProcessPort({
+      supervision: {
+        cleanupTimeoutMs: 5000,
+        pollIntervalMs: 25,
+        drainTimeoutMs: 250,
+        maxConcurrent: 1,
+      },
+    });
+    let failure = "";
+    commands = await laneCommands(sandbox, repo, undefined, {
+      ...port,
+      async run(executable, args, options) {
+        if (failure && args[0] === "worktree" && args[1] === "remove") {
+          if (failure === "unregister") {
+            rmSync(join(worktree, ".git"));
+            git("worktree", "prune", "--expire", "now");
+          }
+          const result = await port.run(executable, ["--version"], options);
+          return { ...result, exitCode: 1 };
+        }
+        return port.run(executable, args, options);
+      },
+    });
     const { cli, good } = commands;
     const release = (path = worktree, ...flags: string[]) =>
       cli(["lane", "release", "--worktree", path, "--pr", "42", ...flags]);
@@ -119,9 +143,21 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     expect(existsSync(worktree)).toBe(false);
     expect(git("branch", "--list", branch)).toBe("");
     mkdirSync(worktree);
-    await refused(/forge lane release --worktree .* --pr 42/);
+    const manual =
+      /no longer tracks.*worktree.*inspect.*delete.*yourself.*release again/i;
+    await refused(manual);
     rmSync(worktree, { recursive: true });
-    git("branch", branch, head);
+    git("worktree", "add", "-b", branch, worktree, head);
+    failure = "registered";
+    await refused(/Retry forge lane release --worktree .* --pr 42/);
+    failure = "unregister";
+    await refused(manual);
+    failure = "";
+    await refused(manual);
+    expect(readFileSync(tracked, "utf8")).toBe("feature\n");
+    expect(git("rev-parse", branch)).toBe(head);
+    rmSync(worktree, { recursive: true });
+
     pull("OPEN");
     expect((await release()).error?.message).toMatch(/MERGED/);
     expect(git("rev-parse", branch)).toBe(head);
