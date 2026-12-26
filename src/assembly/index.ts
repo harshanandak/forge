@@ -2440,8 +2440,12 @@ async function assemble(
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
     refused(op) {
-      if (op.startsWith("device."))
-        countRefusal(options.accessStorage?.() ?? deviceRoot, op);
+      try {
+        if (op.startsWith("device."))
+          countRefusal(options.accessStorage?.() ?? deviceRoot, op);
+      } catch {
+        return;
+      }
     },
     admit(blockId, declaredOp, dryRun, input) {
       if (cloudAuthorityMod !== undefined) {

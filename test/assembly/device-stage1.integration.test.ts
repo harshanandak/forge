@@ -59,6 +59,7 @@ test("even direct human-shaped requests on MCP and embedded hosts cannot access 
       }
     }
   } finally {
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await host.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -170,6 +171,22 @@ test.skipIf(process.platform !== "linux")(
       expect((await run("choose", { path })).ok).toBe(false);
       rmSync(join(home, ".forge"));
       expect(receipts).toHaveLength(0);
+      symlinkSync(join(home, "absent"), join(home, ".forge"));
+      expect((await run("choose", { path })).ok).toBe(false);
+      rmSync(join(home, ".forge"));
+      expect(receipts).toHaveLength(0);
+      expect(storage.read("folder.json")).toBeUndefined();
+      for (const entry of readdirSync(join(deviceRoot, "device-access"), {
+        withFileTypes: true,
+      })) {
+        if (entry.isFile()) {
+          const stored = readFileSync(
+            join(deviceRoot, "device-access", entry.name),
+            "utf8",
+          );
+          expect(stored).not.toContain(home);
+        }
+      }
       refuse = true;
       expect((await run("choose", { path })).ok).toBe(false);
       refuse = false;
@@ -207,6 +224,16 @@ test.skipIf(process.platform !== "linux")(
       substituted = earlier;
       expect(await run("read", { name: "sample" })).toEqual(denied);
       substituted = undefined;
+      const otherFolder = join(home, "second");
+      mkdirSync(otherFolder);
+      expect((await run("choose", { path: otherFolder })).ok).toBe(true);
+      expect(await run("list")).toMatchObject({
+        ok: true,
+        result: { files: [] },
+      });
+      expect(await run("read", { name: "sample" })).toEqual(denied);
+      expect(storage.read("folder.json")).not.toContain(path);
+      expect((await run("choose", { path })).ok).toBe(true);
       const current = storage.read("folder.json")!;
       storage.write(
         "folder.json",
@@ -418,6 +445,10 @@ test.skipIf(process.platform !== "linux")(
       expect(() => files.appendAudit?.("{}")).toThrow();
       chmodSync(home, 0o700);
       files.appendAudit?.("{}");
+      const directory = join(home, "device-access");
+      chmodSync(directory, 0o755);
+      expect(() => files.appendAudit?.("{}")).toThrow();
+      chmodSync(directory, 0o700);
       const uid = process.getuid!();
       const mocked = spyOn(process, "getuid").mockReturnValue(uid + 1);
       try {
@@ -477,6 +508,13 @@ test("hidden explicit device calls count once while discovery stays silent", asy
       { op: "device.read" },
       { caller: "human" },
     );
+    await dispatch(
+      host.catalog,
+      "catalog.search",
+      { query: "device" },
+      { caller: "human" },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(readdirSync(root)).not.toContain("device-access");
     await handlers.callTool("device_read", {});
     await handlers.callTool("catalog_call", { op: "device.list" });
@@ -497,6 +535,7 @@ test("hidden explicit device calls count once while discovery stays silent", asy
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(readFileSync(counter, "utf8").slice(0, 10)).toBe("0000000005");
   } finally {
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await host.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -622,3 +661,23 @@ test("Mac and Windows explain Linux-only access before prompting", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 }, 5000);
+
+test("failed account lookup cannot change a hidden tool refusal", async () => {
+  const root = mkdtempSync(join(tmpdir(), "device-count-"));
+  const host = await createAssembly({
+    root,
+    deviceRoot: root,
+    project: false,
+    accessStorage() {
+      throw new Error("account unavailable");
+    },
+  });
+  try {
+    expect(
+      await createMcpHandlers(host.mcpCatalog).callTool("device_read", {}),
+    ).toBeUndefined();
+  } finally {
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
