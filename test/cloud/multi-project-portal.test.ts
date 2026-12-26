@@ -72,13 +72,20 @@ function fixture() {
   };
   const databases: Record<string, Database> = {};
   const storages: Record<string, DurableState["storage"]> = {};
+  const contexts: Record<string, DurableState> = {};
   const projects: Record<string, Project> = {};
   const faults = { dark: new Set<string>() };
+  const resolved: string[] = [];
+  const fetched: string[] = [];
   const bindings = {
     ...vars,
     PROJECTS: {
-      idFromName: (name: string) => name,
+      idFromName: (name: string) => {
+        resolved.push(name);
+        return name;
+      },
       get: (id: unknown) => {
+        fetched.push(String(id));
         const found = projects[String(id)];
         if (found === undefined)
           return {
@@ -112,6 +119,7 @@ function fixture() {
       },
       socketResponse: () => new Response(null, { status: 101 }),
     } as unknown as DurableState;
+    contexts[name] = context;
     const project = new Project(context, bindings, browser);
     projects[name] = project;
     return project;
@@ -199,10 +207,18 @@ function fixture() {
       "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
     ).get(id)?.revoked_at;
   const ownerApprover = () => approverOf({ issuer: ISSUER, subject: OWNER });
+  const reconfigure = (selector: string) => {
+    const updated = { ...bindings, FORGE_V3_PROJECTS: selector };
+    for (const name of Object.keys(projects))
+      projects[name] = new Project(contexts[name]!, updated, browser);
+  };
   return {
     projects,
     bindings,
     faults,
+    resolved,
+    fetched,
+    reconfigure,
     provision,
     mint,
     signIn,
@@ -372,4 +388,80 @@ test("a portal header forged at the edge is stripped and a direct assertion is s
   expect((await direct()).status).toBe(200);
   expect(typeof f.revokedAt("beta", betaDevice.id)).toBe("number");
   expect((await direct()).status).toBe(403);
+});
+
+test("recovery revoke reaches bootstrap and admitted projects and never calls an unadmitted third project", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const approver = await f.ownerApprover();
+  const alphaOne = await f.mint("alpha", "alpha-one", approver);
+  const alphaTwo = await f.mint("alpha", "alpha-two", approver);
+  const betaOne = await f.mint("beta", "beta-one", approver);
+  const betaTwo = await f.mint("beta", "beta-two", approver);
+  const cookie = await f.signIn();
+
+  f.reconfigure("beta");
+  f.resolved.length = 0;
+  f.fetched.length = 0;
+
+  const refused = await f.revokeIn(cookie, "gamma", alphaOne.id);
+  expect(refused.status).toBe(400);
+  expect(refused.text).toContain("Device not revoked");
+  expect(f.resolved).not.toContain("gamma");
+  expect(f.fetched).not.toContain("gamma");
+
+  const revokedBeta = await f.revokeIn(cookie, "beta", betaOne.id);
+  expect([revokedBeta.status, revokedBeta.location]).toEqual([303, "/portal"]);
+  expect(typeof f.revokedAt("beta", betaOne.id)).toBe("number");
+  expect(f.revokedAt("alpha", alphaOne.id)).toBeNull();
+
+  const revokedAlpha = await f.revokeIn(cookie, "alpha", alphaOne.id);
+  expect([revokedAlpha.status, revokedAlpha.location]).toEqual([
+    303,
+    "/portal",
+  ]);
+  expect(typeof f.revokedAt("alpha", alphaOne.id)).toBe("number");
+
+  const revokedAll = await f.revokeAll(cookie);
+  expect(revokedAll.status).toBe(200);
+  expect(revokedAll.text).toContain("<code>alpha</code> revoked (1)");
+  expect(revokedAll.text).toContain("<code>beta</code> revoked (1)");
+  expect(typeof f.revokedAt("alpha", alphaTwo.id)).toBe("number");
+  expect(typeof f.revokedAt("beta", betaTwo.id)).toBe("number");
+  expect(f.resolved).not.toContain("gamma");
+  expect(f.fetched).not.toContain("gamma");
+});
+
+test("recovery revoke under a malformed selector revokes only bootstrap and never calls another project", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const approver = await f.ownerApprover();
+  const alphaDevice = await f.mint("alpha", "alpha-laptop", approver);
+  const betaDevice = await f.mint("beta", "beta-laptop", approver);
+  const cookie = await f.signIn();
+
+  f.reconfigure("alpha,alpha");
+  f.resolved.length = 0;
+  f.fetched.length = 0;
+
+  for (const target of ["beta", "gamma"] as const) {
+    const refused = await f.revokeIn(cookie, target, betaDevice.id);
+    expect(refused.status).toBe(400);
+    expect(refused.text).toContain("Device not revoked");
+  }
+  expect(f.resolved).not.toContain("beta");
+  expect(f.resolved).not.toContain("gamma");
+  expect(f.fetched).not.toContain("beta");
+  expect(f.fetched).not.toContain("gamma");
+
+  const revokedAll = await f.revokeAll(cookie);
+  expect(revokedAll.status).toBe(200);
+  expect(revokedAll.text).toContain("<code>alpha</code> revoked (1)");
+  expect(revokedAll.text).not.toContain("<code>beta</code>");
+  expect(typeof f.revokedAt("alpha", alphaDevice.id)).toBe("number");
+  expect(f.revokedAt("beta", betaDevice.id)).toBeNull();
+  expect(f.resolved).not.toContain("beta");
+  expect(f.fetched).not.toContain("beta");
 });

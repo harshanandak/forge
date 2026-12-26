@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import type { DeviceBrowserOptions } from "../../cloud/src/auth/device-browser.ts";
 import type { DirectoryPort } from "../../cloud/src/auth/directory.ts";
 import { Project } from "../../cloud/src/project.ts";
@@ -8,7 +8,7 @@ import { approverOf } from "../../cloud/src/tokens.ts";
 import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
 import type { IdentityClaims } from "../../src/ports/identity.ts";
 import { testIdentityVerifier } from "../contract/lib/identity-verifier.ts";
-import { guardFixture } from "./v3-project.fixture.ts";
+import { guardFixture, noWrites } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -417,4 +417,275 @@ test("v3 web-login and invite callbacks reach their handlers", async () => {
     expect(response.status).toBe(400);
     expect(outcome(await response.text())).toBe("wrong_state");
   }
+});
+
+const UNADMITTED_SELECTORS = ["beta", "a,a"] as const;
+const FORGED_SESSION = `__Host-forge_session=${"f".repeat(43)}`;
+
+const projectWithSelector = (
+  f: Fixture,
+  selector: string,
+  options: DeviceBrowserOptions = browser,
+) =>
+  new Project(
+    { ...f.context, testV3: false },
+    { ...f.env, FORGE_V3_PROJECTS: selector },
+    options,
+  );
+
+const postLogout = (project: Project, cookie: string) =>
+  project
+    .fetch(
+      new Request(`${ORIGIN}/logout`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          cookie,
+        },
+        body: "",
+      }),
+    )
+    .then(replyOf);
+
+const revokeAllPortal = (project: Project, cookie: string) =>
+  project
+    .fetch(
+      new Request(`${ORIGIN}/portal/revoke-all`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          cookie,
+        },
+        body: new URLSearchParams({ confirm: "yes" }).toString(),
+      }),
+    )
+    .then(replyOf);
+
+const mintOwnerToken = async (f: Fixture, device: string) => {
+  const approver = await approverOf({
+    issuer: env.CLERK_ISSUER,
+    subject: env.FORGE_OWNER_SUBJECT,
+  });
+  const minted = await issueV3Token(
+    writableStore(f.storage),
+    f.seal(),
+    {
+      device,
+      session: `${device}-run`,
+      agent: null,
+      harness: null,
+      ttlMs: 60_000,
+    },
+    Date.now(),
+    approver,
+  );
+  return { id: String(minted.id), token: String(minted.token) };
+};
+
+test("unadmitted bootstrap logout deletes a live session and keeps it refused after the selector is fixed", async () => {
+  for (const selector of UNADMITTED_SELECTORS) {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const admitted = productionProject(f);
+    await provisionV3(admitted, f);
+    const cookie = await signIn(admitted);
+    expect((await getPage(admitted, "/portal", cookie)).status).toBe(200);
+
+    const unadmitted = projectWithSelector(f, selector);
+    const out = await postLogout(unadmitted, cookie);
+    expect(out.status).toBe(303);
+    expect(out.headers.get("location")).toBe("/");
+    expect(out.headers.get("set-cookie")).toContain("__Host-forge_session=;");
+    expect(out.headers.get("set-cookie")).toContain("Max-Age=0");
+
+    const restored = projectWithSelector(f, "a");
+    const after = await getPage(restored, "/portal", cookie);
+    expect([after.status, after.headers.get("location")]).toEqual([
+      303,
+      "/login",
+    ]);
+  }
+});
+
+test("unadmitted bootstrap portal revoke and revoke-all revoke owner devices and stay refused after the selector is fixed", async () => {
+  for (const selector of UNADMITTED_SELECTORS) {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const admitted = productionProject(f);
+    await provisionV3(admitted, f);
+    const first = await mintOwnerToken(f, "recovery-one");
+    const second = await mintOwnerToken(f, "recovery-two");
+    const cookie = await signIn(admitted);
+
+    const unadmitted = projectWithSelector(f, selector);
+    const revoked = await revokePortal(unadmitted, first.id, cookie);
+    expect([revoked.status, revoked.headers.get("location")]).toEqual([
+      303,
+      "/portal",
+    ]);
+    const revokedAll = await revokeAllPortal(unadmitted, cookie);
+    expect(revokedAll.status).toBe(200);
+    expect(revokedAll.text).toContain("<code>a</code> revoked (1)");
+
+    const restored = projectWithSelector(f, "a");
+    for (const [index, token] of [first.token, second.token].entries()) {
+      const command = await restored.fetch(
+        f.request(
+          "command",
+          {
+            op: "issue.create",
+            requestId: `recovery-${selector}-${index}`,
+            input: { title: "After revoke" },
+            context: { actor: { kind: "agent", id: "fixture" } },
+          },
+          { authorization: `Bearer ${token}` },
+        ),
+      );
+      expect(command.status).toBe(401);
+      expect(await command.json()).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_REVOKED" },
+      });
+    }
+  }
+});
+
+test("unadmitted bootstrap refuses forged or expired recovery cookies with 403 and zero storage writes", async () => {
+  for (const selector of UNADMITTED_SELECTORS) {
+    const fresh = guardFixture(env);
+    using _freshDb = fresh.db;
+    const emptyProject = projectWithSelector(fresh, selector);
+    for (const run of [
+      () => postLogout(emptyProject, FORGED_SESSION),
+      () => revokePortal(emptyProject, "0".repeat(16), FORGED_SESSION),
+      () => revokeAllPortal(emptyProject, FORGED_SESSION),
+    ]) {
+      const observed = fresh.observeEffects();
+      const reply = await run();
+      expect(reply.status).toBe(403);
+      expect(JSON.parse(reply.text)).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_FORBIDDEN" },
+      });
+      expect(observed()).toEqual(noWrites);
+      expect(
+        fresh.db
+          .query("SELECT name FROM sqlite_schema WHERE type='table'")
+          .all(),
+      ).toEqual([]);
+    }
+
+    let now = 1_800_000_000_000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const seeded = guardFixture(env);
+      using _seededDb = seeded.db;
+      const admitted = productionProject(seeded);
+      await provisionV3(admitted, seeded);
+      const token = await mintOwnerToken(seeded, "keep-me");
+      const expiredCookie = await signIn(admitted);
+      const liveUnadmitted = projectWithSelector(seeded, selector);
+      for (const run of [
+        () => postLogout(liveUnadmitted, FORGED_SESSION),
+        () => revokePortal(liveUnadmitted, token.id, FORGED_SESSION),
+        () => revokeAllPortal(liveUnadmitted, FORGED_SESSION),
+      ]) {
+        const observed = seeded.observeEffects();
+        const reply = await run();
+        expect(reply.status).toBe(403);
+        expect(JSON.parse(reply.text)).toMatchObject({
+          ok: false,
+          error: { code: "AUTH_FORBIDDEN" },
+        });
+        expect(observed()).toEqual(noWrites);
+      }
+      now += 28_800_001;
+
+      const unadmitted = projectWithSelector(seeded, selector);
+      for (const cookie of [FORGED_SESSION, expiredCookie]) {
+        for (const run of [
+          () => postLogout(unadmitted, cookie),
+          () => revokePortal(unadmitted, token.id, cookie),
+          () => revokeAllPortal(unadmitted, cookie),
+        ]) {
+          const observed = seeded.observeEffects();
+          const reply = await run();
+          expect(reply.status).toBe(403);
+          expect(JSON.parse(reply.text)).toMatchObject({
+            ok: false,
+            error: { code: "AUTH_FORBIDDEN" },
+          });
+          expect(observed()).toEqual(noWrites);
+        }
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  }
+});
+
+test("unadmitted bootstrap refuses recovery revoke when membership cannot be confirmed", async () => {
+  const memberBrowser: DeviceBrowserOptions = {
+    upstream: {
+      begin: (state) =>
+        Promise.resolve(`https://clerk.example/oauth/authorize?s=${state}`),
+      verify: async (request, now) => {
+        const proof = new URL(request.url).searchParams.get("proof") ?? "";
+        const claims: IdentityClaims = {
+          issuer: env.CLERK_ISSUER,
+          subject: "user_Member1",
+          audience: env.CLERK_CLIENT_ID,
+          expiresAt: now + 3_600_000,
+          authenticatedAt: now - 1_000,
+        };
+        const result = await testIdentityVerifier(
+          new Map(proof === "owner" ? [[proof, claims]] : []),
+        ).verify(proof, env.CLERK_CLIENT_ID, now);
+        return {
+          ...result,
+          ...(result.ok ? { verifiedAudience: result.identity.audience } : {}),
+        };
+      },
+    },
+    redemption: { claimOnce: () => Promise.resolve(true) },
+    directory,
+  };
+  const f = guardFixture(env);
+  using _db = f.db;
+  const admitted = projectWithSelector(f, "a", memberBrowser);
+  await provisionV3(admitted, f);
+  const memberApprover = await approverOf({
+    issuer: env.CLERK_ISSUER,
+    subject: "user_Member1",
+  });
+  const minted = await issueV3Token(
+    writableStore(f.storage),
+    f.seal(),
+    {
+      device: "member-laptop",
+      session: "member-run",
+      agent: null,
+      harness: null,
+      ttlMs: 60_000,
+    },
+    Date.now(),
+    memberApprover,
+  );
+  const cookie = await signIn(admitted);
+
+  const unadmitted = projectWithSelector(f, "beta", memberBrowser);
+  const revoked = await revokePortal(unadmitted, String(minted.id), cookie);
+  expect(revoked.status).toBe(403);
+  expect(revoked.text).toContain("No access");
+  const revokedAll = await revokeAllPortal(unadmitted, cookie);
+  expect(revokedAll.status).toBe(403);
+  expect(revokedAll.text).toContain("No access");
+  const row = f.db
+    .query<{ revoked_at: number | null }, [string]>(
+      "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
+    )
+    .get(String(minted.id));
+  expect(row?.revoked_at).toBeNull();
 });
