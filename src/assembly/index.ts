@@ -5273,8 +5273,43 @@ async function assemble(
             target.blockId === "forge/cloud") &&
           hasCloudProjectFiles(root, stateRoot)
         ) {
-          const { deviceNoteWarnings } =
+          const { deviceNoteWarnings, checkSharedForget } =
             cloudAuthorityMod ?? (await ensureCloud()).authority;
+          if (
+            !mcp &&
+            !request.dryRun &&
+            target.blockId === "forge/memory" &&
+            target.declaredOp === "memory.forget" &&
+            record(request.input)?.undo !== true &&
+            record(result.result)?.status === "not_found"
+          )
+            await checkSharedForget(
+              record(result.result)?.id,
+              async () =>
+                (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+                  root,
+                  home,
+                  undefined,
+                  stateRoot,
+                ),
+              async (id) => {
+                const show = current.candidates.find(
+                  (c) =>
+                    c.builtin &&
+                    c.blockId === "forge/memory" &&
+                    c.declaredOp === "memory.show",
+                );
+                if (!show)
+                  refuse(
+                    "UNAVAILABLE",
+                    "Cannot check shared notes without memory.show.",
+                  );
+                return catalog.invoke(
+                  { ...request, op: show.op, input: { id, source: "shared" } },
+                  signal,
+                );
+              },
+            );
           const noted = await deviceNoteWarnings(
             {
               root,

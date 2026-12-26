@@ -47,7 +47,7 @@ import {
   type CloudReplyRefresherLaunchOptions,
 } from "./cloud-refresher-launch.ts";
 
-export { combinedSearch } from "./cloud-memory.ts";
+export { checkSharedForget, combinedSearch } from "./cloud-memory.ts";
 export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.

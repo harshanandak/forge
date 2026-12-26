@@ -835,6 +835,111 @@ async function unconnected(run: (m: Machine) => Promise<void>) {
 const added = async (m: Machine, input: object) =>
   (done(await m.call("memory.add", input)) as { id: string }).id;
 
+const forgetApproval = { by: "agent", reason: "remove fixture" };
+async function memoryCli(m: Machine, ...args: string[]) {
+  return (
+    await runCli(m.assembly.catalog, ["memory", ...args], {
+      caller: "human",
+      context: localContext(m.assembly, { kind: "human", id: "h1" }),
+    })
+  ).envelope;
+}
+const forgetCli = (m: Machine, id: string) =>
+  memoryCli(
+    m,
+    "forget",
+    "--input",
+    JSON.stringify({ id, approval: forgetApproval }),
+  );
+
+test("CLI forget refuses a shared note and gives a working proposal command", () =>
+  pair(serveHost, async (a, b) => {
+    const id = await added(a, note);
+    const command = ["propose-forget", id, "--source", "shared"];
+    expect(await forgetCli(b, id)).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: `This note is shared. Run forge memory ${command.join(" ")}. Nothing was changed.`,
+      },
+    });
+    expect(
+      done(await b.call("memory.show", { id, source: "shared" })),
+    ).toMatchObject({
+      status: "found",
+    });
+    expect(done(await memoryCli(b, ...command))).toMatchObject({
+      status: "proposed",
+    });
+  }));
+
+test("CLI forget preserves both copies when connected project writes are blocked", () =>
+  pair(
+    serveHost,
+    async (a, b) => {
+      await openStore(a, PREFIX.slice("project/".length));
+      const id = await added(a, note);
+      await b.bind();
+      expect(await added(b, { ...note, text: "shared" })).toBe(id);
+      await a.bind();
+      expect(await forgetCli(a, id)).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining(
+            "Local project-state writes",
+          ) as unknown,
+        },
+      });
+      expect(done(await a.call("memory.show", { id }))).toMatchObject({
+        status: "found",
+      });
+      expect(
+        done(await b.call("memory.show", { id, source: "shared" })),
+      ).toMatchObject({ status: "found" });
+    },
+    undefined,
+    false,
+  ));
+
+test("CLI forget keeps unconnected and device writes local", () =>
+  unconnected(async (m) => {
+    expect(done(await forgetCli(m, await added(m, note)))).toMatchObject({
+      status: "forgotten",
+    });
+    await m.bind();
+    const id = await added(m, { ...note, level: "device" });
+    expect(done(await forgetCli(m, id))).toMatchObject({ status: "forgotten" });
+    expect(m.calls).toHaveLength(0);
+  }));
+
+test("CLI forget retains a genuine miss and MCP forget stays local", () =>
+  pair(serveHost, async (a, b) => {
+    expect(done(await forgetCli(b, SHARED_ID))).toMatchObject({
+      status: "not_found",
+    });
+    const id = await added(a, note);
+    const before = b.calls.length;
+    const answer = await createMcpHandlers(
+      b.assembly.mcpCatalog,
+      { expose: ["memory.forget"] },
+      { context: b.context },
+    ).callTool("catalog_call", {
+      op: "memory.forget",
+      input: { id, approval: forgetApproval },
+    });
+    expect(answer).toMatchObject({ ok: true, result: { status: "not_found" } });
+    expect(b.calls).toHaveLength(before);
+  }));
+
+test("CLI forget reports an outage instead of a miss", () =>
+  lone(never, async (m) => {
+    expect(await forgetCli(m, SHARED_ID)).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+  }));
+
 test("every local answer that shows an older project note says it is only on this device", () =>
   unconnected(async (m) => {
     const id = await added(m, {
