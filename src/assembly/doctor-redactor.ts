@@ -2,7 +2,7 @@ import {
   isCredentialName,
   secretShape,
 } from "../blocks/agent-config/secrets.ts";
-import { redactReport } from "../blocks/report/redact.ts";
+import { normalizeReportText, redactReport } from "../blocks/report/redact.ts";
 
 interface LocalFacts {
   readonly hosts: readonly string[];
@@ -19,7 +19,7 @@ const domain = /[\p{L}\p{M}\p{N}_-]\.\p{L}/u;
 const forgeNames = new Set(["doctor.check", "check.runtime.version"]);
 
 function normalize(text: string) {
-  return text.normalize("NFKC").replace(/\\+/g, "/").toLowerCase();
+  return normalizeReportText(text).replace(/\\+/g, "/").toLowerCase();
 }
 
 export function redactDoctorReport(

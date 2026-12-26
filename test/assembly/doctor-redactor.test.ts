@@ -132,3 +132,26 @@ test("finished scan refuses a credential embedded in the mask", () =>
   }));
 test("empty credentials do not hide unrelated diagnostics", () =>
   expect(share({ password: "", detail: "ready" })).toContain("ready"));
+
+test.each([
+  { detail: "user=r%69ley" },
+  { detail: "user=ri\u200bley" },
+  { detail: "user=\\u0072iley" },
+  { "p%61ssword": "short-private-value" },
+  {
+    detail: "failed for short%2dprivate-value",
+    password: "short-private-value",
+  },
+])(
+  "hides escaped spellings of private names, keys and values: %j",
+  (report) => {
+    const result = redactDoctorReport(report, {
+      hosts: [],
+      users: ["riley"],
+      homes: [],
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/ley|private/);
+  },
+  5000,
+);
