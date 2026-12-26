@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "required": ["path"],
+  "properties": {
+    "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "id": { "type": "string", "minLength": 3, "maxLength": 132 },
+    "operation": { "type": "string", "minLength": 5, "maxLength": 43 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 300 }
+  },
+  "additionalProperties": false
+}
