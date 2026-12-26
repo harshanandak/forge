@@ -669,8 +669,14 @@ export async function selectCloud(
         (!sent ||
           (error instanceof ForgeFailure &&
             [
-              ...(issueWrite ? ["INPUT_CONFLICT"] : []),
-              "STORAGE_LIMIT_EXCEEDED",
+              ...(issueWrite
+                ? [
+                    "INPUT_CONFLICT",
+                    "NOT_FOUND",
+                    "QUOTA_EXHAUSTED",
+                    "STORAGE_LIMIT_EXCEEDED",
+                  ]
+                : []),
               "RATE_LIMITED",
               "AUTH_REQUIRED",
               "AUTH_INVALID",
