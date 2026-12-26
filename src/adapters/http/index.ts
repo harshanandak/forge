@@ -132,6 +132,11 @@ type Answer = {
   value: Record<string, unknown>;
   retryAfter?: number;
 };
+export type DeviceProof = (
+  origin: string,
+  project: string,
+  nonce?: string,
+) => string;
 export interface CloudHttp {
   /** The validated origin and project every request of this adapter goes to. */
   readonly origin: string;
@@ -149,26 +154,31 @@ export interface CloudHttp {
     route: LeaseRoute,
     body: LeaseWriteBody,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<LeaseResult>;
   leaseHolder(
     token: string,
     subject: string,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<LeaseResult>;
   command(
     token: string,
     body: CommandWire,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<CommandResult>;
   stateRead(
     token: string,
     body: State.StateReadRequest,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<StateAnswer<State.StateReadResult>>;
   stateCommit(
     token: string,
     body: State.StateCommitRequest,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<StateAnswer<State.StateCommitResult>>;
 }
 
@@ -529,6 +539,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     caller: AbortSignal | undefined,
     limit = maxBytes,
     retry: Retry = "never",
+    proof?: DeviceProof,
   ): Promise<Answer> {
     // Commands include the server's GitHub read plus policy, commit and transport work.
     const deadline = AbortSignal.timeout(
@@ -543,7 +554,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     });
     try {
       signal.throwIfAborted();
-      const pending = send(`${origin}/p/${project}/${path}`, {
+      const init: CloudRequestInit = {
         method,
         headers: {
           accept: "application/json",
@@ -553,7 +564,9 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         ...(body === undefined ? {} : { body }),
         redirect: "manual",
         signal,
-      });
+      };
+      const url = `${origin}/p/${project}/${path}`;
+      const pending = send(url, init);
       void pending.then(
         (response) => {
           if (signal.aborted)
@@ -561,7 +574,30 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         },
         () => undefined,
       );
-      const response = await Promise.race([pending, stop]);
+      let response = await Promise.race([pending, stop]);
+      if (
+        response.status === 403 &&
+        response.headers.get("X-Forge-Sign-In") === "required" &&
+        proof &&
+        token
+      ) {
+        void response.body?.cancel().catch(() => undefined);
+        const binding = await challengeProof(
+          origin,
+          project,
+          token,
+          proof,
+          signal,
+          send,
+        );
+        response = await Promise.race([
+          send(url, {
+            ...init,
+            headers: { ...init.headers, "X-Forge-Binding": binding },
+          }),
+          stop,
+        ]);
+      }
       if (response.status >= 300 && response.status < 400) {
         void response.body?.cancel().catch(() => undefined);
         throw unavailable("a redirect was refused");
@@ -628,6 +664,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     body: string | undefined,
     subject: string,
     caller: AbortSignal | undefined,
+    proof?: DeviceProof,
   ): Promise<LeaseResult> {
     if (!TOKEN.test(token))
       throw invalid("the device token is not well formed");
@@ -641,6 +678,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       caller,
       maxBytes,
       retry,
+      proof,
     );
     return decodeLease(answer, subject, body !== undefined);
   }
@@ -650,6 +688,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     token: string,
     body: State.StateReadRequest | State.StateCommitRequest,
     signal?: AbortSignal,
+    proof?: DeviceProof,
   ): Promise<StateAnswer<T>> {
     if (!TOKEN.test(token))
       throw invalid("the device token is not well formed");
@@ -664,6 +703,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       signal,
       Math.min(commandMax, 1_048_576),
       retry,
+      proof,
     );
     try {
       return decodeState<T>(answer.status, answer.value, call, project, token);
@@ -736,17 +776,18 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         throw unavailable("the login answer failed its checks");
       return { kind: "credential", credential: body.credential };
     },
-    leaseWrite: (token, route, body, signal) =>
-      lease(token, route, JSON.stringify(body), body.subject, signal),
-    leaseHolder: (token, subject, signal) =>
+    leaseWrite: (token, route, body, signal, proof) =>
+      lease(token, route, JSON.stringify(body), body.subject, signal, proof),
+    leaseHolder: (token, subject, signal, proof) =>
       lease(
         token,
         `holder?subject=${encodeURIComponent(subject)}`,
         undefined,
         subject,
         signal,
+        proof,
       ),
-    async command(token, body, signal) {
+    async command(token, body, signal, proof) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
       const wire = JSON.stringify(body);
@@ -758,8 +799,38 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         signal,
         commandMax,
         unknownCloudRetry(body.op),
+        proof,
       );
       return decodeCommand(answer, body, token);
     },
   };
+}
+
+export async function challengeProof(
+  origin: string,
+  project: string,
+  token: string,
+  proof: DeviceProof,
+  signal: AbortSignal,
+  send: CloudFetch = defaultCloudFetch,
+): Promise<string> {
+  const response = await send(`${origin}/p/${project}/bindingchallenge`, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "X-Forge-Binding": proof(origin, project),
+    },
+    signal,
+    redirect: "manual",
+  });
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => undefined);
+    throw unavailable("Sign in again with forge auth login.");
+  }
+  const nonce = object(
+    JSON.parse(await readBody(response, 512, signal)),
+  )?.nonce;
+  if (typeof nonce !== "string" || !/^[0-9a-f-]{36}$/.test(nonce))
+    throw unavailable("Invalid challenge");
+  return proof(origin, project, nonce);
 }

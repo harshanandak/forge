@@ -1,3 +1,4 @@
+import { restoreEnrollment } from "./device-proof.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { Unavailable } from "../generated/types.ts";
 import {
@@ -71,9 +72,12 @@ async function resolveStoredCredential(
       "AUTH_REQUIRED",
       "No usable cloud credential is stored; run forge auth login.",
     );
+  let privateKey: string | undefined;
   if (value.startsWith("[")) {
     try {
       const bundle: unknown = JSON.parse(value);
+      if (Array.isArray(bundle) && typeof bundle[1] === "string")
+        privateKey = bundle[1];
       value =
         Array.isArray(bundle) &&
         bundle.length === 2 &&
@@ -93,7 +97,7 @@ async function resolveStoredCredential(
       retry: "never",
       repair: "Run forge auth login again.",
     });
-  return { ...found, token: value };
+  return restoreEnrollment(found, { ...found, token: value }, privateKey);
 }
 
 export async function resolveCredential(

@@ -3,7 +3,10 @@ const grants = new WeakMap<object, Map<string, Grant>>();
 export const refusal = () =>
   Response.json(
     { error: "Sign in again with forge auth login." },
-    { status: 403, headers: { "Cache-Control": "no-store" } },
+    {
+      status: 403,
+      headers: { "X-Forge-Sign-In": "required", "Cache-Control": "no-store" },
+    },
   );
 export function grantMcp(
   project: object,

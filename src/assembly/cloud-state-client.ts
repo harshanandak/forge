@@ -1,3 +1,4 @@
+import { deviceProof } from "./device-proof.ts";
 // The async cloud lease client: claim, renew, release and holder over the project's lease routes. It
 // reads the stored credential for one exact key, keeps the caller's holder, and hands the request to
 // the HTTP adapter. It never writes a credential, opens local state or retries. Nothing calls it yet.
@@ -142,7 +143,8 @@ function cloudExchange(
         "INPUT_INVALID",
         "The cloud transport is bound to a different origin or project than the credential key.",
       );
-    return resolveCredential(credentials, key, now());
+    const credential = await resolveCredential(credentials, key, now());
+    return { ...credential, proof: deviceProof(credential) };
   }
 
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */
@@ -258,10 +260,10 @@ export function createCloudLeaseClient(
   const { stored, exchange, wired, contextFor } = cloudExchange(options);
 
   async function write(route: LeaseRoute, body: LeaseWriteBody) {
-    const { token, device } = await stored();
+    const { token, device, proof } = await stored();
     const holder = wired(body.holder, device);
     const { lease } = await exchange(
-      () => http.leaseWrite(token, route, { ...body, holder }, signal),
+      () => http.leaseWrite(token, route, { ...body, holder }, signal, proof),
       "reconcile_first",
     );
     // A success answer that echoes the presented token is refused whole, as unusable.
@@ -272,7 +274,7 @@ export function createCloudLeaseClient(
 
   return {
     async command(call, validate) {
-      const { token, device } = await stored();
+      const { token, device, proof } = await stored();
       const unknownRetry = unknownCloudRetry(call.op);
       const wire = {
         requestId: call.requestId,
@@ -288,7 +290,7 @@ export function createCloudLeaseClient(
           : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
       };
       const answer = await exchange(
-        () => http.command(token, wire, signal),
+        () => http.command(token, wire, signal, proof),
         unknownRetry,
         ForgeFailure,
         call.op,
@@ -344,9 +346,9 @@ export function createCloudLeaseClient(
     renew: (input) => write("renew", input),
     release: (input) => write("release", input),
     async holder(subject) {
-      const { token } = await stored();
+      const { token, proof } = await stored();
       const { lease } = await exchange(
-        () => http.leaseHolder(token, subject, signal),
+        () => http.leaseHolder(token, subject, signal, proof),
         "safe",
       );
       if (carriesToken(lease, token))
@@ -389,10 +391,10 @@ export function createCloudRecordClient(
     });
   return {
     async read(call) {
-      const { token, device } = await stored();
+      const { token, device, proof } = await stored();
       const body = { ...call, context: contextFor(call.context, device) };
       const { result } = await exchange(
-        () => http.stateRead(token, body, signal),
+        () => http.stateRead(token, body, signal, proof),
         "safe",
         CloudRecordRefusal,
       );
@@ -401,7 +403,7 @@ export function createCloudRecordClient(
       return result;
     },
     async commit(call, principal) {
-      const { token, device, id } = await stored();
+      const { token, device, id, proof } = await stored();
       const body = { ...call, context: contextFor(call.context, device) };
       if (signal?.aborted === true)
         throw failure("INVOCATION_CANCELLED", "The request was cancelled.");
@@ -409,7 +411,7 @@ export function createCloudRecordClient(
         const { result } = await exchange(
           () => {
             principal?.(id);
-            return http.stateCommit(token, body, signal);
+            return http.stateCommit(token, body, signal, proof);
           },
           "reconcile_first",
           CloudRecordRefusal,

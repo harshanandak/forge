@@ -1,3 +1,4 @@
+import { rememberEnrollment } from "./device-proof.ts";
 import { isValidHostId } from "../contract/scope-binding.ts";
 import {
   checkPin,
@@ -906,13 +907,16 @@ export function credentialStore(
       const found = load()[keyOf(key)];
       if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
         return undefined;
-      return {
-        id: found.id,
-        token: found.token,
-        device: found.device,
-        expiresAt: found.expiresAt,
-        ...(found.session === undefined ? {} : { session: found.session }),
-      };
+      return rememberEnrollment(
+        {
+          id: found.id,
+          token: found.token,
+          device: found.device,
+          expiresAt: found.expiresAt,
+          ...(found.session === undefined ? {} : { session: found.session }),
+        },
+        found.enrollment,
+      );
     },
     lookupProject(key, nowMs) {
       const text = files.read(PROJECT_CREDENTIAL_FILE);

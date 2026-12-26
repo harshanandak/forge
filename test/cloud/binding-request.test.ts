@@ -1,3 +1,6 @@
+import { createCloudHttp } from "../../src/adapters/http/index.ts";
+import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
+import { rememberEnrollment } from "../../src/assembly/device-proof.ts";
 import { framesSettled } from "../../cloud/src/binding-socket.ts";
 import { clerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { test, expect, setDefaultTimeout } from "bun:test";
@@ -167,6 +170,33 @@ for (const org of ["personal", "work"])
         expect(f.snapshot()).toEqual(before);
       };
       await denied(await proof("invented"));
+      const credential = rememberEnrollment(
+        {
+          id: String(token.id),
+          token: String(token.token),
+          device: "laptop",
+          expiresAt: new Date(Date.now() + 3600000).toISOString(),
+        },
+        {
+          ...signed,
+          signingPublicKey: signed.signingPublicKey!,
+          privateKey: Buffer.from(
+            await crypto.subtle.exportKey("pkcs8", device.privateKey),
+          ).toString("base64"),
+        },
+      );
+      const origin = "https://fixture.example";
+      const client = createCloudLeaseClient({
+        key: { origin, project: "a", identity: "root" },
+        credentials: { lookup: () => credential },
+        now: Date.now,
+        http: createCloudHttp({
+          origin,
+          project: "a",
+          fetch: (url, init) => f.fetch(new Request(url, init)),
+        }),
+      });
+      expect(await client.holder("state")).toBeNull();
       const valid = await proof(await challenge());
       expect((await holder(valid)).status).toBe(200);
       await denied(valid);
