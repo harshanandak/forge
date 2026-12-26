@@ -5,12 +5,19 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import type { ForgeError } from "../../generated/types.ts";
 import { STORE_GENERATION_MIGRATION_ID } from "./generation.ts";
 
+export function assertStoreCompatible(
+  db: SqlDatabase,
+  migrations: readonly Migration[] = stateMigrations,
+): void {
+  compatibilityCheck(db, migrations)();
+}
+
 export function assertStoreSchema(
   db: SqlDatabase,
   migrations: readonly Migration[] = stateMigrations,
   onMissing?: () => void,
 ): void {
-  compatibilityCheck(db, migrations)();
+  assertStoreCompatible(db, migrations);
   const tables = db.get(
     "SELECT count(*) AS found FROM sqlite_schema WHERE type='table' AND name IN ('state_migrations','state_records')",
   );
