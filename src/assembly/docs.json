@@ -50,6 +50,11 @@
       "summary": "Validate a block and report its digest.",
       "examples": [{ "input": { "path": "./example-block" } }]
     },
+    "block.new": {
+      "title": "Create a block scaffold",
+      "summary": "Write a five-file forge.block/1 starter directory and verify it with block.check without overwriting existing files.",
+      "examples": [{ "input": { "path": "./my-block" } }]
+    },
     "block.reconcile": {
       "title": "Reconcile custom blocks",
       "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",

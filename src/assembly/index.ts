@@ -3388,6 +3388,29 @@ async function assemble(
               warnings: call.warnings,
             };
           }
+          if (request.op === "block.new") {
+            checkCancellation(signal);
+            const { createBlockScaffold } = await import("./block-new.ts");
+            return {
+              ...success(
+                request.op,
+                createBlockScaffold(root, {
+                  path: String(input.path),
+                  ...(typeof input.id === "string" ? { id: input.id } : {}),
+                  ...(typeof input.operation === "string"
+                    ? { operation: input.operation }
+                    : {}),
+                  ...(typeof input.title === "string"
+                    ? { title: input.title }
+                    : {}),
+                  ...(typeof input.summary === "string"
+                    ? { summary: input.summary }
+                    : {}),
+                }),
+              ),
+              warnings: call.warnings,
+            };
+          }
           if (request.op === "block.check" || request.op === "block.add") {
             await ensureTrust(false);
             checkCancellation(signal);

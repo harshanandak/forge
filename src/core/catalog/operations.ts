@@ -51,6 +51,16 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "catalog/path.input.schema.json",
     callers: ["human", "agent"],
   },
+  "block.new": {
+    args: ["path"],
+    output: "catalog/block-new.output.schema.json",
+    context: "stateless",
+    idempotent: false,
+    stability: "experimental",
+    effects: ["files:write"],
+    input: "catalog/block-new.input.schema.json",
+    callers: ["human", "agent"],
+  },
   "block.reconcile": {
     output: "catalog/reconcile.output.schema.json",
     context: "stateless",
