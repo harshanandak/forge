@@ -649,46 +649,60 @@ function permissionRepair(failure: ForgeFailure, home: string, folder: string) {
   expect(failure.error.repair).toContain("current user only");
 }
 
-test("a legacy audit staging file survives the first append untouched", () => {
+test("stale audit staging files survive the first append untouched", () => {
   const s = sandbox();
   try {
     const files = createDeviceFiles(s.home, host());
     files.lock().release();
-    const stale = join(s.home, ".forge", "accounts", "audit.jsonl.new");
-    writeFileSync(stale, "old");
+    const path = join(s.home, ".forge", "accounts", "audit.jsonl");
+    const stale = [`${path}.new`, `${path}.abc.new`];
+    for (const file of stale) writeFileSync(file, "old");
     files.appendAudit!("first");
     expect(files.read("audit.jsonl")).toBe("first\n");
-    expect(readFileSync(stale, "utf8")).toBe("old");
+    for (const file of stale) expect(readFileSync(file, "utf8")).toBe("old");
   } finally {
     s.close();
   }
 });
 
-test("a failed first audit write cleans up and permits a new append", () => {
-  const s = sandbox();
-  try {
-    const files = createDeviceFiles(
-      s.home,
-      hook(() => true),
-    );
-    integrity(() => files.appendAudit!("failed"));
-    expect(readdirSync(join(s.home, ".forge", "accounts"))).toEqual([]);
-    const next = createDeviceFiles(s.home, host());
-    next.appendAudit!("next");
-    expect(next.read("audit.jsonl")).toBe("next\n");
-  } finally {
-    s.close();
-  }
-});
+for (const fragment of ["", '{"id":']) {
+  test(`first audit append recovers after ${fragment ? "a partial write" : "creation"}`, () => {
+    const s = sandbox();
+    try {
+      const files = createDeviceFiles(
+        s.home,
+        hook((path) => {
+          if (fragment) writeFileSync(path, fragment);
+          return true;
+        }),
+      );
+      integrity(() => files.appendAudit!('{"id":1}'));
+      const next = createDeviceFiles(s.home, host());
+      expect(next.read("audit.jsonl")).toBe(fragment);
+      const records: string[] = [];
+      const scan = () => next.scanAudit!((line) => records.push(line));
+      if (!fragment) {
+        scan();
+        expect(records).toEqual([]);
+      }
+      next.appendAudit!('{"id":2}');
+      scan();
+      expect(records).toEqual(['{"id":2}']);
+      expect(next.read("audit.jsonl")).toBe('{"id":2}\n');
+    } finally {
+      s.close();
+    }
+  });
+}
 
-test("two unlocked first audit writers preserve both records", () => {
+test("a second writer can append between audit creation and the first write", () => {
   const s = sandbox();
   try {
     const other = createDeviceFiles(s.home, host());
     const files = createDeviceFiles(
       s.home,
       hook((path) => {
-        if (path.endsWith(".new")) other.appendAudit!("winner");
+        if (basename(path) === "audit.jsonl") other.appendAudit!("winner");
         return false;
       }),
     );

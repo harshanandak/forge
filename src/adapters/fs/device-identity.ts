@@ -21,6 +21,7 @@ import { hostname } from "node:os";
 import type { DeviceIdentity } from "../../ports/device-identity.ts";
 import {
   createPrivateDirectory,
+  createPrivateEmptyFile,
   createPrivateFile,
   publishExclusive,
   removeDurable,
@@ -456,24 +457,10 @@ export function createDeviceFiles(
       ready(true);
       const path = target(AUDIT_FILE);
       if (!present(path)) {
-        const temporary = `${path}.${randomUUID()}.new`;
-        const fd = createPrivateFile(temporary, false);
         try {
-          try {
-            writeAllSync(fd, Buffer.from(`${line}\n`));
-            fsyncSync(fd);
-          } finally {
-            closeSync(fd);
-          }
-          checkFile(temporary);
-          try {
-            publishExclusive(temporary, path);
-            return;
-          } catch (error) {
-            if (code(error) !== "EEXIST") throw error;
-          }
-        } finally {
-          removeDurable(temporary);
+          createPrivateEmptyFile(path);
+        } catch (error) {
+          if (code(error) !== "EEXIST") throw error;
         }
       }
       const { fd, size } = openVerified(path, constants.O_RDWR, null);
