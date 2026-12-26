@@ -714,3 +714,36 @@ test("restored pending text inherits expiry unless explicitly cleared", async ()
     matched: 1,
   });
 }, 30000);
+
+test("conflict checks use the expiry of the accepted text and the pending edit separately", async () => {
+  const rule = { level: "device", scope: "alpha", tags: ["rule"] };
+  const start = async (acceptedEnd: string, pendingEnd: string | null) => {
+    const { call } = makeHarness(NOW_ISO);
+    const { id } = await accepted<{ id: string }>(call, {
+      ...rule,
+      text: "original marble",
+      validTo: acceptedEnd,
+    });
+    await call("memory.add", {
+      id,
+      expectRevision: 2,
+      text: "pending zircon",
+      validTo: pendingEnd,
+    });
+    return (text: string) => call("memory.add", { ...rule, text });
+  };
+  const live = await start(FUTURE, PAST);
+  expect(await live("pending zircon")).toMatchObject({ status: "added" });
+  let refusal: unknown;
+  await (
+    await start(FUTURE, PAST)
+  )("original marble").catch((error: unknown) => (refusal = error));
+  expect(String(refusal)).toContain("says the same thing");
+  for (const end of [FUTURE, null]) {
+    refusal = undefined;
+    await (
+      await start(PAST, end)
+    )("pending zircon").catch((error: unknown) => (refusal = error));
+    expect(String(refusal)).toContain("says the same thing");
+  }
+});

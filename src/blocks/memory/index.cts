@@ -1318,11 +1318,16 @@ function checkNewNote(
     for (const note of page) {
       const { record, value: old } = note;
       readSet.push({ key: record.key, expectRevision: record.revision });
-      if (old.deleted || isExpired(old, nowMs)) continue;
+      if (old.deleted) continue;
       const texts: string[] = [];
       for (const candidate of [old, old.proposal]) {
         if (candidate === undefined || candidate.scope !== value.scope)
           continue;
+        const validTo =
+          candidate.validTo === undefined
+            ? old.validTo
+            : (candidate.validTo ?? undefined);
+        if (isExpired({ validTo }, nowMs)) continue;
         if (foldedText(candidate.text) === folded)
           fail(
             "INPUT_INVALID",
