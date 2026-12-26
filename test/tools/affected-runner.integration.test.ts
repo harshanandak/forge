@@ -22,6 +22,7 @@ import {
   classifyChangeManifest,
   type ChangeManifest,
 } from "../../tools/ci/change-scope.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 const runner = resolve(import.meta.dir, "../../tools/ci/test-shards.ts");
 const scripts = (
@@ -58,13 +59,23 @@ function createSeed(serialPath: string) {
   const work = mkdtempSync(join(tmpdir(), "forge-affected-runner-seed-"));
   const write = checkoutWriter(work);
 
-  const git = (...args: string[]) =>
-    execFileSync("git", args, {
-      cwd: work,
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-    }).trim();
+  const git = (...args: string[]) => {
+    try {
+      execFileSync("git", [...NO_BACKGROUND_WORKTREE_PRUNE, ...args], {
+        cwd: work,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: join(work, "absent-gitconfig"),
+        },
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch (cause) {
+      throw new Error(`git ${args.join(" ")}: ${String(cause)}`, { cause });
+    }
+  };
   try {
     write(
       "package.json",
@@ -97,7 +108,7 @@ ${imports}test("fixture", () => {
 `,
       );
     }
-    git("init");
+    git("init", "--template=", "--initial-branch=main");
     git("add", ".");
     git(
       "-c",
@@ -108,8 +119,9 @@ ${imports}test("fixture", () => {
       "-m",
       "fixture",
     );
+    const head = readFileSync(join(work, ".git/refs/heads/main"), "utf8");
     const manifest = classifyChangeManifest(
-      { event: "push", testedSha: git("rev-parse", "HEAD") },
+      { event: "push", testedSha: head.trim() },
       work,
     );
     return { work, manifest };
