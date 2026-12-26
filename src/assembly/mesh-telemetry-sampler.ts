@@ -1,4 +1,4 @@
-import { cpus, freemem } from "node:os";
+import { cpus } from "node:os";
 import { statfs } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -6,7 +6,8 @@ import type { Metrics } from "../contract/mesh-telemetry.ts";
 
 interface Source {
   cpus: typeof cpus;
-  freemem: typeof freemem;
+  platform: NodeJS.Platform;
+  availableMemory: () => number;
   disk: (
     path: string,
   ) => Promise<{ bavail: bigint; bsize: bigint; blocks: bigint }>;
@@ -29,7 +30,7 @@ function snapshot(source: Source) {
       times.user,
       times.nice,
       times.sys,
-      times.irq,
+      source.platform === "win32" ? 0 : times.irq,
     ]) {
       if (!Number.isSafeInteger(n) || n < 0) unavailable();
       total += n;
@@ -41,7 +42,12 @@ function snapshot(source: Source) {
 export async function sampleMeshTelemetry(
   path: string,
   signal: AbortSignal,
-  source: Source = { cpus, freemem, disk: (p) => statfs(p, { bigint: true }) },
+  source: Source = {
+    cpus,
+    platform: process.platform,
+    availableMemory: () => process.availableMemory(),
+    disk: (p) => statfs(p, { bigint: true }),
+  },
 ): Promise<Metrics> {
   try {
     signal.throwIfAborted();
@@ -50,7 +56,7 @@ export async function sampleMeshTelemetry(
     const b = snapshot(source);
     const total = b.total - a.total,
       idle = b.idle - a.idle;
-    const free = source.freemem();
+    const free = source.availableMemory();
     const { bavail, bsize, blocks } = await source.disk(path);
     signal.throwIfAborted();
     if (

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { generateKeyPairSync, createHash, verify } from "node:crypto";
+import { generateKeyPairSync, createHash, sign, verify } from "node:crypto";
 import {
+  encodeTelemetry,
   signTelemetry,
   nextTelemetrySeq,
   verifyTelemetry,
@@ -60,28 +61,69 @@ test("canonical array and SPKI digest interoperate", () => {
     ),
   ).toBe(true);
 }, 5000);
+function resign(patch: Record<string, unknown>) {
+  const t = { ...local, ...patch };
+  const data = Buffer.from(
+    JSON.stringify([
+      "forge-mesh-telemetry-v1",
+      t.v,
+      t.nodeId,
+      t.role,
+      t.keyId,
+      t.seq,
+      t.sampledAtMs,
+      t.ttlMs,
+      t.cpuPressurePct,
+      t.freeMemoryMb,
+      t.freeDiskMb,
+    ]),
+  );
+  return { ...t, signature: sign(null, data, privateKey).toString("base64") };
+}
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const alternate =
+  local.signature.slice(0, 85) +
+  alphabet.charAt(alphabet.indexOf(local.signature.charAt(85)) + 1) +
+  "==";
+test("alternate pad bits preserve the signed bytes", () => {
+  expect(verifyTelemetry(resign({}), lookup, now, 0)).toEqual(local);
+  expect(Buffer.from(alternate, "base64")).toEqual(
+    Buffer.from(local.signature, "base64"),
+  );
+}, 5000);
+test("reject non-string key identifiers before serialization", () => {
+  expect(() =>
+    encodeTelemetry(resign({ keyId: { toString: () => local.keyId } })),
+  ).toThrow(invalid);
+}, 5000);
 for (const [name, value] of Object.entries({
   extra: { ...local, extra: true },
-  missing: { ...local, seq: undefined },
+  missing: resign({ seq: undefined }),
   null: null,
-  version: { ...local, v: 2 },
+  version: resign({ v: 2 }),
   unknown: signed({ nodeId: "unknown" }),
-  keyId: { ...local, keyId: "bad" },
+  keyId: resign({ keyId: "bad" }),
   role: signed({ role: "hub" }),
-  relay: { ...local, role: "relay" },
+  relay: resign({ role: "relay" }),
   future: signed({ sampledAtMs: now + 60001 }),
   expired: signed({ sampledAtMs: now - 5000 }),
-  short: { ...local, ttlMs: 4999 },
-  unlimited: { ...local, ttlMs: 300001 },
-  fraction: { ...local, seq: 1.2 },
-  overflow: { ...local, seq: 2 ** 53 },
-  negative: { ...local, cpuPressurePct: -1 },
-  pressure: { ...local, cpuPressurePct: 101 },
-  memory: { ...local, freeMemoryMb: -1 },
-  disk: { ...local, freeDiskMb: Infinity },
+  fractionalLifetime: resign({ ttlMs: 5000.5 }),
+  nonfinite: resign({ cpuPressurePct: NaN }),
+  short: resign({ ttlMs: 4999 }),
+  unlimited: resign({ ttlMs: 300001 }),
+  fraction: resign({ seq: 1.2 }),
+  overflow: resign({ seq: 2 ** 53 }),
+  negative: resign({ cpuPressurePct: -1 }),
+  pressure: resign({ cpuPressurePct: 101 }),
+  memory: resign({ freeMemoryMb: -1 }),
+  disk: resign({ freeDiskMb: Infinity }),
   signature: { ...local, signature: signed({ seq: 2 }).signature },
+  noncanonical: { ...local, signature: alternate },
+  negativeZero: resign({ freeDiskMb: -0 }),
+  negativeZeroCpu: resign({ cpuPressurePct: -0 }),
   encoding: { ...local, signature: "bad" },
-  timestamp: { ...local, sampledAtMs: "0" },
+  timestamp: resign({ sampledAtMs: String(now) }),
 }))
   test(
     "reject telemetry " + name,
@@ -120,6 +162,7 @@ test("replay after sender restart and clock rollback", () => {
 test("expiry retains sequence against older live samples", () => {
   const table = new TelemetryTable();
   table.accept(local, lookup, now);
+  expect(table.get("one", NaN)).toBeUndefined();
   expect(table.get("one", now + 5000)).toBeUndefined();
   expect(() =>
     table.accept(signed({ seq: now - 1, ttlMs: 300000 }), lookup, now + 5000),
@@ -143,20 +186,22 @@ test("peer cap retains all 256 peers", () => {
   expect(table.get("0", now)?.seq).toBe(now + 1);
 }, 5000);
 const signal = new AbortController().signal;
+const peer = signed({ nodeId: "two" });
 function setup() {
   let sent = 0;
   const options = {
     enabled: true,
     local,
-    lookup,
+    peerId: peer.nodeId,
+    lookup: () => lookup("one"),
     table: new TelemetryTable(),
     now: () => now,
   };
   const channel = {
     encrypted: true,
-    exchange(frame: Uint8Array) {
+    exchange(_frame: Uint8Array): Promise<Uint8Array> {
       sent++;
-      return Promise.resolve(frame);
+      return Promise.resolve(encodeTelemetry(peer));
     },
   };
   return { options, channel, sent: () => sent };
@@ -169,7 +214,37 @@ test("disabled sends nothing", async () => {
 test("encrypted exchange", async () => {
   const { channel, options } = setup();
   await exchangeTelemetry(channel, options, signal);
-  expect(options.table.get("one", now)).toEqual(local);
+  expect(options.table.get("two", now)).toEqual(peer);
+}, 5000);
+for (const [name, reply] of Object.entries({
+  reflection: JSON.stringify(local),
+  thirdParty: JSON.stringify(signed({ nodeId: "three" })),
+  duplicate: JSON.stringify(peer).replace("{", '{"seq":1,'),
+  negativeZero: JSON.stringify(peer).replace(
+    '"freeDiskMb":0',
+    '"freeDiskMb":-0',
+  ),
+}))
+  test(
+    "reject exchange " + name,
+    async () => {
+      const { channel, options } = setup();
+      channel.exchange = () => Promise.resolve(Buffer.from(reply));
+      await expect(exchangeTelemetry(channel, options, signal)).rejects.toThrow(
+        invalid,
+      );
+      for (const id of ["one", "two", "three"])
+        expect(options.table.get(id, now)).toBeUndefined();
+    },
+    5000,
+  );
+test("refuse a connection to our own identity", async () => {
+  const { channel, options, sent } = setup();
+  options.peerId = local.nodeId;
+  await expect(exchangeTelemetry(channel, options, signal)).rejects.toThrow(
+    invalid,
+  );
+  expect(sent()).toBe(0);
 }, 5000);
 for (const kind of [
   "unencrypted",
@@ -186,7 +261,7 @@ for (const kind of [
         options.local = signed({ nodeId: "a".repeat(4096) });
       if (kind === "oversized reply")
         channel.exchange = () =>
-          Promise.resolve(Buffer.from(JSON.stringify(local).padEnd(4097)));
+          Promise.resolve(Buffer.from(JSON.stringify(peer).padEnd(4097)));
       if (kind === "bad JSON")
         channel.exchange = () => Promise.resolve(Buffer.from("{"));
       await expect(exchangeTelemetry(channel, options, signal)).rejects.toThrow(
@@ -210,7 +285,8 @@ function source(bavail = 0n) {
         },
       ];
     },
-    freemem: () => 1048576,
+    platform: "linux" as const,
+    availableMemory: () => 1048576,
     disk() {
       return Promise.resolve({ blocks: 2n ** 44n, bavail, bsize: 4096n });
     },
@@ -234,13 +310,14 @@ for (const [label, blocks] of [
 test("abort during CPU sampling", async () => {
   const control = new AbortController();
   const pending = sampleMeshTelemetry(".", control.signal, source());
-  control.abort();
-  await expect(pending).rejects.toThrow();
+  const reason = new Error("cancel sampling");
+  control.abort(reason);
+  await expect(pending).rejects.toBe(reason);
 }, 5000);
 for (const [label, patch] of Object.entries({
   empty: { cpus: () => [] },
   stalled: { cpus: () => source().cpus() },
-  memory: { freemem: () => NaN },
+  memory: { availableMemory: () => NaN },
   negative: source(-1n),
   impossible: source(2n ** 45n),
   failure: {
@@ -265,4 +342,22 @@ test("extra outbound fields never reach the channel", async () => {
     exchangeTelemetry(channel, { ...options, local: extra }, signal),
   ).rejects.toThrow(invalid);
   expect(sent()).toBe(0);
+}, 5000);
+
+test("Windows system time already includes interrupt time", async () => {
+  const input = source();
+  const cpus = () =>
+    input.cpus().map((cpu) => ({
+      ...cpu,
+      times: { ...cpu.times, sys: cpu.times.user, irq: cpu.times.user },
+    }));
+  for (const [platform, expected] of [
+    ["win32", 40],
+    ["linux", 50],
+  ] as const) {
+    expect(
+      (await sampleMeshTelemetry(".", signal, { ...input, platform, cpus }))
+        .cpuPressurePct,
+    ).toBe(expected);
+  }
 }, 5000);

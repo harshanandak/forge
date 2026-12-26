@@ -1,5 +1,7 @@
+import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
 import {
   encodeTelemetry,
+  natural,
   verifyTelemetry,
   invalidTelemetry,
   type Lookup,
@@ -19,6 +21,7 @@ export class TelemetryTable {
     });
   }
   get(id: string, now: number): Telemetry | undefined {
+    if (!natural(now)) return;
     const row = this.#rows.get(id);
     if (row?.value && now - row.value.sampledAtMs >= row.value.ttlMs)
       delete row.value;
@@ -32,6 +35,7 @@ interface Channel {
 interface Options {
   enabled: boolean;
   local: Telemetry;
+  peerId: string;
   lookup: Lookup;
   table: TelemetryTable;
   now: () => number;
@@ -43,7 +47,8 @@ export async function exchangeTelemetry(
 ): Promise<void> {
   if (options.enabled !== true) return;
   signal.throwIfAborted();
-  if (channel.encrypted !== true) invalidTelemetry();
+  if (channel.encrypted !== true || options.peerId === options.local.nodeId)
+    invalidTelemetry();
   const frame = encodeTelemetry(options.local);
   if (frame.length > 4096) invalidTelemetry();
   const reply = await channel.exchange(frame, signal);
@@ -52,9 +57,13 @@ export async function exchangeTelemetry(
     invalidTelemetry();
   let raw: unknown;
   try {
-    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(reply));
+    raw = parseJsonWithUniqueNames(
+      new TextDecoder("utf-8", { fatal: true }).decode(reply),
+    );
   } catch {
     invalidTelemetry();
   }
+  if ((raw as Partial<Telemetry> | null)?.nodeId !== options.peerId)
+    invalidTelemetry();
   options.table.accept(raw, options.lookup, options.now());
 }

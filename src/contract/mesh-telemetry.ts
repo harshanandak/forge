@@ -34,8 +34,8 @@ export function invalidTelemetry(): never {
     retry: "never",
   });
 }
-function natural(n: number) {
-  return Number.isSafeInteger(n) && n >= 0;
+export function natural(n: number) {
+  return Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0);
 }
 export function nextTelemetrySeq(last: number, now: number): number {
   if (!natural(last) || !natural(now) || last === Number.MAX_SAFE_INTEGER)
@@ -69,6 +69,7 @@ function bytes(t: Telemetry) {
     Reflect.ownKeys(t).length !== fields.length + 1 ||
     ![...fields, "signature"].every((k) => Object.hasOwn(t, k)) ||
     t.v !== 1 ||
+    typeof t.keyId !== "string" ||
     typeof t.nodeId !== "string" ||
     !t.nodeId.trim() ||
     t.nodeId.trim() !== t.nodeId ||
@@ -83,6 +84,7 @@ function bytes(t: Telemetry) {
     !natural(t.freeMemoryMb) ||
     !natural(t.freeDiskMb) ||
     !Number.isFinite(t.cpuPressurePct) ||
+    Object.is(t.cpuPressurePct, -0) ||
     t.cpuPressurePct < 0 ||
     t.cpuPressurePct > 100
   )
@@ -143,7 +145,6 @@ export function verifyTelemetry(
 export function encodeTelemetry(value: Telemetry): Buffer {
   bytes(value);
   if (
-    typeof value.keyId !== "string" ||
     !/^sha256:[0-9a-f]{64}$/.test(value.keyId) ||
     typeof value.signature !== "string" ||
     !/^[A-Za-z0-9+/]{86}==$/.test(value.signature)
