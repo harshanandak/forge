@@ -14,6 +14,7 @@ import {
   StoreRestoringError,
   holdPrivateDeviceRoot,
   openDeviceRecordStore,
+  recoverDevicePublication,
   type PrivateDeviceRoot,
 } from "../adapters/store-sqlite/index.ts";
 import {
@@ -294,13 +295,27 @@ export class LocalState {
     if (!pending) this.#alreadyExists();
     return this.#publish(pending, initialize, true, signal);
   }
+  async #initializeMissing(signal?: AbortSignal, busyTimeoutMs?: number) {
+    const pending = this.#stage();
+    if (pending)
+      await this.#publish(
+        pending,
+        async (staged) => {
+          await staged.open(true, signal, false, busyTimeoutMs);
+        },
+        false,
+        signal,
+      );
+  }
   #stage() {
-    const security = storeSecurity();
+    const device = this.#deviceRecords || this.#readAuthority !== undefined;
+    const security = device ? deviceStoreSecurity(false) : storeSecurity();
     const files = security
       ? securedFileOps(security, this.#directories)
       : this.#directories;
     ensurePrivateDirectory(dirname(this.#path), this.#directories);
     if (existsSync(this.#path)) return undefined;
+    if (device) security?.directory(dirname(this.#path));
     const directory = makePrivateTempDirectory(`${this.#path}.reinit-`, files);
     const path = join(directory, "state.sqlite");
     try {
@@ -377,8 +392,7 @@ export class LocalState {
       if (syncFailed && typeof this.#upgrade === "function")
         this.#upgrade({
           code: "STORE_DURABILITY",
-          message:
-            "Forge created the project store but could not sync its folder. A system crash could lose the store.",
+          message: `Forge created the ${this.#projectRoot ? "project" : "device"} store but could not sync its folder. A system crash could lose the store.`,
         });
       return result;
     } finally {
@@ -400,12 +414,16 @@ export class LocalState {
       (!write ? this.#entries.get(false) : undefined);
     if (current) return current;
     const readGuard = write ? undefined : await this.#readAuthority?.();
+    let checkedUnderAuthority = false;
     let exists = false;
     if (!this.#deviceRecords) {
       const exit = readGuard?.();
       using _section = { [Symbol.dispose]: () => exit?.() };
       exists = existsSync(this.#path);
       exit?.verify?.();
+      if (exists && exit && this.#readAuthority)
+        this.#recoverTrust(false, exit);
+      checkedUnderAuthority = exit?.verify !== undefined;
       if (!exists && requireExisting) return undefined;
     }
     if (!this.#deviceRecords && !exists) {
@@ -414,17 +432,8 @@ export class LocalState {
       if (!write) return undefined;
       if (this.#projectRoot === undefined) await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
-      if (this.#projectRoot !== undefined) {
-        const pending = this.#stage();
-        if (pending)
-          await this.#publish(
-            pending,
-            async (staged) => {
-              await staged.open(true, signal, false, busyTimeoutMs);
-            },
-            false,
-            signal,
-          );
+      if (this.#projectRoot !== undefined || this.#readAuthority) {
+        await this.#initializeMissing(signal, busyTimeoutMs);
         exists = true;
       }
     }
@@ -434,10 +443,11 @@ export class LocalState {
       const guard = authority
         ? () => authority.enter(() => this.#beforeWrite?.())
         : readGuard;
-      if (write && this.#projectRoot !== undefined && exists && guard) {
+      if (exists && guard && !checkedUnderAuthority) {
         const exit = guard();
         using _publication = { [Symbol.dispose]: exit };
         exit.verify?.();
+        if (write && this.#readAuthority) this.#recoverTrust(true, exit);
       }
       return await this.#openEntry(
         write,
@@ -449,6 +459,25 @@ export class LocalState {
       );
     } finally {
       if (!this.#entries.has(write)) authority?.close();
+    }
+  }
+  #recoverTrust(write: boolean, exit: StoreGuardExit) {
+    try {
+      recoverDevicePublication(
+        this.#path,
+        write,
+        deviceStoreSecurity(true),
+        exit,
+      );
+    } catch (error) {
+      throw new StateUnavailable({
+        kind: "unavailable",
+        reason: "Device trust store publication could not be verified",
+        remedy:
+          error instanceof Error && "remedy" in error
+            ? String(error.remedy)
+            : "Check private device directory permissions",
+      });
     }
   }
   async #openEntry(
@@ -471,12 +500,32 @@ export class LocalState {
       result = await openDeviceRecordStore(
         this.#path,
         !write,
-        () => deviceStoreSecurity(!write),
+        (verifyOnly) => deviceStoreSecurity(verifyOnly || !write),
         strictRead,
         undefined,
         {},
         existingOnly,
         busyTimeoutMs,
+        async (path, verify) => {
+          const creator = new LocalState(
+            path,
+            sqliteStore,
+            undefined,
+            undefined,
+            undefined,
+            verify,
+            undefined,
+            () => {
+              verify();
+              return openAuthorityLock(dirname(path), {
+                scope: "device-records",
+              });
+            },
+            this.#upgrade,
+          );
+          creator.#deviceRecords = true;
+          await creator.#initializeMissing(signal, busyTimeoutMs);
+        },
       );
       if (!result) return undefined;
     } else {

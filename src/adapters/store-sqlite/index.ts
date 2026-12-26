@@ -3,6 +3,7 @@ import {
   UnsafeDeviceAncestor,
 } from "./windows-device-path.ts";
 import {
+  readdirSync,
   realpathSync,
   lstatSync,
   mkdirSync,
@@ -22,7 +23,11 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
-import { withoutAuthorityBusyWait } from "./authority-lock.ts";
+import {
+  openAuthorityLock,
+  openDeviceTrustReadGuard,
+  withoutAuthorityBusyWait,
+} from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
@@ -64,7 +69,7 @@ import {
   STORE_GENERATION_MAX,
   STORE_GENERATION_TABLE,
 } from "../../core/state/generation.ts";
-import type { PrivateFileGuard } from "./private-files.ts";
+import { privateEntry, type PrivateFileGuard } from "./private-files.ts";
 
 interface Binding {
   exec(sql: string): unknown;
@@ -327,16 +332,75 @@ function prepareDeviceDirectories(root: string, readOnly: boolean): void {
   }
 }
 
-function deviceRecordPath(
+class InterruptedPublication extends Error {
+  readonly remedy =
+    "Run a command that writes to this device store with write access, then retry";
+}
+
+export function recoverDevicePublication(
+  path: string,
+  write: boolean,
+  security: PrivateFileGuard | undefined,
+  exit: StoreGuardExit,
+): void {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file?.isFile() || file.nlink !== 2n || !file.ino) return;
+  const root = dirname(path);
+  if (!privateEntry(root, true)) return;
+  security?.directory(root);
+  const prefix = basename(path) + ".reinit-";
+  for (const name of readdirSync(root)) {
+    if (
+      !name.startsWith(prefix) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        name.slice(prefix.length),
+      )
+    )
+      continue;
+    const directory = join(root, name);
+    if (!privateEntry(directory, true)) continue;
+    const release = security?.holdDirectory?.(directory);
+    using _held = { [Symbol.dispose]: () => release?.() };
+    security?.directory(directory);
+    const staged = join(directory, "state.sqlite");
+    const candidate = lstatSync(staged, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (
+      !candidate?.isFile() ||
+      candidate.dev !== file.dev ||
+      candidate.ino !== file.ino ||
+      candidate.nlink !== 2n
+    )
+      continue;
+    if (!write)
+      throw new InterruptedPublication("Device store publication interrupted");
+    exit.verify?.();
+    const current = lstatSync(path, { bigint: true });
+    if (
+      current.dev !== file.dev ||
+      current.ino !== file.ino ||
+      current.nlink !== 2n
+    )
+      return;
+    removeDurable(staged);
+    return;
+  }
+}
+
+async function deviceRecordPath(
   path: string,
   readOnly: boolean,
   strictRead: boolean,
   root = realStorePath(dirname(path)),
   createMissingFile = false,
-): string | undefined {
+  verifySecurity?: () => PrivateFileGuard | undefined,
+  initialize?: (records: string, verify: () => void) => Promise<void>,
+): Promise<string | undefined> {
   prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
-  const existing = deviceRecordEntry(records);
+  const existing = lstatSync(records, { throwIfNoEntry: false });
   if (readOnly && !existing && !createMissingFile) return;
   if (!lstatSync(root, { throwIfNoEntry: false })) return;
 
@@ -345,6 +409,30 @@ function deviceRecordPath(
   enforceDeviceMode(root, directory, 0o700, strictRead);
   if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
     throw new Error(deviceRecordOpenFailure);
+  if (!existing && initialize && (!readOnly || createMissingFile)) {
+    assertStoreFilesystem(records, undefined, root, true);
+    const identity = assertDeviceRecordIdentity(root, undefined);
+    await initialize(records, () => {
+      assertDeviceRecordIdentity(root, undefined, identity);
+      prepareDeviceDirectories(root, true);
+    });
+  }
+  if (
+    initialize &&
+    lstatSync(records, { throwIfNoEntry: false })?.nlink === 2
+  ) {
+    const write = !readOnly || createMissingFile;
+    const authority = write
+      ? await openAuthorityLock(root, { scope: "device-records" })
+      : undefined;
+    using _authority = { [Symbol.dispose]: () => authority?.close() };
+    const exit = authority
+      ? authority.enter(() => prepareDeviceDirectories(root, true))
+      : (await openDeviceTrustReadGuard(root, "records.sqlite.lock"))();
+    using _publication = { [Symbol.dispose]: exit };
+    exit.verify?.();
+    recoverDevicePublication(records, write, verifySecurity?.(), exit);
+  }
   const file = deviceRecordEntry(records);
   if (file) enforceDeviceMode(records, file, 0o600, strictRead);
   if (!readOnly || file || createMissingFile) return records;
@@ -434,7 +522,7 @@ export function holdPrivateDeviceRoot(
 export async function openDeviceRecordStore(
   path: string,
   readOnly: boolean,
-  getSecurity: () => PrivateFileGuard | undefined,
+  getSecurity: (verifyOnly?: boolean) => PrivateFileGuard | undefined,
   strictRead = false,
   prepareLocation:
     typeof prepareWindowsDevicePath | undefined = process.platform === "win32"
@@ -443,6 +531,7 @@ export async function openDeviceRecordStore(
   hooks: RestoreHooks = {},
   existingOnly = false,
   busyTimeoutMs?: number,
+  initialize?: (records: string, verify: () => void) => Promise<void>,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -468,12 +557,14 @@ export async function openDeviceRecordStore(
           return;
         }
       }
-      const records = deviceRecordPath(
+      const records = await deviceRecordPath(
         path,
         noCreate,
         readOnly && strictRead,
         root,
         existingOnly && !readOnly,
+        () => getSecurity(true),
+        initialize,
       );
       if (records === undefined) return;
       security ??= getSecurity();
@@ -484,12 +575,13 @@ export async function openDeviceRecordStore(
       ).open({
         path: records,
         readOnly,
-        existingOnly: readOnly,
+        existingOnly: readOnly || initialize !== undefined,
         ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
       });
       return result.ok ? result : failure;
     } catch (error) {
-      return error instanceof UnsafeDeviceAncestor
+      return error instanceof UnsafeDeviceAncestor ||
+        error instanceof InterruptedPublication
         ? {
             ...failure,
             unavailable: {
