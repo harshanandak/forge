@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
@@ -530,5 +531,169 @@ test("backup into a pre-existing empty output directory succeeds", async () => {
       "proj.sqlite",
       "serve-meta.sqlite",
     ]);
+  });
+}, 30_000);
+
+const registryFile = "serve-meta.sqlite";
+const readerQuery =
+  "SELECT value FROM serve_meta WHERE key='min_reader_version'";
+
+function setReader(dir: string, value: string): void {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    db.prepare(
+      "INSERT INTO serve_meta (key, value) VALUES ('min_reader_version', ?)",
+    ).run(value);
+  } finally {
+    db.close();
+  }
+}
+
+function directoryHashes(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir).map((name) => {
+      const bytes = readFileSync(join(dir, name));
+      return [name, createHash("sha256").update(bytes).digest("hex")];
+    }),
+  );
+}
+
+test("a registry without a minimum reader opens without changing its files", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const before = directoryHashes(dataDir);
+    await invoke("serve.backup", { dataDir, out: join(root, "backup") });
+    expect(directoryHashes(dataDir)).toEqual(before);
+    const db = new DatabaseSync(join(dataDir, registryFile));
+    try {
+      expect(db.prepare(readerQuery).get()).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+}, 30_000);
+
+test("a supported reader opens and backup and restore preserve its exact value", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "2");
+    await invoke("serve.register", { dataDir, project: "proj" });
+    await invoke("serve.backup", { dataDir, out });
+    await invoke("serve.restore", { dataDir: restored, from: out });
+    for (const dir of [dataDir, out, restored]) {
+      const db = new DatabaseSync(join(dir, registryFile));
+      try {
+        expect(db.prepare(readerQuery).get()?.value).toBe("2");
+      } finally {
+        db.close();
+      }
+    }
+  });
+}, 30_000);
+
+function registryContents(dir: string) {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    return {
+      schema: db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all(),
+      meta: db.prepare("SELECT * FROM serve_meta ORDER BY key").all(),
+      projects: db.prepare("SELECT * FROM serve_projects").all(),
+      seals: db.prepare("SELECT * FROM serve_seals").all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("a newer reader is refused before switching DELETE journaling to WAL", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    db.exec("PRAGMA journal_mode=DELETE");
+    db.close();
+    await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+      "newer Forge",
+    );
+    const reopened = new DatabaseSync(path);
+    try {
+      const mode = reopened.prepare("PRAGMA journal_mode").get();
+      expect(mode?.journal_mode).toBe("delete");
+    } finally {
+      reopened.close();
+    }
+  });
+}, 30_000);
+
+test("every Serve entry point refuses a newer reader without changing rows or schema", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    const bytes = readFileSync(join(dataDir, registryFile));
+    const before = directoryHashes(dataDir);
+    const files = [
+      { name: registryFile, bytes: bytes.length, sha256: before[registryFile] },
+    ];
+    writeFileSync(
+      join(dataDir, "manifest.json"),
+      JSON.stringify({ version: 1, createdAt: 1, files }),
+    );
+    const snapshot = registryContents(dataDir);
+    const project = "proj";
+    const cases = {
+      "serve.init": { dataDir },
+      "serve.register": { dataDir, project },
+      "serve.start": { dataDir, port: 0 },
+      "serve.device-mint": {
+        dataDir,
+        project,
+        device: "laptop",
+        session: "s1",
+        ttlMs: 60_000,
+      },
+      "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.backup": { dataDir, out },
+      "serve.restore": { dataDir: restored, from: dataDir },
+    };
+    expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
+    for (const [op, input] of Object.entries(cases)) {
+      await expect(
+        invoke(op, input, { signal: AbortSignal.abort() }),
+      ).rejects.toThrow("newer Forge");
+      expect(registryContents(dataDir)).toEqual(snapshot);
+      expect(existsSync(out)).toBeFalse();
+      if (existsSync(restored))
+        expect(readdirSync(restored)).toEqual(["serve.lock.sqlite"]);
+    }
+  });
+}, 30_000);
+
+test("a minimum reader committed only in the WAL is seen with the writer open", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("PRAGMA wal_autocheckpoint=0");
+      db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '3')");
+      const wal = readFileSync(path + "-wal");
+      expect(wal.length).toBeGreaterThan(0);
+      await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+        "newer Forge",
+      );
+      expect(db.prepare(readerQuery).get()?.value).toBe("3");
+    } finally {
+      db.close();
+    }
   });
 }, 30_000);

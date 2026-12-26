@@ -273,3 +273,48 @@ test("register accepts different paths and folds letter case only on Windows", (
     expect(refusalOf(recased)).toEqual(pathRefusal);
   else expect(recased().path).toBe("/data/A.sqlite");
 }, 30_000);
+
+test("registry construction accepts minimum reader version 1", () => {
+  const db = makeDatabase();
+  try {
+    new Registry(db).init();
+    db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '1')");
+    expect(new Registry(db).initialized).toBeTrue();
+  } finally {
+    db.close();
+  }
+}, 30_000);
+
+test("invalid reader values including BLOB and embedded NUL refuse without upgrade advice", () => {
+  const db = makeDatabase();
+  try {
+    new Registry(db).init();
+    const invalid = ["", "abc", "0", "-1", "1.5", "1e0", " 1", "1\0x"];
+    for (const value of [...invalid, Buffer.from("1")]) {
+      db.run(
+        "INSERT OR REPLACE INTO serve_meta (key, value) VALUES ('min_reader_version', ?)",
+        [value],
+      );
+      db.execLog.length = 0;
+      expect(() => new Registry(db)).toThrow(/data folder is not valid\.$/);
+      expect(db.execLog).toEqual([]);
+    }
+  } finally {
+    db.close();
+  }
+}, 30_000);
+
+test("even very large positive versions require a newer Forge before schema writes", () => {
+  const db = makeDatabase();
+  try {
+    new Registry(db).init();
+    db.run("INSERT INTO serve_meta VALUES ('min_reader_version', ?)", [
+      "9".repeat(400),
+    ]);
+    db.execLog.length = 0;
+    expect(() => new Registry(db)).toThrow("newer Forge");
+    expect(db.execLog).toEqual([]);
+  } finally {
+    db.close();
+  }
+}, 30_000);
