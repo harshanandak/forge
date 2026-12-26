@@ -82,7 +82,9 @@ function argumentType(schema: unknown): unknown {
   const property = record(schema);
   return (
     property?.type ??
-    (property?.["x-cli-switch"] === true ? "boolean" : undefined)
+    (property?.const === true || property?.["x-cli-switch"] === true
+      ? "boolean"
+      : undefined)
   );
 }
 
