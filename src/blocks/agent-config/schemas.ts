@@ -1,5 +1,9 @@
 import type { SchemaObject } from "../../contract/schema.ts";
+import { SECRET_PROVIDERS } from "./mcp.ts";
 
+const EXPERIMENTAL = Object.entries(SECRET_PROVIDERS)
+  .filter(([, provider]) => provider.experimental)
+  .map(([name]) => name);
 const HARNESSES = "claude codex opencode antigravity pi hermes t3".split(" ");
 const fileIn = (folder: string): SchemaObject => ({
   type: "string",
@@ -80,7 +84,7 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           secretBlock: {
             ...closed(
               {
-                provider: { enum: ["doppler", "deadbolt"] },
+                provider: { enum: Object.keys(SECRET_PROVIDERS) },
                 project: NAME,
                 config: {
                   type: "string",
@@ -91,7 +95,7 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
               },
               ["provider"],
             ),
-            if: { properties: { provider: { const: "deadbolt" } } },
+            if: { properties: { provider: { enum: EXPERIMENTAL } } },
             then: { required: ["experimental"] },
           },
         },
