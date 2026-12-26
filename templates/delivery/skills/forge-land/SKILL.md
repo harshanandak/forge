@@ -1,6 +1,6 @@
 ---
 name: forge-land
-description: "Use when a PR may be ready to merge, or after it merged."
+description: "Use before or after merging a PR."
 ---
 
 # forge-land
@@ -38,7 +38,7 @@ A refused merge because the head moved means run the gate again. Never merge wit
 ## Learn
 
 - Save future-session facts: `forge memory add --input '{"text":"...","level":"device","scope":"<name>","tags":["..."]}'`. Use the lowercase repo name from `gh repo view --json name --jq '.name|ascii_downcase'` as `<name>`.
-- Propose a standing rule: `forge decision propose --input '{"title":"...","text":"..."}'`. On `format_missing`, follow the returned `repair`, then propose again. Then a human runs `decision.adopt` to bind it.
+- Propose a standing rule: `forge decision propose --input '{"title":"...","text":"..."}'`. On `format_missing`, follow the returned `repair`, then propose again. Only after `proposed`, a human runs `decision.adopt`.
 - Repeated mistakes: test/lint first, skill second, AGENTS.md last.
 
 ## Re-plan
