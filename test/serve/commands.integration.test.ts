@@ -772,3 +772,64 @@ test("revoke refuses an absent data directory without creating it", async () => 
     expect(existsSync(dataDir)).toBeFalse();
   });
 });
+
+test("MCP and command identify the server owner for pre-binding tokens across restarts", async () => {
+  const previous = process.env.FORGE_BINDING_PROJECTS;
+  try {
+    delete process.env.FORGE_BINDING_PROJECTS;
+    await withTempDir(async (dataDir) => {
+      const args = { dataDir, project: "proj" };
+      await invoke("serve.init", { dataDir });
+      await invoke("serve.register", args);
+      const { token } = resultOf(
+        await invoke("serve.device-mint", {
+          ...args,
+          device: "d",
+          session: "s",
+          ttlMs: 60000,
+        }),
+      );
+      process.env.FORGE_BINDING_PROJECTS = "proj";
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const port = await freePort();
+        const controller = new AbortController();
+        const started = invoke(
+          "serve.start",
+          { dataDir, port },
+          { signal: controller.signal },
+        );
+        const base = "http://127.0.0.1:" + port;
+        try {
+          for (let i = 0; i < 60; i++) {
+            if (
+              await fetch(base + "/healthz")
+                .then((r) => r.ok)
+                .catch(() => false)
+            )
+              break;
+            await Bun.sleep(100);
+          }
+          for (const route of ["mcp", "command"]) {
+            const response = await fetch(base + "/p/proj/" + route, {
+              method: "POST",
+              headers: {
+                authorization: "Bearer " + String(token),
+                "content-type": "application/json",
+              },
+              body: "{}",
+            });
+            expect(await response.text()).toContain("server owner");
+            expect(response.status).toBe(403);
+          }
+        } finally {
+          controller.abort();
+          await started;
+        }
+        delete process.env.FORGE_BINDING_PROJECTS;
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = previous;
+  }
+}, 30000);

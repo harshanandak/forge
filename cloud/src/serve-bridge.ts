@@ -1104,7 +1104,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         !hasApproval(db, sealText, token.id)
       )
         throw fail(
-          "AUTH_FORBIDDEN",
+          "DEVICE_APPROVAL_REQUIRED",
           "The server owner must run forge serve device approve on the server.",
         );
       if (project !== undefined)
