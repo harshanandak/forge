@@ -299,6 +299,10 @@ test("forge up refuses to create a local store on a cloud-bound project", async 
 
 test("isUpCommand handles plain up, leading flags, --input values, --, and other commands", () => {
   expect(isUpCommand(["up"])).toBe(true);
+  for (const flag of ["--project", "--format", "--request-id"]) {
+    expect(isUpCommand([flag, "value", "up"])).toBe(true);
+    expect(isUpCommand([flag, "up", "status"])).toBe(false);
+  }
   expect(isUpCommand(["project.up"])).toBe(true);
   expect(isUpCommand(["--check", "up"])).toBe(true);
   expect(isUpCommand(["--dry-run", "--input", '{"name":"x"}', "up"])).toBe(
@@ -334,7 +338,7 @@ test("forge up refuses invalid existing config and non-foreground catalog calls"
       thrown = error;
     }
     expect(thrown).toMatchObject({
-      error: { code: "CONFIG_INVALID", message: "bad config field" },
+      error: { code: "INPUT_INVALID", message: "bad config field" },
     });
 
     const assembly = await createAssembly({

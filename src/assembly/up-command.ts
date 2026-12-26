@@ -6,7 +6,7 @@ export function isUpCommand(argv: readonly string[]): boolean {
       const next = argv[i + 1];
       return next === "up" || next === "project.up";
     }
-    if (token === "--input") {
+    if (["--input", "--project", "--format", "--request-id"].includes(token)) {
       i += 1;
       continue;
     }
