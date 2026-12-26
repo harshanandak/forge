@@ -40,6 +40,7 @@ import {
   QUALIFIED,
   shownId,
   UNKNOWN_PREFIX,
+  gone,
   storedId,
   validateCloseInput,
 } from "./issue-read.ts";
@@ -319,7 +320,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw store.fail("NOT_FOUND", "Issue was not found");
+        throw gone(input.id);
       const key = headSlotKey(number);
       const stored = image.load("issuehead", key);
       if (stored !== undefined && !headSlotValid(key, stored))
@@ -421,10 +422,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw new CommandRefusal(
-          store.fail("NOT_FOUND", "Issue was not found").error,
-          basis,
-        );
+        throw new CommandRefusal(gone(given).error, basis);
       const storedFloor = image.load("comment", `c${number}`) as
         { floor?: unknown } | undefined;
       const floor =

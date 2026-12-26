@@ -187,13 +187,10 @@ export function readIssue(
   configured(prefix);
   if (schemas().validate(ItemRef.$ref, input).length > 0)
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
-  const id = storedId(
-    (input as { id: string }).id,
-    prefix,
-    minted(views.records),
-  );
+  const { id: given } = input as { id: string };
+  const id = storedId(given, prefix, minted(views.records));
   const record = load(views.records, RECORD, MAX_RECORD_BYTES, `issue:${id}`);
-  if (record === undefined) throw fail("NOT_FOUND", "Issue was not found");
+  if (record === undefined) throw gone(given);
   if (
     views.records?.get(MODE_KEY, [NAMESPACE, `slots:${id}`]) !== undefined ||
     views.records?.get(MODE_RANGE, [
@@ -266,3 +263,6 @@ export function shownItem(
     throw invalid();
   return item as unknown as TrackerItem;
 }
+
+export const gone = (given: string) =>
+  fail("NOT_FOUND", `Issue ${given} was not found`);
