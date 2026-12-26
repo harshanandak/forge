@@ -212,7 +212,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "85c425ac4c6191729600a1a20758286577a0ac8d554d13da39b41ac0946f4cad",
+      "dff49bd32c47f620a660a7d7ebed744f28b115048bf2d754bd3e80e558f770ce",
     );
   } finally {
     removeQuietly(root);
@@ -883,3 +883,45 @@ test("forge why reads decisions when the memory block renames its nouns", () => 
     removeQuietly(device);
   }
 }, 60_000);
+
+test("unfinished scope moves suggest the configured memory noun", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes",
+    ),
+  );
+  const device = mkdtempSync(join(tmpdir(), "forge-move-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    for (const text of ["first", "second"])
+      cli([
+        "notes",
+        "add",
+        "--input",
+        JSON.stringify({ text, scope: "alpha", level: "device" }),
+      ]);
+    expect(
+      JSON.parse(
+        cli([
+          "notes",
+          "move",
+          "--input",
+          '{"scope":"alpha","to":"project","limit":1}',
+        ]),
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: {
+        complete: false,
+        next: "forge notes move --scope alpha --to project --limit 1",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 30_000);

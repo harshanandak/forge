@@ -17,6 +17,7 @@ import { validateLeaseRecord } from "../../generated/validators.ts";
 import {
   conflictOf,
   refusalDetails,
+  storageFields,
   type RefusalDetails,
 } from "./command-refusal.ts";
 import {
@@ -408,6 +409,7 @@ function decodeLease(
   { status, value: body }: Answer,
   subject: string,
   writes: boolean,
+  token: string,
 ): LeaseResult {
   const retry = writes ? "reconcile_first" : "safe";
   const bad = () => unavailable("the lease answer failed its checks", retry);
@@ -430,6 +432,8 @@ function decodeLease(
     REFUSAL_STATUS[code] !== status
   )
     throw bad();
+  if (code === "STORAGE_LIMIT_EXCEEDED")
+    return { kind: "refused", code, ...storageFields(error ?? {}, token) };
   if (!code.startsWith("LEASE_")) return { kind: "refused", code };
   const lease = conflictOf(error?.lease, subject);
   if (lease === undefined) throw bad();
@@ -642,7 +646,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       maxBytes,
       retry,
     );
-    return decodeLease(answer, subject, body !== undefined);
+    return decodeLease(answer, subject, body !== undefined, token);
   }
   async function state<
     T extends State.StateReadResult | State.StateCommitResult,

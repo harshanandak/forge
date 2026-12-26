@@ -45,6 +45,7 @@ const {
 
 type Level = "device" | "project";
 interface Services {
+  readonly commandsFor?: (declaredOp: string) => readonly string[];
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
@@ -3373,7 +3374,7 @@ module.exports = {
         ...(stopped ? { stopped } : {}),
         ...(!complete
           ? {
-              next: `forge memory move --scope ${input.scope} --to project --limit ${limit}`,
+              next: `${services.commandsFor?.("memory.move")[0] ?? "forge memory move"} --scope ${input.scope} --to project --limit ${limit}`,
             }
           : {}),
       };

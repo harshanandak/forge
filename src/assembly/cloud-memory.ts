@@ -64,6 +64,7 @@ const projectKey = (identity: string) =>
   identity.replaceAll("-", "").slice(0, 16);
 
 export async function checkSharedForget(
+  commandsFor: (declaredOp: string) => readonly string[],
   id: unknown,
   binding: () => Promise<import("./cloud-binding.ts").CloudBindingState>,
   show: (id: string) => Promise<ResultEnvelope>,
@@ -78,7 +79,7 @@ export async function checkSharedForget(
   const shared = await show(id);
   if (shared.ok)
     throw refused(
-      `This note is shared. Run forge memory propose-forget ${id} --source shared. Nothing was changed.`,
+      `This note is shared. Run ${commandsFor("memory.propose-forget")[0] ?? "forge memory propose-forget"} ${id} --source shared. Nothing was changed.`,
     );
   if (shared.error.code !== "NOT_FOUND") throw new ForgeFailure(shared.error);
 }
