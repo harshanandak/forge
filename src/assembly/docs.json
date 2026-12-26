@@ -1,5 +1,10 @@
 {
   "operations": {
+    "doctor.check": {
+      "title": "Check this machine",
+      "summary": "Check Forge MCP, file systems, disk space, memory kills and processes without writing local state.",
+      "examples": [{ "command": "forge doctor" }]
+    },
     "store.reinit": {
       "title": "Reinitialize a missing store",
       "summary": "Create a new empty project store and identity, replacing its old device registration. Refuse if a store is present.",

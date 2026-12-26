@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "d5c9142aa40f0ee3dfebef600ad18dc5c413f420a464a4e859fda6693b56e724",
+      "57c937672824bc9dbad05fcefe4c6e87c73e3fc3db1388ba983bbd1babb62b8b",
     );
   } finally {
     removeQuietly(root);
@@ -212,7 +212,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "0546c0dcc59ec01f0f9e42e836c665621d7a09281e8037208a4efb9a66a78bdb",
+      "956ab4be7ee5b4c9e7643707178a56d74363808d908e83f61c40f0906c7619b4",
     );
   } finally {
     removeQuietly(root);
@@ -597,7 +597,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "ca8807e927f2f470b249faafadae79f4ce51b87570edec4928ec836fecdc5a59",
+      "50b262b8fa28968710f7598ff942062744a668abb134f6f380b2cc12fa897111",
     );
 
     const listed = (json: string) =>

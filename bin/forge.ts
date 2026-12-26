@@ -42,7 +42,14 @@ async function main(): Promise<void> {
   }
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
+  if (
+    !["doctor", "doctor.check"].includes(
+      argv.find((word) => !word.startsWith("-")) ?? "",
+    ) &&
+    daemonMode !== "0" &&
+    argv[0] !== "--mcp" &&
+    argv[0] !== "--hook"
+  ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {

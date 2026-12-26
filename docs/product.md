@@ -134,6 +134,7 @@ Inspect and edit block settings, check configured laws, and import templates.
 - `forge/core` / `config.explain` · CLI `forge config explain` · MCP conditional `config_explain`
 - `forge/core` / `config.preview` · CLI `forge config preview` · MCP conditional `config_preview`
 - `forge/core` / `config.show` · CLI `forge config show` · MCP conditional `config_show`
+- `forge/core` / `doctor.check` · CLI `forge doctor` · MCP human-only
 - `forge/core` / `laws.check` · CLI `forge laws check` · MCP conditional `laws_check`
 - `forge/core` / `template.import` · CLI `forge template import` · MCP conditional `template_import`
 - `forge/core` / `template.list` · CLI `forge template list` · MCP conditional `template_list`
