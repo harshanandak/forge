@@ -314,6 +314,11 @@ test.skipIf(process.platform !== "linux")(
       expect((await run("forget")).ok).toBe(false);
       expect(prompt).toBe(expected("forget"));
       expect(storage.read("folder.json")).toBe(current + " ");
+      expect(last?.input).toMatchObject({ record: digest(current) });
+      substituted = last;
+      onPrompt = () => {};
+      expect((await run("forget")).ok).toBe(false);
+      substituted = undefined;
       onPrompt = () => {};
       storage.write(
         "folder.json",
@@ -431,6 +436,23 @@ test("proc stat and command lines require an active local seat and identifiable 
             : "1 (init) S 0 1"
           : "terminal";
   expect(localSeat({}, 2, 33, read)).toBe(true);
+  expect(
+    localSeat({}, 2, 33, (p) =>
+      p.endsWith("/cgroup")
+        ? ""
+        : p.startsWith("/run/")
+          ? read("/c2")
+          : read(p),
+    ),
+  ).toBe(false);
+  expect(localSeat({}, 2, 33, read, () => "/usr/bin/sshd")).toBe(false);
+  for (const suffix of ["/stat", "/cmdline"])
+    expect(
+      localSeat({}, 2, 33, (p) => {
+        if (p.endsWith(suffix)) throw new Error();
+        return read(p);
+      }),
+    ).toBe(false);
   for (const args of [
     "node\0--max-old-space-size\0" + "4096\0/opt/code-server/main.js",
     "node\0--env-file\0.env\0/opt/code-server/main.js",
@@ -545,6 +567,14 @@ test.skipIf(process.platform !== "linux")(
         createDeviceFiles(home, undefined, "cloud").appendAudit?.("{}"),
       ).toThrow();
       createDeviceFiles(home).appendAudit?.("{}");
+      const parentOwner = spyOn(process, "getuid").mockReturnValue(
+        process.getuid!() + 1,
+      );
+      try {
+        expect(() => files.read("folder.json")).toThrow();
+      } finally {
+        parentOwner.mockRestore();
+      }
       mkdirSync(join(home, "device-access"), { mode: 0o700 });
       writeFileSync(join(home, "device-access/audit.jsonl.new"), "interrupted");
       chmodSync(home, 0o777);
@@ -556,9 +586,7 @@ test.skipIf(process.platform !== "linux")(
       expect(() => files.appendAudit?.("{}")).toThrow();
       chmodSync(directory, 0o700);
       const uid = process.getuid!();
-      const mocked = spyOn(process, "getuid")
-        .mockReturnValueOnce(uid + 1)
-        .mockReturnValue(uid);
+      const mocked = spyOn(process, "getuid").mockReturnValue(uid + 1);
       try {
         expect(() => files.appendAudit?.("{}")).toThrow();
       } finally {
