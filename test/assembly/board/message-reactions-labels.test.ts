@@ -40,7 +40,7 @@ async function openStore() {
   expect(owner).toBeDefined();
   const store: BoardStore = async (_write, actor, _signal, run) =>
     run(owner!.client("~builtin/board", actor));
-  return { routes: messageRoutes(store), close: () => state.close() };
+  return { store, routes: messageRoutes(store), close: () => state.close() };
 }
 
 async function call(
@@ -762,7 +762,7 @@ test(
   "a label claim reports label_conflict after four conflicting attempts",
   async () => {
     let attempts = 0;
-    const routes = messageRoutes(async () => {
+    const routes = messageRoutes(() => {
       attempts++;
       throw new ForgeFailure({
         code: "REVISION_CONFLICT",
@@ -780,6 +780,78 @@ test(
       body: { error: { code: "label_conflict" } },
     });
     expect(attempts).toBe(4);
+  },
+  timeout,
+);
+
+test(
+  "thumb aliases add once and remove across spellings",
+  async () => {
+    const { routes, close } = await openStore();
+    try {
+      const caller = callerFor("team");
+      const { id } = await postAs(routes, caller, "ops", "vote");
+      const react = (emoji: string, remove = false) =>
+        call(routes, caller, "POST", `/messages/${id}/reactions`, {
+          emoji,
+          remove,
+        });
+      for (const [sign, short, name] of [
+        ["+1", "thumbsup", "thumbs_up"],
+        ["-1", "thumbsdown", "thumbs_down"],
+      ] as const) {
+        await react(sign);
+        await react(short);
+        await react(name);
+        expect((await threadAs(routes, caller, id)).reactions).toEqual({
+          [name]: [caller.me.actor],
+        });
+        await react(short, true);
+        expect((await threadAs(routes, caller, id)).reactions).toEqual({});
+      }
+    } finally {
+      await close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "legacy alias reactions merge on read and remain removable by actor",
+  async () => {
+    const { store, routes, close } = await openStore();
+    try {
+      const caller = callerFor("team");
+      const { id } = await postAs(routes, caller, "ops", "legacy");
+      await store(true, caller.actor, new AbortController().signal, (owner) => {
+        const key = "msg:" + id.padStart(128, "0");
+        const row = owner!.get(key)!;
+        const reactions = {
+          "+1": [caller.me.actor, "other"],
+          thumbsup: [caller.me.actor],
+          thumbs_up: ["other"],
+        };
+        owner!.putMany([
+          {
+            key,
+            value: { ...(row.value as object), reactions },
+            expectRevision: row.revision,
+          },
+        ]);
+      });
+      expect((await threadAs(routes, caller, id)).reactions).toEqual({
+        thumbs_up: ["other", caller.me.actor],
+      });
+      await call(routes, caller, "POST", `/messages/${id}/reactions`, {
+        emoji: "+1",
+        remove: true,
+      });
+      expect((await threadAs(routes, caller, id)).reactions).toEqual({
+        thumbs_up: ["other"],
+      });
+    } finally {
+      await close();
+    }
   },
   timeout,
 );

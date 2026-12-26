@@ -1,3 +1,4 @@
+import { canonicalReactions } from "./reactions.ts";
 import type { ExtendedStateClient, BatchEntry } from "../../ports/state.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
@@ -137,7 +138,15 @@ function currentEvent(
   const parsed = eventMessage(value);
   const current = record(owner.get(messageKey(parsed.id))?.value);
   return current && (latest || current.deleted === true)
-    ? { ...parsed, message: current }
+    ? {
+        ...parsed,
+        message: {
+          ...current,
+          reactions: canonicalReactions(
+            current.reactions as Record<string, string[]>,
+          ),
+        },
+      }
     : parsed;
 }
 function matchesLabel(labels: unknown, need: LabelNeed): boolean {

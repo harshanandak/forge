@@ -1,3 +1,4 @@
+import { canonicalReactions, reactionAliases } from "./reactions.ts";
 import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
@@ -171,8 +172,10 @@ const postKey = (principal: string, id: string) =>
     .digest("hex")}`;
 
 function getMessage(owner: ExtendedStateClient | undefined, id: string) {
-  if (decimal.test(id))
-    return owner?.get(messageKey(id))?.value as Message | undefined;
+  if (!decimal.test(id)) return;
+  const message = owner?.get(messageKey(id))?.value as Message | undefined;
+  if (message)
+    return { ...message, reactions: canonicalReactions(message.reactions) };
 }
 
 function getPost(
@@ -354,7 +357,7 @@ function normalizeEmoji(input: unknown) {
       : trimmed;
   const name = bare.toLowerCase();
   if (!emojiPattern.test(name) || Object.hasOwn(Object.prototype, name)) return;
-  return name;
+  return reactionAliases.get(name) ?? name;
 }
 
 function parseReaction(body: Uint8Array) {
@@ -540,13 +543,13 @@ function applyReaction(
   if ("status" in target) return target;
   const { row, message } = target;
   if (message.deleted) return messageDeleted;
-  const actors = message.reactions[input.emoji] ?? [];
+  const reactions = canonicalReactions(message.reactions);
+  const actors = reactions[input.emoji] ?? [];
   const held = actors.includes(caller.me.actor);
   if (held !== input.remove) return done;
   const next = input.remove
     ? actors.filter((actor) => actor !== caller.me.actor)
     : [...actors, caller.me.actor];
-  const reactions = { ...message.reactions };
   if (next.length > 0) reactions[input.emoji] = next;
   else delete reactions[input.emoji];
   owner.putMany(
