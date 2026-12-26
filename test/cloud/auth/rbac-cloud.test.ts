@@ -319,6 +319,7 @@ test("Cloud DO enforces 5-role RBAC across writes, leases, and member/invite adm
       "memory.propose-forget",
       "decision.propose",
       "issue.comment",
+      "issue.dep",
       "issue.link",
       "issue.close",
       "issue.create",
