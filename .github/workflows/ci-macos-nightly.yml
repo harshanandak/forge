@@ -9,6 +9,9 @@ permissions:
 
 jobs:
   mac:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
     with:
       run: mac

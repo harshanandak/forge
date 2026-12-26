@@ -95,6 +95,7 @@ test("package builds run at 01:00 and 13:00 UTC, only after the main check asks 
   });
   expect(workflow.jobs.moved?.steps?.[0]?.id).toBe("check");
   expect(workflow.jobs.packages).toEqual({
+    permissions: { contents: "read", actions: "read" },
     needs: "moved",
     if: "needs.moved.outputs.build == 'true'",
     uses: "./.github/workflows/ci.yml",

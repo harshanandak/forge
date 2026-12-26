@@ -94,11 +94,12 @@ async function issue(
   approver: string | null,
   device = "laptop",
   session = "run-1",
+  ttlMs = hour,
 ): Promise<Issued> {
   const value = await issueV3Token(
     store(f),
     f.seal(),
-    { device, session, agent: null, harness: null, ttlMs: hour },
+    { device, session, agent: null, harness: null, ttlMs },
     time,
     approver,
   );
@@ -173,6 +174,59 @@ v3test("revoke by approver releases the revoked devices' leases", async (f) => {
   expect((lease(f, 1) as LeaseRecord).releasedAt).toBeDefined();
   expect((lease(f, 2) as LeaseRecord).releasedAt).toBeDefined();
 });
+
+v3test(
+  "approver revoke skips the image when a sibling covers every target",
+  async (f) => {
+    const target = await issue(f, approverA);
+    await issue(f, approverB);
+    expect(
+      revokeV3TokensByApprover(store(f), f.seal(), approverA, time, () => {
+        throw new Error("unexpected image read");
+      }),
+    ).toEqual([target.id]);
+  },
+);
+
+for (const order of ["ASC", "DESC"]) {
+  v3test(
+    `approver revoke uses the latest expiry in ${order} expiry order`,
+    async (f) => {
+      const long = await issue(f, approverA, "laptop", "fixture");
+      const short = await issue(f, approverA, "laptop", "fixture", 15_000);
+      await issue(f, approverB, "laptop", "fixture", 30_000);
+      expect((await f.send("command", createFor(1), bearer(long))).status).toBe(
+        200,
+      );
+      expect((await f.send("command", claimFor(1), bearer(long))).status).toBe(
+        200,
+      );
+      const db = store(f);
+      const all = db.all.bind(db);
+      db.all = (sql, params) =>
+        all(
+          sql.replace(
+            "ORDER BY cloud_v3_tokens.id",
+            `ORDER BY expires_at ${order}`,
+          ),
+          params,
+        );
+      expect(
+        tokenInventory(db, f.seal()).map(({ fields }) => fields.expiresAt),
+      ).toEqual(
+        (order === "ASC" ? [15_000, 30_000, hour] : [hour, 30_000, 15_000]).map(
+          (ttl) => time + ttl,
+        ),
+      );
+      expect(
+        revokeV3TokensByApprover(db, f.seal(), approverA, time, () =>
+          recovered(db, f.seal()),
+        ),
+      ).toEqual([long.id, short.id].sort());
+      expect((lease(f, 1) as LeaseRecord).releasedAt).toBeDefined();
+    },
+  );
+}
 
 v3test("revoke by approver is idempotent", async (f) => {
   const first = await issue(f, approverA);

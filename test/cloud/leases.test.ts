@@ -17,6 +17,7 @@ import type {
   LeaseRecord,
   StateEvent,
 } from "../../src/generated/types.ts";
+import { stripGuardReads } from "./format-guard-reads.ts";
 import {
   PRE_WATERMARK,
   WATERMARK_SCHEMA,
@@ -1054,10 +1055,13 @@ const outcome = (
   allowed = TOKEN_READS,
 ) => {
   const probe = got.calls.indexOf(ROOT_OR_STAGE_PROBE);
+  const withoutProbe =
+    probe === -1 ? got.calls : got.calls.filter((_, at) => at !== probe);
+  const afterGuard = stripGuardReads(withoutProbe);
   return [
     got.status,
     got.body.error?.code ?? got.body.value,
-    got.calls.filter((sql, at) => at !== probe && !allowed.includes(sql)),
+    afterGuard.filter((sql) => !allowed.includes(sql)),
     f.snapshot() === was,
   ];
 };

@@ -11,6 +11,7 @@ import {
 } from "../core/state/migrations.ts";
 import {
   createSqliteStore,
+  StoreRestoringError,
   holdPrivateDeviceRoot,
   openDeviceRecordStore,
   type PrivateDeviceRoot,
@@ -34,6 +35,7 @@ import {
   removeDurable,
   linkDurable,
   type DirectoryCreatePort,
+  type DirectorySyncPort,
 } from "../adapters/store-sqlite/file-ops.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import type { SqlDatabase, StoreGuardExit, StorePort } from "../ports/store.ts";
@@ -287,35 +289,53 @@ export class LocalState {
     const pending = await this.#serial(signal, () => {
       this.validateCreate();
       this.#beforeWrite?.();
-      const security = storeSecurity();
-      const files = security ? securedFileOps(security) : undefined;
-      ensurePrivateDirectory(dirname(this.#path), this.#directories);
-      if (existsSync(this.#path)) this.#alreadyExists();
-      const directory = makePrivateTempDirectory(
-        `${this.#path}.reinit-`,
-        files,
-      );
-      const path = join(directory, "state.sqlite");
-      try {
-        closeSync(createPrivateFile(path, "wx", files));
-        return {
-          directory,
-          path,
-          files,
-          state: new LocalState(
-            path,
-            this.#store,
-            this.#directories,
-            undefined,
-            undefined,
-            this.#beforeWrite,
-          ),
-        };
-      } catch (error) {
-        removeDurable(directory, { recursive: true }, files);
-        throw error;
-      }
+      return this.#stage();
     });
+    if (!pending) this.#alreadyExists();
+    return this.#publish(pending, initialize, true, signal);
+  }
+  #stage() {
+    const security = storeSecurity();
+    const files = security
+      ? securedFileOps(security, this.#directories)
+      : this.#directories;
+    ensurePrivateDirectory(dirname(this.#path), this.#directories);
+    if (existsSync(this.#path)) return undefined;
+    const directory = makePrivateTempDirectory(`${this.#path}.reinit-`, files);
+    const path = join(directory, "state.sqlite");
+    try {
+      closeSync(createPrivateFile(path, "wx", files));
+      return {
+        directory,
+        path,
+        files,
+        state: new LocalState(
+          path,
+          this.#store,
+          this.#directories,
+          undefined,
+          undefined,
+          this.#beforeWrite,
+        ),
+      };
+    } catch (error) {
+      removeDurable(directory, { recursive: true }, files);
+      throw error;
+    }
+  }
+  async #publish<T>(
+    pending: {
+      directory: string;
+      path: string;
+      state: LocalState;
+      files: DirectorySyncPort | undefined;
+    },
+    initialize: (staged: LocalState) => Promise<T>,
+    exclusive: boolean,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    let cleaned = false;
+
     try {
       let result: T;
       pending.state.#initializing = true;
@@ -331,17 +351,39 @@ export class LocalState {
       const exit = authority?.enter(() => this.#beforeWrite?.());
       using _section = { [Symbol.dispose]: () => exit?.() };
       if (!authority) this.#beforeWrite?.();
+      let syncFailed = false;
+      const noteFailure = () => {
+        syncFailed = true;
+      };
       try {
         exit?.verify?.();
-        linkDurable(pending.path, this.#path, pending.files);
+        if (existsSync(`${this.#path}.restore-lock`))
+          throw new StoreRestoringError();
+        linkDurable(pending.path, this.#path, pending.files, noteFailure);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST")
-          this.#alreadyExists();
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (exclusive) this.#alreadyExists();
+        return result;
+      } finally {
+        cleaned = true;
+        removeDurable(
+          pending.directory,
+          { recursive: true },
+          pending.files,
+          undefined,
+          noteFailure,
+        );
       }
+      if (syncFailed && typeof this.#upgrade === "function")
+        this.#upgrade({
+          code: "STORE_DURABILITY",
+          message:
+            "Forge created the project store but could not sync its folder. A system crash could lose the store.",
+        });
       return result;
     } finally {
-      removeDurable(pending.directory, { recursive: true }, pending.files);
+      if (!cleaned)
+        removeDurable(pending.directory, { recursive: true }, pending.files);
     }
   }
   async #entry(
@@ -370,8 +412,21 @@ export class LocalState {
       await this.#missing?.(write, signal);
       signal?.throwIfAborted();
       if (!write) return undefined;
-      await this.#keepOutOfGit?.();
+      if (this.#projectRoot === undefined) await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
+      if (this.#projectRoot !== undefined) {
+        const pending = this.#stage();
+        if (pending)
+          await this.#publish(
+            pending,
+            async (staged) => {
+              await staged.open(true, signal, false, busyTimeoutMs);
+            },
+            false,
+            signal,
+          );
+        exists = true;
+      }
     }
     const authority = write ? await this.#authority?.() : undefined;
     try {
@@ -379,6 +434,11 @@ export class LocalState {
       const guard = authority
         ? () => authority.enter(() => this.#beforeWrite?.())
         : readGuard;
+      if (write && this.#projectRoot !== undefined && exists && guard) {
+        const exit = guard();
+        using _publication = { [Symbol.dispose]: exit };
+        exit.verify?.();
+      }
       return await this.#openEntry(
         write,
         exists || requireExisting,

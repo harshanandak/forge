@@ -34,6 +34,12 @@
           "title": {
             "$ref": "defs.json#/$defs/Untrusted"
           },
+          "text": {
+            "$ref": "defs.json#/$defs/Untrusted"
+          },
+          "consequences": {
+            "$ref": "defs.json#/$defs/Untrusted"
+          },
           "updatedAt": {
             "type": "string",
             "maxLength": 40
