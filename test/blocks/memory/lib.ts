@@ -253,6 +253,20 @@ export function loadEntry(
           ...(args.services as object),
         },
       });
+  const reflog = module.exports["memory.reflog"];
+  if (reflog)
+    module.exports["memory.reflog"] = (args) =>
+      reflog({
+        ...args,
+        services: {
+          crypto: {
+            randomUUID,
+            sha256: (text: string) =>
+              createHash("sha256").update(text).digest("hex"),
+          },
+          ...(args.services as object),
+        },
+      });
   return module.exports;
 }
 

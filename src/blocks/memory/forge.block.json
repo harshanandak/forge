@@ -104,6 +104,16 @@
       "stability": "stable",
       "timeoutMs": 5000
     },
+    "memory.reflog": {
+      "input": "schemas/reflog.input.json",
+      "output": "schemas/reflog.output.json",
+      "context": "device",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.propose-forget": {
       "input": "schemas/propose-forget.input.json",
       "output": "schemas/propose-forget.output.json",

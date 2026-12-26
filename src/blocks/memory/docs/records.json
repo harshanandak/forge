@@ -63,6 +63,12 @@
       "examples": [{ "input": { "scope": "general" } }],
       "description": "Reads only across the device store and this project's store (or the selected level). Filters strictly to the requested scope and skips forgotten and replaced notes. Uses textRevision so metadata writes do not overwrite text attribution, and walks destination history for moved notes with movedFrom. Reports compacted:true and omits unknown actors/times when history is compacted. Pages with limit and after (next)."
     },
+    "memory.reflog": {
+      "title": "Read note change history",
+      "summary": "List note changes newest first in pages, without returning note text.",
+      "examples": [{ "input": { "limit": 20 } }],
+      "description": "Reads the device store and this project's store without writing. Returns note id, revision, time, actor and change kind (added, revised, replaced, moved, forgotten, restored), newest first, bounded by limit (default 50) and response size. Reads the full namespace event log on each page via forge.state@1 events(). Pass next as cursor to continue; if history changed or compacted between pages, fails with STALE_SNAPSHOT. Without an explicit scope, device notes show only general and the resolved project scope; an explicit scope filters strictly. Never returns forgotten note text. When history is compacted, sets compacted:true without inventing rows."
+    },
     "memory.propose-forget": {
       "title": "Propose forgetting a note",
       "summary": "Mark a note for the owner to forget while keeping it readable.",
