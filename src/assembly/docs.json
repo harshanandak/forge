@@ -20,6 +20,11 @@
       "summary": "Idempotently initialize project configuration, manifest, skills and custom-block checks without overwriting existing config or starting background processes.",
       "examples": [{ "command": "forge up --check" }]
     },
+    "project.status": {
+      "title": "Show project status",
+      "summary": "Read project initialization, config validity, storage mode, custom-block readiness and enabled-block activity without modifying files or calling the network.",
+      "examples": [{ "command": "forge status" }]
+    },
     "owner.policy": {
       "title": "Set the unattended policy",
       "summary": "List the operations scripts and CI may run with no agent session and no approval: block.admit and config.grant. Writes owner.json in the device folder and needs the owner's reply.",

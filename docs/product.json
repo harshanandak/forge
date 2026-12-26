@@ -217,6 +217,12 @@
           "declaredOp": "project.up",
           "cli": "forge up",
           "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "project.status",
+          "cli": "forge status",
+          "mcp": { "exposure": "conditional", "name": "project_status" }
         }
       ],
       "evidence": {

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/status.output.json",
+  "type": "object",
+  "required": ["initialized", "config", "storage", "blocks"],
+  "properties": {
+    "initialized": {
+      "type": "object",
+      "required": ["manifest", "config"],
+      "properties": {
+        "manifest": { "type": "boolean" },
+        "config": { "type": "boolean" },
+        "projectId": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "config": {
+      "type": "object",
+      "required": ["valid", "problemCount", "enabledBlocks"],
+      "properties": {
+        "valid": { "type": "boolean" },
+        "problemCount": { "type": "integer", "minimum": 0 },
+        "enabledBlocks": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "storage": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["local", "cloud", "uninitialized"] },
+        "remote": {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "status": { "type": "string" },
+            "origin": { "type": "string" },
+            "project": { "type": "string" },
+            "transport": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "blocks": {
+      "type": "object",
+      "required": ["ready", "pendingCount", "pending"],
+      "properties": {
+        "ready": { "type": "boolean" },
+        "pendingCount": { "type": "integer", "minimum": 0 },
+        "pending": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "status"],
+            "properties": {
+              "name": { "type": "string" },
+              "status": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "activity": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    }
+  },
+  "additionalProperties": false
+}
