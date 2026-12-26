@@ -1,6 +1,7 @@
 import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import type { ForgeError } from "../../generated/types.ts";
 import { STORE_GENERATION_MIGRATION_ID } from "./generation.ts";
 
 export function assertStoreSchema(
@@ -294,12 +295,18 @@ export function execMigrationStatement(db: SqlDatabase, sql: string): void {
 
 /** Refuses a schema whose complete applied ledger this binary cannot interpret. */
 export class NewerStoreError extends Error {
+  readonly error: ForgeError;
   readonly newestKnownVersion: string;
   readonly foundVersion: string;
   constructor(newestKnownVersion: string, foundVersion: string) {
     super(
       `Store written by a newer Forge: newest known ${newestKnownVersion}; found ${foundVersion}`,
     );
+    this.error = {
+      code: "STORE_NEWER",
+      message: `This project's data was written by a newer Forge (found ${foundVersion}, this Forge knows up to ${newestKnownVersion}). Upgrade Forge, then run the command again.`,
+      retry: "never",
+    };
     this.name = "NewerStoreError";
     this.newestKnownVersion = newestKnownVersion;
     this.foundVersion = foundVersion;

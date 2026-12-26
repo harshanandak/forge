@@ -21,6 +21,7 @@ import type {
   DocsRecords,
 } from "../../generated/types.ts";
 import { Catalog, type CapturedBlock } from "../catalog/index.ts";
+import { NewerStoreError } from "../state/migrations.ts";
 import { TrustStore, refuse } from "../trust/index.ts";
 import type { Handle, LifetimeProvider } from "../../ports/lifetime.ts";
 
@@ -281,7 +282,7 @@ export function failureEnvelope(
   timeout?: () => string | undefined,
 ): ResultEnvelope {
   const failure =
-    error instanceof ForgeFailure
+    error instanceof ForgeFailure || error instanceof NewerStoreError
       ? error.error
       : {
           code: "BLOCK_EXECUTION_FAILED",
