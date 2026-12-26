@@ -8,7 +8,7 @@ import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
-import { isStatusWatchCommand } from "./status-command.ts";
+import { isStatusCommand } from "./up-command.ts";
 
 const streamContext = new AsyncLocalStorage<{ suppressed: boolean }>();
 
@@ -64,7 +64,7 @@ export function dispatchLocalCommand(
     ...localCommandOptions(assembly, catalog),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   };
-  if (!isStatusWatchCommand(argv)) return runCommand(argv, base);
+  if (!isStatusCommand(argv)) return runCommand(argv, base);
   const store = { suppressed: false };
   const output = new Writable({
     write(chunk: Buffer | string, _encoding, done) {
