@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { localCall } from "../../../src/assembly/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
@@ -521,6 +521,53 @@ integrationTest(
     } finally {
       await beta.close();
       await alpha.close();
+    }
+  },
+  30_000,
+);
+
+integrationTest(
+  "integration: attach recovers only matching device notes when project config breaks",
+  async () => {
+    const h = await openHarness(["memory"]);
+    try {
+      for (const [level, scope, text] of [
+        ["device", "general", "shared heron"],
+        ["device", "elsewhere", "foreign heron"],
+        ["project", "general", "local heron"],
+      ]) {
+        done(
+          await h.call("memory.add", { level, scope, text, tags: ["on:bird"] }),
+        );
+      }
+      const input = { labels: ["bird"] };
+      const options = localCall(h.assembly);
+      const attach = async () =>
+        (
+          await runCli(
+            h.assembly.catalog,
+            ["memory", "attach", "--input", JSON.stringify(input)],
+            options,
+          )
+        ).envelope;
+      const healthy = done(await attach()) as Attached;
+      expect(healthy.text.text).toContain("local heron");
+      expect(healthy.receipt.selected).toHaveLength(2);
+      writeFileSync(join(h.root, ".forge/config.yaml"), "blocks: [");
+      const cli = await attach();
+      const recovered = done(cli) as Attached;
+      expect(recovered.text.text).toContain("shared heron");
+      expect(recovered.receipt.selected).toHaveLength(1);
+      expect(JSON.stringify(cli)).not.toMatch(
+        /foreign heron|local heron|project\/note-/,
+      );
+      expect(cli.warnings).toMatchObject([
+        { code: "PROJECT_CONFIG_UNAVAILABLE" },
+      ]);
+      const mcp = createMcpHandlers(h.assembly.catalog, {}, options);
+      expect(await mcp.callTool("memory_attach", input)).toEqual(cli);
+    } finally {
+      await h.close();
     }
   },
   30_000,
