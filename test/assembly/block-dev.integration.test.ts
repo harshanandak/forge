@@ -1,14 +1,16 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  cycleQueue,
   runBlockDev,
   type BlockDevEvent,
 } from "../../src/assembly/block-dev.ts";
@@ -19,8 +21,6 @@ import { refuse } from "../../src/core/trust/index.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { discoveryOperations } from "../../src/surface/discovery.ts";
 import { respond } from "../../src/surface/result.ts";
-
-setDefaultTimeout(30_000);
 
 const allowApproval = (): Promise<void> => Promise.resolve();
 
@@ -69,7 +69,7 @@ test("block.dev runs one check-and-invoke cycle when watch is false", async () =
     expect(result.events[0]?.ok).toBe(true);
     expect(result.events[0]?.result).toEqual({ message: "Hello, Ada!" });
   });
-});
+}, 30_000);
 
 test("block.dev refuses to run block code when approval is refused or missing", async () => {
   await withTempProject(async (root) => {
@@ -106,7 +106,7 @@ test("block.dev refuses to run block code when approval is refused or missing", 
     ).rejects.toThrow("APPROVAL_REQUIRED");
     expect(ran).toBe(false);
   });
-});
+}, 30_000);
 
 test("block.dev does not ask for approval when op is omitted", async () => {
   await withTempProject(async (root) => {
@@ -126,7 +126,7 @@ test("block.dev does not ask for approval when op is omitted", async () => {
     expect(result.reloads).toBe(1);
     expect(result.events[0]?.ok).toBe(true);
   });
-});
+}, 30_000);
 
 test("block.dev returns ok false and non-zero exit code when watch is false and check fails", async () => {
   await withTempProject(async (root, deviceRoot) => {
@@ -150,7 +150,7 @@ test("block.dev returns ok false and non-zero exit code when watch is false and 
       await assembly.close();
     }
   });
-});
+}, 30_000);
 
 test("block.dev reloads edited handler code and updates the digest on file change", async () => {
   await withTempProject(async (root) => {
@@ -172,9 +172,10 @@ test("block.dev reloads edited handler code and updates the digest on file chang
           events.push(event);
           if (event.reload === 1) {
             writeFileSync(
-              entry,
+              entry + ".tmp",
               'module.exports = { "reloader.run": ({ input }) => ({ message: `Hi again, ${input.name}!` }) };\n',
             );
+            renameSync(entry + ".tmp", entry);
           }
         },
       },
@@ -186,7 +187,7 @@ test("block.dev reloads edited handler code and updates the digest on file chang
     expect(events[1]?.result).toEqual({ message: "Hi again, Ada!" });
     expect(events[1]?.digest).not.toBe(events[0]?.digest);
   });
-});
+}, 30_000);
 
 test("block.dev keeps only the last 20 events while counting all reloads", async () => {
   await withTempProject(async (root) => {
@@ -218,7 +219,7 @@ test("block.dev keeps only the last 20 events while counting all reloads", async
     expect(result.events[0]?.reload).toBe(6);
     expect(result.events[19]?.reload).toBe(25);
   });
-});
+}, 30_000);
 
 test("block.dev reports manifest errors without crashing the watcher and recovers on the next valid edit", async () => {
   await withTempProject(async (root) => {
@@ -251,7 +252,7 @@ test("block.dev reports manifest errors without crashing the watcher and recover
     expect(events[2]?.ok).toBe(true);
     expect(events[2]?.result).toEqual({ message: "Hello, Ada!" });
   });
-});
+}, 30_000);
 
 test("block.dev refuses declared effects and reports handler crash errors", async () => {
   await withTempProject(async (root) => {
@@ -297,7 +298,7 @@ test("block.dev refuses declared effects and reports handler crash errors", asyn
       message: "Block execution failed",
     });
   });
-});
+}, 30_000);
 
 test("block.dev refuses MCP and non-foreground calls and bypasses the daemon", async () => {
   await withTempProject(async (root, deviceRoot) => {
@@ -352,7 +353,7 @@ test("block.dev refuses MCP and non-foreground calls and bypasses the daemon", a
       await assembly.close();
     }
   });
-});
+}, 30_000);
 
 test("block.dev closes its watcher on abort", async () => {
   await withTempProject(async (root) => {
@@ -378,4 +379,92 @@ test("block.dev closes its watcher on abort", async () => {
     expect(result.reloads).toBe(1);
     expect(closed).toBe(true);
   });
-});
+}, 30_000);
+
+test("block.dev reports the same invalid docs error as block.check", async () => {
+  await withTempProject(async (root, deviceRoot) => {
+    const path = "./sample";
+    createBlockScaffold(root, { path });
+    writeFileSync(join(root, path, "docs.json"), "{}");
+    const assembly = await createAssembly({ root, deviceRoot });
+    try {
+      const context = { caller: "human", foreground: true } as const;
+      const check = await dispatch(
+        assembly.catalog,
+        "block.check",
+        { path },
+        context,
+      );
+      if (check.ok) throw new Error("Invalid docs passed block.check");
+      const dev = (
+        await runBlockDev(
+          root,
+          { path, watch: false },
+          { catalog: assembly.catalog },
+        )
+      ).events[0]!;
+      expect(dev.error?.code).toEqual(check.error?.code);
+      expect(dev.error?.message).toEqual(check.error?.message);
+      expect(existsSync(join(root, ".forge", "config.yaml"))).toBe(false);
+    } finally {
+      await assembly.close();
+    }
+  });
+}, 10000);
+
+test("block.dev exits after the watched folder disappears", async () => {
+  await withTempProject(async (root) => {
+    const path = "./sample";
+    createBlockScaffold(root, { path });
+    const result = await runBlockDev(
+      root,
+      { path, debounceMs: 20 },
+      {
+        onWatcher: () => rmSync(join(root, path), { recursive: true }),
+      },
+    );
+    expect(result.events.at(-1)?.error?.message).toContain("folder");
+  });
+}, 3000);
+
+test("debounced saves during a blocked cycle schedule only one more run", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const calls: boolean[] = [];
+  const queue = cycleQueue(async (dedupe) => {
+    calls.push(dedupe);
+    started.resolve();
+    await release.promise;
+  });
+  void queue(false);
+  await started.promise;
+  void queue(true);
+  void queue(true);
+  void queue(true);
+  release.resolve();
+  await queue();
+  expect(calls).toEqual([false, true]);
+}, 3000);
+
+test("block.dev follows a folder replaced within the debounce window", async () => {
+  await withTempProject(async (root) => {
+    const path = "./sample";
+    createBlockScaffold(root, { path });
+    const folder = join(root, path);
+    const result = await runBlockDev(
+      root,
+      { path, maxReloads: 3, debounceMs: 50 },
+      {
+        onWatcher: () => {
+          renameSync(folder, folder + "-old");
+          createBlockScaffold(root, { path, title: "Replacement" });
+        },
+        onEvent: (event) => {
+          if (event.reload === 2)
+            writeFileSync(join(folder, "index.cjs"), "module.exports = {};");
+        },
+      },
+    );
+    expect(result.events.map((event) => event.ok)).toEqual([true, true, true]);
+  });
+}, 10000);

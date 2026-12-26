@@ -1,4 +1,8 @@
-import { watchDirectory } from "../adapters/fs/index.ts";
+import {
+  watchDirectory,
+  watchFolderName,
+  folderGone,
+} from "../adapters/fs/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -6,6 +10,9 @@ import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
 import { blockCapture, resolveConfiguredBlock, sourceFor } from "./capture.ts";
+import { dispatch } from "../surface/dispatch.ts";
+import type { SurfaceCatalog } from "../surface/catalog.ts";
+import { daemonDeviceRoot } from "./daemon-protocol.ts";
 
 const MAX_EVENTS = 20;
 
@@ -36,6 +43,7 @@ export interface BlockDevResult {
 }
 
 export interface BlockDevHooks {
+  readonly catalog?: SurfaceCatalog;
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: BlockDevEvent) => void;
   readonly onWatcher?: (watcher: ReturnType<typeof watchDirectory>) => void;
@@ -132,6 +140,22 @@ export async function runBlockDev(
     if (hooks.approve === undefined) refuse("APPROVAL_REQUIRED", ask(String));
     await hooks.approve(folder, ask(String), ask(quoteDisplayText));
   }
+  const standalone =
+    input.op === undefined && !hooks.catalog
+      ? await (
+          await import("./index.ts")
+        ).createAssembly({ root, deviceRoot: daemonDeviceRoot(process.env) })
+      : undefined;
+  const check = async () => {
+    const checked = await dispatch(
+      hooks.catalog ?? standalone!.catalog,
+      "block.check",
+      { path: input.path },
+      { caller: "human" },
+    );
+    if (!checked.ok) throw new ForgeFailure(checked.error);
+    return (checked.result as { digest: string }).digest;
+  };
   const debounceMs = input.debounceMs ?? 150;
   const maxReloads = input.maxReloads;
   const events: BlockDevEvent[] = [];
@@ -140,8 +164,10 @@ export async function runBlockDev(
   let reloads = 0;
   let stopped = false;
   let watcher: ReturnType<typeof watchDirectory> | undefined;
+  let parent: typeof watcher;
+  let reattach = false;
   let debounce: ReturnType<typeof setTimeout> | undefined;
-  let inflight: Promise<void> = Promise.resolve();
+
   let inflightController: AbortController | undefined;
   let finishWait: (() => void) | undefined;
   const donePromise = new Promise<void>((r) => (finishWait = r));
@@ -150,6 +176,7 @@ export async function runBlockDev(
     stopped = true;
     if (debounce !== undefined) clearTimeout(debounce);
     debounce = undefined;
+    parent?.close();
     watcher?.close();
     watcher = undefined;
     inflightController?.abort(new Error("Dev session stopped"));
@@ -171,9 +198,15 @@ export async function runBlockDev(
     const startedAt = Date.now();
     let captured: CapturedBlock | undefined;
     try {
-      captured = captureBlock(folder, blockCapture);
-      if (dedupe && !lastFailed && captured.digest === lastDigest) return;
-      lastDigest = captured.digest;
+      if (reattach && !folderGone(folder)) {
+        watcher?.close();
+        watcher = watchDirectory(folder, changed).on("error", folderChanged);
+        reattach = false;
+      }
+      if (input.op !== undefined) captured = captureBlock(folder, blockCapture);
+      const digest = captured?.digest ?? (await check());
+      if (dedupe && !lastFailed && digest === lastDigest) return;
+      lastDigest = digest;
       lastFailed = false;
       const controller = new AbortController();
       inflightController = controller;
@@ -181,7 +214,7 @@ export async function runBlockDev(
         input.op === undefined
           ? undefined
           : await runOperation(
-              captured,
+              captured!,
               input.op,
               input.input ?? {},
               controller.signal,
@@ -192,7 +225,7 @@ export async function runBlockDev(
         event: "reload",
         reload: reloads,
         ok: true,
-        digest: captured.digest,
+        digest,
         ...(result === undefined ? {} : { result }),
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
@@ -204,6 +237,8 @@ export async function runBlockDev(
         error.message === "Dev session stopped"
       )
         return;
+      const gone = watcher && debounce === undefined && folderGone(folder);
+      if (gone) stop();
       lastFailed = true;
       reloads += 1;
       emit({
@@ -211,42 +246,68 @@ export async function runBlockDev(
         reload: reloads,
         ok: false,
         ...(captured === undefined ? {} : { digest: captured.digest }),
-        error: toForgeError(error),
+        error: gone
+          ? {
+              code: "UNAVAILABLE",
+              message: "Watched block folder was removed. Dev session ended.",
+              retry: "never",
+            }
+          : toForgeError(error),
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
     }
     if (maxReloads !== undefined && reloads >= maxReloads) stop();
   };
-  const queueCycle = (dedupe: boolean): void => {
-    inflight = inflight.then(() => runCycle(dedupe));
-  };
+  const queueCycle = cycleQueue(runCycle);
   const onStop = (): void => stop();
   if (hooks.signal?.aborted) stop();
   hooks.signal?.addEventListener("abort", onStop, { once: true });
   process.once("SIGINT", onStop);
   process.once("SIGTERM", onStop);
+  function changed() {
+    if (stopped) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      debounce = undefined;
+      void queueCycle(true);
+    }, debounceMs);
+  }
+  function folderChanged() {
+    reattach = true;
+    changed();
+  }
   try {
-    if (input.watch !== false && !stopped)
-      watcher = watchDirectory(folder, () => {
-        if (stopped) return;
-        if (debounce !== undefined) clearTimeout(debounce);
-        debounce = setTimeout(() => {
-          debounce = undefined;
-          queueCycle(true);
-        }, debounceMs);
-      });
-    watcher?.on("error", onStop);
-    queueCycle(false);
-    await inflight;
+    if (input.watch !== false && !stopped) {
+      parent = watchFolderName(folder, folderChanged).on("error", onStop);
+      watcher = watchDirectory(folder, changed).on("error", folderChanged);
+    }
+    await queueCycle(false);
     if (!watcher || stopped) return buildResult();
     hooks.onWatcher?.(watcher);
     await donePromise;
   } finally {
     stop();
-    await inflight;
+    await queueCycle();
     hooks.signal?.removeEventListener("abort", onStop);
     process.removeListener("SIGINT", onStop);
     process.removeListener("SIGTERM", onStop);
+    await standalone?.close();
   }
   return buildResult();
+}
+
+export function cycleQueue(
+  run: (dedupe: boolean) => Promise<void>,
+): (dedupe?: boolean) => Promise<void> {
+  let inflight = Promise.resolve();
+  let pending = false;
+  return (dedupe?: boolean) => {
+    if (pending || dedupe === undefined) return inflight;
+    pending = true;
+    inflight = inflight.then(() => {
+      pending = false;
+      return run(dedupe);
+    });
+    return inflight;
+  };
 }

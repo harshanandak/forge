@@ -3436,6 +3436,7 @@ async function assemble(
               },
               {
                 ...(signal === undefined ? {} : { signal }),
+                catalog,
                 approve: async (_folder, ask, displayAsk) => {
                   await approve(request, ask, displayAsk);
                 },
