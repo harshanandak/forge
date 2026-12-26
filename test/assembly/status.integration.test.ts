@@ -329,12 +329,12 @@ test("forge status --watch shows an error after the first frame and exits non-ze
   const repo = tempRepo();
   const written: string[] = [];
   const originalWrite = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array) => {
+  process.stdout.write = (chunk: string | Uint8Array) => {
     written.push(
       typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"),
     );
     return true;
-  }) as typeof process.stdout.write;
+  };
   try {
     const assembly = await createAssembly({
       root: repo.root,
