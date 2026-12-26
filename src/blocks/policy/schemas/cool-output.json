@@ -1,11 +1,12 @@
 {
   "type": "object",
   "properties": {
+    "notice": { "type": "string" },
     "action": { "const": "cool" },
     "changed": { "$ref": "#/$defs/cooldown" },
     "returnsAt": { "type": "string" }
   },
-  "required": ["action", "changed", "returnsAt"],
+  "required": ["notice", "action", "changed", "returnsAt"],
   "additionalProperties": false,
   "$defs": {
     "cooldown": {

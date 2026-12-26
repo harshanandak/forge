@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "notice": { "type": "string" },
     "action": { "const": "lock" },
     "lockedAt": { "type": "string" },
     "changed": {
@@ -9,6 +10,6 @@
     },
     "count": { "type": "integer" }
   },
-  "required": ["action", "lockedAt", "changed", "count"],
+  "required": ["notice", "action", "lockedAt", "changed", "count"],
   "additionalProperties": false
 }

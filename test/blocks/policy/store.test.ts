@@ -253,3 +253,23 @@ test("unreadable state owner errors propagate instead of returning empty", () =>
   expect(() => store.show()).toThrow("store unreadable");
   expect(() => store.lock(ACTOR)).toThrow("store unreadable");
 });
+
+test("cool requires a writable state owner", () => {
+  expect(() =>
+    policyCooldowns(undefined, PROJECT).cool("rule.alpha", "1h", ACTOR),
+  ).toThrow("Policy state is unavailable");
+});
+
+test("lock uses the current revision even after a record was updated", () => {
+  const { owner } = createFakeStore();
+  const store = policyCooldowns(owner, PROJECT, () => NOW);
+  const record = store.cool("rule.alpha", "1h", ACTOR).changed;
+  owner.put(
+    POLICY_NAMESPACE,
+    `cooldown/${PROJECT}/${record.id}`,
+    record,
+    ACTOR,
+    { expectRevision: 1 },
+  );
+  expect(store.lock(ACTOR).count).toBe(1);
+});

@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, spyOn, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directApproval } from "../../../src/assembly/approval.ts";
 import { foreground } from "../../../src/assembly/policy/commands.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { INPUT_INVALID } from "../../../src/blocks/policy/cooldown.ts";
 import manifest from "../../../src/blocks/policy/forge.block.json" with { type: "json" };
 import coolInputSchema from "../../../src/blocks/policy/schemas/cool-input.json" with { type: "json" };
@@ -130,7 +131,9 @@ test("policy.cool names the project, rule, and duration in the approval prompt a
     } catch (error) {
       caught = error;
     }
-    expect(seenAsk).toContain("rule.alpha");
+    expect(seenAsk).toStartWith("Record a cooldown for policy rule rule.alpha");
+    expect(seenAsk).toContain("no Forge rule reads");
+    expect(seenDisplayAsk).toContain("no Forge rule reads");
     expect(seenAsk).toContain("30m");
     expect(seenAsk).toContain(paths.projectId);
     expect(seenDisplayAsk).toContain("rule.alpha");
@@ -306,5 +309,130 @@ test("policy.cool refuses mismatched project context and dry-run writes", async 
     expect(dryRunError).toMatchObject({
       error: { code: "UNAVAILABLE", retry: "never" },
     });
+  });
+});
+
+test("policy.show refuses cloud-bound projects", async () => {
+  await withTempProject(async (paths) => {
+    writeFileSync(
+      join(paths.root, ".forge/cloud.json"),
+      JSON.stringify({
+        schema: 1,
+        identity: paths.projectId,
+        origin: "https://example.com",
+        project: "alpha",
+      }),
+    );
+    await expect(
+      foreground.get("policy.show")!(
+        makeRequest("policy.show", paths.root, {}),
+        makeTarget("policy.show"),
+        paths,
+      ),
+    ).rejects.toThrow("Policy requires a local Forge project");
+  });
+});
+
+test("policy.show requires both project context and a manifest", async () => {
+  await withTempProject(async (paths) => {
+    const show = foreground.get("policy.show")!;
+    const req = makeRequest("policy.show", paths.root, {});
+    await expect(
+      show({ ...req, context: {} }, makeTarget("policy.show"), paths),
+    ).rejects.toMatchObject({ error: { code: "CONTEXT_MISSING" } });
+    rmSync(join(paths.root, ".forge/project.json"));
+    await expect(show(req, makeTarget("policy.show"), paths)).rejects.toThrow(
+      "Initialize the Forge project",
+    );
+  });
+});
+
+for (const replaceProject of [true, false]) {
+  test(
+    replaceProject
+      ? "policy.cool rechecks project identity after opening state"
+      : "approved cooldowns carry a recording notice through show and lock",
+    async () => {
+      await withTempProject(async (paths) => {
+        const input = { scope: "rule.alpha", for: "30m" };
+        const result = foreground.get("policy.cool")!(
+          makeRequest("policy.cool", paths.root, input),
+          makeTarget("policy.cool"),
+          {
+            ...paths,
+            attendedApproval: (ask) => {
+              if (replaceProject)
+                writeFileSync(
+                  join(paths.root, ".forge/project.json"),
+                  JSON.stringify({ schema: 1, id: randomUUID() }),
+                );
+              return Promise.resolve(
+                directApproval({
+                  state: memoryApprovalState(),
+                  op: "policy.cool",
+                  input,
+                  deviceRoot: paths.deviceRoot,
+                  projectRoot: paths.root,
+                  method: "attended",
+                  ask,
+                  relay: { harness: "test", id: "session-1", pid: 1 },
+                }),
+              );
+            },
+          },
+        );
+        if (replaceProject) {
+          await expect(result).rejects.toThrow(
+            "project changed during state open",
+          );
+          return;
+        }
+        const notice: unknown = expect.stringContaining("no Forge rule reads");
+        expect(await result).toMatchObject({
+          result: { notice, action: "cool" },
+        });
+        for (const op of ["policy.show", "policy.lock"] as const) {
+          const reply = await foreground.get(op)!(
+            makeRequest(op, paths.root, {}),
+            makeTarget(op),
+            paths,
+          );
+          expect(reply).toMatchObject({
+            result: {
+              notice,
+              ...(op === "policy.lock"
+                ? { count: 1 }
+                : { active: [{ scope: input.scope }] }),
+            },
+          });
+        }
+      });
+    },
+  );
+}
+
+test("policy.show honors cancellation after state acquisition", async () => {
+  await withTempProject(async (paths) => {
+    const controller = new AbortController();
+    const device = LocalState.deviceRecords(paths.deviceRoot, true);
+    const spy = spyOn(LocalState, "deviceRecords").mockReturnValueOnce(device);
+    const acquire = device.acquire.bind(device);
+    device.acquire = async (...args) => {
+      const handle = await acquire(...args);
+      controller.abort(new Error("cancelled after open"));
+      return handle;
+    };
+    try {
+      await expect(
+        foreground.get("policy.show")!(
+          makeRequest("policy.show", paths.root, {}),
+          makeTarget("policy.show"),
+          paths,
+          controller.signal,
+        ),
+      ).rejects.toThrow("cancelled after open");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

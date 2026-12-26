@@ -1207,7 +1207,7 @@
     {
       "id": "forge.policy",
       "title": "Policy cooldown commands",
-      "summary": "Manage time-bounded policy cooldowns when the policy block is enabled.",
+      "summary": "Forge records cooldowns, but no Forge rule reads them yet.",
       "status": "beta",
       "docs": ["src/blocks/policy/docs.json"],
       "operations": [

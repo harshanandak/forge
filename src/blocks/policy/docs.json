@@ -1,16 +1,16 @@
 {
   "operations": {
     "policy.cool": {
-      "title": "Cool policy rule",
-      "summary": "Relax a policy rule for up to 24 hours after attended approval."
+      "title": "Record a policy cooldown",
+      "summary": "Record a cooldown for up to 24 hours with attended approval. Forge records cooldowns, but no Forge rule reads them yet."
     },
     "policy.lock": {
       "title": "Lock policy cooldowns",
-      "summary": "End every policy cooldown in this project immediately without approval."
+      "summary": "End every policy cooldown in this project immediately without approval. Forge records cooldowns, but no Forge rule reads them yet."
     },
     "policy.show": {
       "title": "Show policy cooldowns",
-      "summary": "List active and recorded policy cooldowns for this project."
+      "summary": "List active and recorded policy cooldowns for this project. Forge records cooldowns, but no Forge rule reads them yet."
     }
   }
 }

@@ -12,6 +12,8 @@ import type { ForegroundHandler } from "../first-party.ts";
 import { readProjectManifest } from "../project-manifest.ts";
 import { LocalState } from "../state.ts";
 
+const notice = "Forge records cooldowns, but no Forge rule reads them yet.";
+
 const handler =
   (
     mode: "cool" | "lock" | "show",
@@ -46,7 +48,7 @@ const handler =
     if (mode === "cool") {
       parseCooldownDurationMs(args.for as string);
       const ask = (format: (text: string) => string) =>
-        `Relax policy rule ${format(String(args.scope))} in project ${format(project)} for ${format(String(args.for))}. It returns automatically when the duration ends.`;
+        `Record a cooldown for policy rule ${format(String(args.scope))} in project ${format(project)} for ${format(String(args.for))}. ${notice}`;
       const approval = await paths.attendedApproval?.(
         ask(String),
         ask(quoteDisplayText),
@@ -93,7 +95,13 @@ const handler =
       mode === "cool"
         ? await run(true)
         : ((await run(false)) ?? (await run(true)));
-    return { ok: true, op, status: "OK", result, warnings };
+    return {
+      ok: true,
+      op,
+      status: "OK",
+      result: { ...result, notice },
+      warnings,
+    };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([

@@ -244,7 +244,7 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 
 ### Policy cooldown commands
 
-Manage time-bounded policy cooldowns when the policy block is enabled.
+Forge records cooldowns, but no Forge rule reads them yet.
 
 - ID `forge.policy`
 - Support limitation: Opt-in block. Commands require a human caller and are outside the supported release.
