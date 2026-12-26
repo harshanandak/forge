@@ -2028,7 +2028,7 @@ async function prState(args: Call<PrStateInput>) {
         )
       )
         failure(
-          "CONTEXT_MISSING",
+          "INPUT_INVALID",
           `No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
         );
       failure(
