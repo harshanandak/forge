@@ -1062,6 +1062,14 @@ export class Project {
     if (!this.#selection.selected) return;
     this.#maintenanceAt = undefined;
     try {
+      const now = Date.now();
+      for (const socket of this.#sockets.open()) {
+        if (socket.readyState !== 1) continue;
+        const attachment = this.#readAttachment(socket);
+        if (!attachment) this.#closeSyncSocket(socket, "badFrame");
+        else if (attachment.expiresAt <= now)
+          this.#closeSyncSocket(socket, "expired");
+      }
       const { next } = await maintainV3({
         image: this.#v3Image,
         db: writableStore(this.#storage),
@@ -1988,8 +1996,6 @@ export class Project {
       request.headers.has("X-Forge-Owner-Expires")
     )
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
-    if (!this.#selection.selected || !this.#hasV3Root())
-      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const presented = bearer(request);
     if (presented === undefined)
       throw fail("AUTH_REQUIRED", "A device token is required");
@@ -2004,6 +2010,8 @@ export class Project {
       checked.approver,
     );
     const token = authorizeV3Token(db, seal, parts, Date.now());
+    if (!this.#selection.selected || !this.#hasV3Root())
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const tag = `token:${token.id}`;
     const own = this.#sockets
       .open(tag)
@@ -2270,7 +2278,10 @@ export class Project {
       this.#closeSyncSocket(socket, "restored");
       return;
     }
-    if (frame.epoch !== "" && frame.epoch !== epoch) {
+    if (
+      attachment.epoch !== epoch ||
+      (frame.epoch !== "" && frame.epoch !== epoch)
+    ) {
       this.#closeSyncSocket(socket, "restored");
       return;
     }

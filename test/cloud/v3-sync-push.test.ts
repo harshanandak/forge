@@ -234,13 +234,55 @@ test("sync refuses a query string, a non-GET method and a missing upgrade header
   expect(f.socketHub.open()).toEqual([]);
 });
 
+test("sync gives unauthenticated callers the same refusal across project states", async () => {
+  const { f } = await ready();
+  const empty = guardFixture(env);
+  for (const token of [
+    undefined,
+    "invalid",
+    `fct_${"0".repeat(16)}.${"A".repeat(43)}`,
+  ]) {
+    f.restart(true);
+    const selected = await connect(f, token);
+    const code = await failureCode(selected);
+    f.restart(false);
+    for (const target of [f, empty]) {
+      const refusal = await connect(target, token);
+      expect(refusal.status).toBe(selected.status);
+      expect(await failureCode(refusal)).toBe(code);
+    }
+  }
+});
+
+test("sync maintenance closes idle sockets at expiry", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  await f.alarm();
+  expect(socket.closes).toEqual([]);
+  setSystemTime(time + ttlMs);
+  await f.alarm();
+  expect(socket.closes.at(-1)?.code).toBe(4403);
+});
+
+test("sync rejects an empty hello from an earlier attachment epoch after restart", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  socket.serializeAttachment({ ...attachment(socket), epoch: "previous" });
+  f.restart();
+  sayHello(f, socket, "", 0);
+  expect(socket.closes.at(-1)?.code).toBe(4410);
+  expect(socket.sent).toEqual([]);
+});
+
 test("sync refuses an unselected project or a project without a v3 root", async () => {
   const { f, issued } = await ready();
   f.restart(false);
   expect((await connect(f, issued.token)).status).toBe(409);
   f.restart(true);
   const empty = guardFixture(env);
-  expect((await connect(empty, issued.token)).status).toBe(409);
+  const refusal = await connect(empty, issued.token);
+  expect(refusal.status).toBe(401);
+  expect(await failureCode(refusal)).toBe("AUTH_INVALID");
   expect(f.socketHub.open()).toEqual([]);
   expect(empty.socketHub.open()).toEqual([]);
 });
