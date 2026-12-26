@@ -46,9 +46,25 @@ export interface ChallengeRecord {
   interval: number;
   nextPoll: number;
   status: "pending" | "approved" | "denied" | "consumed";
+  approverKind?: "local-server-command";
   identity?: IdentityClaims;
   challengeMac?: string;
   approvalMac?: string;
+}
+export function consumeDeviceApproval(
+  record: ChallengeRecord,
+  time: number,
+  kind: "hosted" | "local-server-command",
+): boolean {
+  if (
+    record.status !== "approved" ||
+    !Number.isFinite(time) ||
+    !(time < record.expiresAt) ||
+    record.approverKind !== (kind === "hosted" ? undefined : kind)
+  )
+    return false;
+  record.status = "consumed";
+  return true;
 }
 export interface ChallengeState {
   challenges: ChallengeRecord[];
@@ -497,6 +513,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           if (advancePoll) record.nextPoll = time + record.interval * 1_000;
           return refuse("authorization_pending");
         }
+        if (record.approverKind !== undefined) return refuse("access_denied");
         const identity = isPlainIdentity(record.identity)
           ? identityClaims(record.identity)
           : undefined;
@@ -540,7 +557,8 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           return refuse("access_denied");
         checked.record.nextPoll =
           checked.time + checked.record.interval * 1_000;
-        checked.record.status = "consumed";
+        if (!consumeDeviceApproval(checked.record, checked.time, "hosted"))
+          return refuse("access_denied");
         return {
           ok: true as const,
           identity: checked.identity,

@@ -863,3 +863,16 @@ test("hosted login refuses a local server command", async () => {
   );
   expect(f.state.challenges[0]?.status).toBe("pending");
 });
+
+test("a hosted approval cannot be relabelled as a local server command", async () => {
+  const f = await fixture();
+  const challenge = await f.login.start(device);
+  expect(await f.login.approve(challenge.user_code, f.identity)).toEqual({
+    ok: true,
+  });
+  Object.assign(f.state.challenges[0]!, {
+    approverKind: "local-server-command",
+  });
+  refused(await f.login.poll(challenge.device_code), "access_denied");
+  expect(f.calls).toHaveLength(0);
+});

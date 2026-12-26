@@ -115,3 +115,22 @@ test("pending capacity and expiry apply before and after approval", async () => 
   expect(local.pending(f.db, seal, 901000)).toEqual([]);
   expect((await f.post(fields, 901000)).status).toBe(403);
 });
+
+test("local approval is recorded after challenge cleanup and only one concurrent claim wins", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  const row = local.pending(f.db, seal, 1000)[0]!;
+  local.approve(f.db, seal, row.id, 1000);
+  const results = await Promise.all([f.post(claim), f.post(claim)]);
+  expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+  await f.start();
+  expect(
+    f.db.get(
+      "SELECT request_id,approver_kind,fingerprint FROM serve_device_approvals",
+    ),
+  ).toEqual({
+    request_id: row.id,
+    approver_kind: "local-server-command",
+    fingerprint: row.fingerprint,
+  });
+});

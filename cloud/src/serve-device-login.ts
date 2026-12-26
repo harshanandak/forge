@@ -3,6 +3,7 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import {
   createDeviceLogin,
+  consumeDeviceApproval,
   DeviceLoginFailure,
   type ChallengeState,
   type ChallengeRecord,
@@ -10,7 +11,7 @@ import {
 
 const table = "serve_device_requests";
 const kind = "local-server-command";
-type Row = ChallengeRecord & { approverKind?: typeof kind };
+
 const mac = (seal: string, data: string) =>
   createHmac("sha256", seal)
     .update("forge/serve/requests/v1:")
@@ -49,7 +50,7 @@ const safe = (s: string) =>
       (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
     )
     .slice(0, 100);
-function details(row: Row) {
+function details(row: ChallengeRecord) {
   const [device, name, requester] = JSON.parse(row.deviceInfo.label) as [
     string,
     string,
@@ -77,11 +78,23 @@ export function approve(
   now: number,
 ) {
   return update(db, seal, (state) => {
-    const row: Row | undefined = state.challenges.find((r) => r.id === id);
+    const row: ChallengeRecord | undefined = state.challenges.find(
+      (r) => r.id === id,
+    );
     if (!row || row.status !== "pending" || row.expiresAt <= now)
       throw fail("INPUT_INVALID", "No matching pending device request");
     row.status = "approved";
     row.approverKind = kind;
+    db.run(
+      "CREATE TABLE IF NOT EXISTS serve_device_approvals(request_id TEXT PRIMARY KEY,approver_kind TEXT NOT NULL,fingerprint TEXT NOT NULL,device TEXT NOT NULL,approved_at INTEGER NOT NULL)",
+    );
+    db.run("INSERT INTO serve_device_approvals VALUES(?,?,?,?,?)", [
+      id,
+      kind,
+      details(row).fingerprint,
+      details(row).device,
+      now,
+    ]);
     return { ...details(row), approverKind: kind };
   });
 }
@@ -156,20 +169,17 @@ export async function requireLocalApproval(
     )
       return denied;
     return update(db, seal, (state) => {
-      const row: Row | undefined = state.challenges.find(
+      const row: ChallengeRecord | undefined = state.challenges.find(
         (r) => r.deviceHash === digest(deviceCode),
       );
       if (
         !row ||
-        row.status !== "approved" ||
-        row.approverKind !== kind ||
-        row.expiresAt <= now ||
         row.deviceInfo.label !== label ||
         row.deviceInfo.deviceKeyId !== deviceKeyId ||
         row.deviceInfo.session !== session
       )
         return denied;
-      row.status = "consumed";
+      if (!consumeDeviceApproval(row, now, kind)) return denied;
       return undefined;
     });
   }
