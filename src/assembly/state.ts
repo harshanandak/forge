@@ -6,6 +6,7 @@ import {
   type UpgradeBackup,
 } from "../core/state/index.ts";
 import {
+  assertStoreCompatible,
   assertStoreSchema,
   type StoreUpgrade,
 } from "../core/state/migrations.ts";
@@ -560,6 +561,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
+      if (!write) assertStoreCompatible(result.handle.value);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&
