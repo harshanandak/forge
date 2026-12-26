@@ -49,6 +49,7 @@ export async function pendingWrite(
   requestId: string,
   now: number,
   warnings: Warning[],
+  retainUnknown = false,
 ): Promise<
   { requestId: string; recovered: boolean; clear(): Promise<void> } | undefined
 > {
@@ -74,12 +75,13 @@ export async function pendingWrite(
           old.tokenId !== credential.id ||
           old.context !== context)
       ) {
-        remove(entries, old.requestId);
+        if (!retainUnknown) remove(entries, old.requestId);
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
           retry: "reconcile_first",
-          message:
-            "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
+          message: retainUnknown
+            ? "The earlier write outcome is unknown because recovery expired or the login changed. Check forge issue list or forge issue comments --id <id> before using a new intent_id."
+            : "An unconfirmed write expired or the login or actor changed. Check the shared list before running this command again.",
         });
       }
       if (!old) {

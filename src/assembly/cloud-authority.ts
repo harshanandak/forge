@@ -1,6 +1,7 @@
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -554,7 +555,14 @@ export async function selectCloud(
     const expired = new Promise<never>((_resolve, reject) => {
       deadline.addEventListener(
         "abort",
-        () => reject(deadline.reason as Error),
+        () =>
+          reject(
+            new ForgeFailure({
+              code: "INVOCATION_TIMEOUT",
+              retry: "never",
+              message: budget.message(),
+            }),
+          ),
         { once: true },
       );
     });
@@ -565,23 +573,32 @@ export async function selectCloud(
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
     const key = { origin, identity, project };
+    const issueWrite =
+      declared === "issue.create" || declared === "issue.comment";
     const credential =
-      memory &&
-      (declared === "memory.add" || declared === "decision.propose") &&
+      (issueWrite ||
+        (memory &&
+          (declared === "memory.add" || declared === "decision.propose"))) &&
       !request.dryRun &&
       !isIntentRequest(request.requestId)
-        ? await resolveCredential(credentials, key, clockNow())
+        ? await Promise.race([
+            resolveCredential(credentials, key, clockNow()),
+            expired,
+          ])
         : undefined;
     signal.throwIfAborted();
     const pending = credential
       ? await pendingWrite(
           openCloudFiles(home, security),
-          [key, declared, request.input],
+          issueWrite
+            ? [key, declared, request.input, request.context.session?.id]
+            : [key, declared, request.input],
           request.context,
           credential,
           request.requestId,
           clockNow(),
           cacheWarnings,
+          issueWrite,
         )
       : undefined;
     let sent = false;
@@ -608,6 +625,9 @@ export async function selectCloud(
       result = await Promise.race([
         client.command(
           {
+            ...(issueWrite && pending?.recovered
+              ? { replayOnly: true as const }
+              : {}),
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
             input: memory ? memory.input : request.input,
@@ -626,11 +646,24 @@ export async function selectCloud(
       budget.remaining();
     } catch (error) {
       if (
+        issueWrite &&
+        pending?.recovered &&
+        error instanceof ForgeFailure &&
+        ["INPUT_CONFLICT", "INPUT_INVALID"].includes(error.error.code)
+      )
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "reconcile_first",
+          message:
+            "The earlier write outcome is unknown. Check forge issue list or forge issue comments --id <id> before using a new intent_id.",
+        });
+      if (
         pending &&
         !pending.recovered &&
         (!sent ||
           (error instanceof ForgeFailure &&
             [
+              ...(issueWrite ? ["INPUT_CONFLICT"] : []),
               "RATE_LIMITED",
               "AUTH_REQUIRED",
               "AUTH_INVALID",
@@ -660,11 +693,13 @@ export async function selectCloud(
             : ""),
       });
     }
-    await pending?.clear();
+    if (pending) await confirmWrite(() => pending.clear());
     if (pending?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
-        message: "Recovered an earlier unconfirmed write.",
+        message: !issueWrite
+          ? "Recovered an earlier unconfirmed write."
+          : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
     if (cacheable && session !== undefined) {
       session.store(
