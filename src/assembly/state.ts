@@ -180,6 +180,7 @@ export class LocalState {
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
+  readonly #keepOutOfGit: (() => Promise<void>) | undefined;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -190,6 +191,7 @@ export class LocalState {
     verifyOwner?: (owner: StateOwner) => void,
     authority?: () => Promise<AuthorityLock>,
     upgrade?: UpgradeHandling,
+    keepOutOfGit?: () => Promise<void>,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -200,6 +202,7 @@ export class LocalState {
     this.#verifyOwner = verifyOwner;
     this.#authority = authority;
     this.#upgrade = upgrade;
+    this.#keepOutOfGit = keepOutOfGit;
   }
   static deviceRecords(
     root: string,
@@ -341,6 +344,7 @@ export class LocalState {
       } finally {
         await pending.state.close();
       }
+      await this.#keepOutOfGit?.();
       const authority = await this.#authority?.();
       using _authority = { [Symbol.dispose]: () => authority?.close() };
       signal?.throwIfAborted();
@@ -408,6 +412,7 @@ export class LocalState {
       await this.#missing?.(write, signal);
       signal?.throwIfAborted();
       if (!write) return undefined;
+      await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
       if (this.#projectRoot !== undefined) {
         const pending = this.#stage();
@@ -507,7 +512,11 @@ export class LocalState {
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write) this.#initialize(owner, result.handle.value, verifiedExisting);
+      if (
+        write &&
+        this.#initialize(owner, result.handle.value, verifiedExisting)
+      )
+        await this.#keepOutOfGit?.();
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;
@@ -534,7 +543,7 @@ export class LocalState {
     owner: StateOwner,
     db: SqlDatabase,
     verifiedExisting: boolean,
-  ): void {
+  ): boolean {
     const project = this.#projectRoot;
     const kind =
       project !== undefined
@@ -556,12 +565,14 @@ export class LocalState {
         discardUnused(db, upgrade, backup);
       throw error;
     }
-    if (typeof this.#upgrade !== "function") return;
+    const upgraded = done.length > 0;
+    if (typeof this.#upgrade !== "function") return upgraded;
     for (const { upgrade, backup } of done)
       this.#upgrade({
         code: "STORE_UPGRADED",
         message: `Forge upgraded the ${kind} store from ${upgrade.from} to ${upgrade.to}. Older Forge builds can no longer write to it. The previous store is saved ${project === undefined ? `beside it as ${backup.name}` : `as ${PROJECT_BACKUPS}/${backup.name}`}.`,
       });
+    return upgraded;
   }
   /** Trust retains a pinned reader/writer for its synchronous admission checks. */
   open(

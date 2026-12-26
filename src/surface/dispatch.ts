@@ -13,6 +13,7 @@ import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
   Caller,
+  FailureEnvelope,
   ForgeError,
   ResultEnvelope,
   OperationDeclaration,
@@ -227,6 +228,33 @@ export function suggestions(
     visible(catalog, caller).map((entry) => entry.op),
   );
 }
+function withHint(
+  result: FailureEnvelope,
+  hint: ForgeError["hint"],
+): FailureEnvelope {
+  return hint === undefined
+    ? result
+    : { ...result, error: { ...result.error, hint } };
+}
+
+export function unknownCommand(
+  catalog: SurfaceCatalog,
+  op: string,
+): { op: string; message: string; hint?: string } {
+  const noun = op.split(".")[0]!;
+  const known = [...discoveryOperations, ...catalog.list(op)].flatMap(
+    (entry) => [entry.op, cliOperation(entry)],
+  );
+  if (known.includes(op)) return { op, message: `Unknown operation: ${op}` };
+  if (known.some((name) => name.split(".")[0] === noun))
+    return { op: noun, message: `Unknown ${noun} command` };
+  const hint = catalog.disabledBlockHint?.(noun);
+  return {
+    op: "unknown",
+    message: "Unknown command",
+    ...(hint === undefined ? {} : { hint }),
+  };
+}
 
 /** All execution, including overflow tools and hooks, joins the injected runtime here. */
 export async function dispatch(
@@ -361,9 +389,9 @@ async function dispatchRaw(
     const entry = visible(catalog, options.caller, options.readOnly, name).find(
       (c) => c.op === name,
     );
-    return entry === undefined
-      ? failure("UNKNOWN_COMMAND", `Unknown operation: ${String(name)}`)
-      : success(op, publicEntry(entry));
+    if (entry !== undefined) return success(op, publicEntry(entry));
+    const { message, hint } = unknownCommand(catalog, name);
+    return withHint(failure("UNKNOWN_COMMAND", message), hint);
   }
   if (op === "catalog.call") {
     const args = record(input);
@@ -452,28 +480,33 @@ async function dispatchRaw(
     )
   ) {
     const error = catalog.diagnose?.(op);
-    if (error) return { ok: false, op, status: "FAIL", error, warnings: [] };
-    const message = `Unknown operation: ${op}`;
+    if (error)
+      return {
+        ok: false,
+        ...(entry !== undefined || catalog.declaresOperation?.(op)
+          ? { op }
+          : {}),
+        status: "FAIL",
+        error,
+        warnings: [],
+      };
+    const unknown = unknownCommand(catalog, op);
     const result = failure(
       "UNKNOWN_COMMAND",
-      message,
+      unknown.message,
       suggestions(op, catalog, options.caller),
     );
     if (
       entry === undefined &&
       options.readOnly !== true &&
       !options.captureSilentNouns?.includes(op.split(".")[0]!)
-    ) {
-      const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
-        c.op.startsWith(`${op.split(".")[0]}.`),
-      );
+    )
       notifyReportFailure(options, {
-        op: knownNoun ? op : "unknown",
+        op: unknown.op,
         code: "UNKNOWN_COMMAND",
         kind: "missing",
-        message: knownNoun ? message : "Unknown operation",
+        message: unknown.message,
       });
-    }
     const hint = entry === undefined ? catalog.upgradeHint?.(op) : undefined;
     const template =
       entry === undefined && hint === undefined
@@ -488,9 +521,7 @@ async function dispatchRaw(
           hint: template,
         },
       };
-    return hint === undefined
-      ? result
-      : { ...result, error: { ...result.error, hint } };
+    return withHint(result, hint ?? unknown.hint);
   }
   try {
     // Before identity resolution and any lookup: a refused op needs neither.
