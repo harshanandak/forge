@@ -24,11 +24,25 @@ function flag(value: unknown) {
   if (value === undefined) return false;
   return typeof value === "boolean" ? value : invalidMeshConfig();
 }
+function hasControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    )
+      return true;
+  }
+  return false;
+}
 function name(value: unknown) {
   return typeof value === "string" &&
     value.trim() === value &&
     value.length > 0 &&
-    !value.includes("\0")
+    !value.startsWith("-") &&
+    !hasControlChar(value)
     ? value
     : invalidMeshConfig();
 }
@@ -44,7 +58,8 @@ function role(value: unknown): "hub" | "worker" {
   return value === "hub" || value === "worker" ? value : invalidMeshConfig();
 }
 function publicKey(value: unknown) {
-  const pem = name(typeof value === "string" ? value.trim() : value);
+  if (typeof value !== "string") invalidMeshConfig();
+  const pem = value.trim();
   if (
     !/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/.test(
       pem,
@@ -61,7 +76,7 @@ function publicKey(value: unknown) {
         .trim()
         .replaceAll("\n", "") === pem.replace(/[\r\n]/g, "")
     )
-      return String(value);
+      return value;
   } catch {
     return invalidMeshConfig();
   }

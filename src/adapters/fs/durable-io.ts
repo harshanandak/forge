@@ -741,7 +741,6 @@ export function readPrivateKeyText(
   deviceRoot: string,
   keyPath: string,
   limit: number,
-  strictUtf8 = false,
 ):
   | {
       readonly kind: "ok";
@@ -752,16 +751,9 @@ export function readPrivateKeyText(
   let identity: BigIntStats | undefined;
   let text: string;
   try {
-    text = readPrivateText(
-      deviceRoot,
-      keyPath,
-      limit,
-      undefined,
-      (opened) => {
-        identity = opened;
-      },
-      strictUtf8,
-    );
+    text = readPrivateText(deviceRoot, keyPath, limit, undefined, (opened) => {
+      identity = opened;
+    });
   } catch (error) {
     return { kind: errorCode(error) === "ENOENT" ? "absent" : "untrusted" };
   }

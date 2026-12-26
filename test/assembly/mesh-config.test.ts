@@ -1,4 +1,4 @@
-import { test, expect, afterEach } from "bun:test";
+import { test, expect, afterEach, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
@@ -6,12 +6,14 @@ import {
   linkSync,
   mkdtempSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
   mkdirSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as durableIo from "../../src/adapters/fs/durable-io.ts";
 import {
   validateMeshNodeConfig,
   defaultMeshNodeConfig,
@@ -23,10 +25,11 @@ import {
 } from "../../src/assembly/mesh-config.ts";
 
 const pair = generateKeyPairSync("ed25519");
+const peerPem = pair.publicKey.export({ format: "pem", type: "spki" });
 const peer = {
   nodeId: "other",
   role: "worker",
-  publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }),
+  publicKeyPem: peerPem,
   lan: { host: "host", port: 1 },
   tailscale: { machine: "machine", port: 65535 },
   ssh: {
@@ -48,6 +51,9 @@ function folder() {
   root = mkdtempSync(join(tmpdir(), "mesh-"));
   return root;
 }
+function deviceDir() {
+  return join(folder(), "device");
+}
 afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
@@ -60,9 +66,10 @@ for (const role of ["hub", "worker"])
   test(
     role + " round trip",
     () => {
+      const dir = deviceDir();
       const value = validateMeshNodeConfig({ ...config, role });
-      writeMeshNodeConfig(folder(), value);
-      const read = readMeshNodeConfig(root);
+      writeMeshNodeConfig(dir, value);
+      const read = readMeshNodeConfig(dir);
       expect(read).toEqual(value);
       expect(
         resolvePinnedPeer(read, "other")?.publicKey.asymmetricKeyType,
@@ -98,7 +105,9 @@ for (const [label, patch] of Object.entries({
     })),
   },
   interval: { telemetry: { intervalMs: 4999 } },
+  intervalFloat: { telemetry: { intervalMs: 15000.5 } },
   ttl: { telemetry: { ttlMs: 300001 } },
+  ttlFloat: { telemetry: { ttlMs: 60000.5 } },
   transport: { transports: { lan: { extra: 1 } } },
   transports: { transports: { extra: 1 } },
   telemetry: { telemetry: { extra: 1 } },
@@ -108,6 +117,28 @@ for (const [label, patch] of Object.entries({
     "reject config " + label,
     () => {
       expect(() => validateMeshNodeConfig({ ...config, ...patch })).toThrow(
+        "INPUT_INVALID",
+      );
+    },
+    5000,
+  );
+for (const [label, nodeId] of Object.entries({
+  empty: "",
+  padded: " self ",
+  dash: "-oProxyCommand=x",
+  nul: "a\0b",
+  bell: "a\u0007b",
+  del: "a\u007fb",
+  c1: "a\u0085b",
+  lf: "a\nb",
+  cr: "a\rb",
+  sep: "a\u2028b",
+  nonString: 42,
+}))
+  test(
+    "reject name " + label,
+    () => {
+      expect(() => validateMeshNodeConfig({ ...config, nodeId })).toThrow(
         "INPUT_INVALID",
       );
     },
@@ -126,10 +157,17 @@ for (const [label, patch] of Object.entries({
     }),
   },
   malformed: { publicKeyPem: "bad" },
+  pemExtraBefore: { publicKeyPem: `extra\n${peerPem}` },
+  pemExtraAfter: { publicKeyPem: `${peerPem}extra\n` },
+  pemSecondBlock: { publicKeyPem: `${peerPem}${peerPem}` },
   lan: { lan: { ...peer.lan, port: 0 } },
+  lanFloat: { lan: { ...peer.lan, port: 1.5 } },
   tailscale: { tailscale: { ...peer.tailscale, port: 65536 } },
+  tailscaleFloat: { tailscale: { ...peer.tailscale, port: 2.5 } },
   ssh: { ssh: { ...peer.ssh, sshPort: 0 } },
+  sshFloat: { ssh: { ...peer.ssh, sshPort: 22.5 } },
   serve: { ssh: { ...peer.ssh, servePort: 65536 } },
+  serveFloat: { ssh: { ...peer.ssh, servePort: 1234.5 } },
   nested: { ssh: { ...peer.ssh, extra: 1 } },
 }))
   test(
@@ -145,7 +183,10 @@ for (const kind of ["symlink", "directory", "oversize", "json", "shape"])
   test(
     "reject file " + kind,
     () => {
-      const path = join(folder(), "mesh-node.json");
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      unlinkSync(path);
       if (kind === "directory") mkdirSync(path);
       else if (kind === "symlink") symlinkSync(root, path, "junction");
       else
@@ -157,29 +198,105 @@ for (const kind of ["symlink", "directory", "oversize", "json", "shape"])
               ? "{"
               : "{}",
         );
-      expect(() => readMeshNodeConfig(root)).toThrow("INPUT_INVALID");
+      expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
     },
     5000,
   );
 
-for (const kind of ["group", "world", "folder", "hardlink"])
+for (const kind of ["symlink", "directory"])
+  test(
+    "reject write over " + kind,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      unlinkSync(path);
+      if (kind === "directory") mkdirSync(path);
+      else symlinkSync(root, path, "junction");
+      expect(() => writeMeshNodeConfig(dir, config)).toThrow("INPUT_INVALID");
+    },
+    5000,
+  );
+
+test("reject write into symlinked device folder", () => {
+  const link = join(folder(), "link");
+  symlinkSync(root, link, "junction");
+  expect(() => writeMeshNodeConfig(link, config)).toThrow("INPUT_INVALID");
+}, 5000);
+
+test("reject oversized write", () => {
+  const long = "a".repeat(2000);
+  const peers = Array.from({ length: 35 }, (_, i) => ({
+    ...peer,
+    nodeId: "p" + i,
+    ssh: { ...peer.ssh, knownHostsFile: long },
+  }));
+  expect(() => writeMeshNodeConfig(deviceDir(), { ...config, peers })).toThrow(
+    "INPUT_INVALID",
+  );
+}, 5000);
+
+test("reject duplicate JSON keys", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  writeFileSync(join(dir, "mesh-node.json"), '{"v":1,"v":1}');
+  expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+}, 5000);
+
+test("file removed between check and open returns default config", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const path = join(dir, "mesh-node.json");
+  const spy = spyOn(durableIo, "readPrivateText").mockImplementationOnce(() => {
+    unlinkSync(path);
+    throw Object.assign(new Error("gone"), { code: "ENOENT" });
+  });
+  try {
+    expect(readMeshNodeConfig(dir)).toEqual(defaultMeshNodeConfig());
+  } finally {
+    spy.mockRestore();
+  }
+}, 5000);
+
+for (const kind of [
+  "group",
+  "groupRead",
+  "world",
+  "worldWrite",
+  "folder",
+  "hardlink",
+])
   test.skipIf(process.platform === "win32")(
     "reject nonprivate config " + kind,
     () => {
-      writeMeshNodeConfig(folder(), config);
-      const path = join(root, "mesh-node.json");
-      if (kind === "folder") chmodSync(root, 0o750);
-      else if (kind === "hardlink") linkSync(path, join(root, "alias"));
-      else chmodSync(path, kind === "group" ? 0o620 : 0o604);
-      expect(() => readMeshNodeConfig(root)).toThrow("INPUT_INVALID");
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      if (kind === "folder") {
+        chmodSync(dir, 0o750);
+        expect(() => writeMeshNodeConfig(dir, config)).toThrow("INPUT_INVALID");
+      } else if (kind === "hardlink") linkSync(path, join(dir, "alias"));
+      else
+        chmodSync(
+          path,
+          kind === "group"
+            ? 0o620
+            : kind === "groupRead"
+              ? 0o640
+              : kind === "worldWrite"
+                ? 0o602
+                : 0o604,
+        );
+      expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
     },
     5000,
   );
 
 test("reject invalid UTF-8 inside a valid JSON string", () => {
-  writeMeshNodeConfig(folder(), config);
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
   const bytes = Buffer.from(JSON.stringify(config));
   bytes[bytes.indexOf("hosts")] = 255;
-  writeFileSync(join(root, "mesh-node.json"), bytes);
-  expect(() => readMeshNodeConfig(root)).toThrow("INPUT_INVALID");
+  writeFileSync(join(dir, "mesh-node.json"), bytes);
+  expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
 }, 5000);

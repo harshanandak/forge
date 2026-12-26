@@ -2,9 +2,14 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
-  readPrivateKeyText,
+  errorCode,
+  readPrivateText,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
+import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
+import { ForgeFailure } from "../contract/failure.ts";
+import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
 import {
   defaultMeshNodeConfig,
   type MeshNodeConfig,
@@ -14,28 +19,76 @@ import {
 
 const limit = 65536;
 const file = "mesh-node.json";
+const windowsGuard = (verifyOnly: boolean) =>
+  privateFileGuard(windowsPrivateFiles(), {
+    requireOwner: "device",
+    verifyOnly,
+  });
 function inspect(path: string) {
   const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (entry && (!entry.isFile() || entry.size > BigInt(limit)))
     invalidMeshConfig();
   return entry;
 }
+function checkDeviceDirectory(deviceRoot: string, created = false): void {
+  const entry = lstatSync(deviceRoot, { bigint: true, throwIfNoEntry: false });
+  if (!entry || entry.isSymbolicLink() || !entry.isDirectory())
+    invalidMeshConfig();
+  if (process.platform === "win32") {
+    windowsGuard(!created).directory(deviceRoot, created);
+    return;
+  }
+  const uid = process.geteuid?.();
+  if (
+    uid === undefined ||
+    entry.uid !== BigInt(uid) ||
+    (entry.mode & 0o7777n) !== 0o700n
+  )
+    invalidMeshConfig();
+}
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {
-    if (!inspect(path)) return defaultMeshNodeConfig();
-    const result = readPrivateKeyText(deviceRoot, path, limit, true);
-    if (result.kind !== "ok") return invalidMeshConfig();
-    return validateMeshNodeConfig(JSON.parse(result.text));
-  } catch {
+    const held = inspect(path);
+    if (!held) return defaultMeshNodeConfig();
+    if (process.platform === "win32") {
+      const guard = windowsGuard(true);
+      guard.directory(deviceRoot);
+      guard.file(path);
+    }
+    const text = readPrivateText(
+      deviceRoot,
+      path,
+      limit,
+      held,
+      undefined,
+      true,
+    );
+    return validateMeshNodeConfig(parseJsonWithUniqueNames(text));
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return defaultMeshNodeConfig();
     return invalidMeshConfig();
   }
 }
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   const text = JSON.stringify(validateMeshNodeConfig(raw));
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
-  ensurePrivateDirectory(deviceRoot);
-  const path = join(deviceRoot, file);
-  inspect(path);
-  writePrivateTextAtomic(path, text);
+  try {
+    const existing = lstatSync(deviceRoot, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (existing) checkDeviceDirectory(deviceRoot);
+    else {
+      ensurePrivateDirectory(deviceRoot);
+      checkDeviceDirectory(deviceRoot, true);
+    }
+    const path = join(deviceRoot, file);
+    inspect(path);
+    writePrivateTextAtomic(path, text);
+    if (process.platform === "win32") windowsGuard(true).file(path);
+  } catch (error) {
+    if (error instanceof ForgeFailure) throw error;
+    invalidMeshConfig();
+  }
 }
