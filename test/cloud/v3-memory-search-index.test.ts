@@ -207,7 +207,7 @@ test("memory search index invalidates on write, restore, stale image, staged wri
     fx.close();
   }
 }, 30000);
-test("multi-project worker cache enforces the 8 MiB memory search budget and skips oversized projects", () => {
+test("multi-project worker cache enforces the 8 MiB memory search budget and keeps one oversized project", () => {
   const memoryProjects: ReturnType<typeof syntheticMemoryImage>[] = [];
   try {
     for (let i = 0; i < 16; i++) {
@@ -246,11 +246,16 @@ test("multi-project worker cache enforces the 8 MiB memory search budget and ski
         text += String.fromCharCode(0x4e00 + i, 0x5000 + j);
       replaceText(large.image, i, text);
     }
-    const before = memorySearchIndexCacheStats();
     expect(
       searchV3Notes(large.db, large.image, { query: "needle" }).hits,
     ).toHaveLength(10);
-    expect(memorySearchIndexCacheStats()).toEqual(before);
+    const oversized = memorySearchIndexCacheStats();
+    expect(oversized.count).toBe(1);
+    expect(oversized.bytes).toBeGreaterThan(oversized.budgetBytes);
+    searchV3Notes(firstMem.db, firstMem.image, { query: "needle" });
+    const recovered = memorySearchIndexCacheStats();
+    expect(recovered.count).toBe(1);
+    expect(recovered.bytes).toBeLessThanOrEqual(recovered.budgetBytes);
   } finally {
     for (const fx of memoryProjects) fx.close();
   }
