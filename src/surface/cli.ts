@@ -153,8 +153,7 @@ function mapArguments(
               {
                 pointer: `/arguments/${position - 1}`,
                 keyword: "false",
-                message:
-                  "Unexpected argument at this position. Use named flags or --input JSON.",
+                message: `Unexpected argument at position ${position}. Use named flags or --input JSON.`,
                 expected:
                   "declared flags or --input JSON; no positional argument at this position",
                 received: "[redacted]",
