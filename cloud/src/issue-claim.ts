@@ -26,7 +26,7 @@ import {
   storedId,
 } from "./issue-read.ts";
 import { receipted, type WriteCall } from "./issue-write.ts";
-import { checkTtl } from "./lease-ttl.ts";
+import { checkReplayExpiry, checkTtl } from "./lease-ttl.ts";
 
 const NAMESPACE = "forge/work";
 // The cloud has no claimTtlSeconds setting: the local default applies.
@@ -183,7 +183,8 @@ export function claimIssue(
     },
     (prior, context) => {
       const subject = `issue:work-${prior.id.replace(/^.*-/, "")}`;
-      const decision = decideLease(owner.lease(NAMESPACE, subject), {
+      const lease = owner.lease(NAMESPACE,subject);
+      const decision = decideLease(lease, {
         mode: "held",
         subject,
         holder: holderOf(context),
@@ -196,6 +197,7 @@ export function claimIssue(
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
+      checkReplayExpiry(lease!.expiresAt,call.expiresAt);
     },
   );
 }
