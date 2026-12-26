@@ -4194,7 +4194,7 @@ export class Project {
             readOnly,
             evidence: {
               ...composeGithub(this.#env, undefined, commandProject(request)),
-              signal: new AbortController().signal,
+              signal: request.signal,
               verifierVersion: "1",
             },
           };

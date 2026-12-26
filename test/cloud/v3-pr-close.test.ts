@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
+import { createWorker } from "../../cloud/src/worker.ts";
 import { newestDelivery } from "../../cloud/src/v3-reads.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
@@ -1168,3 +1169,79 @@ for (const kind of ["v2", "v3"] as const) {
     }
   });
 }
+
+test("disconnect during GitHub proof leaves no close frame", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const before = commitCount(backend.f);
+  const controller = new AbortController();
+  const client = globalThis.fetch;
+  const disconnected = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<string>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const reply = await createWorker().fetch(request, {
+        ...backend.f.env,
+        PROJECTS: {
+          idFromName: (name) => name,
+          get: () => ({
+            fetch(forwarded) {
+              forwarded.signal.addEventListener("abort", () =>
+                disconnected.resolve(),
+              );
+              return backend.f.fetch(forwarded);
+            },
+          }),
+        },
+      });
+      answer.resolve(reply.clone().text());
+      return reply;
+    },
+  });
+  const double = github({
+    onFirstPull: async () => {
+      controller.abort();
+      await disconnected.promise;
+    },
+  });
+  try {
+    await client(new URL("/p/a/command", server.url), {
+      method: "POST",
+      headers: bearer(backend.token),
+      body: JSON.stringify(close("disconnect")),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    const reply = await answer.promise;
+    expect(commitCount(backend.f)).toBe(before);
+    expect(reply).toContain("cancelled");
+    expect(resultOf(await backend.run(show())).status).toBe("open");
+  } finally {
+    double.restore();
+    await server.stop(true);
+  }
+}, 30_000);
+
+test("cancelling after commit preserves the close and its replay", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github();
+  try {
+    const call = close("late-cancel");
+    const controller = new AbortController();
+    const request = backend.f.request("command", call, bearer(backend.token));
+    const first = await backend.f.fetch(
+      new Request(request, { signal: controller.signal }),
+    );
+    expect(first.status).toBe(200);
+    const before = commitCount(backend.f);
+    controller.abort();
+    const text = await first.text();
+    expect(JSON.parse(text)).toMatchObject({ result: { status: "closed" } });
+    expect(await backend.run(call)).toEqual({ status: 200, text });
+    expect(commitCount(backend.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+}, 30_000);

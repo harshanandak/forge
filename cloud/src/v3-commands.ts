@@ -1252,6 +1252,7 @@ export function commandV3(
     return respond(result);
   }
   if (call.replayOnly) expiredReplay(false, intent);
+  if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {
@@ -1301,6 +1302,11 @@ export function commandV3(
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
+}
+
+function checkCloseCancellation(host: Host) {
+  if (host.evidence?.signal.aborted)
+    throw store.fail("UNAVAILABLE", "Issue close was cancelled before commit.");
 }
 
 export async function prepareCloseProof(
@@ -1382,17 +1388,22 @@ export async function prepareCloseProof(
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
-  const proof = await prepareMergeProof({
-    id,
-    pr: fields.pr,
-    link,
-    repository: ports.repository,
-    ports: {
-      ...ports,
-      mergePolicy: () => Promise.resolve(p0),
-      mergePolicyBinding: () => binding,
-    },
-  });
-  const p1 = await ports.mergePolicy();
-  return { proof, p1, repository: ports.repository };
+  try {
+    const proof = await prepareMergeProof({
+      id,
+      pr: fields.pr,
+      link,
+      repository: ports.repository,
+      ports: {
+        ...ports,
+        mergePolicy: () => Promise.resolve(p0),
+        mergePolicyBinding: () => binding,
+      },
+    });
+    const p1 = await ports.mergePolicy();
+    return { proof, p1, repository: ports.repository };
+  } catch (error) {
+    checkCloseCancellation(host);
+    throw error;
+  }
 }
