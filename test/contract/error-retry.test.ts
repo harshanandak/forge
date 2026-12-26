@@ -262,12 +262,18 @@ function check(op: string, error: ForgeError, uncertain = false) {
     expect(error.retry, op).toBe("never");
 }
 
+function sourceFiles(pattern: string): string[] {
+  return Array.from(new Bun.Glob(pattern).scanSync("."), (path) =>
+    path.replaceAll("\\", "/"),
+  );
+}
+
 test("every declared operation checks refused input, missing context and uncertain execution against retry policy", () => {
   const literal =
     /\bcode:\s*"([A-Z_0-9]+)",(?:[^{}"`]|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)*?\bretry:\s*"(safe|never|reconcile_first)"/g;
   const found = new Set<string>();
   for (const pattern of ["src/**/*.ts", "src/**/*.cts", "cloud/src/**/*.ts"])
-    for (const path of new Bun.Glob(pattern).scanSync(".")) {
+    for (const path of sourceFiles(pattern)) {
       if (path.startsWith("src/generated/")) continue;
       const source = readFileSync(path, "utf8");
       for (const match of source.matchAll(
@@ -286,7 +292,7 @@ test("every declared operation checks refused input, missing context and uncerta
   expect(found.has("CONTEXT_MISSING")).toBe(true);
   expect(found.has("UNAVAILABLE")).toBe(true);
   const files = [
-    ...new Bun.Glob("src/blocks/*/forge.block.json").scanSync("."),
+    ...sourceFiles("src/blocks/*/forge.block.json"),
     "src/core/config/operations.json",
   ];
   expect(files).toContain("src/blocks/work/forge.block.json");
