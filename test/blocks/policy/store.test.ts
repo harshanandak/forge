@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   evaluatePolicy,
   INPUT_INVALID,
@@ -75,12 +76,34 @@ test("cool stores an additive cooldown record and returns a receipt with returns
   expect(first.changed.expiresAt).toBe(NOW + 30 * 60 * 1000);
   expect(first.changed.actor).toBe("owner");
   expect(first.changed.locked).toBe(false);
-  expect(first.changed.diffDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(first.changed.diffDigest).toBe(
+    `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify({
+          project: PROJECT,
+          scope: "rule.alpha",
+          durationMs: 30 * 60 * 1000,
+          actor: "owner",
+        }),
+      )
+      .digest("hex")}`,
+  );
   expect(first.returnsAt).toBe(new Date(NOW + 30 * 60 * 1000).toISOString());
 
   clock = NOW + 1000;
-  const second = store.cool("rule.beta", "1h", ACTOR, VALID_DIGEST);
-  expect(second.changed.diffDigest).toBe(VALID_DIGEST);
+  const second = store.cool("rule.beta", "1h", ACTOR);
+  expect(second.changed.diffDigest).toBe(
+    `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify({
+          project: PROJECT,
+          scope: "rule.beta",
+          durationMs: 60 * 60 * 1000,
+          actor: "owner",
+        }),
+      )
+      .digest("hex")}`,
+  );
   expect(fake.records.size).toBe(2);
   expect(
     [...fake.records.keys()].every((k) =>
@@ -89,13 +112,12 @@ test("cool stores an additive cooldown record and returns a receipt with returns
   ).toBe(true);
 });
 
-test("cool rejects duration above 24 hours, invalid scope, or malformed diffDigest without writing", () => {
+test("cool rejects duration above 24 hours or invalid scope without writing", () => {
   const fake = createFakeStore();
   const store = policyCooldowns(fake.owner, PROJECT, () => NOW);
 
   expect(() => store.cool("rule.alpha", "25h", ACTOR)).toThrow();
   expect(() => store.cool("BAD SCOPE", "1h", ACTOR)).toThrow();
-  expect(() => store.cool("rule.alpha", "1h", ACTOR, "not-a-digest")).toThrow();
   expect(fake.puts).toEqual([]);
   expect(fake.records.size).toBe(0);
 });
@@ -121,7 +143,7 @@ test("lock ends every cooldown immediately during an active cooldown and evaluat
   expect(receipt.changed).toHaveLength(1);
   expect(receipt.changed[0]?.id).toBe(created.id);
   expect(receipt.changed[0]?.locked).toBe(true);
-  expect(receipt.returnsAt).toBe(new Date(clock).toISOString());
+  expect("returnsAt" in receipt).toBe(false);
 
   const shown = store.show();
   expect(shown.active).toEqual([]);
@@ -170,7 +192,6 @@ test("show does not write and separates active from expired cooldowns", () => {
     lockedAt: new Date(NOW).toISOString(),
     changed: [],
     count: 0,
-    returnsAt: new Date(NOW).toISOString(),
   });
 
   store.cool("rule.alpha", "1m", ACTOR);

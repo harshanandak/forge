@@ -26,7 +26,6 @@ export interface LockReceipt {
   readonly lockedAt: string;
   readonly changed: readonly PolicyCooldown[];
   readonly count: number;
-  readonly returnsAt: string;
 }
 
 export interface PolicyShowResult {
@@ -55,12 +54,7 @@ export function policyCooldowns(
   project: string,
   now: () => number = Date.now,
 ): {
-  cool(
-    scope: string,
-    duration: string,
-    actor: Actor,
-    diffDigest?: string,
-  ): CoolReceipt;
+  cool(scope: string, duration: string, actor: Actor): CoolReceipt;
   lock(actor: Actor): LockReceipt;
   show(): PolicyShowResult;
 } {
@@ -73,7 +67,7 @@ export function policyCooldowns(
     });
 
   return {
-    cool(scope, duration, actor, diffDigest) {
+    cool(scope, duration, actor) {
       if (!owner) refuse("PROVIDER_MISSING", "Policy state is unavailable.");
       const durationMs = parseCooldownDurationMs(duration);
       const startedAt = now();
@@ -85,8 +79,7 @@ export function policyCooldowns(
         startedAt,
         expiresAt,
         actor: actor.id,
-        diffDigest:
-          diffDigest ?? digestFor(project, scope, durationMs, actor.id),
+        diffDigest: digestFor(project, scope, durationMs, actor.id),
         locked: false,
       };
       const parsed = validateCooldown(candidate);
@@ -120,7 +113,6 @@ export function policyCooldowns(
         lockedAt,
         changed,
         count: changed.length,
-        returnsAt: lockedAt,
       };
     },
     show() {

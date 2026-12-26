@@ -7,9 +7,8 @@
       "type": "array",
       "items": { "$ref": "cool-output.json#/$defs/cooldown" }
     },
-    "count": { "type": "integer" },
-    "returnsAt": { "type": "string" }
+    "count": { "type": "integer" }
   },
-  "required": ["action", "lockedAt", "changed", "count", "returnsAt"],
+  "required": ["action", "lockedAt", "changed", "count"],
   "additionalProperties": false
 }

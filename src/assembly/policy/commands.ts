@@ -1,6 +1,7 @@
 import { parseCooldownDurationMs } from "../../blocks/policy/cooldown.ts";
 import { policyCooldowns } from "../../blocks/policy/store.ts";
 import { bindContext } from "../../contract/context.ts";
+import { quoteDisplayText } from "../../contract/display-text.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { refuse } from "../../core/trust/index.ts";
@@ -44,8 +45,12 @@ const handler =
     if (!project) refuse("CONTEXT_MISSING", "Initialize the Forge project.");
     if (mode === "cool") {
       parseCooldownDurationMs(args.for as string);
-      const ask = `Relax policy rule ${String(args.scope)} for ${String(args.for)}. It returns automatically when the duration ends.`;
-      const approval = await paths.attendedApproval?.(ask, ask);
+      const ask = (format: (text: string) => string) =>
+        `Relax policy rule ${format(String(args.scope))} in project ${format(project)} for ${format(String(args.for))}. It returns automatically when the duration ends.`;
+      const approval = await paths.attendedApproval?.(
+        ask(String),
+        ask(quoteDisplayText),
+      );
       if (!approval || !consumeOwnerApproval(approval, op, input))
         refuse(
           "APPROVAL_REQUIRED",
@@ -95,12 +100,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "policy.cool",
     handler("cool", (store, args, actor) =>
-      store.cool(
-        args.scope as string,
-        args.for as string,
-        actor,
-        args.diffDigest as string | undefined,
-      ),
+      store.cool(args.scope as string, args.for as string, actor),
     ),
   ],
   ["policy.lock", handler("lock", (store, _args, actor) => store.lock(actor))],
