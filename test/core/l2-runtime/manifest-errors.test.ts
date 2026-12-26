@@ -67,8 +67,12 @@ for (const second of [
   });
 }
 
-for (const verb of ["check", "add"]) {
-  test(`block ${verb} reports every manifest field using input diagnostics`, async () => {
+for (const [verb, operations, received, observed] of [
+  ["check", 42, "42", "42"],
+  ["add", 42, "42", "42"],
+  ["check", "oops", '"oops"', "[redacted]"],
+] as const) {
+  test(`block ${verb} reports every manifest field and received ${received} using input diagnostics`, async () => {
     const catalog = new BlockCatalog(
       {
         open: () => ({
@@ -84,7 +88,7 @@ for (const verb of ["check", "add"]) {
                   authorAbi: "forge.author/v2",
                   profile: "trusted-action/v2",
                   entyr: "index.cjs",
-                  operations: 42,
+                  operations,
                   docs: "docs.json",
                 }),
               ),
@@ -101,13 +105,13 @@ for (const verb of ["check", "add"]) {
     expect(result.envelope.ok).toBe(false);
     if (result.envelope.ok) throw new Error("expected refusal");
     expect(result.envelope.error.message).toBe(
-      'Invalid input for block manifest ./hello/forge.block.json:\nentry is required\nUnknown field "entyr"; did you mean "entry"?\noperations must be object; received 42',
+      `Invalid input for block manifest ./hello/forge.block.json:\nentry is required\nUnknown field "entyr"; did you mean "entry"?\noperations must be object; received ${received}`,
     );
     expect(result.envelope.error.observed).toMatchObject({
       problems: [
         { pointer: "/entry", problem: "missing required" },
         { pointer: "/entyr", suggestion: "entry" },
-        { pointer: "/operations", problem: "wrong type", received: "42" },
+        { pointer: "/operations", problem: "wrong type", received: observed },
       ],
     });
     expect(catalog.list()).toEqual([]);

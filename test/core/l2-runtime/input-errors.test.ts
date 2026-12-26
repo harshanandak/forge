@@ -145,11 +145,33 @@ test("positional misuse includes input-free advice and a canonical example", asy
   expect(reply.exitCode).toBe(6);
   if (reply.envelope.ok) throw new Error("expected refusal");
   expect(reply.envelope.error.message).toContain(
-    "Unexpected argument at this position. Use named flags or --input JSON.",
+    "Unexpected argument at position 1. Use named flags or --input JSON.",
   );
   expect(reply.envelope.error.message).not.toContain("/arguments/0");
   expect(reply.stdout).not.toContain('"Task"');
   expect(reply.stdout).toContain("Example: forge issue create --title");
+});
+
+test("CLI and MCP hide a title object rejected by the runtime", async () => {
+  const catalog = fixture();
+  const input = { title: { a: "PLACEHOLDER_TITLE_VALUE" } };
+  const mcp = await createMcpHandlers(
+    catalog,
+    { expose: ["issue"] },
+    { context },
+  ).callTool("issue_create", input);
+  for (const mode of [[], ["--text"]]) {
+    const cli = await runCli(
+      catalog,
+      ["issue", "create", ...mode, "--input", JSON.stringify(input)],
+      { caller: "agent", context },
+    );
+    expect(mcp).toEqual(cli.envelope);
+    expect(cli.exitCode).toBe(6);
+    expect(cli.stdout).toContain("title must be text; received [redacted]");
+    expect(cli.stdout).not.toContain("PLACEHOLDER_");
+  }
+  expect(JSON.stringify(mcp)).not.toContain("PLACEHOLDER_");
 });
 
 test("private runtime diagnostics retain declared pointers, keywords and bounds", async () => {
@@ -298,7 +320,7 @@ test("all failing fields, nested references, array paths and escaped names retai
   ]);
   expect(error.message).toContain("missing is required");
   expect(error.message).toContain(
-    'a/b[0].count must be integer; received "many"',
+    "a/b[0].count must be integer; received [redacted]",
   );
   expect(error.message).toContain(
     'Unknown field "a/b[0].cout"; did you mean "count"?',
@@ -322,7 +344,7 @@ test("positional advice stays input-free for different schemas", async () => {
     const reply = await runCli(catalog, ["sample", "run", "PrivateFixture"]);
     if (reply.envelope.ok) throw new Error("expected refusal");
     expect(reply.envelope.error.message).toBe(
-      "Invalid input for sample.run:\nUnexpected argument at this position. Use named flags or --input JSON.",
+      "Invalid input for sample.run:\nUnexpected argument at position 1. Use named flags or --input JSON.",
     );
     expect(reply.stdout).not.toContain("PrivateFixture");
     expect(catalog.calls).toHaveLength(0);
