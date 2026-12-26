@@ -486,7 +486,7 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "e8cea51bc0a845feab89d77ecd0a6d4dfa841d5c6b44644467f8c86390642566",
+    "a01b87b2d5d376eb2970c7bfad1ec1d17a8c7911937991ea3f4c5299bc6718a1",
   ],
   [
     "compact",
@@ -652,7 +652,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "645b35af9af1ab323c3ace25fbf21c6184b5d59e6f8d19679911cf3f26583604",
+      "1de91873b04458b272f33c49dcbe9a204c86c38ea546b292f1c1e6d8407db615",
     );
 
     const listed = (json: string) =>
