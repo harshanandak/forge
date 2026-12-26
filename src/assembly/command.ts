@@ -27,11 +27,12 @@ export async function runLocalCommand(
 export function localCommandOptions(
   assembly: Assembly,
   catalog: SurfaceCatalog = assembly.catalog,
+  capture = true,
 ): CommandOptions {
   return {
     catalog,
     version,
-    call: localCall(assembly),
+    call: localCall(assembly, capture),
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
@@ -51,7 +52,13 @@ export function dispatchLocalCommand(
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
   return runCommand(argv, {
-    ...localCommandOptions(assembly, catalog),
+    ...localCommandOptions(
+      assembly,
+      catalog,
+      !["doctor", "doctor.check"].includes(
+        argv.find((word) => !word.startsWith("-")) ?? "",
+      ),
+    ),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   });
 }
