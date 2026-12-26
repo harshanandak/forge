@@ -1,6 +1,8 @@
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { pendingWrite } from "./cloud-pending-writes.ts";
+import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
@@ -549,43 +551,74 @@ export async function selectCloud(
     const signal = deps.signal
       ? AbortSignal.any([deps.signal, deadline])
       : deadline;
-    const expired = new Promise<never>((_resolve, reject) => {
-      deadline.addEventListener(
-        "abort",
-        () => reject(deadline.reason as Error),
-        { once: true },
-      );
-    });
     const http = createCloudHttp({
       origin,
       project,
       ...(fetch ? { fetch } : {}),
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
-    let sent = false;
-    const client = createCloudLeaseClient({
-      key: { origin, identity, project },
-      credentials,
-      now: clockNow,
-      http: {
-        ...http,
-        command: (...args) => {
-          sent = true;
-          return http.command(...args);
-        },
-      },
-      signal,
-    });
+    const key = { origin, identity, project };
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
     const startedAt = clockNow();
     let result: Record<string, unknown> | undefined;
+    let sent = false;
+    let pending: Awaited<ReturnType<typeof pendingWrite>>;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline.throwIfAborted();
+      deadline.addEventListener(
+        "abort",
+        () => reject(deadline.reason as Error),
+        { once: true },
+      );
+    });
     try {
+      const credential =
+        memory &&
+        (declared === "memory.add" || declared === "decision.propose") &&
+        !request.dryRun &&
+        !isIntentRequest(request.requestId)
+          ? await Promise.race([
+              resolveCredential(credentials, key, clockNow()),
+              expired,
+            ])
+          : undefined;
+      signal.throwIfAborted();
+      pending = credential
+        ? await Promise.race([
+            pendingWrite(
+              openCloudFiles(home, security),
+              [key, declared, request.input],
+              request.context,
+              credential,
+              request.requestId,
+              clockNow(),
+              cacheWarnings,
+              signal,
+            ),
+            expired,
+          ])
+        : undefined;
+      const client = createCloudLeaseClient({
+        key: { origin, identity, project },
+        credentials: credential ? { lookup: () => credential } : credentials,
+        now: clockNow,
+        http: {
+          ...http,
+          command: (...args) => {
+            signal.throwIfAborted();
+            budget.remaining();
+            sent = true;
+            return http.command(...args);
+          },
+        },
+        signal,
+      });
       result = await Promise.race([
         client.command(
           {
-            requestId: request.requestId,
+            requestId: pending?.requestId ?? request.requestId,
             op: declared,
             input: memory ? memory.input : request.input,
             ...(request.dryRun === true ? { dryRun: true } : {}),
@@ -603,31 +636,55 @@ export async function selectCloud(
       budget.remaining();
     } catch (error) {
       if (
+        pending &&
+        !pending.recovered &&
+        (!sent ||
+          (error instanceof ForgeFailure &&
+            [
+              "RATE_LIMITED",
+              "AUTH_REQUIRED",
+              "AUTH_INVALID",
+              "AUTH_EXPIRED",
+              "AUTH_FORBIDDEN",
+              "INPUT_INVALID",
+            ].includes(error.error.code)))
+      )
+        await pending.clear("unconfirmed");
+      if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(
-          result !== undefined &&
           error instanceof ForgeFailure &&
           error.error.code === "INVOCATION_TIMEOUT"
         )
       )
         throw error;
       const retry = sent ? unknownCloudRetry(declared) : "never";
-      return {
-        ok: false,
-        op: request.op,
-        status: "FAIL",
-        error: {
-          code: "INVOCATION_TIMEOUT",
-          retry,
-          message:
-            budget.message() +
-            (retry === "reconcile_first"
-              ? " The outcome is unknown. Reconcile before retrying."
-              : ""),
-        },
-        warnings: [],
-      };
+      const timeout = new ForgeFailure({
+        code: "INVOCATION_TIMEOUT",
+        retry,
+        message:
+          budget.message() +
+          (retry === "reconcile_first"
+            ? " The outcome is unknown. Reconcile before retrying."
+            : ""),
+      });
+      if (memory && (!sent || cacheWarnings.length))
+        return {
+          ...failureEnvelope(
+            request,
+            sent ? memory.failed(timeout) : timeout,
+            retry === "reconcile_first",
+          ),
+          warnings: cacheWarnings,
+        };
+      throw timeout;
     }
+    await pending?.clear();
+    if (pending?.recovered)
+      cacheWarnings.push({
+        code: "WRITE_RECOVERED",
+        message: "Recovered an earlier unconfirmed write.",
+      });
     if (cacheable && session !== undefined) {
       session.store(
         declared,
@@ -655,10 +712,15 @@ export async function selectCloud(
                 },
                 ...(await localNoteWarnings(deps.localState)),
               ]
-            : await localNoteWarnings(deps.localState)
+            : [...cacheWarnings, ...(await localNoteWarnings(deps.localState))]
           : cacheWarnings,
     };
   } catch (error) {
+    if (memory && cacheWarnings.length)
+      return {
+        ...failureEnvelope(request, memory.failed(error)),
+        warnings: cacheWarnings,
+      };
     if (!(error instanceof CloudCommandFailure))
       throw memory ? memory.failed(error) : error;
     return {

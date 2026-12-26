@@ -19,6 +19,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
 import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -203,14 +204,21 @@ async function serveHost(): Promise<Host> {
   };
 }
 
-const memoryConfig = (searchMs?: number, decisions?: object) =>
+const memoryConfig = (
+  searchMs?: number,
+  decisions?: object,
+  writeMs?: number,
+) =>
   JSON.stringify({
     schemaVersion: "forge.config/1",
     blocks: {
       memory: {
         source: { builtin: "forge/memory" },
-        operationTimeouts:
-          searchMs === undefined ? undefined : { "memory.search": searchMs },
+        operationTimeouts: writeMs
+          ? { "memory.add": writeMs, "decision.propose": writeMs }
+          : searchMs === undefined
+            ? undefined
+            : { "memory.search": searchMs },
         config: { decisions, levels: { human: "nearest", agent: "project" } },
       },
       cloud: { source: { builtin: "forge/cloud" } },
@@ -225,18 +233,23 @@ async function machine(
   token: { id: string; token: string },
   searchMs?: number,
   decisions?: object,
+  writeMs?: number,
+  handles?: ForgeHandleStore,
 ) {
   const s = fx.sandbox();
   writeFileSync(
     join(s.root, ".forge", "config.yaml"),
-    memoryConfig(searchMs, decisions),
+    memoryConfig(searchMs, decisions, writeMs),
   );
   const bind = async (now = Date.now()) => {
     writeFileSync(
       s.binding,
       JSON.stringify(fx.bindingFor({ project: target.project })),
     );
-    await credentialStore(openCloudFiles(s.home)).save(
+    await credentialStore(
+      openCloudFiles(s.home),
+      handles ? { handles } : {},
+    ).save(
       fx.entry(now, {
         project: target.project,
         device,
@@ -247,41 +260,48 @@ async function machine(
     );
   };
   const calls: { op: string; body: string }[] = [];
-  const assembly = await createAssembly({
-    root: s.root,
-    deviceRoot: s.deviceRoot,
-    providers: {
-      env: {
-        PATH: process.env.PATH ?? "",
-        SystemRoot: process.env.SystemRoot ?? "",
-        FORGE_NO_BROWSER: "1",
-        HOME: s.home,
-        FORGE_DEVICE_ID: device,
-      },
-      cloudLogin: Object.assign(
-        {
-          fetch: ((url, init) => {
-            const body = init.body ?? "";
-            calls.push({ op: (JSON.parse(body) as { op: string }).op, body });
-            return target.fetch(url, init);
-          }) satisfies CloudFetch,
-          wait: () => Promise.resolve(),
-          progress: () => undefined,
-          healthCheck: () => Promise.resolve(true),
-          readTokenFile: () => fx.tokenFor(),
+  const start = () =>
+    createAssembly({
+      root: s.root,
+      deviceRoot: s.deviceRoot,
+      providers: {
+        env: {
+          PATH: process.env.PATH ?? "",
+          SystemRoot: process.env.SystemRoot ?? "",
+          FORGE_NO_BROWSER: "1",
+          HOME: s.home,
+          FORGE_DEVICE_ID: device,
         },
-        {
-          handles: {
-            kind: "unavailable",
-            reason: "no store in this test",
-            remedy: "none",
+        cloudLogin: Object.assign(
+          {
+            fetch: ((url, init) => {
+              const body = init.body ?? "";
+              calls.push({ op: (JSON.parse(body) as { op: string }).op, body });
+              return target.fetch(url, init);
+            }) satisfies CloudFetch,
+            wait: () => Promise.resolve(),
+            progress: () => undefined,
+            healthCheck: () => Promise.resolve(true),
+            readTokenFile: () => fx.tokenFor(),
           },
-        },
-      ),
-    },
-  });
+          {
+            handles: handles ?? {
+              kind: "unavailable",
+              reason: "no store in this test",
+              remedy: "none",
+            },
+          },
+        ),
+      },
+    });
+  let assembly = await start();
   const context = localContext(assembly, agent);
   return {
+    home: s.home,
+    async restart() {
+      await assembly.close();
+      assembly = await start();
+    },
     calls,
     bind,
     context,
@@ -1812,3 +1832,282 @@ test("a server-expired decision login keeps the authentication error", () =>
       });
     },
   ));
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  for (const [op, input] of [
+    ["memory.add", { ...note, text: "recovery" }],
+    ["decision.propose", { ...proposal, ...projectLevel }],
+  ] as const)
+    test(`pending write recovery on ${name} for ${op}`, () => {
+      let drop = true;
+      return pair(
+        open,
+        async (a, b) => {
+          expect((await a.call(op, input)).ok).toBe(false);
+          await a.restart();
+          const replies = await Promise.all([
+            a.call(op, input),
+            a.call(op, input),
+          ]);
+          const ids = a.calls.map(
+            ({ body }) => (JSON.parse(body) as { requestId: string }).requestId,
+          );
+          expect(new Set(ids).size).toBe(1);
+          for (const reply of replies) {
+            expect(done(reply)).toMatchObject({
+              id: op === "memory.add" ? `${PREFIX}/note-1` : "ADR-001",
+            });
+            expect(
+              reply.warnings.some((w) => w.code === "WRITE_RECOVERED"),
+            ).toBe(true);
+          }
+          if (op === "memory.add")
+            expect((await search(b, "recovery")).hits).toHaveLength(1);
+          else
+            expect(
+              (
+                done(await b.call("decision.list", projectLevel)) as {
+                  decisions: unknown[];
+                }
+              ).decisions,
+            ).toHaveLength(1);
+          expect(done(await a.call(op, input))).toMatchObject({
+            id: op === "memory.add" ? `${PREFIX}/note-2` : "ADR-002",
+          });
+        },
+        (fetch) => async (url, init) => {
+          const reply = await fetch(url, init);
+          if (drop) {
+            drop = false;
+            throw new Error("lost");
+          }
+          return reply;
+        },
+      );
+    });
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const) {
+  test(`pending write recovery refuses stale retries once on ${name}`, () => {
+    let drop = true;
+    return pair(
+      open,
+      async (a) => {
+        const files = openCloudFiles(a.home);
+        const path = "pending-writes.json";
+        for (const change of [
+          { expires: 0 },
+          { tokenId: "changed" },
+          { context: "changed" },
+        ]) {
+          drop = true;
+          expect((await a.call("memory.add", note)).ok).toBe(false);
+          const rows = JSON.parse(files.read(path)!) as object[];
+          files.write(path, JSON.stringify([{ ...rows[0], ...change }]));
+          const before = a.calls.length;
+          expect(await a.call("memory.add", note)).toMatchObject({
+            ok: false,
+            error: { retry: "reconcile_first" },
+          });
+          expect(a.calls).toHaveLength(before);
+          expect(files.read(path)).toBe("[]");
+          done(await a.call("memory.add", note));
+        }
+        files.remove(path);
+        mkdirSync(join(a.home, ".forge", "cloud", path));
+        const reply = await a.call("memory.add", note);
+        done(reply);
+        expect(
+          reply.warnings.some((w) => w.code === "WRITE_RECOVERY_OFF"),
+        ).toBe(true);
+      },
+      (fetch) => async (url, init) => {
+        const reply = await fetch(url, init);
+        if (drop) {
+          drop = false;
+          throw new Error("lost");
+        }
+        return reply;
+      },
+    );
+  });
+  test(`pending write recovery after timeout on ${name}`, async () => {
+    const host = await open();
+    let slow = true;
+    const m = await machine(
+      "laptop",
+      {
+        project: host.project,
+        fetch: async (url, init) => {
+          const reply = await host.fetch(url, init);
+          if (slow)
+            return new Promise<never>((_, reject) =>
+              init.signal?.addEventListener("abort", () =>
+                reject(new Error("timeout")),
+              ),
+            );
+          return reply;
+        },
+      },
+      await host.issue("laptop"),
+      undefined,
+      undefined,
+      500,
+    );
+    try {
+      await m.bind();
+      for (const [op, input] of [
+        ["memory.add", note],
+        ["decision.propose", { ...proposal, ...projectLevel }],
+      ] as const) {
+        slow = true;
+        const timeout = await m.call(op, input);
+        expect(!timeout.ok && timeout.error.repair).toContain(
+          "may have been saved",
+        );
+        expect(timeout).toMatchObject({
+          ok: false,
+          error: {
+            code: "INVOCATION_TIMEOUT",
+            retry: "reconcile_first",
+          },
+        });
+        slow = false;
+        const reply = await m.call(op, input);
+        done(reply);
+        expect(reply.warnings.some((w) => w.code === "WRITE_RECOVERED")).toBe(
+          true,
+        );
+      }
+    } finally {
+      await m.close();
+      await host.close();
+    }
+  });
+}
+
+test("overlapping refusal preserves recovery after a lost note reply", () => {
+  const started = Promise.withResolvers<void>();
+  const refuse = Promise.withResolvers<void>();
+  let calls = 0;
+  return pair(
+    serveHost,
+    async (a, b) => {
+      const first = a.call("memory.add", { ...note, text: "overlap" });
+      await started.promise;
+      const lost = await a.call("memory.add", { ...note, text: "overlap" });
+      refuse.resolve();
+      expect(await first).toMatchObject({ error: { code: "RATE_LIMITED" } });
+      expect(lost).toMatchObject({ error: { code: "UNAVAILABLE" } });
+      done(await a.call("memory.add", { ...note, text: "overlap" }));
+      expect((await search(b, "overlap")).hits).toHaveLength(1);
+    },
+    (fetch) => async (url, init) => {
+      const call = ++calls;
+      if (call === 1) {
+        started.resolve();
+        await refuse.promise;
+        return Response.json(
+          {
+            ok: false,
+            status: "FAIL",
+            warnings: [],
+            error: {
+              code: "RATE_LIMITED",
+              message: "slow down",
+              retry: "safe",
+            },
+          },
+          { status: 429 },
+        );
+      }
+      const reply = await fetch(url, init);
+      if (call === 2) throw new Error("lost");
+      return reply;
+    },
+  );
+});
+
+test("slow write credential lookup times out before sending or recording", async () => {
+  const values = new Map<string, string>();
+  let slow = false;
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    async get(name) {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 1000));
+      return values.get(name);
+    },
+    set(name, value) {
+      values.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete(name) {
+      values.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => Promise.reject(new Error("unexpected send")) },
+    fx.entry(Date.now()),
+    undefined,
+    undefined,
+    100,
+    handles,
+  );
+  try {
+    await m.bind();
+    slow = true;
+    const start = performance.now();
+    const result = await m.call("memory.add", note);
+    expect(result).toMatchObject({
+      error: { code: "INVOCATION_TIMEOUT", retry: "never" },
+    });
+    expect(performance.now() - start).toBeLessThan(750);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    expect(m.calls).toHaveLength(0);
+    expect(openCloudFiles(m.home).read("pending-writes.json")).toBeUndefined();
+  } finally {
+    await m.close();
+  }
+});
+
+test("a sent note timeout keeps reconcile_first with a recovery warning", async () => {
+  const host = await cloudHost();
+  const m = await machine(
+    "laptop",
+    {
+      project: host.project,
+      fetch: async (_url, init) =>
+        new Promise<never>((_, reject) =>
+          init.signal?.addEventListener("abort", () =>
+            reject(new Error("timeout")),
+          ),
+        ),
+    },
+    await host.issue("laptop"),
+    undefined,
+    undefined,
+    500,
+  );
+  try {
+    await m.bind();
+    mkdirSync(join(m.home, ".forge", "cloud", "pending-writes.json"));
+    const reply = await m.call("memory.add", note);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT", retry: "reconcile_first" },
+    });
+    expect(reply.warnings.some((w) => w.code === "WRITE_RECOVERY_OFF")).toBe(
+      true,
+    );
+  } finally {
+    await m.close();
+    await host.close();
+  }
+}, 30000);
