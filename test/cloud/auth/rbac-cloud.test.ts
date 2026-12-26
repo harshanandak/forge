@@ -1,3 +1,4 @@
+import { read, commit } from "../state-input.fixture.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import * as commands from "../../../cloud/src/v3-commands.ts";
@@ -101,6 +102,7 @@ function fixture(v3 = true) {
   };
   const vars: Record<string, unknown> = {
     FORGE_CLOUD_PROJECT: "p",
+    FORGE_STATE_NAMESPACES: [read.namespace],
     FORGE_V3_PROJECTS: v3 ? "p" : "",
     FORGE_CLOUD_ID_PREFIX: "work",
     V3_SEAL_KEY,
@@ -218,8 +220,9 @@ function fixture(v3 = true) {
   return {
     directory,
     project: holder.project,
-    expire: () => {
-      expire = true;
+    changes: () => projectDb.query("SELECT total_changes() AS n").get(),
+    expire: (on = true) => {
+      expire = on;
     },
     original: directoryObject.fetch.bind(directoryObject),
     restore: (subject: string) =>
@@ -768,22 +771,32 @@ test("expired membership at command recheck permits safe retry", async () => {
   const f = fixture(false);
   try {
     const { token } = await f.enroll("user_Stream", "member");
+    const command = (requestId: string, op: string, input: object) =>
+      f.send("/p/p/command", {
+        token,
+        json: {
+          requestId,
+          op,
+          input,
+          context: { actor: { kind: "human", id: "member" } },
+        },
+      });
+    const create = () =>
+      command("rbac-expired-write", "issue.create", { title: "Delayed" });
     f.expire();
-    const reply = await f.send("/p/p/command", {
-      token,
-      json: {
-        requestId: "rbac-expired-write",
-        op: "issue.create",
-        input: { title: "Delayed" },
-        context: { actor: { kind: "human", id: "member" } },
-      },
-    });
+    const reply = await create();
     expect(reply.status).toBe(503);
     expect(f.jsonOf(reply.text).error).toMatchObject({
       code: "UNAVAILABLE",
       retry: "safe",
       message: "Membership check expired. Try again.",
     });
+    f.expire(false);
+    expect((await create()).status).toBe(200);
+    expect((await create()).status).toBe(200);
+    const list = await command("rbac-expired-list", "issue.list", {});
+    expect(list.status).toBe(200);
+    expect(list.text.split('"Delayed"')).toHaveLength(2);
   } finally {
     f.close();
   }
@@ -892,3 +905,90 @@ test("delivery policy read rejects membership lost at recheck", async () => {
     f.close();
   }
 }, 30000);
+
+for (const route of [
+  "claim",
+  "renew",
+  "release",
+  "state/commit",
+  "feedback-bucket",
+]) {
+  test(`${route} refuses a streaming demotion without writes`, async () => {
+    const state = route === "state/commit";
+    const f = fixture(!state);
+    try {
+      if (!state) await f.provision();
+      const { subject, token, approver } = await f.enroll(
+        "user_Stream",
+        "member",
+      );
+      const holder = {
+        actor: { kind: "human", id: "member" },
+        session: { id: "sess-user_Stream" },
+      };
+      const claim = {
+        requestId: "initial-claim",
+        subject: "issue:a",
+        holder,
+        ttlMs: 600000,
+      };
+      if (route === "renew" || route === "release")
+        expect(
+          (await f.send("/p/p/claim", { token, json: claim })).status,
+        ).toBe(200);
+      let json: unknown = {
+        ...claim,
+        requestId: "stream-" + route,
+        ...(route === "claim" ? {} : { generation: 1 }),
+        ...(route === "release" ? { ttlMs: undefined } : {}),
+      };
+      if (state) {
+        const version = await f.send("/p/p/state/read", {
+          token,
+          json: { ...read, context: holder, policyRevision: "discover" },
+        });
+        expect(version.status).toBe(200);
+        const result = f.jsonOf(version.text).result!;
+        json = {
+          ...commit,
+          context: holder,
+          policyRevision: result.policyRevision,
+          readVersion: result.readVersion,
+          readSet: [],
+        };
+      }
+      const feedback = route === "feedback-bucket";
+      if (feedback) json = { subject };
+      const before = f.changes();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            f.change(subject, "viewer");
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(json)));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const response = await f.project.fetch(
+        new Request(ORIGIN + "/p/p/" + route, {
+          method: "POST",
+          headers: feedback
+            ? {
+                "X-Forge-Owner": "oauth-owner:" + approver,
+                "X-Forge-Owner-Expires": String(start + day),
+              }
+            : { authorization: "Bearer " + token },
+          body,
+        }),
+      );
+      expect(response.status, await response.clone().text()).toBe(403);
+      expect(f.jsonOf(await response.text()).error?.code).toBe(
+        "AUTH_FORBIDDEN",
+      );
+      expect(f.changes()).toEqual(before);
+    } finally {
+      f.close();
+    }
+  }, 30000);
+}
