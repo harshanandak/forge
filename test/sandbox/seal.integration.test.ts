@@ -1015,6 +1015,32 @@ linux("seal reports the minimum version for old Git", () => {
   });
 });
 
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal explains interrupted scratch creation without deleting the folder",
+  () => {
+    const box = cloneFixture();
+    builtLauncher(box);
+    const setup =
+      shim +
+      `const create = fs.mkdtempSync;
+      fs.mkdtempSync = (prefix, ...args) => {
+        const path = create(prefix, ...args);
+        if (prefix.includes("forge-sandbox-seal-")) process.kill(process.pid, "SIGKILL");
+        return path;
+      };
+      syncBuiltinESMExports();`;
+    expect(seal(box, {}, setup, true).status).toBeNull();
+    const [name] = readdirSync(box.home);
+    if (!name) throw new Error("Missing interrupted scratch directory");
+    refusal(
+      box,
+      "sandbox:state",
+      `[home]/${name} (remove by hand once no seal is running)`,
+    );
+    expect(existsSync(join(box.home, name))).toBe(true);
+  },
+);
+
 linux("seal reclaims killed scratch while preserving a live seal", () => {
   const box = cloneFixture();
   builtLauncher(box);
@@ -1039,7 +1065,7 @@ linux("seal reclaims killed scratch while preserving a live seal", () => {
   expect([status, live]).toEqual([process.getuid?.() === 0 ? 0 : 20, true]);
   expect(existsSync(path)).toBe(true);
   symlinkSync(box.repo, join(path, "link"));
-  const moved = join(box.dir, "original");
+  const moved = path + "-original";
   renameSync(path, moved);
   symlinkSync(moved, path);
   const blocked = process.getuid?.() === 0 ? 0 : 20;

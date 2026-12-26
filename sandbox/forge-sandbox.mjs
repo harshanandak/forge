@@ -9,7 +9,7 @@ import {
   scanSystemGit,
   verifyCheckout,
 } from "./git.mjs";
-import { sandboxUser, scanHomes } from "./homes.mjs";
+import { sandboxUser, scanHomes, scratchPattern } from "./homes.mjs";
 import { command, systemEnvironment } from "./command.mjs";
 import { recordFinding } from "./findings.mjs";
 import {
@@ -102,9 +102,8 @@ const receipt = (path, entry, roots) =>
   JSON.stringify([path, entry.dev, entry.ino, ...roots]);
 
 function reclaimScratch(pinned, root, repo) {
-  const pattern = /^forge-sandbox-seal-([1-9]\d{0,8})-[a-zA-Z0-9]{6}$/;
   for (const name of fs.readdirSync(pinned)) {
-    const match = pattern.exec(name);
+    const match = scratchPattern.exec(name);
     if (!match) continue;
     try {
       process.kill(Number(match[1]), 0);
