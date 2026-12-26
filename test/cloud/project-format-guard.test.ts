@@ -5,6 +5,7 @@ import {
   checkStoredFormat,
   formatStampedStorage,
   MIN_READER_RECORD,
+  STORAGE_READER_VERSION,
   WORKER_FORMAT_VERSION,
 } from "../../cloud/src/format-guard.ts";
 import { PRAGMA_TABLE } from "../../cloud/src/store.ts";
@@ -102,14 +103,14 @@ test("the stored format check accepts covered markers and refuses newer or malfo
   expect(checkStoredFormat(f.storage, WORKER_FORMAT_VERSION - 1)).toMatchObject(
     { ok: false, reason: "binary_too_old" },
   );
-  raiseMarker(f, WORKER_FORMAT_VERSION + 1);
+  raiseMarker(f, STORAGE_READER_VERSION + 1);
   expect(checkStoredFormat(f.storage)).toMatchObject({
     ok: false,
     reason: "binary_too_old",
   });
-  expect(checkStoredFormat(f.storage, WORKER_FORMAT_VERSION + 1)).toMatchObject(
-    { ok: true, requiredVersion: WORKER_FORMAT_VERSION + 1 },
-  );
+  expect(
+    checkStoredFormat(f.storage, STORAGE_READER_VERSION + 1),
+  ).toMatchObject({ ok: true, requiredVersion: STORAGE_READER_VERSION + 1 });
   for (const bad of ["junk", 2.5, 0, -1, 1_000_000_000]) {
     raiseMarker(f, bad);
     expect(checkStoredFormat(f.storage), String(bad)).toMatchObject({
@@ -151,7 +152,7 @@ test("a warm project refuses every entry once a newer worker raised the stored m
   expect(replay.body).toEqual(first.body);
   expect((await connect()).status).toBe(101);
   const socket = f.socketHub.open().at(-1)!;
-  raiseMarker(f, WORKER_FORMAT_VERSION + 1);
+  raiseMarker(f, STORAGE_READER_VERSION + 1);
   const observed = f.observeEffects();
   const refusedReplay = await command(create);
   expect(refusedReplay.status).toBe(503);
@@ -279,4 +280,17 @@ test("a storage limit hit while reading the marker is named in each route's own 
         body: { ok: false, status: "FAIL", warnings: [], error },
       });
   }
+});
+
+test("serve refuses unsupported storage before reading history", async () => {
+  const { createV3Host } = await import("../../cloud/src/serve-bridge.ts");
+  const { writableStore } = await import("../../cloud/src/store.ts");
+  const { f } = await ready();
+  raiseMarker(f, 4);
+  const host = createV3Host();
+  expect(() =>
+    host.sync.info(writableStore(f.storage), String(f.env.V3_SEAL_KEY)),
+  ).toThrow(
+    "Cloud Worker binary is older than the project storage format version",
+  );
 });

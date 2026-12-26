@@ -1,3 +1,4 @@
+import { stampFormat } from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
@@ -353,7 +354,14 @@ export function verifyV3Portable(
         yield body!;
       }
     };
+    let hasDependencies = false;
     const inspectTranscript = (_body: string, frames: readonly unknown[]) => {
+      if (
+        frames.some(
+          (frame) => isObject(frame) && frame.operation === "issue.dep",
+        )
+      )
+        hasDependencies = true;
       const member = transcriptMembers[transcripts.length]!;
       transcripts.push({
         id: member.id,
@@ -411,7 +419,7 @@ export function verifyV3Portable(
       manifest.tombstoneDigest === undefined ||
         tombstoneDigestOf(image) === manifest.tombstoneDigest,
     );
-    return { stats, image, transcripts };
+    return { stats, image, transcripts, hasDependencies };
   } catch (error) {
     let out = error;
     if (
@@ -578,7 +586,7 @@ export function restoreV3Object(
     rejectOldCommits(db);
     check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");
     check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
-    const { stats, image, transcripts } = verifyV3Portable(
+    const { stats, image, transcripts, hasDependencies } = verifyV3Portable(
       db,
       seal,
       portable.manifest,
@@ -597,6 +605,7 @@ export function restoreV3Object(
       transcripts,
       transcriptPages,
     );
+    if (hasDependencies) stampFormat(db, 3);
     if (portable.manifest.projectIdentity !== undefined)
       bindProjectIdentity(db, seal, project, portable.manifest.projectIdentity);
     const sql = watch(db);
@@ -846,7 +855,7 @@ export function restoreV3Page(
         if (manifest.projectIdentity !== undefined)
           bindProjectIdentity(db, seal, project, manifest.projectIdentity);
         const reader = tablePageReader(db, table);
-        const { stats, image, transcripts } = verify(
+        const { stats, image, transcripts, hasDependencies } = verify(
           db,
           seal,
           manifest,
@@ -855,6 +864,7 @@ export function restoreV3Page(
           restored ? undefined : (error) => (eligible = error),
         );
         if (!restored) {
+          if (hasDependencies) stampFormat(db, 3);
           if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(
               "STORAGE_LIMIT_EXCEEDED",

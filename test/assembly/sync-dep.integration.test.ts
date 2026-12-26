@@ -119,7 +119,7 @@ test("two connected clients see dependency changes through serve", async () => {
       );
     }
     await start();
-    for (const c of [a, b]) {
+    async function connect(c: typeof a) {
       const minted = await admin(
         "device",
         "mint",
@@ -141,8 +141,10 @@ test("two connected clients see dependency changes through serve", async () => {
     }
     const create = async (c: typeof a, title: string) =>
       String((await c.issue("create", { title, kind: "task" }))["id"]);
-    const id = await create(a, "seed");
-    const target = await create(b, "target");
+    const [id, target] = await Promise.all([
+      connect(a).then(() => create(a, "seed")),
+      connect(b).then(() => create(b, "target")),
+    ]);
     await a.issue("claim", { id });
     await a.call([
       "issue",
@@ -156,16 +158,23 @@ test("two connected clients see dependency changes through serve", async () => {
       "--expect-revision",
       "1",
     ]);
-    expect((await b.issue("show", { id }))["dependsOn"]).toEqual([target]);
-    expect(await b.issue("blocked")).toMatchObject({ items: [{ id }] });
+    const [linked, blocked] = await Promise.all([
+      b.issue("show", { id }),
+      b.issue("blocked"),
+    ]);
+    expect(linked["dependsOn"]).toEqual([target]);
+    expect(blocked).toMatchObject({ items: [{ id }] });
     await a.issue("dep", { id, target, action: "remove", expectRevision: 2 });
     await a.issue("release", { id });
     await Bun.sleep(CLOUD_REPLY_FRESH_MS + 1);
-    expect((await b.issue("show", { id }))["dependsOn"]).toEqual([]);
-    expect(await b.issue("blocked")).toMatchObject({ items: [] });
-    expect((await b.issue("ready"))["items"]).toContainEqual(
-      expect.objectContaining({ id }),
-    );
+    const [removed, unblocked, ready] = await Promise.all([
+      b.issue("show", { id }),
+      b.issue("blocked"),
+      b.issue("ready"),
+    ]);
+    expect(removed["dependsOn"]).toEqual([]);
+    expect(unblocked).toMatchObject({ items: [] });
+    expect(ready["items"]).toContainEqual(expect.objectContaining({ id }));
   } finally {
     await stop();
     rmSync(dir, { recursive: true, force: true });
