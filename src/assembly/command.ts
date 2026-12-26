@@ -1,3 +1,4 @@
+import { delivery } from "./write-delivery.ts";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
@@ -50,10 +51,14 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
-  return runCommand(argv, {
-    ...localCommandOptions(assembly, catalog),
-    ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
-  });
+  const confirmations: (() => Promise<void>)[] = [];
+  return delivery.run(confirmations, () =>
+    runCommand(argv, {
+      confirmations,
+      ...localCommandOptions(assembly, catalog),
+      ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
+    }),
+  );
 }
 
 export async function localCommandResult(
