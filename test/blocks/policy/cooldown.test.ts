@@ -212,15 +212,102 @@ test("unknown rule denies with INPUT_INVALID", () => {
   });
   expect(unknownInRepo.decision).toBe("deny");
   expect(unknownInRepo.code).toBe(INPUT_INVALID);
+});
 
-  const unknownInRecord = evaluatePolicy({
-    scope: "rule.alpha",
-    now: STARTED_AT,
-    knownRules: KNOWN_RULES,
-    cooldowns: [makeCooldown({ scope: "rule.missing" })],
+test("an expired cooldown record for an unknown rule does not change the answer for another rule", () => {
+  const expiredUnknown = makeCooldown({
+    id: "cd-unknown-expired",
+    scope: "rule.removed",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + 1000,
+    locked: false,
   });
-  expect(unknownInRecord.decision).toBe("deny");
-  expect(unknownInRecord.code).toBe(INPUT_INVALID);
+  const activeAlpha = makeCooldown({
+    id: "cd-alpha",
+    scope: "rule.alpha",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + ONE_HOUR_MS,
+  });
+  const withoutAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [expiredUnknown],
+  });
+  expect(withoutAlpha).toEqual({ decision: "deny" });
+
+  const withAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [expiredUnknown, activeAlpha],
+  });
+  expect(withAlpha.decision).toBe("allow");
+  expect(withAlpha.activeCooldown).toEqual(activeAlpha);
+});
+
+test("a locked cooldown record for an unknown rule does not change the answer for another rule", () => {
+  const lockedUnknown = makeCooldown({
+    id: "cd-unknown-locked",
+    scope: "rule.removed",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + ONE_HOUR_MS,
+    locked: true,
+  });
+  const activeAlpha = makeCooldown({
+    id: "cd-alpha",
+    scope: "rule.alpha",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + ONE_HOUR_MS,
+  });
+  const withoutAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [lockedUnknown],
+  });
+  expect(withoutAlpha).toEqual({ decision: "deny" });
+
+  const withAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [lockedUnknown, activeAlpha],
+  });
+  expect(withAlpha.decision).toBe("allow");
+  expect(withAlpha.activeCooldown).toEqual(activeAlpha);
+});
+
+test("an active cooldown record for an unknown rule does not change the answer for another rule", () => {
+  const activeUnknown = makeCooldown({
+    id: "cd-unknown-active",
+    scope: "rule.removed",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + ONE_HOUR_MS,
+    locked: false,
+  });
+  const activeAlpha = makeCooldown({
+    id: "cd-alpha",
+    scope: "rule.alpha",
+    startedAt: STARTED_AT,
+    expiresAt: STARTED_AT + ONE_HOUR_MS,
+  });
+  const withoutAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [activeUnknown],
+  });
+  expect(withoutAlpha).toEqual({ decision: "deny" });
+
+  const withAlpha = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT + 1000,
+    knownRules: KNOWN_RULES,
+    cooldowns: [activeUnknown, activeAlpha],
+  });
+  expect(withAlpha.decision).toBe("allow");
+  expect(withAlpha.activeCooldown).toEqual(activeAlpha);
 });
 
 test("unknown field in evaluation input, repo config, or cooldown record denies", () => {
