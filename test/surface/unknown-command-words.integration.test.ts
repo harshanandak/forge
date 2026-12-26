@@ -34,7 +34,7 @@ function refusal(envelope: ResultEnvelope | undefined) {
   return envelope.error;
 }
 
-for (const args of [["memroy"], ["mcp", "install"]]) {
+for (const args of [["memroy"], ["mcp", "instlal"]]) {
   test(`CLI points to help for ${args.join(" ")}`, async () => {
     using f = reportFixture();
     f.configure(work);

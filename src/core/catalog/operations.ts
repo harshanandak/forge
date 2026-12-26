@@ -67,7 +67,7 @@ export const operations: Record<string, OperationDeclaration> = {
     idempotent: true,
     stability: "experimental",
     effects: ["mcp:write"],
-    callers: ["human", "agent"],
+    callers: ["human"],
   },
   "skills.sync": {
     output: "catalog/skills-sync.output.schema.json",
