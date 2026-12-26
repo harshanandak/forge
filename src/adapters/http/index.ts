@@ -339,10 +339,11 @@ async function readBody(
   }
   if (response.body === null) return "";
   const reader = response.body.getReader();
+  let onAbort: () => void = () => undefined;
   const stop = new Promise<never>((_, reject) => {
-    const on = () => reject(new Error("aborted"));
-    if (signal.aborted) on();
-    else signal.addEventListener("abort", on, { once: true });
+    onAbort = () => reject(new Error("aborted"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   stop.catch(() => undefined);
   const chunks: Uint8Array[] = [];
@@ -356,6 +357,7 @@ async function readBody(
       chunks.push(chunk.value);
     }
   } finally {
+    signal.removeEventListener("abort", onAbort);
     void reader.cancel().catch(() => undefined);
   }
   const bytes = new Uint8Array(total);
