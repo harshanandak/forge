@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { readFileChunks } from "../../adapters/fs/index.ts";
 import { verifyAuditChain } from "../../blocks/policy/audit-chain.ts";
 import {
   verifyTeamPolicy,
@@ -126,7 +126,7 @@ function decode(bytes: Buffer) {
 async function jsonFile(file: string) {
   const parts: Buffer[] = [];
   let size = 0;
-  for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+  for await (const chunk of readFileChunks(file)) {
     size += chunk.length;
     bounded(size);
     parts.push(chunk);
@@ -148,7 +148,7 @@ async function audit(file: string, expectedHead: unknown) {
   let array = false,
     started = false,
     blank = false;
-  for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+  for await (const chunk of readFileChunks(file)) {
     pending = Buffer.concat([pending, chunk]);
     while (!array) {
       const end = pending.indexOf(10);
