@@ -98,7 +98,7 @@ try {
         warnings: synced.envelope.warnings,
       });
       assert.equal(checked.exitCode, 1, evidence);
-      assert.equal(synced.exitCode, 0, evidence);
+      assert.equal(synced.exitCode, 1, evidence);
       for (const response of [checked, synced]) {
         assert.equal(
           validateResultEnvelope(response.envelope).ok,

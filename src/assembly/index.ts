@@ -3277,12 +3277,16 @@ async function assemble(
             const applyError = applyErrors[0]
               ? `SKILLS_${applyErrors[0].op.toUpperCase()}_FAILED`
               : undefined;
-            if (applyError || (input.check === true && problems.length))
+            if (problems.length)
               return {
                 ...failure(
                   request.op,
                   new ForgeFailure({
-                    code: applyError ?? "OUTPUT_INVALID",
+                    code:
+                      applyError ??
+                      (synced.errors.length
+                        ? "SKILLS_READ_FAILED"
+                        : "OUTPUT_INVALID"),
                     message: bounded(problems.join("; "), 4000),
                     retry: "never",
                   }),
@@ -3351,6 +3355,20 @@ async function assemble(
               cloudBound,
               storageApproved,
             });
+            if (!reconciled.ready)
+              return {
+                ok: false,
+                op: request.op,
+                status: "INCOMPLETE",
+                result: reconciled,
+                error: {
+                  code: "BLOCKS_NOT_READY",
+                  message:
+                    "Some blocks are not ready. Follow the next steps in result.blocks.",
+                  retry: "never",
+                },
+                warnings: call.warnings,
+              };
             return {
               ...success(request.op, reconciled),
               warnings: call.warnings,
@@ -5496,6 +5514,19 @@ async function assemble(
             }
           }
         }
+        const reportedOp =
+          target?.builtin &&
+          target.blockId === "forge/cloud" &&
+          target.declaredOp === "cloud.remote-connect"
+            ? target.declaredOp
+            : workOperation;
+        if (
+          result.ok &&
+          (reportedOp === "lane.close" ||
+            reportedOp === "issue.lint" ||
+            reportedOp === "cloud.remote-connect")
+        )
+          return (await loadCheckResult()).operationResult(reportedOp, result);
         return checkOp === "check.run" ||
           checkOp === "check.gate" ||
           checkOp === "pr.merge"

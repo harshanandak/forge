@@ -184,7 +184,8 @@ test("setup migrate marks a source incomplete when the file cap truncates it", (
   const beforeDevice = snapshot(f.deviceRoot);
   const { envelope } = f.migrate().parsed;
   expect(envelope).toMatchObject({
-    ok: true,
+    ok: false,
+    status: "INCOMPLETE",
     result: {
       truncated: true,
       sources: [

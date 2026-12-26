@@ -182,7 +182,7 @@ async function requireApproval(
     );
 }
 
-function check(root: string, deviceRoot: string): object {
+function check(root: string, deviceRoot: string) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
   const state = verifyBundleTrust({
     trust: readDeviceTrust(deviceRoot),
@@ -938,7 +938,7 @@ function migrate(
   _root: string,
   _deviceRoot: string,
   args: Record<string, unknown>,
-): object {
+) {
   if (args.dryRun !== false) {
     const harnesses = Array.isArray(args.harnesses)
       ? args.harnesses.filter(
@@ -1168,16 +1168,25 @@ async function push(
   return { commit, committed, pushed: true };
 }
 
-type Execute = (
+type Execute<T extends object> = (
   root: string,
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
   signal?: AbortSignal,
-) => Promise<object> | object;
+) => Promise<T> | T;
 
 const handler =
-  (execute: Execute): ForegroundHandler =>
+  <T extends object>(
+    execute: Execute<T>,
+    outcome?: (value: T) =>
+      | {
+          status: "FAIL" | "INCOMPLETE";
+          code: string;
+          message: string;
+        }
+      | undefined,
+  ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -1200,6 +1209,16 @@ const handler =
       approve,
       signal,
     );
+    const problem = outcome?.(result);
+    if (problem)
+      return {
+        ok: false,
+        op,
+        status: problem.status,
+        result,
+        warnings: [],
+        error: { code: problem.code, message: problem.message, retry: "never" },
+      };
     return { ok: true, op, status: "OK", result, warnings: [] };
   };
 
@@ -1211,7 +1230,22 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "hook.pre-tool-use",
     handler((root, device, input) => preToolUse(root, device, input)),
   ],
-  ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  [
+    "setup.check",
+    handler(check, (report) =>
+      report.trust.state !== "trusted" ||
+      report.files.some(
+        (file) => file.state === "missing" || file.state === "unreadable",
+      )
+        ? {
+            status: "FAIL",
+            code: "SETUP_CHECK_FAILED",
+            message:
+              "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
+          }
+        : undefined,
+    ),
+  ],
   ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
@@ -1229,6 +1263,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["setup.rollback", handler(rollback)],
-  ["setup.migrate", handler(migrate)],
+  [
+    "setup.migrate",
+    handler(migrate, (audit) =>
+      audit.truncated ||
+      audit.sources.some((source) => source.state === "incomplete")
+        ? {
+            status: "INCOMPLETE",
+            code: "MIGRATION_SCAN_INCOMPLETE",
+            message:
+              "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
+          }
+        : undefined,
+    ),
+  ],
   ["setup.backup-delete", handler(backupDelete)],
 ]);

@@ -193,7 +193,11 @@ test("a nonempty lane directory left after unregistration refuses and resumes on
     );
     unlinkSync(join(f.worktree, "held"));
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       issue: f.id,
       status: "closed",
@@ -226,7 +230,11 @@ test("a proven-empty lane directory left after unregistration keeps the rmdir re
     const beforeComments = await f.comments();
     const beforeEvents = await f.events();
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       issue: f.id,
       status: "closed",
@@ -617,7 +625,11 @@ test("a failed removal that leaves a nonempty lane directory keeps the pending c
     );
     unlinkSync(join(f.worktree, "held"));
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       removed: true,
       leftover: {

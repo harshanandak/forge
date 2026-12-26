@@ -96,7 +96,7 @@ function fixture() {
 }
 
 const states = (envelope: ResultEnvelope) => {
-  if (!envelope.ok) throw new Error(envelope.error.message);
+  if (!envelope.result) throw new Error("Missing check result");
   const { files } = envelope.result as {
     files: { path: string; state: string }[];
   };
@@ -106,9 +106,10 @@ const states = (envelope: ResultEnvelope) => {
 test("setup check reports what each agent would get and writes nothing", () => {
   using f = fixture();
   const { exitCode, envelope } = f.check();
-  expect(exitCode).toBe(0);
+  expect(exitCode).toBe(1);
   expect(envelope).toMatchObject({
-    ok: true,
+    ok: false,
+    status: "FAIL",
     result: {
       profile: "personal",
       digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,

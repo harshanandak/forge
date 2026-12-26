@@ -28,6 +28,7 @@ export interface RemoteConnectResult {
   readonly transport: RemoteTransport;
   readonly supervisorPid?: number;
   readonly guidance?: string;
+  readonly tunnelsLeft?: number;
   readonly tailscaleAddress?: string;
 }
 export interface RemoteStatusResult {

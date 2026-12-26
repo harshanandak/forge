@@ -146,7 +146,9 @@ async function open(sandbox: string, name: string, options: Options = {}) {
     save: async (key: string, text: string) =>
       done(await call("notes.save", { key, text })),
     async block() {
-      const { result } = done(await call("block.reconcile"));
+      const reply = await call("block.reconcile");
+      if (!reply.ok) expect(reply.status).toBe("INCOMPLETE");
+      const { result } = reply;
       return (result as { blocks: Record<string, unknown>[] }).blocks[0]!;
     },
     async ask() {

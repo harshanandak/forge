@@ -361,7 +361,8 @@ test("block.reconcile tracks admission across two devices and invalidates on han
 
     const initialB = await firstB.call("block.reconcile");
     expect(initialB).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         cloudBound: false,
@@ -394,7 +395,8 @@ test("block.reconcile tracks admission across two devices and invalidates on han
     });
 
     expect(await firstB.call("block.reconcile")).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         blocks: [
@@ -435,7 +437,8 @@ test("block.reconcile tracks admission across two devices and invalidates on han
     expect(newDigest).not.toBe(initialDigest);
     for (const reply of [changedA, changedB]) {
       expect(reply).toMatchObject({
-        ok: true,
+        ok: false,
+        status: "INCOMPLETE",
         result: {
           ready: false,
           blocks: [
@@ -554,7 +557,8 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
 
     const afterAdmit = await opened.call("block.reconcile");
     expect(afterAdmit).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         blocks: [
@@ -580,7 +584,8 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
       }),
     ).toMatchObject({ ok: true });
     expect(await opened.call("block.reconcile")).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         blocks: [
@@ -640,7 +645,8 @@ test("block.reconcile keeps configuration, provider and path failures distinct a
     opened = await openDevice(root, join(sandbox, "device"));
     const result = await opened.call("block.reconcile");
     expect(result).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         blocks: [
@@ -706,7 +712,8 @@ test("block.reconcile names custom project-state write operations blocked on a c
 
     opened = await openDevice(root, device);
     expect(await opened.call("block.reconcile")).toMatchObject({
-      ok: true,
+      ok: false,
+      status: "INCOMPLETE",
       result: {
         ready: false,
         cloudBound: true,

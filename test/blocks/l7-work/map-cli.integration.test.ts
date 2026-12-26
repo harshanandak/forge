@@ -66,6 +66,7 @@ function project() {
       },
     );
     expect(result.error).toBeUndefined();
+    if (op === "lint") expect(result.status).toBe(expected);
     if (expected === 0)
       expect(result.status, result.stdout + result.stderr).toBe(0);
     else expect(result.status, result.stdout + result.stderr).not.toBe(0);
@@ -254,7 +255,9 @@ test("built CLI lint reads required groups and default config stays silent", asy
   }
   expect(call("lint").result.problems).toEqual([]);
   configure(true);
-  const problems = call("lint").result.problems;
+  const lint = call("lint", {}, 1);
+  expect(lint).toMatchObject({ ok: false, status: "FAIL" });
+  const problems = lint.result.problems;
   expect(problems).toHaveLength(2);
   expect(
     problems.some(

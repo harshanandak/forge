@@ -1,3 +1,5 @@
+import { operationResult } from "../../src/assembly/check-result.ts";
+import { exitCode } from "../../src/surface/result.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
@@ -488,6 +490,20 @@ test("a reconnect that cannot stop the earlier tunnel reports it, and the next o
     const first = await one.connect();
     w.running.set(first.supervisorPid!, "");
     const second = await one.connect();
+    expect(second).toHaveProperty("tunnelsLeft", 1);
+    const reply = operationResult("cloud.remote-connect", {
+      op: "cloud.remote-connect",
+      ok: true,
+      status: "OK",
+      result: second,
+      warnings: [],
+    });
+    expect(reply).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      result: second,
+    });
+    expect(exitCode(reply)).toBe(2);
     expect(second.guidance).toContain(String(first.supervisorPid));
     expect(w.killed).toEqual([]);
 

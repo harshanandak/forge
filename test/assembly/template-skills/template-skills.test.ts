@@ -460,9 +460,10 @@ test.each(["EACCES", "EBUSY"])(
       );
       try {
         expect(await call("skills.sync")).toMatchObject({
-          ok: true,
-          written: [".agents/skills/other/SKILL.md"],
-          skipped: [],
+          ok: false,
+          status: "FAIL",
+          error: { code: "SKILLS_READ_FAILED" },
+          result: { written: [".agents/skills/other/SKILL.md"], skipped: [] },
           warnings: [
             {
               code: "SKILLS_READ_FAILED",
@@ -1223,7 +1224,7 @@ test.each([
             : operation === "remove"
               ? "SKILLS_REMOVE_FAILED"
               : "SKILLS_READ_FAILED";
-        expect(synced.exitCode).toBe(applying ? 1 : 0);
+        expect(synced.exitCode).toBe(1);
         expect(synced.envelope.warnings.map((warning) => warning.code)).toEqual(
           [code],
         );
@@ -1460,7 +1461,7 @@ test("many read failures share one bounded warning and keep full diagnostics", a
           ["skills", "sync", ...(check ? ["--check"] : [])],
           localCall(assembly),
         );
-        expect(response.exitCode).toBe(check ? 1 : 0);
+        expect(response.exitCode).toBe(1);
         expect(validateResultEnvelope(response.envelope).ok).toBe(true);
         expect(
           response.envelope.warnings.map((warning) => warning.code),
