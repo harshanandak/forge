@@ -333,12 +333,13 @@ function blameNote(source: HistorySource, note: HistoryNote) {
     scope: value.scope!,
     ...(value.from === undefined ? {} : { movedFrom: value.from }),
   };
-  const moved = value.from !== undefined;
+  const needsHistory =
+    value.from !== undefined || value.previous.at(-1)?.text === value.text;
   const target = value.textRevision ?? record.revision;
   let compacted = false;
   let event: StateEvent | undefined;
   try {
-    if (moved) {
+    if (needsHistory) {
       const page = source.state.history({ key: record.key, limit: 501 });
       for (const candidate of page) {
         const snap = eventValue(candidate);
@@ -370,7 +371,9 @@ function blameNote(source: HistorySource, note: HistoryNote) {
         actor: actorOf(event.actor),
       },
     };
-  const known = moved ? record.revision === 1 : target === record.revision;
+  const known = needsHistory
+    ? record.revision === 1
+    : target === record.revision;
   return {
     compacted,
     row: {
@@ -384,7 +387,7 @@ function blameNote(source: HistorySource, note: HistoryNote) {
           }
         : {
             unavailable: true,
-            ...(moved
+            ...(needsHistory
               ? {}
               : {
                   revision: target,
@@ -449,6 +452,7 @@ export async function memoryBlame(
       for (const note of records) {
         if (
           note.value.deleted === true ||
+          note.value.status !== undefined ||
           note.value.scope !== input.scope ||
           deps.replacers(index, note, config).length > 0
         )

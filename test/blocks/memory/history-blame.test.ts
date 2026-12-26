@@ -263,3 +263,51 @@ test("a compacted move with a later metadata edit never credits the metadata wri
     blockSchema("memory", "blame.output.json")(structuredClone(result)),
   ).toEqual([]);
 });
+
+test("blame excludes proposed and rejected rules", async () => {
+  const { call, device } = setupHistory();
+  for (const [index, status] of ["proposed", "rejected"].entries())
+    device.state.put(
+      "note/" + String(index + 1).padStart(9, "0"),
+      {
+        status,
+        text: "draft",
+        scope: "alpha",
+        tags: ["rule"],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  expect(await call("memory.blame", { scope: "alpha" })).toMatchObject({
+    entries: [],
+  });
+});
+
+test("blame keeps the text author across identical resubmissions with new tags", async () => {
+  const { call, setActor, setTime, setCompacted } = setupHistory();
+  const text = "keep this wording";
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text,
+    tags: ["fact"],
+  });
+  setActor({ kind: "agent", id: "tagger" });
+  for (const rev of [1, 2]) {
+    setTime(day(rev + 1));
+    await call("memory.add", {
+      id,
+      text,
+      tags: ["fact", "tag" + rev],
+      expectRevision: rev,
+    });
+  }
+  expect(await call("memory.blame", { scope: "alpha" })).toMatchObject({
+    entries: [{ id, revision: 1, actor: { id: "agent-one" }, at: day(1) }],
+  });
+  setCompacted(true);
+  const result = await call("memory.blame", { scope: "alpha" });
+  expect(result).toMatchObject({ entries: [{ id, unavailable: true }] });
+  expect(JSON.stringify(result)).not.toContain("tagger");
+});
