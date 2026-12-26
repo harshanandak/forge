@@ -362,3 +362,48 @@ test("a migration list without 003_device_session_identity refuses a qualified s
     await source.close();
   }
 }, 30000);
+
+test.each([
+  ["ordinary", "999_future", "999_future"],
+  ["exactly 100 characters", "9".repeat(100), "9".repeat(100)],
+  ["101 characters", "9".repeat(101), `${"9".repeat(100)}…`],
+  [
+    "surrogate pair at the cut",
+    `${"9".repeat(99)}😀tail`,
+    `${"9".repeat(99)}😀…`,
+  ],
+  [
+    "control, line-separator and bidi characters",
+    "999\n\u001b\u2028\u202e",
+    "999\\u000a\\u001b\\u2028\\u202e",
+  ],
+  ["schema-like", "schema:9", "schema:9"],
+])(
+  "an unknown migration id is shown safely in the refusal: %s",
+  async (_name, id, shown) => {
+    const source = await open();
+    try {
+      source.db.run("DELETE FROM state_migrations");
+      source.db.run("INSERT INTO state_migrations(id) VALUES (?)", [id]);
+      let caught: unknown;
+      try {
+        migrate(source.db);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({
+        name: "NewerStoreError",
+        foundVersion: id,
+        newestKnownVersion: "013_store_generation",
+        error: {
+          code: "STORE_NEWER",
+          message: `This project's data was written by a newer Forge (found ${shown}, this Forge knows up to 013_store_generation). Upgrade Forge, then run the command again.`,
+          retry: "never",
+        },
+      });
+    } finally {
+      await source.close();
+    }
+  },
+  30000,
+);

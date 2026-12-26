@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync, truncateSync } from "node:fs";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
+import { validateResultEnvelope } from "../../src/generated/validators.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { done } from "../blocks/memory/lib.ts";
 import { human, LocalState, STORE, using } from "./existing-store.fixture.ts";
@@ -134,3 +135,57 @@ test("writing to a store with an unknown migration id returns STORE_NEWER withou
     }
   });
 }, 30_000);
+
+test.each([
+  [
+    "schema number",
+    (db: Database) => db.exec("PRAGMA user_version=999"),
+    "found schema 999, this Forge reads schema 0",
+  ],
+  [
+    "5000 character migration id",
+    (db: Database) =>
+      db.run("INSERT INTO state_migrations VALUES (?)", ["9".repeat(5000)]),
+    `found ${"9".repeat(100)}…, this Forge knows up to 013_store_generation`,
+  ],
+] as const)(
+  "a newer %s gives a comparable message in a valid envelope",
+  async (_name, advance, versions) => {
+    await using({}, async (r) => {
+      const { id } = done(
+        await r.call("issue.create", { title: "seed", kind: "task" }),
+      ) as { id: string };
+      await r.assembly.close();
+      const db = new Database(STORE(r.s));
+      try {
+        advance(db);
+      } finally {
+        db.close();
+      }
+      const assembly = await r.open();
+      try {
+        const result = await dispatch(
+          assembly.catalog,
+          "issue.comment",
+          { id, body: "should fail" },
+          { caller: "human", context: localContext(assembly, human) },
+        );
+        expect(result).toEqual({
+          ok: false,
+          op: "issue.comment",
+          status: "FAIL",
+          error: {
+            code: "STORE_NEWER",
+            message: `This project's data was written by a newer Forge (${versions}). Upgrade Forge, then run the command again.`,
+            retry: "never",
+          },
+          warnings: [],
+        });
+        expect(validateResultEnvelope(result).ok).toBe(true);
+      } finally {
+        await assembly.close();
+      }
+    });
+  },
+  30_000,
+);
