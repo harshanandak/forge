@@ -54,7 +54,8 @@ if (process.platform === "linux") {
           JSON.stringify({ level: "device", text: "original note" }),
         );
         expect(added.status, added.stdout).toBe(0);
-        const { id } = JSON.parse(added.stdout).result;
+        const { id } = (JSON.parse(added.stdout) as { result: { id: string } })
+          .result;
         const path = join(device, "records.sqlite");
         chmodSync(path, mode);
         const before = snapshot(device);
@@ -70,9 +71,13 @@ if (process.platform === "linux") {
           const result = await cli("show", "--input", JSON.stringify({ id }));
           expect(result.status, result.stdout).toBe(mode === 0o644 ? 0 : 1);
           if (mode === 0o644)
-            expect(JSON.parse(result.stdout).result.note.text.text).toBe(
-              "original note",
-            );
+            expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+              ok: true,
+              result: {
+                status: "found",
+                note: { text: { text: "original note" } },
+              },
+            });
           expect(snapshot(device)).toEqual(before);
         }
       } finally {
