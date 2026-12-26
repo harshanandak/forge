@@ -1145,11 +1145,16 @@ async function minterRelease(failPush: boolean) {
   expect((await approveLogin(f, challenge.user_code, memberSubject)).ok).toBe(
     true,
   );
+  if (failPush) {
+    f.alarms.length = 0;
+    f.restart(true);
+  }
   const polled = await f.send("loginpoll", {
     device_code: challenge.device_code,
   });
   expect(polled.status).toBe(500);
   if (failPush) {
+    expect(f.alarms.at(-1)).toBe(time + 60_000);
     expect(failed).toBe(true);
     return;
   }

@@ -2192,8 +2192,11 @@ export class Project {
   }
 
   async #afterCommit(image: V3Image, head: number): Promise<void> {
-    this.#pushChanged(image, head);
-    if (image.head !== head) await this.#armV3WriteMaintenance();
+    try {
+      this.#pushChanged(image, head);
+    } finally {
+      if (image.head !== head) await this.#armV3WriteMaintenance();
+    }
   }
 
   #liveAttachment(
