@@ -113,6 +113,30 @@ test("legacy start rejects aliases of another lane even before creation", async 
   }
 }, 30000);
 
+for (const kind of ["missing drive", "link loop"]) {
+  test(`legacy start tolerates a recorded ${kind}`, async () => {
+    const id = await issue();
+    const registry = join(repo, ".git/forge-lanes.json");
+    const saved = existsSync(registry) ? readFileSync(registry, "utf8") : "[]";
+    const loop = join(repo, "loop");
+    const drive = [..."ZYXWVUTSRQPONMLKJIHGFEDCBA"].find(
+      (letter) => !existsSync(letter + ":/"),
+    );
+    const worktree = kind === "link loop" ? loop : `${drive}:/old-lane`;
+    if (worktree === loop)
+      symlinkSync(loop, loop, process.platform === "win32" ? "junction" : "dir");
+    try {
+      const lane = { issue: "work-99999", branch: "feat/other", brief, worktree };
+      writeFileSync(registry, JSON.stringify([lane]));
+      const result = await start(id);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+    } finally {
+      if (worktree === loop) unlinkSync(loop);
+      writeFileSync(registry, saved);
+    }
+  }, 30000);
+}
+
 test("lane CLI enforces the active lane cap", async () => {
   await configure(1);
   expect((await start(await issue())).error?.code).toBe("LIMIT_REACHED");
@@ -259,6 +283,7 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
       },
       files: {
         root: "/project",
+        canonicalDirectory: (path: string) => path,
         read: (path: string) =>
           path === "forge-lanes.json" ? undefined : text,
         write() {},
