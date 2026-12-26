@@ -105,6 +105,8 @@ test("expiry and denial remove pending authority", () => {
   expect(() => approve(db, seal, id, 20)).toThrow();
   deny(db, seal, id, 2);
   expect(pending(db, seal, 3)).toEqual([]);
+  refused(() => addPending(db, seal, request, 3));
+  expect(history(db)[0]?.[1]).toEqual({ id, expiresAt: 20, status: "denied" });
   expect(() => approve(db, seal, id, 3)).toThrow();
 });
 test("owner text escapes controls and invisible characters", () => {
@@ -329,9 +331,14 @@ test("restoring one old entry invalidates history", () => {
   db.exec("CREATE TABLE old AS SELECT * FROM serve_approvals");
   addPending(db, seal, { ...request, id: "two" }, 1);
   deny(db, seal, id, 2);
-  db.exec(
-    "UPDATE serve_approvals SET data=json_set(data,'$[0]',json((SELECT data -> 0 FROM old)))",
-  );
+  if (
+    db.get("SELECT 1 FROM pragma_table_info('serve_approvals') WHERE name='id'")
+  )
+    db.exec("INSERT OR REPLACE INTO serve_approvals SELECT * FROM old");
+  else
+    db.exec(
+      "UPDATE serve_approvals SET data=json_set(data,'$[0]',json((SELECT data -> 0 FROM old)))",
+    );
   refused(() => pending(db, seal, 3), "UNAVAILABLE");
 });
 for (const [name, sql] of Object.entries({

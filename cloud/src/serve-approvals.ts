@@ -21,16 +21,16 @@ export interface ApprovalRequest {
   project: string;
   expiresAt: number;
 }
-type Entry = ApprovalRequest &
-  (
-    | { status: "pending" | "denied" }
-    | {
-        status: "approved";
-        approverKind: "local-server-command";
-        approvedAt: number;
-        tokenHash: string | null;
-      }
-  );
+type Pending = ApprovalRequest & { status: "pending" };
+type Entry =
+  | (Pick<ApprovalRequest, "id" | "expiresAt"> & { status: "denied" })
+  | Pending
+  | (ApprovalRequest & {
+      status: "approved";
+      approverKind: "local-server-command";
+      approvedAt: number;
+      tokenHash: string | null;
+    });
 const table = "serve_approvals";
 const digest = (token: string) =>
   createHash("sha256").update(token).digest("hex");
@@ -113,7 +113,7 @@ function write(
   )
     invalid();
 }
-const live = (entry: Entry, now: number) =>
+const live = (entry: Entry, now: number): entry is Pending =>
   entry.status === "pending" && entry.expiresAt > now;
 export function addPending(
   db: SqlDatabase,
@@ -233,7 +233,7 @@ function decide(
             approvedAt: now,
             tokenHash: null,
           }
-        : { ...entry, status: "denied" },
+        : { id, expiresAt: entry.expiresAt, status: "denied" },
     );
     return details(entry);
   });
@@ -250,7 +250,7 @@ export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
   return decide(db, seal, id, now, false);
 }
 type Identity = Pick<ApprovalRequest, "device" | "fingerprint" | "project">;
-function matches(entry: Entry, expected: Identity) {
+function matches(entry: Identity, expected: Identity) {
   return (
     entry.device === expected?.device &&
     entry.fingerprint === expected.fingerprint &&
