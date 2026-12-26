@@ -28,7 +28,7 @@ export function memory() {
       return Promise.resolve(body ? { key, size: body.length } : undefined);
     },
     batchStat(keys) {
-      return batchStat(keys, store.stat);
+      return batchStat(keys, (key) => store.stat(key));
     },
     async get(key, options) {
       checkKey(key);
