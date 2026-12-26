@@ -533,3 +533,24 @@ test("forge up keeps the admission receipt and exits incomplete", () => {
     repo.close();
   }
 }, 30_000);
+
+test("forge up --check reports a damaged local store and leaves it alone", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks: {}\n",
+    );
+    const store = join(repo.root, ".forge/state.sqlite");
+    writeFileSync(store, "not a database");
+    const { code, envelope } = invokeUp(repo.root, "--check");
+    expect(
+      envelope.result.steps.find((step) => step.id === "storage")?.status,
+    ).toBe("needs_action");
+    expect(code).toBe(2);
+    expect(readFileSync(store, "utf8")).toBe("not a database");
+  } finally {
+    repo.close();
+  }
+}, 30_000);

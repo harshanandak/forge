@@ -108,10 +108,9 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   );
   const cloud = deps.isCloudBound();
   if (cloud) add("storage", "skipped", "cloud-bound; local store not created");
-  else if (dry) {
-    const ok = deps.localStoreExists();
-    add("storage", ok ? "skipped" : "planned", ok ? "present" : "checked");
-  } else {
+  else if (dry && !deps.localStoreExists())
+    add("storage", "planned", "checked");
+  else {
     const msg = await deps.checkLocalStore();
     if (msg !== undefined) add("storage", "needs_action", msg);
     else {
