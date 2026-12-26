@@ -175,6 +175,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.withdraw",
+          "cli": "forge block withdraw",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "owner.policy",
           "cli": "forge owner policy",
           "mcp": { "exposure": "human-only" }

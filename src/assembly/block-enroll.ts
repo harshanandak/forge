@@ -3,7 +3,10 @@ import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { Actor, StateRecord } from "../generated/types.ts";
-import { validateSharedStateRecord } from "../generated/validators.ts";
+import {
+  validateBlockId,
+  validateSharedStateRecord,
+} from "../generated/validators.ts";
 const ENROLLMENTS = "forge/core-enrollments";
 const VERSION = "forge.state-enrollment/1";
 const UNBUILT =
@@ -116,4 +119,34 @@ export async function approvedStorage(
   return (namespace) =>
     project !== undefined &&
     readEnrollment(owner, project, namespace) !== undefined;
+}
+
+export async function withdrawEnrollment(
+  reader: StateOwner | undefined,
+  project: string | undefined,
+  id: string,
+  actor: Actor,
+  writable: () => Promise<StateOwner>,
+): Promise<boolean> {
+  if (!validateBlockId(id).ok)
+    refuse("INPUT_INVALID", "Name the exact block id");
+  if (!project || !reader) return false;
+  const key = keyOf(project, id);
+  if (!reader.get(ENROLLMENTS, key)) return false;
+  const owner = await writable();
+  const stored = owner.get(ENROLLMENTS, key);
+  if (!stored) return false;
+  const version = (stored.value as Partial<StateEnrollment> | null)
+    ?.schemaVersion;
+  if (
+    typeof version === "string" &&
+    /^forge\.state-enrollment\/\d+$/.test(version) &&
+    version !== VERSION
+  )
+    refuse(
+      "INPUT_INVALID",
+      "Unsupported storage approval version. Update Forge before withdrawing it.",
+    );
+  owner.delete(ENROLLMENTS, key, actor, { expectRevision: stored.revision });
+  return true;
 }

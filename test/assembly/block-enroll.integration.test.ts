@@ -322,6 +322,23 @@ for (const [name, damage] of damages)
       }
       expect(await f.block()).toMatchObject({ storageApproved: false });
       await f.ask();
+      const reply = await withdraw(f);
+      if (name === "an unknown version") {
+        expect(reply).toHaveProperty("error.code", "INPUT_INVALID");
+        const check = LocalState.deviceTrust(f.deviceRoot);
+        try {
+          expect(
+            (await check.open(false))!.list("forge/core-enrollments")[0]!.value,
+          ).toMatchObject({ schemaVersion: "forge.state-enrollment/2" });
+        } finally {
+          await check.close();
+        }
+      } else {
+        expect(done(reply).result).toMatchObject({ changed: true });
+        expect(done(await withdraw(f)).result).toMatchObject({
+          changed: false,
+        });
+      }
     },
   );
 
@@ -411,3 +428,121 @@ projectTest(
     });
   },
 );
+
+const withdraw = (f: Fixture, id = ID) => f.call("block.withdraw", { id });
+
+projectTest(
+  "withdraw requires an exact id and refuses agent callers",
+  {},
+  async (f) => {
+    await f.admit();
+    await f.approve();
+    for (const input of [
+      {},
+      { id: "notes" },
+      { id: "*" },
+      { id: ID, approval: {} },
+    ])
+      expect(await f.call("block.withdraw", input)).toHaveProperty(
+        "error.code",
+        "INPUT_INVALID",
+      );
+    expect(await f.call("block.withdraw", { id: ID }, "agent")).toHaveProperty(
+      "error.code",
+      "ADMISSION_REQUIRED",
+    );
+    expect(done(await withdraw(f, "example.org/other")).result).toMatchObject({
+      changed: false,
+    });
+    expect(await f.block()).toMatchObject({ storageApproved: true });
+  },
+);
+
+projectTest(
+  "withdraw preserves state, admission and grants and requires fresh approval",
+  {},
+  async (f) => {
+    await f.admit();
+    await f.grant();
+    await f.save("a", "original");
+    const before = await f.block();
+    await f.approve();
+    expect(done(await withdraw(f)).result).toEqual({
+      id: ID,
+      changed: true,
+      message:
+        "Storage approval withdrawn. Block state, admission and grants are unchanged.",
+    });
+    expect(await f.block()).toEqual(before);
+    await f.save("b", "second");
+    expect(await f.ask()).toContain("2 records and 18 inline bytes");
+    await f.approve();
+    expect(await f.block()).toMatchObject({ storageApproved: true });
+  },
+);
+
+projectTest("withdraw writes no trust store when absent", {}, async (f) => {
+  expect(done(await withdraw(f)).result).toMatchObject({
+    changed: false,
+    message:
+      "No storage approval found. Nothing changed. Block state, admission and grants are unchanged.",
+  });
+  const trust = LocalState.deviceTrust(f.deviceRoot);
+  try {
+    expect(await trust.open(false)).toBeUndefined();
+  } finally {
+    await trust.close();
+  }
+});
+
+projectTest(
+  "withdraw works after code changes and repeats without a write",
+  {},
+  async (f) => {
+    await f.admit();
+    await f.approve();
+    appendFileSync(join(f.root, "notes/index.cjs"), "\n");
+    expect(done(await withdraw(f)).result).toMatchObject({ changed: true });
+    expect(done(await withdraw(f)).result).toMatchObject({ changed: false });
+    expect(await f.block()).toMatchObject({
+      status: "admission_required",
+      storageApproved: false,
+    });
+  },
+);
+
+projectTest(
+  "withdraw races a prompted enrollment with a complete final record or none",
+  {},
+  async (f) => {
+    await f.admit();
+    const approval = approvalReply(await f.enroll(), {
+      harness: "fixture",
+      thread: "fixture",
+    });
+    const [saved, removed] = await Promise.all([
+      f.enroll({ approval }),
+      withdraw(f),
+    ]);
+    const { changed } = done(removed).result as { changed: boolean };
+    const trust = LocalState.deviceTrust(f.deviceRoot);
+    try {
+      const owner = await trust.open(false);
+      expect(
+        owner!.list("forge/core-enrollments").map((row) => row.value),
+      ).toEqual(changed ? [] : [done(saved).result]);
+      expect(await f.block()).toMatchObject({ storageApproved: !changed });
+    } finally {
+      await trust.close();
+    }
+  },
+);
+
+test("withdraw help scopes approval to this device", async () => {
+  const docs = (await Bun.file(
+    join(import.meta.dir, "../../src/assembly/docs.json"),
+  ).json()) as { operations: Record<string, { summary: string }> };
+  expect(docs.operations["block.withdraw"]?.summary).toContain(
+    "Other devices and any hosted approval are unaffected",
+  );
+}, 5000);
