@@ -224,6 +224,8 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   VERIFY_FAILED: ["never"],
   WORK_FILE_MAP_TRUNCATED: ["never"],
   WORK_FILE_OVERLAP: ["never"],
+  WRITE_RECOVERED: ["never"],
+  WRITE_RECOVERY_OFF: ["never"],
   WRONG_SCOPE: ["never"],
   CHECK_FAIL: ["reconcile_first"],
   CHECK_INCOMPLETE: ["reconcile_first"],
