@@ -1650,6 +1650,25 @@ export class Project {
     };
   }
 
+  #isBootstrapProject(): boolean {
+    const bootstrap = this.#env.FORGE_CLOUD_PROJECT;
+    if (
+      typeof bootstrap !== "string" ||
+      bootstrap === "" ||
+      this.#id === undefined
+    )
+      return false;
+    const projects = this.#env.PROJECTS as
+      Partial<ProjectNamespace> | undefined;
+    if (typeof projects?.idFromName !== "function") return false;
+    try {
+      const id = this.#id.toString();
+      return id !== "" && projects.idFromName(bootstrap)?.toString() === id;
+    } catch {
+      return false;
+    }
+  }
+
   #portalDevices(local: LocalPortalDevices): webLogin.WebLoginDevices {
     const own =
       this.#ownProjects[0] ??
@@ -3077,7 +3096,28 @@ export class Project {
         (webLogin.isWebLoginRoute(request) ||
           webLogin.isWebLoginCallback(request))
       ) {
-        const v3 = this.#selection.selected && this.#hasV3Root();
+        const bootstrapAdmitted = isAdmitted(
+          this.#env,
+          this.#env.FORGE_CLOUD_PROJECT,
+        );
+        const recovery =
+          !bootstrapAdmitted &&
+          this.#isBootstrapProject() &&
+          webLogin.isRecoveryRoute(request);
+        if (
+          !bootstrapAdmitted &&
+          webLogin.isRecoveryPath(url.pathname) &&
+          (!recovery ||
+            !(await webLogin.hasLiveWebSession(
+              readOnlyStore(this.#storage, LOGIN, [webLogin.LOGIN_SELECT]),
+              request,
+            )))
+        )
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const v3 = (recovery || this.#selection.selected) && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
