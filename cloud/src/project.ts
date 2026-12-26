@@ -1,3 +1,4 @@
+import { bindingRequest } from "./binding-request.ts";
 import { applyV3 } from "./v3-apply.ts";
 import { inventoryPageV3 } from "./v3-inventory.ts";
 import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
@@ -2205,6 +2206,20 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (this.#env.FORGE_BINDING_PROJECTS !== undefined) {
+      const refusal = await bindingRequest(request, {
+        owner: this,
+        env: this.#env,
+        projects: this.#ownProjects,
+        open: async () => {
+          await this.#loadRowCipher(false);
+          return { db: writableStore(this.#storage), seal: this.#seal() };
+        },
+        member: (project, principal) =>
+          this.#assertApproverCurrent(project, principal, true),
+      });
+      if (refusal) return refusal;
+    }
     const route = new URL(request.url).pathname.split("/")[3];
     const response =
       carriesPublisher(request) &&

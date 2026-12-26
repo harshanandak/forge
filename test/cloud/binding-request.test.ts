@@ -1,0 +1,184 @@
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { fixture, probe } from "./v3-project.fixture.ts";
+setDefaultTimeout(5000);
+
+test("protected project requests refuse before project data or lease activity", async () => {
+  const f = fixture(undefined, {
+    FORGE_CLOUD_PROJECT: "a",
+    FORGE_CLOUD_ID_PREFIX: "forge",
+    FORGE_BINDING_PROJECTS: "a",
+  });
+  try {
+    expect((await f.send(probe, {})).status).toBe(200);
+    for (const route of [
+      "claim",
+      "renew",
+      "release",
+      "holder",
+      "status",
+      "command",
+      "state/read",
+      "state/commit",
+      "sync",
+      "mcp",
+    ]) {
+      const before = f.snapshot();
+      const reply = await f.send(
+        route,
+        ["holder", "status", "sync"].includes(route) ? undefined : {},
+      );
+      expect(reply).toEqual({
+        status: 403,
+        body: { error: "Sign in again with forge auth login." },
+      });
+      expect(f.snapshot()).toEqual(before);
+    }
+  } finally {
+    f.db.close();
+  }
+});
+
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  createOrg,
+  bindOrgProject,
+  DIRECTORY_SCHEMA,
+} from "../../cloud/src/auth/directory.ts";
+import { enrollment } from "../../cloud/src/auth/project-login.ts";
+import { approverOf } from "../../cloud/src/tokens.ts";
+import { issueV3Token } from "../../cloud/src/v3-tokens.ts";
+import { readV3Root } from "../../cloud/src/v3-store.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { possessionBytes } from "../../cloud/src/v3-binding.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: timingSafeEqual,
+  });
+const pair = async () =>
+  (await crypto.subtle.generateKey("Ed25519", true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+for (const org of ["personal", "work"])
+  test(`only a fresh proof reaches the holder in ${org}`, async () => {
+    const issuer = await pair(),
+      device = await pair();
+    const identity = {
+      issuer: "https://clerk.example",
+      subject: "user_Owner1",
+    };
+    const f = fixture(undefined, {
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+      FORGE_BINDING_PROJECTS: "a",
+      CLERK_ISSUER: identity.issuer,
+      FORGE_OWNER_SUBJECT: identity.subject,
+      CLERK_REDIRECT_URI: "https://fixture.example/callback",
+      FORGE_BINDING_KID: "key",
+      FORGE_BINDING_SIGNING_KEY: Buffer.from(
+        await crypto.subtle.exportKey("pkcs8", issuer.privateKey),
+      ).toString("base64"),
+    });
+    try {
+      expect((await f.send(probe, {})).status).toBe(200);
+      const db = writableStore(f.storage);
+      for (const sql of DIRECTORY_SCHEMA) db.run(sql);
+      const directory = new Directory({ storage: f.storage });
+      f.env.DIRECTORY = {
+        idFromName: (name: string) => name,
+        get: () => directory,
+      };
+      const zone = createOrg(db, org, 1).orgId;
+      bindOrgProject(db, zone, "a", 2);
+      const principal = await approverOf(identity);
+      const token = await issueV3Token(
+        db,
+        f.seal(),
+        {
+          device: "laptop",
+          session: "session",
+          agent: null,
+          harness: null,
+          ttlMs: 3600000,
+        },
+        Date.now(),
+        principal,
+      );
+      const scope = await enrollment(
+        db,
+        f.env,
+        "a",
+        String(readV3Root(db, f.seal()).incarnation),
+      );
+      const pub = Buffer.from(
+        await crypto.subtle.exportKey("raw", device.publicKey),
+      );
+      const signed = await scope!.sign(
+        {
+          id: String(token.id),
+          device: "laptop",
+          token: String(token.token),
+          expiresAt: new Date(Date.now() + 3600000).toISOString(),
+          revoke: () => undefined,
+        },
+        principal,
+        createHash("sha256").update(pub).digest("hex"),
+      );
+      const headers = (extra: object) => ({
+        Authorization: "Bearer " + String(token.token),
+        "X-Forge-Binding": Buffer.from(
+          JSON.stringify({
+            ...signed,
+            publicKey: pub.toString("base64url"),
+            ...extra,
+          }),
+        ).toString("base64url"),
+      });
+      const challenge = async () => {
+        const reply = await f.send("bindingchallenge", {}, headers({}));
+        expect(reply.status).toBe(200);
+        return (reply.body as { nonce: string }).nonce;
+      };
+      const proof = async (nonce: string) =>
+        headers({
+          nonce,
+          proof: Array.from(
+            new Uint8Array(
+              await crypto.subtle.sign(
+                "Ed25519",
+                device.privateKey,
+                possessionBytes(signed.binding, nonce),
+              ),
+            ),
+          ),
+        });
+      const holder = (h: Record<string, string>) =>
+        f.send("holder?subject=state", undefined, h);
+      const denied = async (h: Record<string, string>) => {
+        const before = f.snapshot();
+        expect(await holder(h)).toEqual({
+          status: 403,
+          body: { error: "Sign in again with forge auth login." },
+        });
+        expect(f.snapshot()).toEqual(before);
+      };
+      await denied(await proof("invented"));
+      const valid = await proof(await challenge());
+      expect((await holder(valid)).status).toBe(200);
+      await denied(valid);
+      const stale = await proof(await challenge());
+      bindOrgProject(
+        db,
+        createOrg(db, org === "work" ? "personal" : "work", 3).orgId,
+        "a",
+        4,
+      );
+      await denied(stale);
+      bindOrgProject(db, zone, "a", 5);
+      await denied(stale);
+    } finally {
+      f.db.close();
+    }
+  });
