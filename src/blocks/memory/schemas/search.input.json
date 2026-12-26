@@ -45,7 +45,7 @@
       "type": "string",
       "pattern": "^(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}|(?:shared:(?:[0-9]|[1-4][0-9]|50):[0-9a-f]{16}:)?[0-9a-f]{16}:(?:[0-9]{1,9}|x)(?:\\.(?:[0-9]{1,9}|x)){0,9}:[0-9]{1,9})$",
       "maxLength": 128,
-      "description": "Continue from the previous result: its next value, with the same level and projects."
+      "description": "Continue from the previous result: its next value, with the same query, level, projects, scope, tag and trust. Any other search is refused; limit may change."
     }
   },
   "additionalProperties": false,
