@@ -1,3 +1,4 @@
+import { changedDependencies, checkedDepInput } from "./issue-dep.ts";
 import {
   issueDigest,
   syncedIssue,
@@ -294,6 +295,19 @@ export function linkEffect({
   };
 }
 
+function checkedUpdatePatch(
+  patch: Record<string, unknown>,
+  id: string,
+  expectRevision: number,
+) {
+  const {
+    id: _id,
+    expectRevision: _revision,
+    ...fields
+  } = checkedUpdateInput({ ...patch, id, expectRevision });
+  return fields;
+}
+
 type Update = {
   key: string;
   prefix: string;
@@ -329,6 +343,48 @@ export function updateEffect(
       time,
       prefix,
     ),
+  };
+}
+
+export function depEffect(
+  event: Update,
+  current: Record<string, unknown>,
+  time: number,
+  lease: unknown,
+  load: V3Image["load"],
+) {
+  const { key, prefix, expectRevision, patch } = event;
+  const id = `work-${key.slice(1)}`;
+  const { target, action } = checkedDepInput({ ...patch, id, expectRevision });
+  if (!/^work-\d+$/.test(target)) throw new Error("Invalid dependency");
+  const dependsOn = changedDependencies(
+    (next) => {
+      const value = load("record", `r${next.slice(5)}`);
+      return (value as Links | undefined)?.dependsOn;
+    },
+    id,
+    current.dependsOn as string[],
+    target,
+    action,
+    prefix,
+  );
+  const effect = updateEffect(
+    { ...event, patch: { dependsOn } },
+    current,
+    time,
+    lease,
+  );
+  return {
+    ...effect,
+    events: [
+      {
+        key,
+        prefix,
+        expectRevision,
+        patch: { target, action },
+        revision: expectRevision + 1,
+      },
+    ],
   };
 }
 
@@ -533,7 +589,8 @@ export function verifyRecordFrame(
     return { ...effect, result, comments };
   }
   const create = frame.operation === "issue.create";
-  const update = frame.operation === "issue.update";
+  const dep = frame.operation === "issue.dep";
+  const update = dep || frame.operation === "issue.update";
   if (frame.operation === "issue.comment") {
     if (frame.outcome?.status !== "ok") {
       if (frame.changes !== undefined || frame.events.length !== 0)
@@ -1051,17 +1108,27 @@ export function verifyRecordFrame(
     const current = "value" in prior ? prior.value : load("record", key);
     if (!isObject(current)) throw refuse();
     try {
-      const {
-        id: _id,
-        expectRevision: expected,
-        ...fields
-      } = checkedUpdateInput({ ...patch, id, expectRevision });
-      const effect = updateEffect(
-        { key, prefix, expectRevision: expected, patch: fields },
-        current,
-        frame.time,
-        load("lease", `issue:${id}`),
-      );
+      if (!isNat(expectRevision)) throw refuse();
+      const lease = load("lease", `issue:${id}`);
+      const effect = dep
+        ? depEffect(
+            { key, prefix, expectRevision, patch },
+            current,
+            frame.time,
+            lease,
+            load,
+          )
+        : updateEffect(
+            {
+              key,
+              prefix,
+              expectRevision,
+              patch: checkedUpdatePatch(patch, id, expectRevision),
+            },
+            current,
+            frame.time,
+            lease,
+          );
       const written = canonicalJson(frame.changes);
       const legacy = effect.changes.map(unstamped);
       const changes =

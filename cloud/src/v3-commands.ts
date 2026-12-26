@@ -1,3 +1,5 @@
+import { stampFormat } from "./format-guard.ts";
+import { checkedDepInput } from "./issue-dep.ts";
 import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -130,6 +132,7 @@ import {
   commentEffect,
   commentGeneration,
   linkEffect,
+  depEffect,
   updateEffect,
 } from "./v3-record-transitions.ts";
 import {
@@ -158,6 +161,7 @@ import {
   releaseDecision,
   RENEW_INVALID,
   renewDecision,
+  linkDecision,
   updateDecision,
 } from "./v3-refusals.ts";
 import type { Seal } from "./v3-seal.ts";
@@ -843,6 +847,49 @@ const commands: Readonly<Record<string, Command>> = {
       return decided.effect;
     },
   },
+  "issue.dep": {
+    refusalCodes: [],
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      const {
+        id: given,
+        target,
+        action,
+        expectRevision,
+      } = checkedDepInput(call.input);
+      const basis = { stage: "state", id: given, prefix } as const;
+      const exists = linkDecision(image, basis);
+      if ("refusal" in exists) throw new CommandRefusal(exists.refusal, basis);
+      const id = storedId(given, prefix, minted(image));
+      const patch = { target: storedId(target, prefix, minted(image)), action };
+      const { holder, generation } = fence(call.context, id, call.op);
+      const decided = updateDecision(
+        image,
+        { ...basis, expectRevision, holder, generation },
+        now,
+      );
+      if ("refusal" in decided) throw new ForgeFailure(decided.refusal);
+      const { key, current, lease } = decided;
+      try {
+        return depEffect(
+          { key, prefix, expectRevision, patch },
+          current,
+          now,
+          lease,
+          image.load,
+        );
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          throw new CommandRefusal(error.error, basis, false);
+        throw error;
+      }
+    },
+    replay(state) {
+      const { id } = checkedDepInput(state.call.input);
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
+    },
+  },
   "issue.update": {
     refusalCodes: UPDATE_REFUSALS,
     write(state) {
@@ -1201,10 +1248,11 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    call.snapshotRev !== undefined
-      ? (txDb, txImage, incarnation) =>
-          assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev!)
-      : undefined,
+    (txDb, txImage, incarnation) => {
+      if (call.snapshotRev !== undefined)
+        assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
+      if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
+    },
   );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));

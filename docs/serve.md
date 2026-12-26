@@ -28,6 +28,11 @@ restarts.
 
 ## Backup and restore
 
+On v3, the first successful `issue.dep` edit or a restore containing one permanently
+raises the project's minimum reader version to 3. Older Forge servers can no longer
+open that project. This applies to both local `forge serve` and hosted Workers.
+You can't undo the upgrade.
+
 `serve backup` and `serve restore` are offline operations. Locking is
 SQLite-file based on a dedicated `serve.lock.sqlite` in the data
 directory (`journal_mode=DELETE`): `serve start`, `serve init`,

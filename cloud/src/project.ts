@@ -75,7 +75,7 @@ import {
   checkStoredFormat,
   formatStampedStorage,
   storageFormatRefusal,
-  WORKER_FORMAT_VERSION,
+  STORAGE_READER_VERSION,
 } from "./format-guard.ts";
 import {
   deviceCallbackProject,
@@ -968,8 +968,8 @@ export class Project {
     browser: DeviceBrowserOptions = {},
     options: ProjectOptions = {},
   ) {
-    this.#format = ctx.formatVersion ?? WORKER_FORMAT_VERSION;
-    this.#storage = formatStampedStorage(ctx.storage, this.#format);
+    this.#format = ctx.formatVersion ?? STORAGE_READER_VERSION;
+    this.#storage = formatStampedStorage(ctx.storage);
     this.#commandRateLimit = createCommandRateLimiter(options.commandRateLimit);
     this.#clock = options.clock ?? (() => Date.now());
     this.#limits = limitsFrom(env);

@@ -1,3 +1,4 @@
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import {
@@ -19,6 +20,9 @@ import {
   changedCommandReply,
   expectTypedReply,
   guardFixture,
+  fakeSyncSocket,
+  portableOf,
+  portableUpload,
   noWrites,
   probe,
   readOnlyReply,
@@ -2631,3 +2635,244 @@ test(
   },
   timeout,
 );
+
+test(
+  "v3 dependency edits fence revisions and replay only under the live lease",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    await send(f, create);
+    await send(f, create, "tablet");
+    const input = {
+      id: "forge-1",
+      target: "forge-2",
+      action: "add",
+      expectRevision: 1,
+    };
+    const dep = { ...update, op: "issue.dep", requestId: "dep", input };
+    const change = (patch: object, requestId = "dep") =>
+      send(f, { ...dep, requestId, input: { ...input, ...patch } });
+    refused(
+      await change({ id: "forge-9", target: "?" }, "missing"),
+      404,
+      "NOT_FOUND",
+    );
+    refused(await change({ id: "?" }, "malformed"), 400, "INPUT_INVALID");
+    refused(await change({ action: "bad" }, "bad"), 400, "INPUT_INVALID");
+    refused(await send(f, dep), 409, "LEASE_NOT_HELD");
+    await rawClaim(f);
+    refused(
+      await send(f, { ...dep, context: { ...holder, leaseGeneration: 2 } }),
+      409,
+      "LEASE_STALE",
+    );
+    refused(await change({ expectRevision: 2 }), 409, "REVISION_CONFLICT");
+    refused(await change({ target: "forge-3" }), 404, "NOT_FOUND");
+    refused(await change({ target: "forge-1" }), 409, "INPUT_CONFLICT");
+    const first = await send(f, dep);
+    expect(first.body).toMatchObject({
+      result: { revision: 2, dependsOn: ["forge-2"] },
+    });
+    refused(await change({ action: "remove" }), 409, "INPUT_CONFLICT");
+    expect(
+      (await change({ action: "remove", expectRevision: 2 }, "remove")).body,
+    ).toMatchObject({ result: { revision: 3, dependsOn: [] } });
+    expect(await send(f, dep)).toEqual(first);
+    setSystemTime(time + ttlMs + 1);
+    refused(await send(f, dep), 409, "LEASE_STALE");
+    refused(
+      await change({ expectRevision: 3 }, "expired"),
+      409,
+      "LEASE_EXPIRED",
+    );
+  },
+  timeout,
+);
+
+test(
+  "dependency graph repairs dangling edges, rejects cycles and bounds reads and fanout",
+  async () => {
+    const { changedDependencies: change } =
+      await import("../../cloud/src/issue-dep.ts");
+    const missing = () => undefined;
+    expect(
+      change(missing, "work-1", ["work-2"], "work-2", "remove", "forge"),
+    ).toEqual([]);
+    expect(() =>
+      change(
+        missing,
+        "work-1",
+        ["work-2", "work-3"],
+        "work-2",
+        "remove",
+        "forge",
+      ),
+    ).toThrow("Issue forge-3 was not found");
+    expect(() =>
+      change(() => ["work-1"], "work-1", [], "work-2", "add", "forge"),
+    ).toThrow("cycle");
+    const full = Array.from({ length: 256 }, (_, i) => "work-" + (i + 2));
+    expect(() =>
+      change(missing, "work-1", full, "work-258", "add", "forge"),
+    ).toThrow("At most 256");
+    let reads = 0;
+    expect(() =>
+      change(
+        () => ["work-" + (++reads + 2)],
+        "work-1",
+        [],
+        "work-2",
+        "add",
+        "forge",
+      ),
+    ).toThrow("read budget");
+    expect(reads).toBe(10000);
+  },
+  timeout,
+);
+
+test(
+  "ordinary v3 issue writes and page restore keep reader version 2",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const id = "forge-1";
+    const context = update.context;
+    const expected = { ok: true, requiredVersion: 2 } as const;
+    for (const command of [
+      create,
+      {
+        op: "issue.claim",
+        requestId: "claim",
+        input: { id, ttlSeconds: 60 },
+        context: holder,
+      },
+      update,
+      {
+        op: "issue.comment",
+        requestId: "comment",
+        input: { id, body: "Progress" },
+        context: { actor },
+      },
+      {
+        op: "issue.close",
+        requestId: "close",
+        input: { id, withoutReceipt: "manual close" },
+        context,
+      },
+      { op: "issue.release", requestId: "release", input: { id }, context },
+    ]) {
+      expect((await send(f, command)).status, command.op).toBe(200);
+      expect(checkStoredFormat(f.storage), command.op).toEqual(expected);
+    }
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    const portable = portableOf(f);
+    const target = guardFixture(env);
+    using _target = target.db;
+    const upload = portableUpload(target, portable);
+    for (const page of portable.pages.keys())
+      expect((await upload(page)).status).toBe(200);
+    expect(checkStoredFormat(target.storage)).toEqual(expected);
+  },
+  timeout,
+);
+
+for (const scenario of ["commit", "rollback", "restore", "refused"] as const)
+  test(
+    `dependency format on ${scenario}`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      await send(f, create);
+      await send(f, create, "tablet");
+      await rawClaim(f);
+      const marker = () => checkStoredFormat(f.storage, 3);
+      expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+      const dep = {
+        ...update,
+        op: "issue.dep",
+        requestId: "dep",
+        input: {
+          id: scenario === "refused" ? "forge-9" : "forge-1",
+          target: "forge-2",
+          action: "add",
+          expectRevision: 1,
+        },
+      };
+      const before = frames(f);
+      if (scenario === "refused") {
+        refused(await send(f, dep), 404, "NOT_FOUND");
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      if (scenario === "rollback") {
+        f.db.run(
+          "CREATE TRIGGER abort_dep AFTER INSERT ON cloud_v3_commits WHEN (SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version')=3 BEGIN SELECT RAISE(ABORT,'abort dep'); END",
+        );
+        const reply = await send(f, dep).catch(() => undefined);
+        expect(reply?.status).not.toBe(200);
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      const first = await send(f, dep);
+      expect(first.status).toBe(200);
+      expect(await send(f, dep)).toEqual(first);
+      expect(frames(f)).toHaveLength(before.length + 1);
+      expect(frames(f).at(-1)?.operation).toBe("issue.dep");
+      if (scenario === "restore") {
+        let more = true;
+        while (more) {
+          const reply = await f.send(`${probe}/checkpoint`, {});
+          expect(reply.status).toBe(200);
+          more = (reply.body as { value: { more: boolean } }).value.more;
+        }
+        const portable = portableOf(f);
+        const target = guardFixture(env);
+        using _target = target.db;
+        const upload = portableUpload(target, portable);
+        for (const page of portable.pages.keys())
+          expect((await upload(page)).status).toBe(200);
+        expect(checkStoredFormat(target.storage, 3)).toEqual({
+          ok: true,
+          requiredVersion: 3,
+        });
+        return;
+      }
+      expect(marker()).toEqual({ ok: true, requiredVersion: 3 });
+      const { checkServeFormat } =
+        await import("../../cloud/src/serve-bridge.ts");
+      expect(() => checkServeFormat(f.storage, 2)).toThrow(
+        "Cloud Worker binary is older than the project storage format version",
+      );
+      const old = new Project({ ...f.context, formatVersion: 2 }, f.env);
+      const reply = await old.fetch(f.request("status"));
+      expect(reply.status).toBe(503);
+      expect(await reply.json()).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "Cloud Worker binary is older than the project storage format version",
+          retry: "safe",
+        },
+      });
+      const socket = fakeSyncSocket();
+      old.webSocketMessage(socket, "ping");
+      expect(socket.closes).toEqual([
+        { code: 4411, reason: "storage format too new" },
+      ]);
+      const effects = f.observeEffects();
+      await old.alarm();
+      expect(effects()).toEqual(noWrites);
+    },
+    timeout,
+  );

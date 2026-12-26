@@ -7,6 +7,7 @@ import {
   objectKeyOf,
   readPortableObject,
 } from "../../cloud/src/v3-restore.ts";
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
 import { portableObjectStore } from "../../cloud/src/portable-object-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
@@ -506,6 +507,107 @@ test(
     } finally {
       f.db.close();
     }
+  },
+  timeout,
+);
+
+test(
+  "R2 restore without dependency edits keeps reader version 2",
+  async () => {
+    const r2 = fakeR2();
+    const source = await populatedR2(r2, "Ordinary issue");
+    using _source = source.db;
+    const { pin, r2Key } = await exportedObject(source);
+    const target = guardFixture(r2Env(r2), {
+      key: String(source.env.V3_SEAL_KEY),
+      id: source.seal().scope,
+    });
+    using _target = target.db;
+    expect(
+      await target.send("restore", {
+        format: "forge-cloud-portable-r2/1",
+        pin,
+        r2Key,
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(checkStoredFormat(target.storage)).toEqual({
+      ok: true,
+      requiredVersion: 2,
+    });
+  },
+  timeout,
+);
+
+test(
+  "R2 restores dependency history with a single format stamp",
+  async () => {
+    const bindings = r2Env(fakeR2());
+    const source = guardFixture(bindings);
+    using _source = source.db;
+    await source.send(probe, {});
+    const command = (
+      op: string,
+      input: unknown,
+      requestId: string,
+      context: unknown = { actor },
+    ) =>
+      source.send(probe + "/command", { op, input, requestId, context }, owner);
+    for (const title of ["one", "two"])
+      expect((await command("issue.create", { title }, title)).status).toBe(
+        200,
+      );
+    const holder = { actor, session: { id: "fixture" } };
+    expect(
+      (
+        await source.send(
+          probe + "/claim",
+          {
+            requestId: "claim",
+            subject: "issue:work-1",
+            holder,
+            ttlMs: 3600000,
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await command(
+          "issue.dep",
+          {
+            id: "forge-1",
+            target: "forge-2",
+            action: "add",
+            expectRevision: 1,
+          },
+          "dep",
+          { ...holder, leaseGeneration: 1 },
+        )
+      ).status,
+    ).toBe(200);
+    expect((await source.send(probe + "/checkpoint", {})).status).toBe(200);
+    const { pin, r2Key } = await exportedObject(source);
+    const target = guardFixture(bindings, {
+      key: String(source.env.V3_SEAL_KEY),
+      id: source.seal().scope,
+    });
+    using _target = target.db;
+    const originalExec = target.storage.sql.exec.bind(target.storage.sql);
+    const stamps: unknown[] = [];
+    target.storage.sql.exec = (statement, ...bindings) => {
+      if (statement.startsWith("INSERT INTO domain_cloud_pragma"))
+        stamps.push(bindings[1]);
+      return originalExec(statement, ...bindings);
+    };
+    expect(
+      await target.send("restore", {
+        format: "forge-cloud-portable-r2/1",
+        pin,
+        r2Key,
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(stamps).toEqual([3]);
   },
   timeout,
 );

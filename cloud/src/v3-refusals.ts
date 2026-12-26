@@ -101,6 +101,7 @@ export const INPUT_REFUSALS = {
   "issue.renew": [RENEW_INVALID, INVALID_ID].map(refused),
   "issue.release": [RELEASE_INVALID, INVALID_ID].map(refused),
   "issue.comment": [COMMENT_INVALID, INVALID_ID].map(refused),
+  "issue.dep": [],
   "issue.link": [LINK_INVALID, INVALID_ID].map(refused),
   "issue.close": [
     CLOSE_PLAIN_INVALID,
@@ -141,6 +142,7 @@ const STATE_KEYS: Record<string, string> = {
   "issue.renew": "generation,holder,id,prefix,stage,ttlMs",
   "issue.release": "generation,holder,id,prefix,stage",
   "issue.comment": "id,prefix,stage",
+  "issue.dep": "id,prefix,stage",
   "issue.link": "id,prefix,stage,urlValid",
   "issue.close": "form,id,prefix,stage",
 };
@@ -188,6 +190,7 @@ export function basisFault(
   if (!numbers) return "numbers";
   if (
     operation !== "issue.comment" &&
+    operation !== "issue.dep" &&
     operation !== "issue.link" &&
     operation !== "issue.close" &&
     (!validateLeaseHolder(holder).ok || bytes(holder) > 8192)
@@ -275,13 +278,14 @@ export function commentDecision(image: V3Image, basis: CommentBasis) {
   });
 }
 
-export function linkDecision(image: V3Image, basis: LinkBasis) {
-  const { id: given, prefix, urlValid } = basis;
+export function linkDecision(image: V3Image, basis: LinkBasis | CommentBasis) {
+  const { id: given, prefix } = basis;
   return decided(LINK_REFUSALS, () => {
     const id = storedId(given, prefix, minted(image));
     if (image.load("record", `r${id.slice(5)}`) === undefined)
       throw fail("NOT_FOUND", `Issue ${given} was not found`);
-    if (!urlValid) throw fail("INPUT_INVALID", LINK_URL_INVALID);
+    if ("urlValid" in basis && !basis.urlValid)
+      throw fail("INPUT_INVALID", LINK_URL_INVALID);
     return {};
   });
 }
@@ -449,7 +453,7 @@ export function refusalOf(
         ? rebuilt
         : undefined;
     }
-    if (state && operation === "issue.link") {
+    if (state && (operation === "issue.link" || operation === "issue.dep")) {
       const found = linkDecision(image, basis as LinkBasis);
       const rebuilt =
         "refusal" in found && found.recorded ? found.refusal : undefined;

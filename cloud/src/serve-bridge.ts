@@ -2,6 +2,11 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
+import {
+  checkStoredFormat,
+  stampFormat,
+  WORKER_FORMAT_VERSION,
+} from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
@@ -498,16 +503,29 @@ function jsonText(value: unknown): string {
 }
 
 export function serveStorageFor(db: SqlDatabase): DurableStorage {
-  return stateFor(db).storage;
+  return storageState(db).storage;
+}
+
+export function checkServeFormat(storage: DurableStorage, version?: number) {
+  const format = checkStoredFormat(storage, version);
+  if (!format.ok)
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: format.message,
+      retry: "safe",
+    });
 }
 
 function stateFor(db: SqlDatabase): HostState {
+  const state = storageState(db);
+  checkServeFormat(state.storage);
+  return state;
+}
+
+function storageState(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
   const wrapped = savepointTransactions(db);
-  wrapped.exec(
-    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  );
   const storage: DurableStorage = {
     sql: {
       exec: (sql, ...bindings) => {
@@ -547,6 +565,9 @@ function stateFor(db: SqlDatabase): HostState {
       return Promise.resolve();
     },
   };
+  wrapped.exec(
+    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  );
   const state: HostState = {
     image: undefined,
     presence: createPresence({
@@ -614,6 +635,7 @@ function ensureRoot(
     return imageFor(db, seal, state);
   }
   state.presence.clear();
+  stampFormat(db, WORKER_FORMAT_VERSION);
   state.image = provisionV3(db, seal, false, checkFor(db), binding);
   if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
