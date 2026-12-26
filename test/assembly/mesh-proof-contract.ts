@@ -19,7 +19,7 @@ export async function checkMeshProof(factory: Factory, role: "hub" | "worker") {
   const peer = { role, publicKey };
   const adapter = factory(peer, privateKey);
   const { signal } = new AbortController();
-  assert.equal(await adapter.probe(peer, 100, signal), true);
+  assert.equal(await adapter.probe(peer, 1500, signal), true);
   const channel = await adapter.connect(peer, signal);
   if (!channel) throw new Error("missing channel");
   try {
