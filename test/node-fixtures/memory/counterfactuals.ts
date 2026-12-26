@@ -42,8 +42,8 @@ export const counterfactuals: readonly Counterfactual[] = [
   },
   {
     file: "assembly/index.js",
-    from: 'deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),',
-    to: 'deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"), project: existsSync(join(root, ".forge", "config.yaml")),',
+    from: 'deviceRoot: deviceRootOverride(process.env) ?? join(homedir(), ".forge"),',
+    to: 'deviceRoot: deviceRootOverride(process.env) ?? join(homedir(), ".forge"), project: existsSync(join(root, ".forge", "config.yaml")),',
     journey: "initializeSession",
     evidence: "project write after initialization",
   },

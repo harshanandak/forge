@@ -1,7 +1,8 @@
 import { join, resolve } from "node:path";
 import { envValue } from "../../contract/env-value.ts";
+import type { PrivateLocation } from "../../ports/device-files.ts";
 
-export type PrivateLocation = string | { readonly deviceRoot: string };
+export type { PrivateLocation };
 
 type Environment = Readonly<Record<string, string | undefined>>;
 

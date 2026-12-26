@@ -1,4 +1,4 @@
-import { type PrivateLocation, privateRoot } from "../fs/private-location.ts";
+import type { PrivateLocation } from "../../ports/device-files.ts";
 import { createHash, randomInt } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
@@ -32,6 +32,11 @@ export interface ReplyCacheSecurity {
   file(path: string): void;
 }
 
+const cacheFolder = (home: PrivateLocation): string =>
+  typeof home === "string"
+    ? join(home, ".forge", "cache", "cloud")
+    : join(home.deviceRoot, "cache", "cloud");
+
 export function replyCacheRefresherLockPath(
   home: PrivateLocation,
   key: ReplyCacheKey,
@@ -47,12 +52,7 @@ export function replyCacheOriginRefresherLockPath(
     .update(`${SCHEMA_VERSION}|${origin}`)
     .digest("hex")
     .slice(0, 32);
-  return join(
-    privateRoot(home),
-    "cache",
-    "cloud",
-    `${digest}.sqlite.origin.refresher.lock`,
-  );
+  return join(cacheFolder(home), `${digest}.sqlite.origin.refresher.lock`);
 }
 
 export function replyCachePath(
@@ -63,7 +63,7 @@ export function replyCachePath(
     .update(`${SCHEMA_VERSION}|${key.origin}|${key.identity}|${key.project}`)
     .digest("hex")
     .slice(0, 32);
-  return join(privateRoot(home), "cache", "cloud", `${digest}.sqlite`);
+  return join(cacheFolder(home), `${digest}.sqlite`);
 }
 
 const SIDECAR_SUFFIXES: readonly string[] = ["-wal", "-shm"];
