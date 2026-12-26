@@ -1,3 +1,4 @@
+import { requireLocalApproval } from "./serve-device-login.ts";
 import { needsBinding } from "./binding-socket.ts";
 import {
   createHash,
@@ -1596,7 +1597,19 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
-      const fields = deviceFields(object(body));
+      const input = object(body);
+      if (tracking) delete input.approver;
+      const fields = deviceFields(input);
+      if (tracking) {
+        const refusal = await requireLocalApproval(
+          db,
+          call.seal,
+          call.project,
+          input,
+          now,
+        );
+        if (refusal) return refusal;
+      }
       ensureRoot(db, seal, state);
       const value = await issueV3Token(
         db,

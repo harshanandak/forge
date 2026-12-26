@@ -1,0 +1,117 @@
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { createV3Host } from "../../cloud/src/serve-bridge.ts";
+import * as local from "../../cloud/src/serve-device-login.ts";
+import { makeDatabase } from "./support.ts";
+
+const seal = "A".repeat(43);
+const pair = generateKeyPairSync("ed25519");
+const key = () =>
+  generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+const fields = {
+  device: "d1",
+  session: "s1",
+  ttlMs: 60000,
+  publicKey: pair.publicKey.export({ format: "jwk" }).x,
+  name: "a\n\x1b" + "b".repeat(300),
+  requester: "c\r\u202e",
+};
+function fixture(enabled = true) {
+  const db = makeDatabase();
+  const host = createV3Host({
+    env: enabled ? { FORGE_BINDING_PROJECTS: "p" } : {},
+  });
+  const post = (input: object, now = 1000) =>
+    host.handler({
+      project: "p",
+      route: "devices",
+      state: false,
+      body: JSON.stringify(input),
+      db,
+      seal,
+      auth: { kind: "admin" },
+      now,
+      method: "POST",
+      search: "",
+      presented: undefined,
+    });
+  const start = async () => {
+    const reply = await post(fields);
+    expect(reply.status).toBe(403);
+    const { deviceCode } = reply.body as { deviceCode: string };
+    const signature = sign(
+      null,
+      Buffer.from("forge/serve/device/v1:" + deviceCode),
+      pair.privateKey,
+    ).toString("base64url");
+    return { ...fields, deviceCode, signature };
+  };
+  return {
+    db,
+    post,
+    start,
+    async [Symbol.asyncDispose]() {
+      await host.close();
+      db.close();
+    },
+  };
+}
+test("first device needs local approval even with admin and forged approver", async () => {
+  await using f = fixture();
+  for (const extra of [{}, { approver: "a".repeat(64) }]) {
+    const reply = await f.post({ ...fields, ...extra });
+    expect(reply.status).toBe(403);
+    expect(reply.body).toMatchObject({
+      ok: false,
+      error: {
+        code: "AUTH_FORBIDDEN",
+        message:
+          "The server owner must run forge serve device approve on the server.",
+      },
+    });
+    expect(Object.keys(reply.body as object).sort()).toEqual([
+      "deviceCode",
+      "error",
+      "ok",
+    ]);
+  }
+});
+test("disabled check keeps admin issuance", async () => {
+  await using f = fixture(false);
+  expect(
+    (await f.post({ device: "d", session: "s", ttlMs: 60000 })).status,
+  ).toBe(200);
+});
+test("exact local approval binds device and key once and displays safe details", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  const [row] = local.pending(f.db, seal, 1000);
+  expect(row?.name.length).toBeLessThanOrEqual(100);
+  expect(row?.name).toContain("\\u001b");
+  expect(row?.requester).toBe("c\\u000d\\u202e");
+  expect(row?.device).toBe("d1");
+  expect(row?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(() => local.approve(f.db, seal, row!.id.slice(1), 1000)).toThrow();
+  expect((await f.post(claim)).status).toBe(403);
+  local.approve(f.db, seal, row!.id, 1000);
+  for (const change of [
+    { device: "other" },
+    { publicKey: key() },
+    { signature: "x" },
+  ])
+    expect((await f.post({ ...claim, ...change })).status).toBe(403);
+  expect((await f.post(claim)).status).toBe(200);
+  expect((await f.post(claim)).status).toBe(403);
+});
+test("pending capacity and expiry apply before and after approval", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  for (let i = 1; i < 16; i++) await f.start();
+  expect((await f.post(fields)).status).toBe(429);
+  const rows = local.pending(f.db, seal, 1000);
+  local.approve(f.db, seal, rows[0]!.id, 1000);
+  expect(() => local.approve(f.db, seal, rows[1]!.id, 901000)).toThrow();
+  expect((await f.post(claim, 901000)).status).toBe(403);
+  expect(local.pending(f.db, seal, 901000)).toEqual([]);
+  expect((await f.post(fields, 901000)).status).toBe(403);
+});

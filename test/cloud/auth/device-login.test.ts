@@ -851,3 +851,15 @@ test("approve verifies project and incarnation bindings on pending rows", async 
     ok: true,
   });
 }, 1_000);
+
+test("hosted login refuses a local server command", async () => {
+  const f = await fixture();
+  const challenge = await f.login.start(device);
+  refused(
+    await f.login.approve(challenge.user_code, {
+      kind: "local-server-command",
+    } as unknown as typeof f.identity),
+    "access_denied",
+  );
+  expect(f.state.challenges[0]?.status).toBe("pending");
+});
