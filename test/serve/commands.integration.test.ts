@@ -241,7 +241,8 @@ test("device-mint and device-revoke refuse an unregistered project", async () =>
   });
 }, 30_000);
 
-test("serve.start passes the process environment to evidence-verified issue close", async () => {
+async function evidenceClose(invalidate: boolean) {
+  let duringEvidence: (() => void) | undefined;
   const pair = await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
@@ -279,6 +280,7 @@ test("serve.start passes the process environment to evidence-verified issue clos
     GITHUB_APP_INSTALLATION_ID: "22",
     GITHUB_APP_PRIVATE_KEY: privateKey,
     GITHUB_MERGE_POLICY: JSON.stringify(mergePolicy),
+    FORGE_BINDING_PROJECTS: invalidate ? "proj" : "",
   };
   const savedEnv = new Map(
     Object.keys(env).map((key) => [key, process.env[key]]),
@@ -294,6 +296,7 @@ test("serve.start passes the process environment to evidence-verified issue clos
           ? first.href
           : first.url;
     if (!url.includes("api.github.com")) return await originalFetch(...args);
+    duringEvidence?.();
     const path = new URL(url).pathname;
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), {
@@ -412,16 +415,22 @@ test("serve.start passes the process environment to evidence-verified issue clos
     Object.assign(process.env, env);
     await withTempDir(async (root) => {
       const dataDir = join(root, "data");
-      await invoke("serve.init", { dataDir });
+      const admin = resultOf(
+        await invoke("serve.init", { dataDir }),
+      ).adminToken;
       await invoke("serve.register", { dataDir, project: "proj" });
-      const minted = await invoke("serve.device-mint", {
-        dataDir,
-        project: "proj",
-        device: "laptop",
-        session: "s1",
-        ttlMs: 3_600_000,
-      });
-      const token = String(resultOf(minted).token);
+      const fields = { device: "laptop", session: "s1", ttlMs: 3600000 };
+      let token = invalidate
+        ? ""
+        : String(
+            resultOf(
+              await invoke("serve.device-mint", {
+                dataDir,
+                project: "proj",
+                ...fields,
+              }),
+            ).token,
+          );
       const port = await freePort();
       const base = `http://127.0.0.1:${port}`;
       started = invoke(
@@ -441,6 +450,52 @@ test("serve.start passes the process environment to evidence-verified issue clos
             await new Promise((resolveWait) => setTimeout(resolveWait, 250));
         }
         expect(healthy).toBeTrue();
+        if (invalidate) {
+          const pair = generateKeyPairSync("ed25519");
+          const issue = async (extra: object) =>
+            originalFetch(base + "/p/proj/devices", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer " + String(admin),
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                ...fields,
+                publicKey: pair.publicKey.export({ format: "jwk" }).x,
+                ...extra,
+              }),
+            });
+          const { deviceCode } = (await (await issue({})).json()) as {
+            deviceCode: string;
+          };
+          const args = { dataDir, project: "proj" };
+          const { pending } = resultOf(
+            await invoke("serve.device-list", args),
+          ) as { pending: { id: string }[] };
+          await invoke("serve.device-approve", {
+            ...args,
+            id: pending[0]!.id,
+          });
+          const signature = sign(
+            null,
+            Buffer.from("forge/serve/device/v1:" + deviceCode),
+            pair.privateKey,
+          ).toString("base64url");
+          token = (
+            (await (await issue({ deviceCode, signature })).json()) as {
+              value: { token: string };
+            }
+          ).value.token;
+          duringEvidence = () => {
+            const db = makeDatabase(join(dataDir, "proj.sqlite"));
+            try {
+              db.exec("DELETE FROM serve_token_approvals");
+            } finally {
+              db.close();
+            }
+            duringEvidence = undefined;
+          };
+        }
         const postCommand = async (
           body: Record<string, unknown>,
         ): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -496,6 +551,12 @@ test("serve.start passes the process environment to evidence-verified issue clos
           input: { id: issueId, pr: 490 },
           context: heldContext,
         });
+        if (invalidate) {
+          expect(duringEvidence).toBeUndefined();
+          expect(closed.status).toBe(403);
+          expect(JSON.stringify(closed.body)).toContain("server owner");
+          return;
+        }
         expect(closed.status).toBe(200);
         const shown = await postCommand({
           requestId: "dispose-show-1",
@@ -520,7 +581,17 @@ test("serve.start passes the process environment to evidence-verified issue clos
       else process.env[key] = value;
     }
   }
-}, 30_000);
+}
+test(
+  "serve.start passes the process environment to evidence-verified issue close",
+  () => evidenceClose(false),
+  30000,
+);
+test(
+  "issue close rechecks approval after the GitHub wait",
+  () => evidenceClose(true),
+  30000,
+);
 
 test("local commands approve the first device, list and revoke it and block mint without the server environment", async () => {
   const previous = process.env.FORGE_BINDING_PROJECTS;

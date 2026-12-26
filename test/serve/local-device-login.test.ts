@@ -116,6 +116,7 @@ test("exact local approval binds device and key once and displays safe details",
   ])
     expect((await f.post({ ...claim, ...change })).status).toBe(403);
   expect((await f.post({ ...claim, approver: "forged" })).status).toBe(200);
+  expect(f.db.get("SELECT approver FROM cloud_v3_tokens")?.approver).toBeNull();
   expect((await f.post(claim)).status).toBe(403);
 });
 test("pending capacity and expiry apply before and after approval", async () => {
@@ -298,6 +299,7 @@ test("serve guides and help explain stored policy, old tokens and copied bearer 
       await Bun.file(new URL(path, import.meta.url)).text()
     ).replace(/\s+/g, " ");
     for (const phrase of [
+      "internet",
       "FORGE_BINDING_PROJECTS",
       "forge serve binding disable",
       "existing tokens",
@@ -322,4 +324,105 @@ test("failure inserting the first token after root creation permits retry", asyn
   f.db.run = run;
   expect(f.host.sync.info(f.db, seal)).toBeUndefined();
   expect((await f.post(claim)).status).toBe(200);
+});
+
+test("each supplied label is nonempty and has no outer spaces", async () => {
+  await using f = fixture();
+  for (const field of [
+    "device",
+    "session",
+    "agent",
+    "harness",
+    "name",
+    "requester",
+  ])
+    for (const value of ["", " ", " a", "a "])
+      await expect(f.post({ ...fields, [field]: value })).rejects.toThrow();
+  expect(local.pending(f.db, seal, 1000)).toEqual([]);
+});
+
+test("noncanonical public key encoding is refused before queuing", async () => {
+  await using f = fixture();
+  const publicKey = fields.publicKey!.slice(0, -1) + "B";
+  expect((await f.post({ ...fields, publicKey })).body).toMatchObject({
+    error: { code: "DEVICE_KEY_INVALID" },
+  });
+  expect(local.pending(f.db, seal, 1000)).toEqual([]);
+});
+
+test("only one concurrent approval succeeds and approval is final", async () => {
+  await using f = fixture();
+  await f.start();
+  const id = local.pending(f.db, seal, 1000)[0]!.id;
+  const approve = () => local.approve(f.db, seal, id, 1000);
+  const results = await Promise.allSettled([
+    Promise.resolve().then(approve),
+    Promise.resolve().then(approve),
+  ]);
+  expect(results.map((r) => r.status).sort()).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  expect(approve).toThrow("pending");
+  expect(() => local.deny(f.db, seal, id, 1000)).toThrow("pending");
+});
+
+for (const sql of [
+  "UPDATE serve_token_approvals SET mac='broken'",
+  "UPDATE serve_device_approvals SET device='other'",
+  "UPDATE serve_device_approvals SET approved_at=42",
+  "UPDATE serve_device_approvals SET fingerprint='other'",
+  "UPDATE serve_device_approvals SET approver_kind='hosted'",
+  "DELETE FROM serve_approval_details",
+  "DELETE FROM serve_device_approvals",
+  "DROP TABLE serve_device_approvals",
+  "DROP TABLE serve_approval_details",
+  "DROP TABLE serve_approval_seals",
+  "DROP TABLE serve_token_approvals",
+]) {
+  test("normal approval refusal after " + sql, async () => {
+    await using f = fixture();
+    const claim = await f.start();
+    local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+    const { value } = (await f.post(claim)).body as {
+      value: { id: string; token: string };
+    };
+    expect(local.hasApproval(f.db, seal, value.id)).toBeTrue();
+    f.db.exec(sql);
+    await expect(
+      f.host.tokens.authorize(f.db, seal, value.token, 1001, "p"),
+    ).rejects.toThrow("server owner");
+    expect(f.host.sync.tokenState(f.db, seal, value.id, 1001, "p")).toBe(
+      "approval-required",
+    );
+  });
+}
+
+test("history is checked at redemption before issuing a token", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+  f.db.exec("UPDATE serve_approval_details SET data='{}'");
+  expect(await f.post(claim)).toMatchObject({
+    status: 403,
+    body: { error: { code: "DEVICE_CODE_INVALID" } },
+  });
+});
+
+test("a signed claim and copied approval records are project specific", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+  const redeem = await local.requireLocalApproval(
+    f.db,
+    seal,
+    "elsewhere",
+    claim,
+    1000,
+  );
+  if (typeof redeem !== "function")
+    throw new Error("expected verified signature");
+  expect(() => redeem("token")).toThrow("Invalid or expired");
+  const { value } = (await f.post(claim)).body as { value: { id: string } };
+  expect(local.hasApproval(f.db, "B".repeat(43), value.id)).toBeFalse();
 });

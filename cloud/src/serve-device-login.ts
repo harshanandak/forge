@@ -124,10 +124,10 @@ export function approve(
     db.run(
       "CREATE TABLE IF NOT EXISTS serve_approval_seals(request_id TEXT PRIMARY KEY,mac TEXT NOT NULL)",
     );
-    db.run("INSERT INTO serve_approval_seals VALUES(?,?)", [
-      id,
-      historySeal(db, seal, id),
-    ]);
+    const checksum = historySeal(db, seal, id);
+    if (!checksum)
+      throw fail("UNAVAILABLE", "Could not record approval history");
+    db.run("INSERT INTO serve_approval_seals VALUES(?,?)", [id, checksum]);
     return result;
   });
 }
@@ -136,7 +136,7 @@ function historySeal(db: SqlDatabase, seal: string, id: string) {
     "SELECT a.request_id,a.approver_kind,a.fingerprint,a.device,a.approved_at,d.data FROM serve_device_approvals a JOIN serve_approval_details d USING(request_id) WHERE a.request_id=?",
     [id],
   );
-  if (!row) throw fail("UNAVAILABLE", "Missing device approval history");
+  if (!row) return undefined;
   return mac(
     seal,
     JSON.stringify([
@@ -151,14 +151,21 @@ function historySeal(db: SqlDatabase, seal: string, id: string) {
   );
 }
 function authenticHistory(db: SqlDatabase, seal: string, id: string) {
-  if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_approval_seals'"))
+  if (
+    !db.get(
+      "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('serve_device_approvals','serve_approval_details','serve_approval_seals') HAVING COUNT(*)=3",
+    )
+  )
     return false;
   const row = db.get(
     "SELECT mac FROM serve_approval_seals WHERE request_id=?",
     [id],
   );
+  const expected = historySeal(db, seal, id);
   return (
-    typeof row?.mac === "string" && same(row.mac, historySeal(db, seal, id))
+    expected !== undefined &&
+    typeof row?.mac === "string" &&
+    same(row.mac, expected)
   );
 }
 const refusal = {
@@ -205,13 +212,15 @@ export async function requireLocalApproval(
     ttlMs,
   } = input;
   if (
-    ![device, session, name, requester, agent ?? "", harness ?? ""].every(
-      (v) => typeof v === "string" && /^[ -~]{0,100}$/.test(v),
+    ![device, session, name, requester, agent, harness].every(
+      (v) =>
+        v === undefined ||
+        (typeof v === "string" && v.trim() === v && /^[ -~]{1,100}$/.test(v)),
     )
   )
     throw fail(
       "INPUT_INVALID",
-      "Device labels must be printable ASCII up to 100 characters",
+      "Device labels must be nonempty printable ASCII up to 100 characters without outer spaces",
     );
   if (
     typeof publicKey !== "string" ||
@@ -246,15 +255,19 @@ export async function requireLocalApproval(
       !/^[A-Za-z0-9_-]{86}$/.test(signature)
     )
       return badCode;
-    if (
-      !verify(
-        null,
-        Buffer.from("forge/serve/device/v1:" + deviceCode),
-        key,
-        Buffer.from(signature, "base64url"),
+    try {
+      if (
+        !verify(
+          null,
+          Buffer.from("forge/serve/device/v1:" + deviceCode),
+          key,
+          Buffer.from(signature, "base64url"),
+        )
       )
-    )
+        return badCode;
+    } catch {
       return badCode;
+    }
     return (token: string) =>
       update(db, seal, (state) => {
         const row: ChallengeRecord | undefined = state.challenges.find((r) =>
@@ -270,7 +283,7 @@ export async function requireLocalApproval(
         if (!consumeDeviceApproval(row, now, kind))
           throw new InvalidDeviceCode("Invalid or expired device code");
         if (!authenticHistory(db, seal, row.id!))
-          throw fail("UNAVAILABLE", "Invalid device approval history");
+          throw new InvalidDeviceCode("Invalid or expired device code");
         linkApproval(db, seal, token, row.id!);
       });
   }
@@ -347,7 +360,7 @@ export function hasApproval(db: SqlDatabase, seal: string, token: string) {
   if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_token_approvals'"))
     return false;
   const row = db.get(
-    "SELECT request,mac FROM serve_token_approvals JOIN serve_device_approvals ON request=request_id WHERE token=?",
+    "SELECT request,mac FROM serve_token_approvals WHERE token=?",
     [token],
   );
   return (

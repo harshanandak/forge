@@ -1376,6 +1376,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         if (closeProof !== undefined) {
           const after = Date.now();
           const renewed = await freshToken(call, db, seal, after);
+          if (tracking && !hasApproval(db, call.seal, renewed.id))
+            throw fail(
+              "DEVICE_APPROVAL_REQUIRED",
+              "The server owner must run forge serve device approve on the server.",
+            );
           fresh = { now: after, expiresAt: renewed.expiresAt };
           image = imageFor(db, seal, state);
           head = image.head;

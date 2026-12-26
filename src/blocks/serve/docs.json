@@ -102,7 +102,7 @@
     },
     "serve.start": {
       "title": "Start Forge serve",
-      "summary": "Start the HTTP host. Set FORGE_BINDING_PROJECTS to comma-separated registered IDs to persist approval requirements. This blocks existing tokens without approval. Run forge serve binding disable locally and restart to turn it off.",
+      "summary": "Unsafe on the internet. Device keys are checked only at issuance. FORGE_BINDING_PROJECTS persists approval for listed projects and blocks existing tokens without approval. Stop servers before forge serve binding disable and remove disabled IDs from the list.",
       "examples": [
         {
           "input": {

@@ -45,9 +45,13 @@ This isn't safe on a server reachable from the internet, because requests
 after issuance aren't checked against the device key. Keep the server on a
 private network until every request is checked.
 
-To turn approval off, run
+Someone with the admin token can fill all 16 waiting slots and temporarily block new devices.
+
+Stop every server sharing the data directory before changing approval. To turn approval off, run
 `forge serve binding disable --data-dir /srv/forge-serve --project my-project`
-locally and restart the server. The stored opt-out overrides the environment.
+locally. Remove the project from `FORGE_BINDING_PROJECTS` before restarting.
+Startup refuses a disabled project named in that variable. To enable it again, run
+`forge serve binding enable --data-dir /srv/forge-serve --project my-project`.
 
 Startup refuses an existing directory without generation tracking.
 Use `forge serve device list` to compare the request and public key

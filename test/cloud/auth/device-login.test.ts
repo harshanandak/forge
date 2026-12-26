@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   createDeviceLogin,
+  consumeDeviceApproval,
   type ChallengeState,
   type ChallengeStore,
 } from "../../../cloud/src/auth/device-login.ts";
@@ -875,4 +876,16 @@ test("a hosted approval cannot be relabelled as a local server command", async (
   });
   refused(await f.login.poll(challenge.device_code), "access_denied");
   expect(f.calls).toHaveLength(0);
+});
+
+test("a hosted approval cannot be consumed by self-hosted login", async () => {
+  const f = await fixture();
+  const challenge = await f.login.start(device);
+  expect(await f.login.approve(challenge.user_code, f.identity)).toEqual({
+    ok: true,
+  });
+  expect(
+    consumeDeviceApproval(f.state.challenges[0]!, 1000, "local-server-command"),
+  ).toBeFalse();
+  expect(f.state.challenges[0]!.status).toBe("approved");
 });
