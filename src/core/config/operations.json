@@ -1,5 +1,17 @@
 {
   "operations": {
+    "doctor.check": {
+      "cli": "doctor",
+      "foregroundOnly": true,
+      "input": "schemas/empty.input.json",
+      "output": "schemas/doctor.output.json",
+      "context": "stateless",
+      "timeoutMs": 20000,
+      "effects": ["external:process"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
     "config.show": {
       "input": "schemas/show.input.json",
       "output": "schemas/show.output.json",
