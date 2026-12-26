@@ -1,3 +1,11 @@
+import { readFileChunks } from "../../adapters/fs/index.ts";
+import { verifyAuditChain } from "../../blocks/policy/audit-chain.ts";
+import {
+  verifyTeamPolicy,
+  evaluateTeamPolicy,
+  type TeamPolicyRole,
+  type TeamPolicyAnchor,
+} from "../../core/team-policy/index.ts";
 import { parseCooldownDurationMs } from "../../blocks/policy/cooldown.ts";
 import { policyCooldowns } from "../../blocks/policy/store.ts";
 import { bindContext } from "../../contract/context.ts";
@@ -104,7 +112,140 @@ const handler =
     };
   };
 
+const limit = 1024 * 1024;
+function bounded(size: number) {
+  if (size > limit)
+    refuse(
+      "VERIFY_FAILED",
+      `JSON input or NDJSON record exceeds ${limit} bytes.`,
+    );
+}
+function decode(bytes: Buffer) {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+async function jsonFile(file: string) {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of readFileChunks(file)) {
+    size += chunk.length;
+    bounded(size);
+    parts.push(chunk);
+  }
+  return decode(Buffer.concat(parts));
+}
+async function audit(file: string, expectedHead: unknown) {
+  let result = verifyAuditChain([]);
+  function check(rows: unknown[]) {
+    result = verifyAuditChain(rows, result);
+    if (!result.valid)
+      refuse(
+        "VERIFY_FAILED",
+        `Entry ${result.firstBrokenSeq}: ${result.reason}`,
+      );
+  }
+  let pending = Buffer.alloc(0);
+  let leading = 0;
+  let array = false,
+    started = false,
+    blank = false;
+  for await (const chunk of readFileChunks(file)) {
+    pending = Buffer.concat([pending, chunk]);
+    while (!array) {
+      const end = pending.indexOf(10);
+      if (end < 0) break;
+      bounded(end);
+      const line = decode(pending.subarray(0, end)).trim();
+      if (!started && line.startsWith("[")) {
+        array = true;
+        break;
+      }
+      if (line) {
+        if (blank) refuse("VERIFY_FAILED", "Blank audit record.");
+        check([JSON.parse(line)]);
+        started = true;
+      } else if (started) blank = true;
+      else leading += end + 1;
+      pending = pending.subarray(end + 1);
+    }
+    bounded(pending.length + (array ? leading : 0));
+  }
+  const tail = decode(pending).trim();
+  if (tail) {
+    if (blank) refuse("VERIFY_FAILED", "Blank audit record.");
+    if (!started && tail.startsWith("[")) {
+      bounded(leading + pending.length);
+      const rows: unknown = JSON.parse(tail);
+      if (!Array.isArray(rows))
+        refuse("VERIFY_FAILED", "Expected an audit array.");
+      check(rows);
+    } else check([JSON.parse(tail)]);
+  }
+  if (expectedHead !== undefined && result.headHash !== expectedHead)
+    refuse("VERIFY_FAILED", "Audit head does not match the expected head.");
+  return result;
+}
+
+async function team(text: string, args: Record<string, unknown>) {
+  const {
+    anchor,
+    previousEpoch = 0,
+    checkRole,
+    checkAction,
+    namespace,
+    file: _file,
+    ...usage
+  } = args;
+  const pinnedAnchor = JSON.parse(
+    await jsonFile(anchor as string),
+  ) as TeamPolicyAnchor;
+  const policy = verifyTeamPolicy(JSON.parse(text), { pinnedAnchor });
+  if (policy.epoch < Number(previousEpoch))
+    refuse("POLICY_EPOCH_ROLLBACK", "Epoch rollback.");
+  const result = { valid: true, epoch: policy.epoch };
+  if (!namespace && Object.keys(usage).length)
+    refuse("INPUT_INVALID", "Quota usage requires a namespace.");
+  if (!checkAction && !checkRole && !namespace) return result;
+  if (!checkAction || !checkRole)
+    refuse("INPUT_INVALID", "Supply both role and action.");
+  const quota = {
+    namespace: namespace as string,
+    usedBytes: 0,
+    usedRecords: 0,
+    dailyWrites: 0,
+    deltaBytes: 0,
+    deltaRecords: 0,
+    ...usage,
+  };
+  const check = evaluateTeamPolicy(policy, {
+    role: checkRole as TeamPolicyRole,
+    action: checkAction as string,
+    ...(namespace ? { quota } : {}),
+  });
+  return { ...result, check };
+}
+
+const verify: ForegroundHandler = async ({ op, input, context }, target) => {
+  const bound = bindContext(target.declaration, context);
+  if (!bound.ok) throw new ForgeFailure(bound.error);
+  if (validateWithSchema(target.inputSchema, input, "redacted").length)
+    refuse("INPUT_INVALID", "Invalid verification arguments.");
+  const args = input as Record<string, unknown>;
+  try {
+    const file = args.file as string;
+    const result =
+      target.declaredOp === "policy.audit-verify"
+        ? await audit(file, args.expectedHead)
+        : await team(await jsonFile(file), args);
+    return { ok: true, op, status: "OK", result, warnings: [] };
+  } catch (error) {
+    if (error instanceof ForgeFailure) throw error;
+    refuse("VERIFY_FAILED", "Cannot read or parse verification input.");
+  }
+};
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["policy.team-verify", verify],
+  ["policy.audit-verify", verify],
   [
     "policy.cool",
     handler("cool", (store, args, actor) =>
