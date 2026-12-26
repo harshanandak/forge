@@ -208,7 +208,7 @@ test("root text help lists the four core nouns before Experimental", () => {
   }
 }, 30_000);
 
-test("root JSON help preserves the full catalog contract", () => {
+test("root JSON help preserves the full catalog contract apart from block code digests", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(

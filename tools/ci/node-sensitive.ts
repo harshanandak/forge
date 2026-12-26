@@ -1,6 +1,8 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/blocks/policy/team-verify.integration.test.ts":
+    "Runs the built foreground policy verification commands under Node.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":

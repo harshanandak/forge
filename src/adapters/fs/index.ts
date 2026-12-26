@@ -8,6 +8,7 @@
 // directory, then rename).
 import {
   closeSync,
+  createReadStream,
   existsSync,
   fstatSync,
   fsyncSync,
@@ -838,3 +839,6 @@ export const watchFolderName = (path: string, change: () => void): FSWatcher =>
 
 export const folderGone = (path: string): boolean =>
   !lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
+
+export const readFileChunks = (path: string): AsyncIterable<Buffer> =>
+  createReadStream(path);

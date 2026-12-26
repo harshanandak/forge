@@ -73,9 +73,12 @@ export interface FileSnapshotInput {
   readonly maxOutputBytes: number;
 }
 export interface FilesService extends CloneFilesService {
-  snapshot(
-    input: FileSnapshotInput,
-  ): Promise<{ head: string; filesDigest: string; dirtyPaths?: string[] }>;
+  snapshot(input: FileSnapshotInput): Promise<{
+    head: string;
+    filesDigest: string;
+    dirtyPaths?: string[];
+    trackedFiles?: Record<string, string>;
+  }>;
 }
 export interface EnvironmentService {
   readonly nodeExecutable: string | undefined;
@@ -1273,7 +1276,7 @@ export function createAssemblyProviders(
           ? {}
           : { maxBytes: options.maxFileBytes }),
       };
-      const { createCloneFilesLease, digestCloneFiles } =
+      const { createCloneFilesLease, digestCloneFiles, trackedFileIdentities } =
         await loadCloneFiles();
       const lease = createCloneFilesLease(fileOptions);
       const value: FilesService = {
@@ -1364,15 +1367,21 @@ export function createAssemblyProviders(
             return isHead ? result.stdout.trim() : result.stdout;
           };
           const before = await readGit();
-          if (
-            input.tracked &&
-            (await readGit(["ls-files", "-v", "-z"]))
-              .split("\0")
-              .some((entry) => /^[a-zS]/.test(entry))
-          )
+          const tracked = input.tracked
+            ? (await readGit(["ls-files", "-v", "-z"]))
+                .split("\0")
+                .filter(Boolean)
+            : undefined;
+          if (tracked?.some((entry) => /^[a-zS]/.test(entry)))
             refuse(
               "INPUT_CONFLICT",
               "Clear assume-unchanged or skip-worktree flags before checking committed inputs",
+            );
+          const trackedFiles =
+            tracked &&
+            trackedFileIdentities(
+              { ...fileOptions, deadline },
+              tracked.map((entry) => entry.slice(2)),
             );
           const dirtyPaths = input.tracked
             ? (
@@ -1403,6 +1412,7 @@ export function createAssemblyProviders(
             head: after,
             filesDigest,
             ...(dirtyPaths && { dirtyPaths }),
+            ...(trackedFiles && { trackedFiles }),
           };
         },
       };
