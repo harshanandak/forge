@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join, relative } from "node:path";
 import { realpathSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type {
@@ -76,6 +76,7 @@ export interface StoreLevels {
   readonly caller: Caller;
   /** True when this host serves a project. Nothing is opened to answer it. */
   readonly inProject: boolean;
+  readonly projectKey?: string | undefined;
   /** The device alias or normalized folder scope, without opening or creating a store. */
   readonly defaultScope?: string | undefined;
   /** Host warnings already known when the operation reads its memory packet. */
@@ -97,6 +98,9 @@ export function createAsyncLevels(levels: StoreLevels): AsyncStoreLevels {
   return Object.freeze({
     caller: levels.caller,
     inProject: levels.inProject,
+    get projectKey() {
+      return levels.projectKey;
+    },
     get defaultScope() {
       return levels.defaultScope;
     },
@@ -504,6 +508,13 @@ export function openLevels(options: {
   const levels: StoreLevels = {
     caller: options.caller,
     inProject: options.servesProject,
+    get projectKey() {
+      return options.servesProject
+        ? createHash("sha256")
+            .update(canonicalRoot(options.stateRoot))
+            .digest("hex")
+        : undefined;
+    },
     warnings: Object.freeze(
       (options.warnings ?? []).map((warning) => Object.freeze({ ...warning })),
     ),
