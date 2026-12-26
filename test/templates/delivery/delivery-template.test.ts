@@ -168,6 +168,7 @@ test("S5 sync retires four stage skills, preserves notes and ships proof and thr
         }
         if (name === "forge-build")
           for (const phrase of [
+            "[flake and load rule](../forge-review/SKILL.md#red-checks)",
             "light 0-1",
             "standard 2-3",
             "heavy 4-5",
