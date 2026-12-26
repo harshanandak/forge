@@ -1021,12 +1021,42 @@ function writeBody(requestId: string) {
   };
 }
 
-for (const scenario of ["warm", "pending", "newer viewer"] as const) {
+test("parallel member writes share a cold cache without retries", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { approver } = await f.enroll("user_Parallel", "member");
+    f.lookups.mockClear();
+    f.lookups.mockImplementation(async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return f.original(request);
+    });
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        memberWrite(f, approver, `rbac-parallel-${i}`),
+      ),
+    );
+    expect(responses.map((response) => response.status)).toEqual(
+      Array<number>(10).fill(200),
+    );
+    expect(f.lookups.mock.calls.length).toBeLessThanOrEqual(10);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+for (const scenario of [
+  "warm",
+  "pending",
+  "newer viewer",
+  "newer absence",
+] as const) {
   test(`MCP rejects stale membership after ${scenario} lookup`, async () => {
     const f = fixture();
     try {
       await f.provision();
       const { approver, subject } = await f.enroll("user_Race", "member");
+      f.lookups.mockClear();
       const revoke = async () => {
         await f.directory.revokeMember("p", ISSUER, subject);
         const response = await f.project.fetch(
@@ -1047,7 +1077,10 @@ for (const scenario of ["warm", "pending", "newer viewer"] as const) {
           const answer = await f.original(request);
           if (scenario === "pending") await revoke();
           else {
-            f.change(subject, "viewer");
+            f.change(
+              subject,
+              scenario === "newer viewer" ? "viewer" : "removed",
+            );
             expect(
               (await memberWrite(f, approver, "rbac-newer-role")).status,
             ).toBe(403);
@@ -1058,6 +1091,12 @@ for (const scenario of ["warm", "pending", "newer viewer"] as const) {
       expect((await memberWrite(f, approver, "rbac-stale-role")).status).toBe(
         403,
       );
+      if (scenario === "newer absence" || scenario === "newer viewer")
+        expect(
+          f.lookups.mock.calls.filter(
+            ([r]) => new URL(r.url).pathname === "/approver-member",
+          ),
+        ).toHaveLength(2);
       expect((await memberWrite(f, approver, "rbac-follow-up")).status).toBe(
         403,
       );

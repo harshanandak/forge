@@ -793,6 +793,7 @@ const V3_ROOTLESS_TABLES = [
 ];
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
+const MEMBER_CACHE_LIMIT = 4096;
 const MEMBER_RECHECK_MS = 60_000;
 export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "devices",
@@ -940,9 +941,14 @@ export class Project {
   readonly #ownProjects: readonly string[];
   readonly #memberCache = new Map<
     string,
-    { until: number; role: MemberRole }
+    {
+      until: number;
+      role: MemberRole | undefined;
+      started: number;
+      invalidated: number;
+    }
   >();
-  readonly #pendingMembers = new Map<string, symbol>();
+  #memberSequence = 0;
   readonly #membershipReads = createCommandRateLimiter();
   #configuredOwner: string | undefined;
   #ownerApprover: Promise<string> | undefined;
@@ -1400,8 +1406,12 @@ export class Project {
   }
 
   #invalidateMember(project: string, approver: string): void {
-    this.#pendingMembers.delete(`${project}\0${approver}`);
-    this.#memberCache.delete(`${project}\0${approver}`);
+    const entry = this.#memberCache.get(`${project}\0${approver}`);
+    if (entry) {
+      entry.invalidated = this.#memberSequence;
+      entry.role = undefined;
+      entry.until = 0;
+    }
   }
 
   #cachedReadOnly(
@@ -1410,7 +1420,8 @@ export class Project {
   ): boolean | undefined {
     if (approver == null || approver === this.#configuredOwner) return false;
     const entry = this.#memberCache.get(`${project}\0${approver}`);
-    if (!entry || Date.now() >= entry.until) return undefined;
+    if (entry?.role === undefined || Date.now() >= entry.until)
+      return undefined;
     return !roleAllows(entry.role, "write");
   }
 
@@ -1445,7 +1456,8 @@ export class Project {
       );
     const cacheKey = `${project}\0${approver}`;
     const cached = fresh ? undefined : this.#memberCache.get(cacheKey);
-    if (cached && Date.now() < cached.until) return cached.role;
+    if (cached?.role !== undefined && Date.now() < cached.until)
+      return cached.role;
     if (
       directory.approverRole === undefined &&
       directory.isApproverMember === undefined
@@ -1458,46 +1470,47 @@ export class Project {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (!this.#membershipReads.take(cacheKey, Date.now(), false).allowed)
         throw this.#membershipExpired();
-      const pending = Symbol();
-      this.#pendingMembers.set(cacheKey, pending);
-      try {
-        let role: MemberRole | undefined;
-        try {
-          role =
-            directory.approverRole !== undefined
-              ? await directory.approverRole(project, approver)
-              : (await directory.isApproverMember!(project, approver))
-                ? MEMBER_ROLE
-                : undefined;
-        } catch {
-          throw new ForgeFailure({
-            code: "UNAVAILABLE",
-            message: "The member directory is unavailable",
-            retry: "safe",
-          });
+      let entry = this.#memberCache.get(cacheKey);
+      if (!entry) {
+        if (this.#memberCache.size >= MEMBER_CACHE_LIMIT) {
+          const oldest = this.#memberCache.keys().next();
+          if (!oldest.done) this.#memberCache.delete(oldest.value);
         }
-        if (this.#pendingMembers.get(cacheKey) !== pending) {
-          const newer = this.#memberCache.get(cacheKey);
-          if (newer && newer !== cached && Date.now() < newer.until && !fresh)
-            return newer.role;
-          continue;
-        }
-        if (role === undefined) {
-          this.#memberCache.delete(cacheKey);
-          throw fail(
-            "AUTH_FORBIDDEN",
-            "Membership is no longer granted for this project",
-          );
-        }
-        this.#memberCache.set(cacheKey, {
-          until: Date.now() + MEMBER_RECHECK_MS,
-          role,
-        });
-        return role;
-      } finally {
-        if (this.#pendingMembers.get(cacheKey) === pending)
-          this.#pendingMembers.delete(cacheKey);
+        entry = { until: 0, role: undefined, started: 0, invalidated: 0 };
+        this.#memberCache.set(cacheKey, entry);
       }
+      const started = ++this.#memberSequence;
+      let role: MemberRole | undefined;
+      try {
+        role =
+          directory.approverRole !== undefined
+            ? await directory.approverRole(project, approver)
+            : (await directory.isApproverMember!(project, approver))
+              ? MEMBER_ROLE
+              : undefined;
+      } catch {
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message: "The member directory is unavailable",
+          retry: "safe",
+        });
+      }
+      if (
+        this.#memberCache.get(cacheKey) !== entry ||
+        started <= entry.invalidated
+      )
+        continue;
+      if (started > entry.started) {
+        entry.started = started;
+        entry.role = role;
+        entry.until = Date.now() + MEMBER_RECHECK_MS;
+      }
+      if (entry.role === undefined)
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "Membership is no longer granted for this project",
+        );
+      if (Date.now() < entry.until) return entry.role;
     }
     throw this.#membershipExpired();
   }
