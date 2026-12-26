@@ -40,10 +40,17 @@ function displayMessage<T extends { readonly message: string }>(value: T): T {
 }
 
 export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
+  const warnings = envelope.warnings.map(displayMessage);
+  if (envelope.ok) return { ...envelope, warnings };
   return {
     ...envelope,
-    ...(!envelope.ok ? { error: displayMessage(envelope.error) } : {}),
-    warnings: envelope.warnings.map(displayMessage),
+    error: {
+      ...displayMessage(envelope.error),
+      disposition: {
+        retry: envelope.error.retry === "safe" ? "safe" : "unsafe",
+      },
+    },
+    warnings,
   };
 }
 

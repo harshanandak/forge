@@ -203,7 +203,11 @@ test("catalog_call preserves canonical dry-run, context and request identity wit
     };
     const direct = await runtime.invoke({ ...input, caller: "agent" });
     const handlers = createMcpHandlers(catalog);
-    assert.deepEqual(await handlers.callTool("catalog_call", input), direct);
+    assert.equal(direct.ok, false);
+    assert.deepEqual(await handlers.callTool("catalog_call", input), {
+      ...direct,
+      error: { ...direct.error, disposition: { retry: "unsafe" } },
+    });
     assert.partialDeepStrictEqual(direct, {
       ok: false,
       error: { code: "UNAVAILABLE" },

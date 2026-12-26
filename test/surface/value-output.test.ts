@@ -95,8 +95,12 @@ test("a declared value output prints the common envelope with --json, including 
     "--json",
   ]);
   expect(response.exitCode).toBe(1);
-  expect(response.stdout).toBe(`${JSON.stringify(failed)}\n`);
-  expect(response.envelope).toEqual(failed);
+  const displayed = {
+    ...failed,
+    error: { ...failed.error, disposition: { retry: "unsafe" as const } },
+  };
+  expect(response.stdout).toBe(`${JSON.stringify(displayed)}\n`);
+  expect(response.envelope).toEqual(displayed);
 }, 30_000);
 
 test("pretty value output stays two-space JSON with --json", async () => {
