@@ -104,7 +104,14 @@ export function inputError(
   schema: SchemaObject = {},
   positions: readonly string[] = [],
   source?: string,
+  showReceived = source !== undefined,
 ): ForgeError {
+  const shown = showReceived
+    ? problems
+    : problems.map((problem) => ({
+        ...problem,
+        received: safeReceived(problem.received),
+      }));
   const fields = problems.map((problem) => ({
     pointer: problem.pointer,
     keyword: problem.keyword,
@@ -129,7 +136,7 @@ export function inputError(
       : renderExample(op, docs, schema, positions);
   return {
     code: "INPUT_INVALID",
-    message: `Invalid input for ${op}:\n${problems.map((problem) => (source === undefined ? formatProblem(problem) : `${source}: ${formatProblem(problem, undefined, undefined, undefined, source)}`)).join("\n")}${call === undefined ? "" : `\nExample: ${call}`}`,
+    message: `Invalid input for ${op}:\n${shown.map((problem) => (source === undefined ? formatProblem(problem) : `${source}: ${formatProblem(problem, undefined, undefined, undefined, source)}`)).join("\n")}${call === undefined ? "" : `\nExample: ${call}`}`,
     retry: "never",
     observed: {
       problems: fields,

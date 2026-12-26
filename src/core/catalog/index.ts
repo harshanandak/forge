@@ -398,6 +398,11 @@ function captureDetailed(
           parsed.value,
           true,
         ),
+        undefined,
+        {},
+        [],
+        undefined,
+        true,
       ),
     );
   const manifest = checked.value;
