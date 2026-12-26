@@ -34,8 +34,9 @@ const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
 
 type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
 
-function fixture() {
+function fixture(v3 = true) {
   let t = start;
+  let expire = false;
   spyOn(Date, "now").mockImplementation(() => t);
   const projectDb = new Database(":memory:");
   const { storage } = browserStorage(projectDb);
@@ -98,7 +99,7 @@ function fixture() {
   };
   const vars: Record<string, unknown> = {
     FORGE_CLOUD_PROJECT: "p",
-    FORGE_V3_PROJECTS: "p",
+    FORGE_V3_PROJECTS: v3 ? "p" : "",
     FORGE_CLOUD_ID_PREFIX: "work",
     V3_SEAL_KEY,
     DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
@@ -119,11 +120,16 @@ function fixture() {
     idFromName: (name: string) => name,
     get: () => holder.project,
   };
-  holder.project = new Project({ storage, id: { toString: () => "p" } }, vars, {
-    upstream,
-    redemption,
-    directory,
-  });
+  holder.project = new Project(
+    { storage, id: { toString: () => "p" } },
+    vars,
+    {
+      upstream,
+      redemption,
+      directory,
+    },
+    { clock: () => (expire ? (t += 60_000) : t) },
+  );
   const worker: Fetcher = createConfiguredWorker();
 
   const send = async (
@@ -210,6 +216,9 @@ function fixture() {
   return {
     directory,
     project: holder.project,
+    expire: () => {
+      expire = true;
+    },
     lookups: spyOn(directoryObject, "fetch"),
     change: (subject: string, role: "removed" | "viewer") => {
       directoryDb.run(
@@ -716,3 +725,28 @@ for (const change of [
     }
   }, 30_000);
 }
+
+test("expired membership at command recheck permits safe retry", async () => {
+  const f = fixture(false);
+  try {
+    const { token } = await f.enroll("user_Stream", "member");
+    f.expire();
+    const reply = await f.send("/p/p/command", {
+      token,
+      json: {
+        requestId: "rbac-expired-write",
+        op: "issue.create",
+        input: { title: "Delayed" },
+        context: { actor: { kind: "human", id: "member" } },
+      },
+    });
+    expect(reply.status).toBe(503);
+    expect(f.jsonOf(reply.text).error).toMatchObject({
+      code: "UNAVAILABLE",
+      retry: "safe",
+      message: "Membership check expired. Try again.",
+    });
+  } finally {
+    f.close();
+  }
+}, 30_000);

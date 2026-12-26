@@ -4166,10 +4166,15 @@ export class Project {
           now,
           recheck: () => {
             authorize(db, parts, Date.now(), this.#auditKey());
-            if (
-              kind !== "read" &&
-              this.#cachedReadOnly(project, checked.approver) !== false
-            )
+            if (kind === "read") return;
+            const readOnly = this.#cachedReadOnly(project, checked.approver);
+            if (readOnly === undefined)
+              throw new ForgeFailure({
+                code: "UNAVAILABLE",
+                message: "Membership check expired. Try again.",
+                retry: "safe",
+              });
+            if (readOnly)
               throw fail(
                 "AUTH_FORBIDDEN",
                 "Write permission is no longer current",
