@@ -32,5 +32,5 @@ Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 
 Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing or reviewing code, adding a dependency or test, or retiring something. Most rules are guarded in `test/structure`.
 Review guidelines: check every diff against [docs/review-guidelines.md](docs/review-guidelines.md).
-Context Docs live in `docs/context/` (frontmatter schema `schemas/context-doc.json`).
+Start here: [docs/context/start-here.md](docs/context/start-here.md). Context Docs live in `docs/context/` (schema `schemas/context-doc.json`).
 Index and orient packet library: `src/blocks/work/context-docs/`.
