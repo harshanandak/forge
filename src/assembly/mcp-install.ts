@@ -1,6 +1,6 @@
 import { readFileSync, lstatSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, isAbsolute, dirname } from "node:path";
+import { join, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
 import {
@@ -96,23 +96,11 @@ export function installMcp(
   input: Record<string, unknown>,
   env: NodeJS.ProcessEnv,
 ): {
-  path: string;
+  path?: string;
   entry: { command: string; args: string[] };
   instructions: string;
   action: string;
 } {
-  const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
-  if (!home || !isAbsolute(home))
-    throw new Error("An absolute home directory is required.");
-  const cursor = input.client === "cursor";
-  const base = cursor
-    ? join(home, ".cursor")
-    : (env.T3CODE_HOME ?? join(home, ".t3"));
-  if (!isAbsolute(base))
-    throw new Error("An absolute client home is required.");
-  const path = cursor
-    ? join(base, "mcp.json")
-    : join(base, "userdata", "settings.json");
   const entry = {
     command: process.execPath,
     args: [
@@ -120,11 +108,24 @@ export function installMcp(
       "--mcp",
     ],
   };
+  if (input.client === "t3-code") {
+    const instructions =
+      "In T3 Code, open Settings > Tools and add a stdio server named forge with this command and arguments: " +
+      JSON.stringify(entry) +
+      ". Start a new agent session. To undo, remove that server in Settings > Tools.";
+    if (input.apply === true || input.replace === true)
+      throw new Error(
+        "T3 Code does not support --apply or --replace. " + instructions,
+      );
+    return { action: "manual", entry, instructions };
+  }
+  const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+  if (!home || !isAbsolute(home))
+    throw new Error("An absolute home directory is required.");
+  const base = join(home, ".cursor");
+  const path = join(base, "mcp.json");
   const instructions =
-    (cursor
-      ? "Restart Cursor."
-      : "Alternatively use Settings → Tools. Start a new T3 Code agent session.") +
-    " A running app may overwrite this change. Undo by removing mcpServers.forge.";
+    "Close Cursor before applying, then restart it. Undo by removing mcpServers.forge.";
   const detail =
     path +
     " " +
@@ -151,14 +152,12 @@ export function installMcp(
   if (same || input.apply !== true)
     return { ...result, action: same ? "unchanged" : "preview" };
   try {
-    for (const dir of new Set([base, dirname(path)])) {
-      try {
-        createPrivateDirectory(dir);
-      } catch (error) {
-        if (errorCode(error) !== "EEXIST") throw error;
-      }
-      if (!lstatSync(dir).isDirectory()) throw new Error();
+    try {
+      createPrivateDirectory(base);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
     }
+    if (!lstatSync(base).isDirectory()) throw new Error();
     if (read(path) !== before) throw new Error();
     writePrivateTextAtomic(path, plan.next);
   } catch {

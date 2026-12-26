@@ -27,6 +27,6 @@
       "type": "string"
     }
   },
-  "required": ["path", "action", "entry", "instructions"],
+  "required": ["action", "entry", "instructions"],
   "additionalProperties": false
 }

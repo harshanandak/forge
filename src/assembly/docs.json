@@ -74,7 +74,7 @@
     },
     "mcp.install": {
       "title": "Install Forge in an MCP client",
-      "summary": "Preview the Forge entry for Cursor or T3 Code. Use --apply to write and --replace to overwrite an edited entry."
+      "summary": "Preview Cursor settings. Use --apply to write and --replace to overwrite an edited Forge entry. T3 Code is manual only. Add the shown stdio server in Settings > Tools and start a new agent session. Remove it there to undo."
     },
     "skills.sync": {
       "title": "Sync skills",

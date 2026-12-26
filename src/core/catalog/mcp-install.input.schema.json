@@ -7,11 +7,11 @@
     },
     "apply": {
       "type": "boolean",
-      "description": "Write the previewed entry."
+      "description": "Write the previewed Cursor entry."
     },
     "replace": {
       "type": "boolean",
-      "description": "Allow replacing an edited Forge entry."
+      "description": "Allow replacing an edited Forge entry in Cursor."
     }
   },
   "required": ["client"],
