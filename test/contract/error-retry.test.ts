@@ -377,6 +377,19 @@ test("every refusal has a next command with or without an operation", () => {
       expect(result.error.repair, code).toContain("forge ");
     }
   }
+  const retryable = displayEnvelope(
+    failureEnvelope(
+      undefined,
+      new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "refused",
+        retry: "safe",
+      }),
+      false,
+    ),
+  );
+  if (retryable.ok) throw Error("UNAVAILABLE");
+  expect(retryable.error.repair).toBe("Run the same forge command again.");
 }, 5000);
 
 test("missing generation must be supplied before a held operation", () => {
