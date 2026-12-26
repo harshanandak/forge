@@ -1056,7 +1056,7 @@ for (const kind of ["v2", "v3"] as const) {
     `${kind} revoke keeps only leases covered through expiry`,
     async () => {
       const b = await open(kind);
-      using db = b.f.db;
+      using _db = b.f.db;
       await issue(b.f, "laptop", "fixture", leaseMs);
       expect((await b.claim("issue:equal")).status).toBe(200);
       expect(
@@ -1074,7 +1074,7 @@ for (const kind of ["v2", "v3"] as const) {
       `${kind} replay respects token expiry after sibling renewal (typed ${typed})`,
       async () => {
         const b = await open(kind);
-        using db = b.f.db;
+        using _db = b.f.db;
         const short = await issue(b.f, "laptop", "fixture", leaseMs);
         const subject = "issue:work-1";
         if (typed)
