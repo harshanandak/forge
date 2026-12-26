@@ -177,9 +177,9 @@ test("a write backs up the device store before upgrading it and says so once", a
 
 for (const [name, args, error] of [
   [
-    "a write",
+    "a write needing approval",
     ["memory", "forget", "--input", JSON.stringify({ id: "device/note-999" })],
-    "NOT_FOUND",
+    "HUMAN_REQUIRED",
   ],
   [
     "Board token create",
@@ -187,7 +187,7 @@ for (const [name, args, error] of [
       ..."board token create --name worker --kind agent --out".split(" "),
       "taken.txt",
     ],
-    "INPUT_CONFLICT",
+    "ACCOUNT_INTEGRITY",
   ],
 ] as const)
   test(`${name} that upgrades the store and then fails still names the backup once`, async () => {
@@ -201,7 +201,7 @@ for (const [name, args, error] of [
     expect(others).toEqual([]);
     const [warning, ...repeated] = upgrades(failed.result);
     expect(repeated).toEqual([]);
-    expect(warning?.message).toContain(backup!);
+    expect(warning?.message).toContain(backup);
     expect(upgrades((await f.call([...args])).result)).toEqual([]);
   });
 
