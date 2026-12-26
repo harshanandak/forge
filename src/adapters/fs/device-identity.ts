@@ -164,7 +164,7 @@ function isPlainObjectJson(text: string): boolean {
     return false;
   }
 }
-export type DeviceFilesDirectory = "accounts" | "cloud";
+export type DeviceFilesDirectory = "accounts" | "cloud" | "device-access";
 export function createDeviceFiles(
   home: string,
   security?: {
