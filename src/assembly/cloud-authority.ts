@@ -613,6 +613,16 @@ export async function selectCloud(
             expired,
           ])
         : undefined;
+      if (issueWrite && credential && !pending) {
+        signal.throwIfAborted();
+        budget.remaining();
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          retry: "never",
+          message:
+            "Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check forge issue list or forge issue comments --id <id>. A new intent_id in --input runs the command without the recovery record.",
+        });
+      }
       const client = createCloudLeaseClient({
         key: { origin, identity, project },
         credentials: credential ? { lookup: () => credential } : credentials,
