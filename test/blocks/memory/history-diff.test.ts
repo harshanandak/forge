@@ -323,10 +323,46 @@ test("diff uses destination revisions after editing a moved note", async () => {
     expectRevision: 2,
   });
   await call("memory.add", { id: to, text: "third", expectRevision: 1 });
+  for (const range of [{}, { from: 1, to: 2 }])
+    expect(await call("memory.diff", { id: to, ...range })).toMatchObject({
+      fields: {
+        text: { before: { text: "second" }, after: { text: "third" } },
+      },
+    });
   for (const ref of [id, to])
     expect(await call("memory.diff", { id: ref })).toMatchObject({
       fromVersion: { revision: 1, source: "event" },
       toVersion: { revision: 2, source: "event" },
+      fields: {
+        text: { before: { text: "second" }, after: { text: "third" } },
+      },
+    });
+});
+
+test("diff never shows a moved note's source text under its new revision numbers after compaction", async () => {
+  const { call, setCompacted } = setupHistory({ withProject: true });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  });
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  const { to } = await call("memory.move", {
+    id,
+    to: "project",
+    expectRevision: 2,
+  });
+  await call("memory.add", { id: to, text: "third", expectRevision: 1 });
+  setCompacted(true);
+  expect(await call("memory.diff", { id: to, from: 1, to: 2 })).toMatchObject({
+    status: "version_unavailable",
+    missing: [1],
+    compacted: true,
+  });
+  for (const range of [{}, { from: 2, to: 3 }])
+    expect(await call("memory.diff", { id: to, ...range })).toMatchObject({
+      status: "found",
       fields: {
         text: { before: { text: "second" }, after: { text: "third" } },
       },

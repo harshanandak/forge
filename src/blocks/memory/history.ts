@@ -179,6 +179,12 @@ export async function memoryDiff(
     stored.length > 1 &&
     stored.at(-1)!.revision >= record.revision;
   const fromBeforeMove = retained && stored.at(-1)!.revision > record.revision;
+  const named = [input.from, input.to].filter((rev) => rev !== undefined);
+  const namesRecord =
+    fromBeforeMove &&
+    record.revision > 1 &&
+    named.length > 0 &&
+    named.every((rev) => rev <= record.revision);
   const byRev = new Map(events.map((event) => [event.revision, event]));
   const load = (rev: number): Snapshot | undefined => {
     let event = byRev.get(rev);
@@ -190,7 +196,9 @@ export async function memoryDiff(
       })[0];
       if (hit?.revision === rev) event = hit;
     }
-    const version = stored.find((entry) => entry.revision === rev);
+    const version = namesRecord
+      ? undefined
+      : stored.find((entry) => entry.revision === rev);
     if (fromBeforeMove && version) return storedSnapshot(version);
     if (
       retained &&
