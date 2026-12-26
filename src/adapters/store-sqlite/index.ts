@@ -478,7 +478,11 @@ export async function openDeviceRecordStore(
       return error instanceof UnsafeDeviceAncestor
         ? {
             ...failure,
-            unavailable: { ...failure.unavailable, reason: error.message },
+            unavailable: {
+              ...failure.unavailable,
+              reason: error.message,
+              remedy: error.remedy,
+            },
           }
         : failure;
     }
