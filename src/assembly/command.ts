@@ -1,3 +1,4 @@
+import { isDoctorCommand } from "./doctor-command.ts";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
@@ -51,9 +52,7 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
-  const capture = !["doctor", "doctor.check"].includes(
-    argv.find((word) => !word.startsWith("-")) ?? "",
-  );
+  const capture = !isDoctorCommand(argv);
   return runCommand(argv, {
     ...localCommandOptions(assembly, catalog, capture),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
