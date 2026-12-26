@@ -1655,3 +1655,37 @@ test("SSH alias pointing elsewhere refuses cleanup", async () => {
     await f.dispose();
   }
 }, 30000);
+
+test("pending close accepts explicit discard after ignored files block cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.failCleanup = true;
+    await expect(f.close()).rejects.toThrow("INPUT_CONFLICT");
+    f.flags.ignored = "!! keep.env\0";
+    const blocked = await refusal(() => f.close());
+    expect(blocked.observed?.next).toContainEqual([
+      ...resume,
+      "--discard-ignored",
+    ]);
+    expect(
+      (await refusal(() => f.close({ discardIgnored: true, keepOpen: true })))
+        .message,
+    ).toContain("Resume the pending close arguments");
+    await expect(f.close({ discardIgnored: true })).rejects.toThrow(
+      "INPUT_CONFLICT",
+    );
+    expect(f.files.get(`forge-lane-close-${id}.json`)).toContain(
+      '"discardIgnored":true',
+    );
+    expect((await refusal(() => f.close())).message).toContain(
+      "Resume the pending close arguments",
+    );
+    f.flags.failCleanup = false;
+    expect(await f.close({ discardIgnored: true })).toMatchObject({
+      removed: true,
+    });
+    expect(f.comments()).toHaveLength(1);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);

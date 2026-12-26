@@ -6211,7 +6211,7 @@ const operations: Operations<WorkOperations> = {
           !!progress.hostedEvidence !== hosted ||
           (!hosted && progress.receipt !== receipt) ||
           progress.keepOpen !== keepOpen ||
-          !!progress.discardIgnored !== !!input.discardIgnored ||
+          (!!progress.discardIgnored && !input.discardIgnored) ||
           (progress.dropped ?? "") !== dropped ||
           progress.worktree !== worktree ||
           typeof progress.head !== "string")
