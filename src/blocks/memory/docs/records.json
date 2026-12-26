@@ -55,7 +55,7 @@
       "title": "Compare two revisions of a note",
       "summary": "Show what changed between two revisions of one note.",
       "examples": [{ "input": { "id": "device/note-1" } }],
-      "description": "Reads only. Defaults to the last two revisions; pass from and to to compare specific revisions. Follows the same moved-note and forgotten-note rules as memory show: forgotten notes return only forgotten status and approval, and moved ids follow one hop into this host's own project or return a moved pointer. Text is returned fenced as untrusted before and after values alongside changed fields. When history is compacted, reports compacted:true and falls back to retained record versions (source record, actor omitted when unknown) or version_unavailable with missing revisions."
+      "description": "Reads only. Defaults to the last two revisions; pass from and to to compare specific revisions. A moved note starts again at revision 1: numbers up to its current revision mean the note since the move, and a higher number makes both mean its earlier text versions. Follows the same moved-note and forgotten-note rules as memory show: forgotten notes return only forgotten status and approval, and moved ids follow one hop into this host's own project or return a moved pointer. Text is returned fenced as untrusted before and after values alongside changed fields. When history is compacted, reports compacted:true and falls back to retained record versions (source record, actor omitted when unknown) or version_unavailable with missing revisions."
     },
     "memory.blame": {
       "title": "Find who set each note's current text",

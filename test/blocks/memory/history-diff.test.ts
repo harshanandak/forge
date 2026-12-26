@@ -368,3 +368,66 @@ test("diff never shows a moved note's source text under its new revision numbers
       },
     });
 });
+
+test("diff of a moved note never mixes old and new revision numbers", async () => {
+  const { call, setCompacted } = setupHistory({ withProject: true });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  });
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  await call("memory.add", { id, text: "third", expectRevision: 2 });
+  const { to } = await call("memory.move", {
+    id,
+    to: "project",
+    expectRevision: 3,
+  });
+  await call("memory.add", { id: to, text: "fourth", expectRevision: 1 });
+  const texts = async (range: { from?: number; to?: number }) => {
+    const out = (await call("memory.diff", { id: to, ...range })) as {
+      fields?: { text?: { before: { text: string }; after: { text: string } } };
+    };
+    return [out.fields?.text?.before.text, out.fields?.text?.after.text];
+  };
+  expect(await texts({ from: 2, to: 3 })).toEqual(["second", "third"]);
+  expect(await texts({ from: 1, to: 2 })).toEqual(["third", "fourth"]);
+  setCompacted(true);
+  expect(await texts({ from: 2, to: 3 })).toEqual(["second", "third"]);
+  expect(await call("memory.diff", { id: to, from: 1, to: 2 })).toMatchObject({
+    status: "version_unavailable",
+    missing: [1],
+  });
+});
+
+test("diff counts a moved note's tag-only edits as its new revisions", async () => {
+  const { call, setCompacted } = setupHistory({ withProject: true });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  });
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  const { to } = await call("memory.move", {
+    id,
+    to: "project",
+    expectRevision: 2,
+  });
+  for (const [expectRevision, tag] of [
+    [1, "one"],
+    [2, "two"],
+  ] as const)
+    await call("memory.add", {
+      id: to,
+      text: "second",
+      tags: ["fact", tag],
+      expectRevision,
+    });
+  setCompacted(true);
+  expect(await call("memory.diff", { id: to, from: 1, to: 3 })).toMatchObject({
+    status: "version_unavailable",
+    missing: [1],
+  });
+});

@@ -111,6 +111,7 @@ export interface CommandWire {
   readonly op: string;
   readonly input: unknown;
   readonly context: AmbientContext;
+  readonly replayOnly?: true;
   readonly dryRun?: boolean;
   readonly closeRevision?: number | "replay";
   readonly includeDeliveryPolicy?: true;

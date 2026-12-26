@@ -61,6 +61,9 @@ export interface McpTransportPrompts extends Omit<McpPromptProvider, "list"> {
 
 export interface McpServeOptions {
   readonly handlers: McpTransportHandlers;
+  readonly takeConfirmation?: (
+    result: ResultEnvelope,
+  ) => (() => Promise<void>) | undefined;
   readonly instructions?: () => string;
   readonly skills?: SkillResourceProvider;
   readonly contextDocs?: ContextResourceProvider;
