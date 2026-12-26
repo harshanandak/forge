@@ -578,3 +578,62 @@ test("evaluateTeamPolicy keeps stateEnrollment strictly separate from remoteExec
     code: "POLICY_REMOTE_EXECUTION_DISABLED",
   });
 });
+
+test("a policy that rotated the admin keys can be checked again after it is adopted", () => {
+  const old = [makeSigner("admin-1"), makeSigner("admin-2")];
+  const next = [makeSigner("admin-1"), makeSigner("admin-3")];
+  const first = verifyTeamPolicy(
+    signPolicy(makeUnsigned(old.map(({ key }) => key)), old),
+    { pinnedAnchor: { threshold: 2, adminKeys: old.map(({ key }) => key) } },
+  );
+  const rotated = signPolicy(
+    makeUnsigned(
+      next.map(({ key }) => key),
+      { epoch: 2 },
+    ),
+    old,
+  );
+  const adopted = verifyTeamPolicy(rotated, { previousPolicy: first });
+  expect(verifyTeamPolicy(rotated, { previousPolicy: adopted })).toEqual(
+    adopted,
+  );
+  const forged = {
+    ...rotated,
+    signatures: rotated.signatures.map(({ keyId }) => ({
+      keyId,
+      signature: Buffer.alloc(64).toString("base64url"),
+    })),
+  };
+  expect(verifyTeamPolicy(forged, { previousPolicy: adopted })).toEqual(
+    adopted,
+  );
+});
+
+test("the signed bytes of a policy stay fixed", () => {
+  const key = (id: string, byte: string): TeamPolicyAdminKey => ({
+    id,
+    algorithm: "ed25519",
+    publicKeyPemOrRaw: byte.repeat(32),
+    active: true,
+  });
+  const unsigned = {
+    ...makeUnsigned([key("a", "01"), key("b", "02")]),
+    hardDeny: ["policy.bypass"],
+    roles: {
+      viewer: { deny: [], allow: ["memory.read"] },
+      owner: { allow: [], deny: [] },
+      admin: { allow: [], deny: [] },
+      member: { allow: [], deny: [] },
+      agent: { allow: [], deny: [] },
+    },
+  };
+  expect(Buffer.from(teamPolicySigningPayload(unsigned)).toString()).toBe(
+    'forge/team-policy/v1\n{"enforcement":"enforce","epoch":1,"hardDeny":["policy.bypass"],"quorum":{"adminKeys":[{"active":true,"algorithm":"ed25519","id":"a","publicKeyPemOrRaw":"' +
+      "01".repeat(32) +
+      '"},{"active":true,"algorithm":"ed25519","id":"b","publicKeyPemOrRaw":"' +
+      "02".repeat(32) +
+      '"}],"threshold":2},"quotas":{"notes":{"maxBytes":1000,"maxDailyWrites":5,"maxRecords":10}},"recoveryKit":{"enabled":false,"keyCommitment":"sha256:' +
+      "a".repeat(64) +
+      '"},"remoteExecution":{"allowedRoles":["owner","admin"],"enabled":false},"roles":{"admin":{"allow":[],"deny":[]},"agent":{"allow":[],"deny":[]},"member":{"allow":[],"deny":[]},"owner":{"allow":[],"deny":[]},"viewer":{"allow":["memory.read"],"deny":[]}},"schemaVersion":"forge.team-policy/1","stateEnrollment":{"allowedRoles":["owner","admin","member"],"requireDeviceApproval":true}}',
+  );
+});

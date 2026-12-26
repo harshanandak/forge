@@ -133,6 +133,7 @@ export function verifyTeamPolicy(
     prev && canonicalJson(body) === canonicalJson(bodyOf(prev.policy));
   if (prev && policy.epoch === prev.policy.epoch && !same)
     fail("POLICY_EPOCH_CONFLICT", "Epoch conflict");
+  if (prev && same) return prev.policy;
   const payload = teamPolicySigningPayload(body);
   const signers = new Set<string>();
   for (const s of policy.signatures) {
