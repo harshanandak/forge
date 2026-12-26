@@ -215,6 +215,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "start",
       "actions/checkout",
       "oven-sh/setup-bun",
+      "predecessor",
       "diff",
       "manifest-precheck",
       "merge-check",
@@ -225,8 +226,16 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     ],
   );
   assert.deepEqual(changes.steps[1]?.with, { "fetch-depth": 0 });
+  assert.match(
+    changes.steps[3]?.run ?? "",
+    /branch=main&event=push&status=success&head_sha=\$BEFORE/,
+  );
+  assert.match(
+    changes.steps[4]?.run ?? "",
+    /tools\/check-admit.ts test\/structure\/fixtures\/no-comments-break.patch/,
+  );
   assert.equal(
-    changes.steps[3]?.run?.trim(),
+    changes.steps[4]?.run?.trim().split("\n").at(-1)?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
 }, 1_000);
@@ -1032,6 +1041,11 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { ...mergeGroup, ...windows },
   ],
   ["main push", pushJobs, push],
+  [
+    "main without guard changes",
+    pushJobs.replace(" COMMENT_GUARD", ""),
+    { ...push, GUARD_CHANGED: "false" },
+  ],
   ["full run", fullJobs, full],
   ["nightly Mac run", `CHANGES ${macJobs}`, nightly],
   ["package run", `CHANGES ${packageJobs}`, packageRun],
@@ -1127,7 +1141,6 @@ const failures: [Record<string, string>, string][] = [
   [{ ...push, SCOPE: "none" }, "unexpected scope"],
   [{ ...full, SCOPE: "none" }, "unexpected scope"],
   [{ ...full, WINDOWS_CHANGED: "false" }, "full tier selections"],
-  [{ ...push, GUARD_CHANGED: "false" }, "full tier selections"],
   [{ ...push, NATIVE_CHANGED: "false" }, "full tier selections"],
   [{ ...nightly, WINDOWS_CHANGED: "true" }, "scheduled run selections"],
   [{ ...packageRun, NATIVE_CHANGED: "true" }, "scheduled run selections"],
