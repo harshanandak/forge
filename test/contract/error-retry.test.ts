@@ -88,6 +88,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   CUSTOM_BLOCK_LOCAL_ONLY: ["never"],
   DELIVERY_UNCERTAIN: ["never"],
   DIGEST_MISMATCH: ["never"],
+  DOCTOR_FAILED: ["never"],
   DOOR_PATH_TOUCHED: ["never"],
   DRIFT_LOCAL_EDIT: ["never"],
   DUMP_CAPACITY: ["never"],
