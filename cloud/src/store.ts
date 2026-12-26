@@ -51,7 +51,7 @@ export interface DurableState {
   readonly kmsFetch?: (input: Request, init?: RequestInit) => Promise<Response>;
 }
 export interface DurableStorage {
-  readonly kv?: { put(key: string, value: unknown): void } | undefined;
+  readonly kv: { put(key: string, value: unknown): void };
   readonly sql: {
     exec(
       statement: string,

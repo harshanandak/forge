@@ -3718,7 +3718,7 @@ export class Project {
         });
       }
       // Nothing awaits between the check above and the first writable opening in #write.
-      const value = await this.#write(
+      const value = this.#write(
         route as "claim" | "renew" | "release",
         body,
         device,
@@ -4341,7 +4341,7 @@ export class Project {
     return Response.json({ ok: true, value });
   }
 
-  async #write(
+  #write(
     route: "claim" | "renew" | "release",
     body: string,
     device: string,
@@ -4350,41 +4350,26 @@ export class Project {
     recheck: () => void,
     requireArm: () => void,
     expiresAt?: number,
-  ): Promise<LeaseRecord> {
+  ): LeaseRecord {
     const checkExpiry = () => {
       recheck();
       tokenLive(expiresAt);
     };
     recheck();
-    const { kv } = this.#storage;
-    const provisionedBefore = this.#provisioned;
-    const provision = () => {
-      if (principal[0] !== "owner" || this.#provisioned) return false;
-      kv?.put(PROVISIONED, true);
-      return true;
-    };
-    try {
-      return this.#lease(
-        Project.admitLeaseRequest(
-          route,
-          body,
-          device,
-          tokenSession,
-          principal,
-          expiresAt,
-        ),
-        checkExpiry,
-        provision,
-        requireArm,
+    return this.#lease(
+      Project.admitLeaseRequest(
+        route,
+        body,
+        device,
+        tokenSession,
+        principal,
         expiresAt,
-      );
-    } finally {
-      if (!kv && !provisionedBefore && this.#provisioned) {
-        this.#provisioned = false;
-        await this.#storage.put(PROVISIONED, true);
-        this.#provisioned = true;
-      }
-    }
+      ),
+      checkExpiry,
+      principal[0] === "owner" && !this.#provisioned,
+      requireArm,
+      expiresAt,
+    );
   }
 
   static admitLeaseRequest(
@@ -4454,7 +4439,7 @@ export class Project {
   #lease(
     command: LeaseCommand,
     checkExpiry: () => void,
-    provision: () => boolean,
+    provision: boolean,
     requireArm: () => void,
     expiresAt?: number,
   ): LeaseRecord {
@@ -4472,7 +4457,10 @@ export class Project {
       if (Date.now() >= Number(prior.created_at) + RETENTION_MS)
         expiredReplay(prior.outcome !== "ok");
       if (prior.fingerprint !== fingerprint) throw requestConflict();
-      if (provision()) this.#provisioned = true;
+      if (provision) {
+        this.#storage.kv.put(PROVISIONED, true);
+        this.#provisioned = true;
+      }
       return replayLease(
         command,
         prior.outcome,
@@ -4484,18 +4472,17 @@ export class Project {
     }
     requireArm();
     const commit = <T>(work: () => T) => {
-      let provisioned = false;
       const result = withDenialCapacity(
         this.#open().db,
         expiresAt,
         checkExpiry,
         () => {
           const value = work();
-          provisioned = provision();
+          if (provision) this.#storage.kv.put(PROVISIONED, true);
           return value;
         },
       );
-      if (provisioned) this.#provisioned = true;
+      if (provision) this.#provisioned = true;
       return result;
     };
     try {

@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
 import {
   ACTOR,
   maxSource,
@@ -235,12 +236,8 @@ export async function admissionFixture() {
             toArray: () => [...db.all(sql, args as never[])],
           }),
         },
-        transactionSync: <T>(body: () => T) => db.transaction(body),
+        ...transactionalKv(values, <T>(body: () => T) => db.transaction(body)),
         get: (key: string) => Promise.resolve(values.get(key)),
-        put: (key: string, value: unknown) => {
-          values.set(key, value);
-          return Promise.resolve();
-        },
         delete: (key: string) => Promise.resolve(values.delete(key)),
       },
       idPrefix: write.prefix,

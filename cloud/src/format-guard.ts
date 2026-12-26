@@ -150,16 +150,11 @@ export function formatStampedStorage(
     stamped = true;
   };
   const wrapped: DurableStorage = {
-    get kv() {
-      const { kv } = storage;
-      return (
-        kv && {
-          put(key: string, value: unknown) {
-            stamp();
-            kv.put(key, value);
-          },
-        }
-      );
+    kv: {
+      put(key, value) {
+        stamp();
+        storage.kv.put(key, value);
+      },
     },
     sql: {
       exec: (statement, ...bindings) => {

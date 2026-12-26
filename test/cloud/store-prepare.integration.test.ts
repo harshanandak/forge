@@ -56,6 +56,7 @@ function fakeStorage(): { storage: DurableStorage; close: () => void } {
       }
     },
     get: () => Promise.resolve(undefined),
+    kv: { put() {} },
     put: () => Promise.resolve(),
     delete: () => Promise.resolve(false),
   };
