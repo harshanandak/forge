@@ -274,7 +274,7 @@ test("auto chains builder, failed tester, fixer and passing tester to ready", ()
   expect(f.attempts()[2]!.prompt).toContain(
     String(firstTest.reply).replaceAll("\\", "/"),
   );
-  expect(f.attempts()[2]!.prompt).toContain("fix every P1");
+  expect(f.attempts()[2]!.prompt).toContain("fix every P0 and P1");
   expect(f.attempts()[2]!.prompt).toContain(
     "Re-run the tester's acceptance commands and repros in a temp project, excluding test-suite commands.",
   );
@@ -443,11 +443,12 @@ test("auto routes a P0-only review to a fixer responsible for that severity", ()
   const result = f.auto();
   expect(f.roles()).toEqual(["tester", "reviewer", "fixer", "tester"]);
   const report = String(result.lines[1]!.reply);
+  const path = report.replaceAll("\\", "/");
   const finding = readFileSync(report, "utf8").split("\n")[1]!;
   expect(finding).toStartWith("P0:");
   const prompt = f.attempts()[2]!.prompt;
-  expect(prompt).toContain(report.replaceAll("\\", "/"));
-  expect(prompt.split("\n").find((line) => line.includes(report.replaceAll("\\", "/")))).toContain(finding.split(":")[0]!);
+  const instruction = prompt.split("\n").find((line) => line.includes(path));
+  expect(instruction).toContain(finding.split(":")[0]);
   expect(result.lines.at(-1)?.outcome).toBe("ready");
 });
 
