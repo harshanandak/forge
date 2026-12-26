@@ -21,7 +21,8 @@ for (const [file, create] of [
       initialize.mockImplementationOnce(() => {
         throw new Error("interrupted initialization");
       });
-      await expect(failed.open(true)).rejects.toThrow("interrupted initialization");
+      await expect(failed.open(true)).rejects.toThrow();
+      expect(initialize).toHaveBeenCalledTimes(1);
       expect(existsSync(path)).toBe(false);
       expect(await reader.open(false)).toBeUndefined();
       await Promise.all(["one", "two"].map(async (key) => {

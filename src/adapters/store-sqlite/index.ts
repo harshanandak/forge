@@ -22,7 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
-import { withoutAuthorityBusyWait } from "./authority-lock.ts";
+import { openDeviceTrustReadGuard, withoutAuthorityBusyWait } from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
@@ -327,16 +327,17 @@ function prepareDeviceDirectories(root: string, readOnly: boolean): void {
   }
 }
 
-function deviceRecordPath(
+async function deviceRecordPath(
   path: string,
   readOnly: boolean,
   strictRead: boolean,
   root = realStorePath(dirname(path)),
   createMissingFile = false,
-): string | undefined {
+  initialize?: (records: string, verify: () => void) => Promise<void>,
+): Promise<string | undefined> {
   prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
-  const existing = deviceRecordEntry(records);
+  const existing = lstatSync(records, { throwIfNoEntry: false });
   if (readOnly && !existing && !createMissingFile) return;
   if (!lstatSync(root, { throwIfNoEntry: false })) return;
 
@@ -345,6 +346,19 @@ function deviceRecordPath(
   enforceDeviceMode(root, directory, 0o700, strictRead);
   if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
     throw new Error(deviceRecordOpenFailure);
+  if (!existing && initialize && (!readOnly || createMissingFile)) {
+    assertStoreFilesystem(records, undefined, root, true);
+    const identity = assertDeviceRecordIdentity(root, undefined);
+    await initialize(records, () => {
+      assertDeviceRecordIdentity(root, undefined, identity);
+      prepareDeviceDirectories(root, true);
+    });
+  }
+  if (initialize && lstatSync(records, { throwIfNoEntry: false })?.nlink === 2) {
+    const exit = (await openDeviceTrustReadGuard(root, "records.sqlite.lock"))();
+    using _publication = { [Symbol.dispose]: exit };
+    exit.verify?.();
+  }
   const file = deviceRecordEntry(records);
   if (file) enforceDeviceMode(records, file, 0o600, strictRead);
   if (!readOnly || file || createMissingFile) return records;
@@ -443,6 +457,7 @@ export async function openDeviceRecordStore(
   hooks: RestoreHooks = {},
   existingOnly = false,
   busyTimeoutMs?: number,
+  initialize?: (records: string, verify: () => void) => Promise<void>,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -468,12 +483,13 @@ export async function openDeviceRecordStore(
           return;
         }
       }
-      const records = deviceRecordPath(
+      const records = await deviceRecordPath(
         path,
         noCreate,
         readOnly && strictRead,
         root,
         existingOnly && !readOnly,
+        initialize,
       );
       if (records === undefined) return;
       security ??= getSecurity();
@@ -484,7 +500,7 @@ export async function openDeviceRecordStore(
       ).open({
         path: records,
         readOnly,
-        existingOnly: readOnly,
+        existingOnly: readOnly || initialize !== undefined,
         ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
       });
       return result.ok ? result : failure;

@@ -294,8 +294,15 @@ export class LocalState {
     if (!pending) this.#alreadyExists();
     return this.#publish(pending, initialize, true, signal);
   }
+  async #initializeMissing(signal?: AbortSignal, busyTimeoutMs?: number) {
+    const pending = this.#stage();
+    if (pending)
+      await this.#publish(pending, async (staged) => {
+        await staged.open(true, signal, false, busyTimeoutMs);
+      }, false, signal);
+  }
   #stage() {
-    const security = storeSecurity();
+    const security = this.#deviceRecords ? deviceStoreSecurity(false) : storeSecurity();
     const files = security
       ? securedFileOps(security, this.#directories)
       : this.#directories;
@@ -377,8 +384,7 @@ export class LocalState {
       if (syncFailed && typeof this.#upgrade === "function")
         this.#upgrade({
           code: "STORE_DURABILITY",
-          message:
-            "Forge created the project store but could not sync its folder. A system crash could lose the store.",
+          message: `Forge created the ${this.#projectRoot ? "project" : "device"} store but could not sync its folder. A system crash could lose the store.`,
         });
       return result;
     } finally {
@@ -414,17 +420,8 @@ export class LocalState {
       if (!write) return undefined;
       if (this.#projectRoot === undefined) await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
-      if (this.#projectRoot !== undefined) {
-        const pending = this.#stage();
-        if (pending)
-          await this.#publish(
-            pending,
-            async (staged) => {
-              await staged.open(true, signal, false, busyTimeoutMs);
-            },
-            false,
-            signal,
-          );
+      if (this.#projectRoot !== undefined || this.#readAuthority) {
+        await this.#initializeMissing(signal, busyTimeoutMs);
         exists = true;
       }
     }
@@ -434,7 +431,7 @@ export class LocalState {
       const guard = authority
         ? () => authority.enter(() => this.#beforeWrite?.())
         : readGuard;
-      if (write && this.#projectRoot !== undefined && exists && guard) {
+      if (write && exists && guard) {
         const exit = guard();
         using _publication = { [Symbol.dispose]: exit };
         exit.verify?.();
@@ -477,6 +474,12 @@ export class LocalState {
         {},
         existingOnly,
         busyTimeoutMs,
+        async (path, verify) => {
+          const creator = new LocalState(path, sqliteStore, undefined, undefined, undefined, verify, undefined,
+            () => openAuthorityLock(dirname(path), { scope: "device-records" }), this.#upgrade);
+          creator.#deviceRecords = true;
+          await creator.#initializeMissing(signal, busyTimeoutMs);
+        },
       );
       if (!result) return undefined;
     } else {
