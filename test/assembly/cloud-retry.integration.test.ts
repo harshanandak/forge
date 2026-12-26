@@ -342,79 +342,25 @@ for (const scenario of [
     30000,
   );
 
-test("a refused cloud issue create (STORAGE_LIMIT_EXCEEDED) followed by the same command does not replay the old refusal", async () => {
+function readPending(home: string): string {
+  const pendingFile = readdirSync(home, {
+    recursive: true,
+    encoding: "utf8",
+  }).find((p) => p.endsWith("pending-writes.json"));
+  expect(pendingFile).toBeDefined();
+  return readFileSync(join(home, pendingFile!), "utf8");
+}
+
+async function withLoopbackHost(
+  run: (
+    a: ReturnType<typeof profile>,
+    origin: string,
+    useOrigin: (url: string) => Promise<void>,
+  ) => Promise<void>,
+): Promise<void> {
   const dir = mkdtempSync(join(homedir(), "forge-sync-"));
   let host: ChildProcess | undefined;
-  let refuse = true;
-  const seen: { requestId?: string; replayOnly?: boolean }[] = [];
-  let backendOrigin = "";
-  const proxy = createServer((req, res) => {
-    void (async () => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk as Buffer);
-      const body = Buffer.concat(chunks);
-      const isCommand = req.method === "POST" && req.url?.endsWith("/command");
-      if (isCommand) {
-        const parsed = JSON.parse(body.toString("utf8")) as {
-          op?: string;
-          requestId?: string;
-          replayOnly?: boolean;
-        };
-        if (parsed.op === "issue.create") {
-          seen.push({
-            ...(parsed.requestId === undefined
-              ? {}
-              : { requestId: parsed.requestId }),
-            ...(parsed.replayOnly === undefined
-              ? {}
-              : { replayOnly: parsed.replayOnly }),
-          });
-          if (refuse) {
-            refuse = false;
-            const payload = JSON.stringify({
-              ok: false,
-              status: "FAIL",
-              warnings: [],
-              error: {
-                code: "STORAGE_LIMIT_EXCEEDED",
-                message: "Project storage limit exceeded",
-                retry: "never",
-              },
-            });
-            res.writeHead(503, {
-              "content-type": "application/json",
-              "content-length": String(Buffer.byteLength(payload)),
-            });
-            res.end(payload);
-            return;
-          }
-        }
-      }
-      const headers: Record<string, string> = {};
-      for (const [k, v] of Object.entries(req.headers)) {
-        if (typeof v === "string" && k !== "host" && k !== "content-length")
-          headers[k] = v;
-      }
-      if (body.length > 0) headers["content-length"] = String(body.length);
-      const upstream = await fetch(backendOrigin + (req.url ?? "/"), {
-        method: req.method ?? "GET",
-        headers,
-        ...(body.length > 0 ? { body } : {}),
-      });
-      const reply = Buffer.from(await upstream.arrayBuffer());
-      res.writeHead(upstream.status, {
-        "content-type":
-          upstream.headers.get("content-type") ?? "application/json",
-        "content-length": String(reply.length),
-      });
-      res.end(reply);
-    })().catch((error: unknown) => {
-      if (!res.headersSent) res.writeHead(500);
-      res.end(String(error));
-    });
-  });
   async function stop() {
-    await new Promise<void>((resolve) => proxy.close(() => resolve()));
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
     const exited = once(host, "close");
     host.kill("SIGKILL");
@@ -424,9 +370,7 @@ test("a refused cloud issue create (STORAGE_LIMIT_EXCEEDED) followed by the same
     const h = profile(dir, "host", ["serve"]);
     const a = profile(dir, "alpha", ["work", "cloud"]);
     const port = await freePort();
-    backendOrigin = "http://127.0.0.1:" + port;
-    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-    const origin = "http://127.0.0.1:" + (proxy.address() as AddressInfo).port;
+    const origin = "http://127.0.0.1:" + port;
     const data = ["--data-dir", join(dir, "data")];
     const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
     await admin("init");
@@ -439,7 +383,7 @@ test("a refused cloud issue create (STORAGE_LIMIT_EXCEEDED) followed by the same
     await until(
       "serve health",
       () =>
-        fetch(backendOrigin + "/healthz", {
+        fetch(origin + "/healthz", {
           signal: AbortSignal.timeout(500),
         }).then(
           (r) => r.ok,
@@ -461,41 +405,163 @@ test("a refused cloud issue create (STORAGE_LIMIT_EXCEEDED) followed by the same
     );
     if (typeof minted["token"] !== "string")
       throw new Error("Missing device credential");
-    await a.call(
-      ["remote", "connect", origin, "--token-stdin", "--project", project],
-      minted["token"],
-    );
-    const argv = [
-      "issue",
-      "create",
-      "--input",
-      JSON.stringify({ title: "retry after storage limit", kind: "task" }),
-    ];
-    const first = await a.run(argv);
-    expect(first).toMatchObject({
-      ok: false,
-      error: { code: "STORAGE_LIMIT_EXCEEDED" },
-    });
-    const pendingFile = readdirSync(a.home, {
-      recursive: true,
-      encoding: "utf8",
-    }).find((p) => p.endsWith("pending-writes.json"));
-    expect(pendingFile).toBeDefined();
-    expect(readFileSync(join(a.home, pendingFile!), "utf8")).toBe("[]");
-    const second = await a.run(argv);
-    expect(second).toMatchObject({
-      ok: true,
-      result: { id: project + "-1", title: "retry after storage limit" },
-    });
-    expect(second.warnings.map((w) => w.code)).not.toContain("WRITE_RECOVERED");
-    expect(seen).toHaveLength(2);
-    expect(seen[0]!.requestId).toBeDefined();
-    expect(seen[1]!.requestId).not.toBe(seen[0]!.requestId);
-    expect(seen[1]!.replayOnly).toBeUndefined();
-    const list = await a.issue("list");
-    expect(list["items"] as unknown[]).toHaveLength(1);
+    const token = minted["token"];
+    const useOrigin = async (url: string) => {
+      await a.call(
+        ["remote", "connect", url, "--token-stdin", "--project", project],
+        token,
+      );
+    };
+    await run(a, origin, useOrigin);
   } finally {
     await stop();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+for (const refused of [
+  {
+    code: "STORAGE_LIMIT_EXCEEDED",
+    message: "Project storage limit exceeded",
+    retry: "never",
+  },
+  {
+    code: "QUOTA_EXHAUSTED",
+    message: "Durable Object daily quota exhausted; retry after 00:00 UTC",
+    retry: "safe",
+  },
+] as const)
+  test(`a refused cloud issue create (${refused.code}) followed by the same command does not replay the old refusal`, async () => {
+    let refuse = true;
+    const seen: { requestId?: string; replayOnly?: boolean }[] = [];
+    let backendOrigin = "";
+    const proxy = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks);
+        const isCommand =
+          req.method === "POST" && req.url?.endsWith("/command");
+        if (isCommand) {
+          const parsed = JSON.parse(body.toString("utf8")) as {
+            op?: string;
+            requestId?: string;
+            replayOnly?: boolean;
+          };
+          if (parsed.op === "issue.create") {
+            seen.push({
+              ...(parsed.requestId === undefined
+                ? {}
+                : { requestId: parsed.requestId }),
+              ...(parsed.replayOnly === undefined
+                ? {}
+                : { replayOnly: parsed.replayOnly }),
+            });
+            if (refuse) {
+              refuse = false;
+              const payload = JSON.stringify({
+                ok: false,
+                status: "FAIL",
+                warnings: [],
+                error: refused,
+              });
+              res.writeHead(503, {
+                "content-type": "application/json",
+                "content-length": String(Buffer.byteLength(payload)),
+              });
+              res.end(payload);
+              return;
+            }
+          }
+        }
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === "string" && k !== "host" && k !== "content-length")
+            headers[k] = v;
+        }
+        if (body.length > 0) headers["content-length"] = String(body.length);
+        const upstream = await fetch(backendOrigin + (req.url ?? "/"), {
+          method: req.method ?? "GET",
+          headers,
+          ...(body.length > 0 ? { body } : {}),
+        });
+        const reply = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          "content-type":
+            upstream.headers.get("content-type") ?? "application/json",
+          "content-length": String(reply.length),
+        });
+        res.end(reply);
+      })().catch((error: unknown) => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end(String(error));
+      });
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        proxy.listen(0, "127.0.0.1", resolve),
+      );
+      const proxyOrigin =
+        "http://127.0.0.1:" + (proxy.address() as AddressInfo).port;
+      await withLoopbackHost(async (a, origin, useOrigin) => {
+        backendOrigin = origin;
+        await useOrigin(proxyOrigin);
+        const argv = [
+          "issue",
+          "create",
+          "--input",
+          JSON.stringify({
+            title: "retry after " + refused.code,
+            kind: "task",
+          }),
+        ];
+        const first = await a.run(argv);
+        expect(first).toMatchObject({
+          ok: false,
+          error: { code: refused.code },
+        });
+        expect(readPending(a.home)).toBe("[]");
+        const second = await a.run(argv);
+        expect(second).toMatchObject({
+          ok: true,
+          result: {
+            id: project + "-1",
+            title: "retry after " + refused.code,
+          },
+        });
+        expect(second.warnings.map((w) => w.code)).not.toContain(
+          "WRITE_RECOVERED",
+        );
+        expect(seen).toHaveLength(2);
+        expect(seen[0]!.requestId).toBeDefined();
+        expect(seen[1]!.requestId).not.toBe(seen[0]!.requestId);
+        expect(seen[1]!.replayOnly).toBeUndefined();
+        const list = await a.issue("list");
+        expect(list["items"] as unknown[]).toHaveLength(1);
+      });
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
+  }, 30000);
+
+test("a cloud issue comment on a missing issue returns NOT_FOUND twice and clears pending", async () => {
+  await withLoopbackHost(async (a, origin, useOrigin) => {
+    await useOrigin(origin);
+    await a.issue("create", { title: "seed", kind: "task" });
+    const argv = [
+      "issue",
+      "comment",
+      "--input",
+      JSON.stringify({ id: project + "-999", body: "missing" }),
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = await a.run(argv);
+      expect(reply).toMatchObject({
+        ok: false,
+        error: { code: "NOT_FOUND" },
+      });
+      expect(!reply.ok && reply.error.message).not.toContain("unknown");
+      expect(readPending(a.home)).toBe("[]");
+    }
+  });
 }, 30000);
