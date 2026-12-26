@@ -16,7 +16,10 @@ const ROLES = ["owner", "admin", "member", "agent", "viewer"] as const;
 const okInt = (n: number, min = 1) => Number.isSafeInteger(n) && n >= min;
 const over = (u: number, d: number, m: number) => u > m || d > m - u;
 const isList = (v: unknown) => Array.isArray(v) && v.length >= 2;
-const bodyOf = ({ signatures: _s, ...rest }: TeamPolicy) => rest;
+const bodyOf = ({
+  signatures: _s,
+  ...rest
+}: Omit<TeamPolicy, "signatures"> & { signatures?: unknown }) => rest;
 
 export type TeamPolicyRole = (typeof ROLES)[number];
 export type TeamPolicyAnchor = TeamPolicy["quorum"];
@@ -109,7 +112,7 @@ function parsePolicy(raw: unknown) {
 export function teamPolicySigningPayload(
   u: Omit<TeamPolicy, "signatures">,
 ): Uint8Array {
-  return Buffer.from(`${TEAM_POLICY_DOMAIN}\n${canonicalJson(u)}`);
+  return Buffer.from(`${TEAM_POLICY_DOMAIN}\n${canonicalJson(bodyOf(u))}`);
 }
 export function verifyTeamPolicy(
   raw: unknown,
