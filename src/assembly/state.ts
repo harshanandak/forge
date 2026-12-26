@@ -494,7 +494,9 @@ export class LocalState {
             undefined,
             () => {
               verify();
-              return openAuthorityLock(dirname(path), { scope: "device-records" });
+              return openAuthorityLock(dirname(path), {
+                scope: "device-records",
+              });
             },
             this.#upgrade,
           );
