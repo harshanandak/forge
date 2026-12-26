@@ -13,6 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -236,9 +237,7 @@ test("a restore fence appearing during staging prevents publication into a missi
   const fence = f.path + ".restore-lock";
   await rejects(
     write(
-      f.state(async () => {
-        writeFileSync(fence, "");
-      }),
+      f.state(() => writeFile(fence, "")),
       "first",
     ),
     /fenced for restore/,
