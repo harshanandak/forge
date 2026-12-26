@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { COMPACT_MCP_OPERATIONS } from "../../src/assembly/mcp.ts";
 import { discoveryOperations } from "../../src/surface/discovery.ts";
@@ -106,11 +107,18 @@ async function withMcpServer(
       error?: { code: number; message: string };
     }>,
   ) => Promise<void>,
-): Promise<void> {
+  client?: {
+    cwd: string;
+    roots?: string[] | "silent" | "disconnect" | "error";
+    modern?: boolean;
+    change?: boolean;
+    earlyList?: boolean;
+  },
+): Promise<string> {
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(join(root, ".forge", "config.yaml"), config);
   const child = spawn(node, [bin, "--mcp"], {
-    cwd: root,
+    cwd: client?.cwd ?? root,
     env: {
       ...process.env,
       FORGE_DEVICE_ROOT: join(root, "device"),
@@ -121,13 +129,53 @@ async function withMcpServer(
   });
   const lines = createInterface({ input: child.stdout });
   const replies = lines[Symbol.asyncIterator]();
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
+  const closed = new Promise<number | null>((done) =>
+    child.once("close", done),
+  );
+  const clientInfo = { name: "compact-stdio", version: "1.0.0" };
+  const capabilities = client?.roots ? { roots: { listChanged: true } } : {};
+  const meta = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": clientInfo,
+    "io.modelcontextprotocol/clientCapabilities": capabilities,
+  };
+  let requests = 0;
   let nextId = 0;
   const rpc = async (method: string, params: object = {}) => {
+    if (client?.modern) params = { ...params, _meta: meta };
     const id = ++nextId;
     child.stdin.write(
       `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
     );
-    const reply = await replies.next();
+    let reply = await replies.next();
+    if (!reply.done) {
+      const frame = JSON.parse(reply.value) as { method?: string; id: number };
+      if (frame.method === "roots/list") {
+        expect(++requests).toBe(1);
+        const roots = client?.roots;
+        if (Array.isArray(roots) || roots === "error") {
+          const response =
+            roots === "error"
+              ? { error: { code: -32603, message: "private" } }
+              : { result: { roots: roots.map((uri) => ({ uri })) } };
+          child.stdin.write(
+            JSON.stringify({ jsonrpc: "2.0", id: frame.id, ...response }) +
+              "\n",
+          );
+        }
+        do {
+          reply = await replies.next();
+        } while (
+          !reply.done &&
+          (JSON.parse(reply.value) as { method?: string }).method ===
+            "notifications/cancelled"
+        );
+      }
+    }
     if (reply.done) throw new Error(`MCP closed before answering ${method}`);
     return JSON.parse(reply.value) as {
       id: number;
@@ -139,20 +187,44 @@ async function withMcpServer(
     };
   };
   try {
-    await rpc("initialize", {
-      protocolVersion: "2025-11-25",
-      capabilities: {},
-      clientInfo: { name: "compact-stdio", version: "1.0.0" },
-    });
-    child.stdin.write(
-      '{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
-    );
-    await run(rpc);
+    if (client?.modern) await rpc("server/discover");
+    else {
+      await rpc("initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities,
+        clientInfo,
+      });
+      if (client?.earlyList) await run(rpc);
+      child.stdin.write(
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
+      );
+    }
+    if (client?.roots === "disconnect") {
+      const frame = await replies.next();
+      expect(JSON.parse(String(frame.value))).toMatchObject({
+        method: "roots/list",
+      });
+      requests++;
+    } else {
+      await run(rpc);
+      if (client?.change) {
+        child.stdin.write(
+          '{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}\n',
+        );
+        await run(rpc);
+      }
+    }
   } finally {
     lines.close();
     child.stdin.end();
-    await new Promise<void>((done) => child.once("close", () => done()));
+    expect(await closed).toBe(0);
   }
+  expect(requests).toBe(
+    client?.roots && !client.modern && !client.earlyList && client.cwd !== root
+      ? 1
+      : 0,
+  );
+  return stderr;
 }
 
 test("real stdio forge --mcp honours profile compact and blocks bypasses", async () => {
@@ -295,6 +367,21 @@ test("compact gives the same admission refusal as legacy for an unapproved compa
       },
     );
 
+    const empty = join(root, "empty");
+    mkdirSync(empty);
+    await withMcpServer(
+      root,
+      baseConfig(["  profile: compact"]),
+      async (rpc) => {
+        const reply = await rpc("tools/call", {
+          name: "memory_add",
+          arguments: { text: "note" },
+        });
+        expect(reply.result?.structuredContent).toEqual(legacyRefusal);
+      },
+      { cwd: empty, roots: [pathToFileURL(root).href] },
+    );
+
     await withMcpServer(
       root,
       baseConfig(["  profile: compact"]),
@@ -344,6 +431,116 @@ test("compact gives the same admission refusal as legacy for an unapproved compa
         expect(reply.error).toBeDefined();
       },
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const projectConfig =
+  "schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\nmcp:\n  expose: [issue]\n";
+test("legacy roots bind once, preserve the start project and close on disconnect", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-roots-"));
+  try {
+    const cwd = join(root, "empty");
+    mkdirSync(cwd);
+    const roots = [pathToFileURL(root).href];
+    const read: Parameters<typeof withMcpServer>[2] = async (rpc) => {
+      expect(
+        (await rpc("tools/list")).result?.tools?.map((t) => t.name),
+      ).toContain("issue_list");
+      expect(
+        (await rpc("tools/call", { name: "issue_list", arguments: {} })).result
+          ?.structuredContent,
+      ).toMatchObject({ ok: true });
+    };
+    expect(
+      await withMcpServer(root, projectConfig, read, {
+        cwd,
+        roots,
+        change: true,
+      }),
+    ).toMatch(/restart/i);
+    mkdirSync(join(cwd, ".forge"));
+    writeFileSync(
+      join(cwd, ".forge", "config.yaml"),
+      "schemaVersion: forge.config/1\nblocks: {}\n",
+    );
+    expect(
+      await withMcpServer(root, projectConfig, read, {
+        cwd: root,
+        roots: [pathToFileURL(cwd).href],
+      }),
+    ).toBe("");
+    rmSync(join(cwd, ".forge"), { recursive: true });
+    await withMcpServer(root, projectConfig, async () => {}, {
+      cwd,
+      roots: "disconnect",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("unsupported, invalid and unanswered roots keep start tools with one safe diagnostic", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-roots-"));
+  try {
+    const cwd = join(root, "empty");
+    mkdirSync(cwd);
+    const uri = pathToFileURL(root).href;
+    for (const [roots, reason, modern = false] of [
+      [undefined, /capability/i],
+      [[], /no roots/i],
+      [[uri, uri], /multiple/i],
+      [["https://private.invalid"], /file|failed/i],
+      [[uri + "/private"], /directory/i],
+      ["silent", /timed out|failed/i],
+      ["error", /failed/i],
+      [[uri], /start Forge from the project folder/i, true],
+    ] as const) {
+      const stderr = await withMcpServer(
+        root,
+        projectConfig,
+        async (rpc) => {
+          const names = (await rpc("tools/list")).result?.tools?.map(
+            (t) => t.name,
+          );
+          expect(names).toContain("catalog_list");
+          expect(names).not.toContain("issue_list");
+        },
+        {
+          cwd,
+          ...(roots === undefined
+            ? {}
+            : { roots: typeof roots === "string" ? roots : [...roots] }),
+          modern,
+        },
+      );
+      expect(stderr.trim().split("\n")).toHaveLength(1);
+      expect(stderr).toMatch(reason);
+      expect(stderr).not.toContain("private");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listing tools before initialized keeps the start folder after initialization", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-early-list-"));
+  try {
+    const cwd = join(root, "empty");
+    mkdirSync(cwd);
+    const stderr = await withMcpServer(
+      root,
+      projectConfig,
+      async (rpc) => {
+        const names = (await rpc("tools/list")).result?.tools?.map(
+          (t) => t.name,
+        );
+        expect(names).toContain("catalog_list");
+        expect(names).not.toContain("issue_list");
+      },
+      { cwd, roots: [pathToFileURL(root).href], earlyList: true },
+    );
+    expect(stderr).toMatch(/before initialization/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
