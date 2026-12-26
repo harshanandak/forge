@@ -44,12 +44,15 @@ export const leaseFingerprint = ({
 }: LeaseCommand): string =>
   canonicalJson({ scope, route, subject, holder, generation, ttlMs });
 
-export const requestConflict = (): ForgeFailure =>
-  new ForgeFailure({
-    code: "INPUT_CONFLICT",
-    message: "Request ID belongs to a different input",
-    retry: "reconcile_first",
-  });
+export const requestConflict = (intent = false): ForgeFailure =>
+  new ForgeFailure(
+    {
+      code: "INPUT_CONFLICT",
+      message: "Request ID belongs to a different input",
+      retry: "reconcile_first",
+    },
+    intent ? "intent.conflict" : undefined,
+  );
 
 export const REFUSALS = [
   "INPUT_INVALID",

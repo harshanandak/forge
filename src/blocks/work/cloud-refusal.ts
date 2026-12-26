@@ -8,7 +8,17 @@ export const laneRefusalMessages = {
 } as const;
 Object.freeze(laneRefusalMessages);
 
+const intentOperations = [
+  "issue.create",
+  "issue.comment",
+  "memory.add",
+  "decision.propose",
+  "decision.supersede",
+] as const;
+
 const reasonOperations = {
+  "intent.conflict": intentOperations as readonly string[],
+  "intent.expired": intentOperations as readonly string[],
   "lane.stop_unsupported": ["lane.stop"],
   "lane.dispatch_unsupported": ["lane.dispatch"],
   "lane.resume_unsupported": ["lane.resume"],
@@ -44,10 +54,13 @@ export function checkedCloudRefusalReason(
   id: unknown,
   code: string,
   op: string,
+  intent = false,
 ): CloudRefusalReasonId | undefined {
   if (!isCloudRefusalReasonId(id)) return undefined;
+  const keyed = id === "intent.conflict" || id === "intent.expired";
+  if (keyed && !intent) return undefined;
   const expected =
-    id === "receipt.pr_open" || id === "receipt.pr_closed_unmerged"
+    keyed || id === "receipt.pr_open" || id === "receipt.pr_closed_unmerged"
       ? "INPUT_CONFLICT"
       : "INPUT_INVALID";
   const ops: readonly string[] = reasonOperations[id];

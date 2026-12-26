@@ -308,6 +308,35 @@ test("the lease generation travels in the context, never in the operation input"
 
 const replayWindowMs = 24 * 60 * 60 * 1000;
 
+test("keyed commands distinguish changed input from an expired receipt", async () => {
+  const { f, mcp } = await leased();
+  using _db = f.db;
+  const create = (title: string, now: number) =>
+    mcp(
+      {
+        op: "issue.create",
+        requestId: `intent-${"a".repeat(64)}`,
+        input: { title },
+      },
+      now,
+    );
+  expect(create("Once", time).status).toBe(200);
+  for (const [title, now, reasonId] of [
+    ["Other", time + 1, "intent.conflict"],
+    ["Once", time + replayWindowMs, "intent.expired"],
+  ] as const) {
+    try {
+      create(title, now);
+      throw new Error("expected a refusal");
+    } catch (error) {
+      expect(error).toMatchObject({
+        reasonId,
+        error: { code: "INPUT_CONFLICT" },
+      });
+    }
+  }
+});
+
 test("an intent_id past its replay window refuses instead of writing again", async () => {
   const { f, mcp } = await leased();
   using _db = f.db;
