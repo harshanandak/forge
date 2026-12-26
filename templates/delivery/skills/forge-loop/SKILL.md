@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Every wake: read, route, stop. Read the chosen skill before acting.
 
-See <https://github.com/harshanandak/forge/blob/main/docs/product.md>.
+Features: <https://github.com/harshanandak/forge/blob/main/docs/product.md>
 
 ## Steps
 
@@ -20,7 +20,7 @@ See <https://github.com/harshanandak/forge/blob/main/docs/product.md>.
 
 ## Hard rules
 
-- Workers: one claimed slice, stop at push, never merge; link an open PR to the issue, release the claim, then stop; orchestrator links/runs CI or claims/opens/links if absent.
+- Workers: one claimed slice, stop at push, never merge; link an open PR to the issue, release the claim, then stop; orchestrator owns linking/CI and claims/opens/links a missing PR.
 - Doors: publish, force-push, prod-write, migration-apply, delete-branch, delete-worktree, merge-to-autodeploy, global-config. Require the owner's explicit reply naming that action; silence, "continue" or "fix all" never counts.
 - Proceed on reversible actions without asking. Stop for scope beyond the done boundary or a blocked guard/hook; never route around a block.
 - On LIMIT_REACHED stop and report. Report when timeboxMinutes expire, never later than stopBy. Never start a second worker on the same slice.
