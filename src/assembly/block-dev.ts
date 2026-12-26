@@ -54,11 +54,13 @@ export interface BlockDevHooks {
   ) => Promise<void>;
 }
 
-function toForgeError(error: unknown): ForgeError {
-  if (error instanceof ForgeFailure) return error.error;
+function toForgeError(error: unknown, folder: string, path: string): ForgeError {
+  const hide = (text: string) => text.replaceAll(folder, path);
+  if (error instanceof ForgeFailure)
+    return { ...error.error, message: hide(error.error.message) };
   return {
     code: "BLOCK_EXECUTION_FAILED",
-    message: error instanceof Error ? error.message : String(error),
+    message: hide(error instanceof Error ? error.message : String(error)),
     retry: "never",
   };
 }
@@ -252,7 +254,7 @@ export async function runBlockDev(
               message: "Watched block folder was removed. Dev session ended.",
               retry: "never",
             }
-          : toForgeError(error),
+          : toForgeError(error, folder, input.path),
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
     }

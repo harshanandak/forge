@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -411,6 +412,29 @@ test("block.dev reports the same invalid docs error as block.check", async () =>
     }
   });
 }, 10000);
+
+test("block.dev keeps the block folder out of reload errors", async () => {
+  await withTempProject(async (root) => {
+    createBlockScaffold(root, { path: "./sample" });
+    const folder = realpathSync.native(join(root, "sample"));
+    for (const [name, text] of [
+      ["forge.block.json", "[]"],
+      ["forge.block.json", undefined],
+    ] as const) {
+      if (text === undefined) rmSync(join(folder, name));
+      else writeFileSync(join(folder, name), text);
+      const result = await runBlockDev(
+        root,
+        { path: "./sample", op: "sample.run", watch: false },
+        { approve: allowApproval },
+      );
+      expect(result.events[0]?.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(
+        JSON.stringify(folder).slice(1, -1),
+      );
+    }
+  });
+}, 30_000);
 
 test("block.dev exits after the watched folder disappears", async () => {
   await withTempProject(async (root) => {
