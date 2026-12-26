@@ -118,6 +118,9 @@ async function fixture(seedLink = true, pullUrl = url) {
     prBranch: "",
     localHead: "",
     retained: "",
+    origin: "",
+    hostname: "",
+    sshCommand: "",
     ignored: "",
     indexEntries: "",
     truncateIndex: false,
@@ -238,7 +241,11 @@ async function fixture(seedLink = true, pullUrl = url) {
           flags.privateRefs.add(args[2].split(":")[1]!);
           flags.afterFetch?.();
         }
-        if (args[0] === "pr") {
+        if (args.includes("remote.origin.url") || args[1] === "get-url")
+          stdout = flags.origin;
+        else if (args.includes("core.sshCommand")) stdout = flags.sshCommand;
+        else if (args[0] === "-G") stdout = "hostname " + flags.hostname;
+        else if (args[0] === "pr") {
           if (args[2] === pullUrl) flags.duringReceiptCheck?.();
           stdout = JSON.stringify({
             state: flags.prState,
@@ -1624,3 +1631,88 @@ for (const mode of [
       await f.dispose();
     }
   }, 30_000);
+
+test("SSH alias closes against the resolved PR repository", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "ssh://git@github-work/example/repo.git";
+    f.flags.hostname = "github.com";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls).toContainEqual(["-G", "-l", "git", "github-work"]);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+for (const host of ["github.com", "github-work"])
+  test(`SSH over port 443 closes against github.com for ${host}`, async () => {
+    const f = await fixture();
+    try {
+      f.flags.origin = `git@${host}:example/repo.git`;
+      f.flags.hostname = "ssh.github.com";
+      expect(await f.close()).toMatchObject({ removed: true });
+    } finally {
+      await f.dispose();
+    }
+  }, 30000);
+
+test("a custom Git SSH command keeps the remote's own host", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github.com:example/repo.git";
+    f.flags.sshCommand = "ssh -F other-config";
+    f.flags.hostname = "other.example";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls.some((args) => args[0] === "-G")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+test("SSH alias pointing elsewhere refuses cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github-work:example/repo.git";
+    f.flags.hostname = "other.example";
+    expect((await refusal(() => f.close())).message).toContain(
+      "other.example/example/repo",
+    );
+    expect(f.flags.present).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+test("pending close accepts explicit discard after ignored files block cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.failCleanup = true;
+    await expect(f.close()).rejects.toThrow("INPUT_CONFLICT");
+    f.flags.ignored = "!! keep.env\0";
+    const blocked = await refusal(() => f.close());
+    expect(blocked.observed?.next).toContainEqual([
+      ...resume,
+      "--discard-ignored",
+    ]);
+    expect(
+      (await refusal(() => f.close({ discardIgnored: true, keepOpen: true })))
+        .message,
+    ).toContain("Resume the pending close arguments");
+    await expect(f.close({ discardIgnored: true })).rejects.toThrow(
+      "INPUT_CONFLICT",
+    );
+    expect(f.files.get(`forge-lane-close-${id}.json`)).toContain(
+      '"discardIgnored":true',
+    );
+    expect((await refusal(() => f.close())).message).toContain(
+      "Resume the pending close arguments",
+    );
+    f.flags.failCleanup = false;
+    expect(await f.close({ discardIgnored: true })).toMatchObject({
+      removed: true,
+    });
+    expect(f.comments()).toHaveLength(1);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
