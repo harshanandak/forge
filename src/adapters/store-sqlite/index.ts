@@ -22,7 +22,10 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
-import { openDeviceTrustReadGuard, withoutAuthorityBusyWait } from "./authority-lock.ts";
+import {
+  openDeviceTrustReadGuard,
+  withoutAuthorityBusyWait,
+} from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
@@ -354,8 +357,13 @@ async function deviceRecordPath(
       prepareDeviceDirectories(root, true);
     });
   }
-  if (initialize && lstatSync(records, { throwIfNoEntry: false })?.nlink === 2) {
-    const exit = (await openDeviceTrustReadGuard(root, "records.sqlite.lock"))();
+  if (
+    initialize &&
+    lstatSync(records, { throwIfNoEntry: false })?.nlink === 2
+  ) {
+    const exit = (
+      await openDeviceTrustReadGuard(root, "records.sqlite.lock")
+    )();
     using _publication = { [Symbol.dispose]: exit };
     exit.verify?.();
   }

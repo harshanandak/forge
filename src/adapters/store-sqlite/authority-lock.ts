@@ -40,7 +40,8 @@ const paths = new Map<string, string>();
 const locks = new Map<string, Shared>();
 const deviceTrustLock = "trust.sqlite.lock";
 const recordsLock = "records.sqlite.lock";
-const recordsBusy = "Another Forge process is creating the device record store; try again.";
+const recordsBusy =
+  "Another Forge process is creating the device record store; try again.";
 const deviceTrustBusy =
   "Another Forge process is writing to the device trust store; try again.";
 let noWait = 0;
@@ -85,7 +86,8 @@ export async function openDeviceTrustReadGuard(
   name: typeof deviceTrustLock | typeof recordsLock = deviceTrustLock,
 ): Promise<() => StoreGuardExit> {
   const connect = await loadBinding();
-  const unsafe = () => unsafeLock(name === recordsLock ? "device records" : "device trust", name);
+  const unsafe = () =>
+    unsafeLock(name === recordsLock ? "device records" : "device trust", name);
   return () => {
     try {
       let file: ReturnType<typeof authorityFile>;
@@ -148,16 +150,26 @@ export async function openAuthorityLock(
 ): Promise<AuthorityLock> {
   const device = hooks.scope !== undefined;
   const records = hooks.scope === "device-records";
-  const scope = records ? "device records" : device ? "device trust" : "project";
-  const name = records ? recordsLock : device ? deviceTrustLock : ".forge/authority.lock";
+  const scope = records
+    ? "device records"
+    : device
+      ? "device trust"
+      : "project";
+  const name = records
+    ? recordsLock
+    : device
+      ? deviceTrustLock
+      : ".forge/authority.lock";
   const unsafe = () => unsafeLock(scope, name);
   const poisoned = () =>
     refusal(
       `The ${scope} write-authority lock could not be released. Restart Forge.`,
     );
-  const contention = records ? recordsBusy : device
-    ? deviceTrustBusy
-    : "Another Forge process is changing this project's write authority; try again.";
+  const contention = records
+    ? recordsBusy
+    : device
+      ? deviceTrustBusy
+      : "Another Forge process is changing this project's write authority; try again.";
   const connect = await loadBinding();
   try {
     const file = authorityFile(root, name);

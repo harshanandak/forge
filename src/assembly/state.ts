@@ -297,12 +297,19 @@ export class LocalState {
   async #initializeMissing(signal?: AbortSignal, busyTimeoutMs?: number) {
     const pending = this.#stage();
     if (pending)
-      await this.#publish(pending, async (staged) => {
-        await staged.open(true, signal, false, busyTimeoutMs);
-      }, false, signal);
+      await this.#publish(
+        pending,
+        async (staged) => {
+          await staged.open(true, signal, false, busyTimeoutMs);
+        },
+        false,
+        signal,
+      );
   }
   #stage() {
-    const security = this.#deviceRecords ? deviceStoreSecurity(false) : storeSecurity();
+    const security = this.#deviceRecords
+      ? deviceStoreSecurity(false)
+      : storeSecurity();
     const files = security
       ? securedFileOps(security, this.#directories)
       : this.#directories;
@@ -475,8 +482,17 @@ export class LocalState {
         existingOnly,
         busyTimeoutMs,
         async (path, verify) => {
-          const creator = new LocalState(path, sqliteStore, undefined, undefined, undefined, verify, undefined,
-            () => openAuthorityLock(dirname(path), { scope: "device-records" }), this.#upgrade);
+          const creator = new LocalState(
+            path,
+            sqliteStore,
+            undefined,
+            undefined,
+            undefined,
+            verify,
+            undefined,
+            () => openAuthorityLock(dirname(path), { scope: "device-records" }),
+            this.#upgrade,
+          );
           creator.#deviceRecords = true;
           await creator.#initializeMissing(signal, busyTimeoutMs);
         },
