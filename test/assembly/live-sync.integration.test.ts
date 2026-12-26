@@ -143,6 +143,15 @@ test("built CLI refresher receives a push, replays one missed change and loses a
           .get(id, title);
       const update = (title: string, expectRevision: number) =>
         a.issue("update", { id, title, expectRevision });
+      const repliesUnread = () =>
+        until(
+          "replies no longer read",
+          () =>
+            !db
+              .query("SELECT 1 FROM replies WHERE read_at >= ?")
+              .get(Date.now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS),
+          4000,
+        );
       expect(cached("Amber")).toBe(true);
       events.length = 0;
       changes.length = 0;
@@ -160,14 +169,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       );
       await update("Away", 2);
       expect(cached("Live")).toBe(true);
-      await until(
-        "replies no longer read",
-        () =>
-          !db
-            .query("SELECT 1 FROM replies WHERE read_at >= ?")
-            .get(Date.now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS),
-        4000,
-      );
+      await repliesUnread();
       events.length = 0;
       const resume = performance.now();
       proxy.resume();
@@ -179,6 +181,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       );
       expect(events[0]).toBe("replay");
       expect(new Set(events.slice(1))).toEqual(new Set(["fetch"]));
+      await repliesUnread();
       const response = await fetch(origin + "/p/" + project + "/revoke", {
         method: "POST",
         redirect: "error",
