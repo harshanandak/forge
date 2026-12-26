@@ -611,3 +611,65 @@ test(
   },
   timeout,
 );
+
+test(
+  "R2 rejects damaged, reordered, missing, extra, truncated and wrongly sealed pages before writes",
+  async () => {
+    const source = await populated();
+    using _source = source.db;
+    const { manifest, pages, pin } = (await exportOver(source)).body.value!;
+    const encode = (items: typeof pages) =>
+      encodePortable(manifest, items, pin);
+    const first = pages[0]!;
+    const valid = encode(pages);
+    const r2 = fakeR2();
+    const r2Key = objectKeyOf(source.seal(), manifest.format, valid);
+    r2.objects.set(r2Key, valid);
+    const control = guardFixture(r2Env(r2), {
+      key: String(source.env.V3_SEAL_KEY),
+      id: source.seal().scope,
+    });
+    using _control = control.db;
+    expect(
+      await control.send("restore", {
+        format: "forge-cloud-portable-r2/1",
+        pin,
+        r2Key,
+      }),
+    ).toMatchObject({ status: 200 });
+    for (const bytes of [
+      encode([{ ...first, body: first.body + "!" }, ...pages.slice(1)]),
+      encode([pages[1]!, first, ...pages.slice(2)]),
+      encode(pages.slice(1)),
+      encode([...pages, first]),
+      valid.subarray(0, -1),
+      valid,
+    ]) {
+      const r2 = fakeR2();
+      const target = guardFixture(r2Env(r2), {
+        key: bytes === valid ? newKey() : String(source.env.V3_SEAL_KEY),
+        id: source.seal().scope,
+      });
+      using _target = target.db;
+      const r2Key = objectKeyOf(source.seal(), manifest.format, bytes);
+      r2.objects.set(r2Key, bytes);
+      const effects = target.observeEffects();
+      expect(
+        await target.send("restore", {
+          format: "forge-cloud-portable-r2/1",
+          pin,
+          r2Key,
+        }),
+      ).toMatchObject({
+        status: 400,
+        body: { error: { code: "RESTORE_INVALID_ROW" } },
+      });
+      expect(effects()).toEqual({
+        sqlWriteAttempts: 0,
+        alarmWrites: 0,
+        sqlAndKvIntact: true,
+      });
+    }
+  },
+  timeout,
+);
