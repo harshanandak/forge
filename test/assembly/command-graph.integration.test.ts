@@ -531,6 +531,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_accept",
   "memory_add",
   "memory_attach",
+  "memory_blame",
   "memory_diff",
   "memory_export",
   "memory_forget",
