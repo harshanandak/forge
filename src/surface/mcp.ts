@@ -350,6 +350,12 @@ export function createMcpHandlers(
           admit: (blockId, op, dryRun, input) =>
             catalog.admit!(blockId, op, dryRun, input),
         }),
+    ...(catalog.disabledBlockHint === undefined
+      ? {}
+      : { disabledBlockHint: (noun) => catalog.disabledBlockHint!(noun) }),
+    ...(catalog.declaresOperation === undefined
+      ? {}
+      : { declaresOperation: (op) => catalog.declaresOperation!(op) }),
   };
   const listed = (candidate: McpCandidate, prefix?: string) => {
     const tool = projectMcpTool(publishable(candidate), prefix);

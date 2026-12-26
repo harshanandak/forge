@@ -101,7 +101,7 @@ export function renderHelp(
     ...(op === undefined && rootDescription !== undefined
       ? [rootDescription, ""]
       : []),
-    `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
+    `Usage: forge${op === undefined || entries.length === 0 ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];
   if (op === undefined) {

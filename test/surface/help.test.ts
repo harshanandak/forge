@@ -83,7 +83,7 @@ test("help is concise text by default and the full contract needs --json", async
   ).toBe(0);
 }, 30000);
 
-test("only help that matches nothing asks which block is disabled", async () => {
+test("only help or a command that matches nothing asks which block is disabled", async () => {
   const asked: string[] = [];
   const catalog = {
     ...fakeCatalog(),
@@ -98,15 +98,16 @@ test("only help that matches nothing asks which block is disabled", async () => 
     ["sample", "echo", "--help"],
     ["sample", "missing", "--help"],
     ["sample", "echo", "hello"],
-    ["other", "run"],
   ])
     await runCli(catalog, args);
   expect(asked).toEqual([]);
+  const run = await runCli(catalog, ["other", "run"]);
+  expect(run.envelope).toMatchObject({ error: { hint: "Enable it." } });
   const other = await runCli(catalog, ["other", "run", "--help"]);
   expect(other.stdout).toContain("  No matching commands.\n  Enable it.\n");
   const unknown = await runCli(catalog, ["missing", "--help"]);
   expect(unknown.stdout).toContain("  No matching commands.\n\n");
-  expect(asked).toEqual(["other", "missing"]);
+  expect(asked).toEqual(["other", "other", "missing"]);
 }, 30000);
 
 test("help uses resolved arguments while JSON keeps references, and command examples follow the noun", async () => {
