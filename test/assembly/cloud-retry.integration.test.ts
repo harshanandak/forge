@@ -99,6 +99,7 @@ for (const scenario of [
   "pipe",
   "create",
   "concurrent",
+  "distinct",
   "expired",
   "forgotten",
   "explicit",
@@ -172,7 +173,7 @@ for (const scenario of [
         }
         const create = async (c: typeof a, title: string) =>
           String((await c.issue("create", { title, kind: "task" }))["id"]);
-        const id = await create(a, "seed");
+        const id = scenario === "create" ? "" : await create(a, "seed");
         const args = (verb: string, input: object) => [
           "issue",
           verb,
@@ -192,22 +193,41 @@ for (const scenario of [
         };
         if ("${mode}" === "output") process.stdout.write = () => process.kill(process.pid,"SIGKILL");
       `;
-          const child = spawn(
-            "node",
-            [
-              "--import",
-              "data:text/javascript," + encodeURIComponent(script),
-              bin,
-              ...argv,
-            ],
-            { cwd: a.cwd, env: a.env },
-          );
-          if (mode === "pipe") child.stdout.destroy();
-          await once(child, "close");
-          const { exitCode: code, signalCode: signal } = child;
-          if (mode === "kill" || mode === "output")
-            expect(signal).toBe("SIGKILL");
-          else expect(code).not.toBe(0);
+          const launch = [
+            "--import",
+            "data:text/javascript," + encodeURIComponent(script),
+            bin,
+            ...argv,
+          ];
+          if (mode === "pipe") {
+            const child = spawn("node", launch, {
+              cwd: a.cwd,
+              env: a.env,
+              timeout: 6000,
+            });
+            child.stdin.end();
+            child.stderr.resume();
+            child.stdout.destroy();
+            await once(child, "close");
+            expect(child.exitCode).not.toBe(0);
+            return;
+          }
+          const out = await spawnCapture("node", launch, {
+            cwd: a.cwd,
+            env: a.env,
+            timeout: 6000,
+          });
+          expect(out.error).toBeNull();
+          if (mode === "drop") {
+            expect(out.status).not.toBe(0);
+            expect(JSON.parse(out.stdout)).toMatchObject({
+              ok: false,
+              error: { code: "UNAVAILABLE" },
+            });
+          } else if (process.platform === "win32") {
+            expect(out.status).toBeGreaterThan(0);
+            expect(out.stdout).toBe("");
+          } else expect(out.signal).toBe("SIGKILL");
         };
         const comments = async () =>
           (await a.issue("comments", { id }))["records"] as {
@@ -243,19 +263,30 @@ for (const scenario of [
           const changed = await create(a, "changed title");
           const recovered = await a.run(original);
           expect(recovered.ok && recovered.result).toMatchObject({
-            id: project + "-2",
+            id: project + "-1",
           });
           expect(recovered.warnings.map((w) => w.code)).toContain(
             "WRITE_RECOVERED",
           );
-          expect(changed).toBe(project + "-3");
-          expect(await create(a, "lost title")).toBe(project + "-4");
-        } else if (scenario === "concurrent") {
+          expect(changed).toBe(project + "-2");
+          expect(await create(a, "lost title")).toBe(project + "-3");
+        } else if (scenario === "concurrent" || scenario === "distinct") {
           const argv = args("comment", { id, body: "same" });
           await fault(argv, "drop");
-          await a.issue("comment", { id, body: "different" });
-          const other = await create(a, "other");
-          await a.issue("comment", { id: other, body: "same" });
+          if (scenario === "distinct") {
+            await a.issue("comment", { id, body: "different" });
+            const other = await create(a, "other");
+            await a.issue("comment", { id: other, body: "same" });
+            await a.call(argv);
+            expect((await comments()).map((c) => c.value.body)).toEqual([
+              "same",
+              "different",
+            ]);
+            expect(
+              (await a.issue("comments", { id: other }))["records"],
+            ).toHaveLength(1);
+            return;
+          }
           const script = `
         import {ClientRequest} from "node:http";
         const emit=ClientRequest.prototype.emit;
@@ -289,18 +320,19 @@ for (const scenario of [
             return JSON.parse(await text) as ResultEnvelope;
           });
           await Promise.all(
-            children.map((child) => once(child.stderr, "data")),
+            children.map((child, i) =>
+              Promise.race([
+                once(child.stderr, "data"),
+                replies[i]!.then(() => {
+                  throw new Error("Replay exited before readiness");
+                }),
+              ]),
+            ),
           );
           for (const child of children) child.stdin.end("go");
           const [first, second] = await Promise.all(replies);
           expect(first).toEqual(second);
-          expect((await comments()).map((c) => c.value.body)).toEqual([
-            "same",
-            "different",
-          ]);
-          expect(
-            (await a.issue("comments", { id: other }))["records"],
-          ).toHaveLength(1);
+          expect((await comments()).map((c) => c.value.body)).toEqual(["same"]);
         } else if (scenario === "explicit") {
           const keyed = args("comment", {
             id,
@@ -348,10 +380,14 @@ for (const scenario of [
           const expired = await a.run(stale);
           expect(expired).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
           expect(!expired.ok && expired.error.message).toContain("unknown");
-          expect((await a.run(stale)).ok).toBe(false);
-          expect(
-            (await comments()).filter((c) => c.value.body === "stale"),
-          ).toHaveLength(1);
+          const [again, records] = await Promise.all([
+            a.run(stale),
+            comments(),
+          ]);
+          expect(again.ok).toBe(false);
+          expect(records.filter((c) => c.value.body === "stale")).toHaveLength(
+            1,
+          );
         }
       } finally {
         await stop();
