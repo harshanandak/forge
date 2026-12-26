@@ -7,7 +7,8 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import type { BigIntStats } from "node:fs";
+import { statfs } from "node:fs/promises";
+import type { BigIntStats, BigIntStatsFs } from "node:fs";
 import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { fileLimitExceeded } from "../../core/config/files.ts";
 import { sameFile } from "./durable-io.ts";
@@ -223,4 +224,8 @@ export function nodeProjectPathProbe(projectRoot: string): ProjectPathProbe {
       }
     },
   };
+}
+
+export function diskSpace(path: string): Promise<BigIntStatsFs> {
+  return statfs(path, { bigint: true });
 }

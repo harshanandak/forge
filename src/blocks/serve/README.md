@@ -16,6 +16,17 @@ data directory. Enable the builtin `forge/serve` block, then:
 - `forge serve restore --from <dir> --data-dir <dir>` restores a verified
   backup into an empty data directory; offline only.
 
+Restore reports the backup time in UTC. Changes made after the backup are
+lost. Issue, comment, note and decision numbers used since then may be
+given to different work, so older references can point to the wrong item.
+Refresh clients. Check writes sent just before the restore before sending
+them again.
+
+Restore checks all databases before moving any of them and moves the
+registry last. If interrupted, restore again into a clean, empty directory.
+Startup and admin commands refuse an incomplete restore. Leave the backup
+unchanged and use it for the retry.
+
 The host mounts the v3 engine: health check, per-project queues, admin
 and device bearer auth, body bounds, graceful shutdown, typed commands,
 raw leases and admin device management.

@@ -105,6 +105,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/cloud-reply-cache-hit-modules.integration.test.ts":
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
+  "test/assembly/cloud-retry.integration.test.ts":
+    "Launches selected Node for the loopback host and isolated CLI delivery fault scenarios.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
   "test/assembly/early-exit.integration.test.ts":
@@ -279,6 +281,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/backup.integration.test.ts":
+    "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":
     "Launches selected Node to start built Serve commands at the same time.",
   "test/serve/reader.integration.test.ts":

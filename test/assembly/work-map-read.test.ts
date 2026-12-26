@@ -427,3 +427,82 @@ test("a pattern scan that exceeds the work budget yields an incomplete snapshot"
     reasons: [{ kind: "resolution-budget", issue: "work-1" }],
   });
 });
+
+function olderGitFixture(
+  path: string,
+  configResult: ProcessResult,
+  items: readonly Issue[] = [],
+) {
+  const f = fixture(items);
+  f.ports.process = {
+    resolve: () => ({ kind: "resolved", path }),
+    run: (_git, args) => {
+      f.gitCalls.push([...args]);
+      if (args.includes("--no-lazy-fetch"))
+        return Promise.resolve(
+          output("", {
+            exitCode: 129,
+            stderr: "unknown option: --no-lazy-fetch\n",
+          }),
+        );
+      const verb = args[1] ?? "";
+      if (verb === "config") return Promise.resolve(configResult);
+      return Promise.resolve(f.gitOutputs[verb] ?? output("", { exitCode: 1 }));
+    },
+  };
+  return f;
+}
+
+test("Git without --no-lazy-fetch still reads non-partial repos and caches support per process", async () => {
+  const f = olderGitFixture("git-old-non-partial", output("", { exitCode: 1 }));
+  const first = await f.read();
+  expect(first).toMatchObject({
+    complete: true,
+    defaultSha,
+    trackedPaths: ["src/ui/ask.rs", "src/other.ts"],
+  });
+  expect(
+    f.gitCalls.filter((args) => args.includes("--no-lazy-fetch")),
+  ).toHaveLength(1);
+  expect(f.gitCalls.filter((args) => args[1] === "config")).toHaveLength(1);
+  f.gitCalls.length = 0;
+  const second = await f.read();
+  expect(second).toMatchObject({ complete: true, defaultSha });
+  expect(
+    f.gitCalls.filter((args) => args.includes("--no-lazy-fetch")),
+  ).toHaveLength(0);
+  expect(f.gitCalls.filter((args) => args[1] === "config")).toHaveLength(1);
+});
+
+test.each([
+  ["partial clone", output("remote.origin.promisor true\n", { exitCode: 0 })],
+  ["unreadable config", output("", { exitCode: 128, stderr: "bad config" })],
+] as const)(
+  "Git without --no-lazy-fetch refuses a %s without reading objects",
+  async (label, configResult) => {
+    const f = olderGitFixture(`git-old-${label}`, configResult);
+    expect(await f.read()).toMatchObject({
+      complete: false,
+      trackedPaths: [],
+      reasons: [{ kind: "no-lazy-fetch-unsupported", source: "default-ref" }],
+    });
+    expect(
+      f.gitCalls.filter((args) =>
+        args.some((arg) => arg === "ls-tree" || arg === "cat-file"),
+      ),
+    ).toEqual([]);
+  },
+);
+
+test("Git with --no-lazy-fetch passes it without probing promisor config", async () => {
+  const f = fixture();
+  f.ports.process = {
+    ...f.ports.process,
+    resolve: () => ({ kind: "resolved", path: "git-new-lazy-fetch" }),
+  };
+  expect(await f.read()).toMatchObject({ complete: true, defaultSha });
+  expect(f.gitCalls.every((args) => args.includes("--no-lazy-fetch"))).toBe(
+    true,
+  );
+  expect(f.gitCalls.some((args) => args.includes("config"))).toBe(false);
+});

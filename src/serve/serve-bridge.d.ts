@@ -17,6 +17,7 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly accept?: string;
 }
 
 export interface ServeCommandRateLimitOptions {
