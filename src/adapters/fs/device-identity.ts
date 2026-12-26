@@ -213,6 +213,12 @@ export function createDeviceFiles(
     }
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
+    if (
+      folder === "device-access" &&
+      !owned &&
+      (foreign(st) || (st.mode & 0o022) !== 0)
+    )
+      refuse();
     if (owned) {
       if (foreign(st)) refuse();
       if (security) secure(() => security.directory(path, created));
@@ -454,7 +460,10 @@ export function createDeviceFiles(
       ready(true);
       const path = target(AUDIT_FILE);
       if (!present(path)) {
-        const temporary = path + ".new";
+        const temporary =
+          folder === "device-access"
+            ? path + "." + randomUUID() + ".new"
+            : path + ".new";
         const fd = createPrivateFile(temporary, false);
         try {
           writeAllSync(fd, Buffer.from(`${line}\n`));
@@ -527,4 +536,22 @@ export function createDeviceFiles(
 }
 export function deviceSource(path: URL | string): Uint8Array {
   return readFileSync(path);
+}
+
+export function protectedFolders(paths: readonly string[]): string[] {
+  return paths.flatMap((path) => {
+    const absolute = resolve(path);
+    let current = absolute;
+    while (true) {
+      try {
+        lstatSync(current);
+        break;
+      } catch (error) {
+        if (code(error) !== "ENOENT" || dirname(current) === current)
+          throw error;
+        current = dirname(current);
+      }
+    }
+    return [absolute, join(realpathSync(current), relative(current, absolute))];
+  });
 }

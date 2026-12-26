@@ -12,6 +12,7 @@ export { agentSession };
 
 type DirectMethod = "attended" | "attended-code" | "scripts-policy";
 type Evidence = {
+  deadline?: number;
   id: string;
   binding: string;
   method: DirectMethod | "relayed";
@@ -41,7 +42,12 @@ export function consumeOwnerApproval(
   op: string,
   input: unknown,
 ): boolean {
-  const binding = proofs.get(approval)?.operation;
+  const proof = proofs.get(approval);
+  if (proof?.deadline !== undefined && performance.now() >= proof.deadline) {
+    proofs.delete(approval);
+    return false;
+  }
+  const binding = proof?.operation;
   if (binding === undefined || binding !== operationBinding(op, input))
     return false;
   proofs.delete(approval);
@@ -328,6 +334,7 @@ export function unattendedOps(text: string | undefined): {
 }
 /** Evidence that Forge saw first-hand (a typed phrase, or the owner's own policy file). */
 export function directApproval(options: {
+  deadline?: number;
   state: Pick<DeletableStateClient, "put">;
   op: string;
   input: Record<string, unknown>;
@@ -363,7 +370,12 @@ export function directApproval(options: {
     },
     { expectRevision: 0 },
   );
-  return issueProof(options.op, input, { id, binding, method: options.method });
+  return issueProof(options.op, input, {
+    id,
+    binding,
+    method: options.method,
+    ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
+  });
 }
 
 const MEMORY_OWNER_OPS = new Set([

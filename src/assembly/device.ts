@@ -1,6 +1,7 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import {
+  protectedFolders,
   createDeviceFiles,
   deviceSource,
   nodeDeviceIdentity,
@@ -26,6 +27,12 @@ import {
 } from "./approval.ts";
 
 export { deviceCommands };
+export function accessRoot(
+  env: NodeJS.ProcessEnv = process.env,
+  account: () => { homedir: string } = userInfo,
+): string {
+  return env.FORGE_DEVICE_ROOT ?? join(account().homedir, ".forge");
+}
 function codeDigest() {
   const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
   return digest(
@@ -51,7 +58,7 @@ export async function deviceCall(
     bound: InvocationRequest,
     ask: string,
   ) => Promise<OwnerApproval | undefined>,
-  session: { home: string; attended(): boolean } = {
+  session: { home: string; platform?: NodeJS.Platform; attended(): boolean } = {
     get home() {
       return userInfo().homedir;
     },
@@ -69,6 +76,7 @@ export async function deviceCall(
   ),
 ): Promise<ResultEnvelope> {
   const { op, input } = request;
+  const platform = session.platform ?? process.platform;
   const denied: ResultEnvelope = {
     ok: false,
     op,
@@ -76,7 +84,10 @@ export async function deviceCall(
     warnings: [],
     error: {
       code: "ACCESS_DENIED",
-      message: "Device access denied.",
+      message:
+        platform === "linux"
+          ? "Device access denied."
+          : "Device access works only on Linux.",
       retry: "never",
     },
   };
@@ -111,7 +122,7 @@ export async function deviceCall(
       held?.release();
       held = undefined;
       const device = nodeDeviceIdentity(deviceRoot).acquire();
-      if (request.dryRun || process.platform !== "linux" || !session.attended())
+      if (request.dryRun || platform !== "linux" || !session.attended())
         return denied;
       if (!input || typeof input !== "object" || Array.isArray(input))
         return denied;
@@ -141,12 +152,12 @@ export async function deviceCall(
       const home = session.home;
       const roots = {
         home,
-        protectedRoots: [
+        protectedRoots: protectedFolders([
           deviceRoot,
           join(home, ".forge"),
           join(root, ".forge"),
           process.env.FORGE_HOME ?? join(home, ".forge"),
-        ],
+        ]),
       };
       if (
         typeof target === "string" &&
@@ -171,8 +182,13 @@ export async function deviceCall(
         terminalConfirmation +
           escapeDisplayText(JSON.stringify({ op, folder: target, file: name })),
       );
-      if (!proof || !consumeOwnerApproval(proof, op, binding)) return denied;
       held = files.lock();
+      if (
+        !proof ||
+        !consumeOwnerApproval(proof, op, binding) ||
+        !session.attended()
+      )
+        return denied;
       if (op === "device.forget") {
         forget(files);
         return success({ removed: true });
@@ -248,4 +264,36 @@ export async function deviceCall(
   } finally {
     held?.release();
   }
+}
+
+const pending = new Map<string, number>();
+export function countRefusal(root: string, op: string): void {
+  if (!op.startsWith("device.")) return;
+  const count = pending.get(root) ?? 0;
+  pending.set(root, count + 1);
+  if (count) return;
+  setImmediate(() => {
+    const total = pending.get(root) ?? 0;
+    pending.delete(root);
+    try {
+      const files = createDeviceFiles(root, undefined, "device-access");
+      const lock = files.lock();
+      try {
+        const value = files.read("refused.txt") ?? "0000000000 0000000000000";
+        if (!/^\d{10} \d{13}$/.test(value)) return;
+        files.write(
+          "refused.txt",
+          String(
+            Math.min(Number(value.slice(0, 10)) + total, 9999999999),
+          ).padStart(10, "0") +
+            " " +
+            Date.now(),
+        );
+      } finally {
+        lock.release();
+      }
+    } catch {
+      return;
+    }
+  });
 }

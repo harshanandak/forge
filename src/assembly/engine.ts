@@ -1,3 +1,4 @@
+import { deviceOperation } from "./device-command.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
@@ -164,7 +165,7 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
-    if (call.argv.some((arg) => arg === "device" || arg.startsWith("device.")))
+    if (deviceOperation(call.argv))
       return { v: 1, kind: "decline", reason: "foreground" };
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };

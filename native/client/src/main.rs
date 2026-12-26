@@ -45,6 +45,18 @@ fn main() {
 }
 
 fn use_daemon(arguments: &[OsString]) -> bool {
+    let mut args = arguments.iter();
+    while let Some(arg) = args.next() {
+        let word = arg.as_encoded_bytes();
+        if word == b"--input" {
+            args.next();
+        } else if !word.starts_with(b"-") {
+            if word == b"device" || word.starts_with(b"device.") {
+                return false;
+            }
+            break;
+        }
+    }
     let first = arguments.first().map(|a| a.as_encoded_bytes());
     env::var_os("FORGE_DAEMON").as_deref() != Some(OsStr::new("0"))
         && !matches!(first, Some(b"--mcp" | b"--hook" | b"--version" | b"-v"))

@@ -799,3 +799,29 @@ test("commandV3 with readOnly refuses a write op and changes nothing", async () 
     expect(items[0]?.title).toBe("MCP read seed");
   });
 });
+
+test("serve MCP cannot list, describe or call local device operations", async () => {
+  await useHarness(undefined, async (h) => {
+    const device = await mint(h);
+    const names = (await toolList(h, device.token)).map((tool) => tool.name);
+    for (const name of [
+      "device_choose",
+      "device_list",
+      "device_read",
+      "device_forget",
+    ]) {
+      expect(names).not.toContain(name);
+      for (const method of ["catalog_describe", "catalog_call", name]) {
+        const reply = await replyOf(
+          await mcp(
+            h,
+            device.token,
+            callTool(method, method === name ? {} : { op: name }),
+          ),
+        );
+        if (method === name) expect(reply.error?.code).toBe(-32602);
+        else expect(reply.result?.isError).toBe(true);
+      }
+    }
+  });
+});

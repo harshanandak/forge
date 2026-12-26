@@ -225,6 +225,36 @@ if (process.platform !== "linux") {
     });
   }, 10000);
 
+  test("replacement, rename or symlink after open never changes the bytes returned", async () => {
+    for (const action of ["replace", "rename", "link"])
+      await exercise(async (dir, folder) => {
+        const path = join(dir, "sample"),
+          other = join(dir, "other");
+        writeFileSync(path, "original");
+        writeFileSync(other, "different");
+        const original = linuxDeviceFs.openChild;
+        const open = spyOn(linuxDeviceFs, "openChild").mockImplementationOnce(
+          (target) => {
+            const fd = original(target);
+            renameSync(path, join(dir, "moved"));
+            if (action === "replace") renameSync(other, path);
+            if (action === "link") symlinkSync(other, path);
+            return fd;
+          },
+        );
+        try {
+          const result = await folder.read("sample", 64);
+          expect(open).toHaveBeenCalled();
+          if (result.ok)
+            expect(new TextDecoder().decode(result.value.value)).toBe(
+              "original",
+            );
+        } finally {
+          open.mockRestore();
+        }
+      });
+  }, 10000);
+
   test("reads resolve each name after a swap during listing", async () => {
     await exercise(async (dir, folder) => {
       const a = join(dir, "a"),

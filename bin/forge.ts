@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deviceOperation } from "../src/assembly/device-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
       await import("../src/surface/stdin-input.ts");
     const substituted = await substituteInputStdin(argv, process.stdin);
     if (substituted.kind === "limit") {
+      await failedDevice(argv);
       const { failure, respond } = await import("../src/surface/result.ts");
       const response = respond(
         failure("LIMIT_EXCEEDED", inputStdinLimitMessage()),
@@ -43,7 +45,7 @@ async function main(): Promise<void> {
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
   if (
-    argv[0] !== "device" &&
+    !deviceOperation(argv) &&
     daemonMode !== "0" &&
     argv[0] !== "--mcp" &&
     argv[0] !== "--hook"
@@ -102,25 +104,7 @@ async function main(): Promise<void> {
         },
       });
       if (status !== 0 && !invokedDevice) {
-        const args = argv.slice(argv.findIndex((arg) => !arg.startsWith("-")));
-        const op = args[0] === "device" ? "device." + args[1] : args[0];
-        if (op && deviceCommands.some((entry) => entry.op === op)) {
-          const { deviceCall } = await import("../src/assembly/device.ts");
-          await deviceCall(
-            {
-              schemaVersion: "forge.invocation/1",
-              requestId: "invalid",
-              op,
-              input: null,
-              context: {},
-              caller: "human",
-            },
-            true,
-            assembly.deviceRoot,
-            process.cwd(),
-            () => Promise.resolve(undefined),
-          );
-        }
+        await failedDevice(argv);
       }
       return status;
     }),
@@ -128,3 +112,25 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) void main().then(() => guard?.finish());
+
+async function failedDevice(argv: readonly string[]) {
+  const op = deviceOperation(argv);
+  if (!op) return;
+  const { deviceCall, deviceCommands, accessRoot } =
+    await import("../src/assembly/device.ts");
+  if (!deviceCommands.some((entry) => entry.op === op)) return;
+  await deviceCall(
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "invalid",
+      op,
+      input: null,
+      context: {},
+      caller: "human",
+    },
+    true,
+    accessRoot(),
+    process.cwd(),
+    () => Promise.resolve(undefined),
+  );
+}

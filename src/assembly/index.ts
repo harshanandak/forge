@@ -1,4 +1,9 @@
-import { deviceCommands, deviceCall } from "./device.ts";
+import {
+  countRefusal,
+  accessRoot,
+  deviceCommands,
+  deviceCall,
+} from "./device.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -423,6 +428,7 @@ const grantCandidate: McpCandidate = {
 };
 
 export interface AssemblyOptions {
+  readonly accessStorage?: () => string;
   readonly root: string;
   readonly deviceRoot: string;
   /**
@@ -2433,6 +2439,10 @@ async function assemble(
     mcp: boolean,
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
+    refused(op) {
+      if (op.startsWith("device."))
+        countRefusal(options.accessStorage?.() ?? deviceRoot, op);
+    },
     admit(blockId, declaredOp, dryRun, input) {
       if (cloudAuthorityMod !== undefined) {
         cloudAuthorityMod.admitCloud(
@@ -2695,8 +2705,33 @@ async function assemble(
     async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
       if (deviceCommands.some((entry) => entry.op === request.op))
-        return deviceCall(request, foreground, deviceRoot, root, (bound, ask) =>
-          attendedApproval(bound, ask, ask, signal),
+        return deviceCall(
+          request,
+          foreground,
+          options.accessStorage?.() ?? deviceRoot,
+          root,
+          async (bound, ask) => {
+            let deadline = 0;
+            const answer = await codeConfirmation(ask, (text, code, limit) => {
+              deadline = limit;
+              return readAttendedCode(
+                text,
+                code,
+                limit,
+                signal,
+                "Confirmation",
+              );
+            });
+            if (answer !== "confirmed") return;
+            const { direct } = await openApproval(bound);
+            checkCancellation(signal);
+            return directApproval({
+              ...direct,
+              ask: bound.op,
+              method: "attended-code",
+              deadline,
+            });
+          },
         );
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
@@ -5736,6 +5771,7 @@ export function readAttendedCode(
   code: string,
   deadline: number = performance.now() + ATTENDED_CODE_LIFETIME_MS,
   signal?: AbortSignal,
+  label = "Owner confirmation",
 ): Promise<string | undefined> {
   const expiry = new AbortController();
   const promptSignal = signal
@@ -5762,7 +5798,7 @@ export function readAttendedCode(
     if (!canRead()) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
     return terminalReply(
-      `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
+      `${ask}\n${label}: type "${code}" and press Enter: `,
       promptSignal,
     );
   }, promptSignal).finally(() => clearTimeout(timer));
@@ -5822,6 +5858,7 @@ export async function withLocalCommandAssembly<T>(
   const root = process.cwd();
   const assembly = await createAssembly({
     root,
+    accessStorage: accessRoot,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
     singleFlight,
   });
