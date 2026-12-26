@@ -17,7 +17,7 @@
     },
     "project.up": {
       "title": "Set up a project",
-      "summary": "Idempotently initialize project configuration, manifest, skills and custom-block checks without overwriting existing config or starting background processes.",
+      "summary": "Set up this project for Forge. Adds missing configuration, the project file and skills, and checks custom blocks. Existing configuration is kept and no background process starts.",
       "examples": [{ "command": "forge up --check" }]
     },
     "owner.policy": {
@@ -67,7 +67,7 @@
     },
     "block.reconcile": {
       "title": "Reconcile custom blocks",
-      "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",
+      "summary": "Show which custom blocks are ready. For the others, shows the missing admission or effect grants and the commands that fix them. Changes nothing.",
       "examples": [{ "input": {} }]
     },
     "block.revoke": {
