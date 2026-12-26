@@ -1,10 +1,25 @@
 import { localContext } from "#built-assembly";
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  linkSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import {
+  makePrivateTempDirectory,
+  securedFileOps,
+} from "../../src/adapters/store-sqlite/file-ops.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { exitCode } from "../../src/surface/result.ts";
+import { open } from "../blocks/report/fixtures.ts";
 import { done } from "../blocks/memory/lib.ts";
 import {
   fx,
@@ -89,8 +104,66 @@ test("writable promotion refuses a replacement project store before changing its
   });
 }, 30_000);
 
+for (const fault of [
+  "interrupted publication",
+  "unreadable unrelated registration",
+]) {
+  test(`project writes survive ${fault}`, async () => {
+    await using({}, async ({ assembly, call, s }) => {
+      done(await call("issue.create", { title: "Seed" }));
+      await assembly.close();
+      const path = join(s.deviceRoot, "records.sqlite");
+      if (fault === "interrupted publication") {
+        linkSync(
+          path,
+          join(
+            makePrivateTempDirectory(
+              path + ".reinit-",
+              process.platform === "win32"
+                ? securedFileOps(
+                    privateFileGuard(windowsPrivateFiles(), {
+                      requireOwner: "device",
+                    }),
+                  )
+                : undefined,
+            ),
+            "state.sqlite",
+          ),
+        );
+      } else {
+        await using({}, async (other) => {
+          const sibling = await open(other.s.root, s.deviceRoot, s.home, {});
+          try {
+            done(await sibling.call("issue.create", { title: "Other" }));
+          } finally {
+            await sibling.assembly.close();
+          }
+          const db = new Database(path);
+          try {
+            expect(
+              db.run(
+                "UPDATE state_records SET body='!' || substr(body,2) WHERE namespace='forge/core-projects' AND json_extract(body,'$.value.root')=?",
+                [realpathSync.native(other.s.root)],
+              ).changes,
+            ).toBe(1);
+          } finally {
+            db.close();
+          }
+        });
+      }
+      const next = await open(s.root, s.deviceRoot, s.home, {});
+      try {
+        done(await next.call("issue.create", { title: "Healthy" }));
+        expect(statSync(path).nlink).toBe(1);
+      } finally {
+        await next.assembly.close();
+      }
+    });
+  }, 30_000);
+}
+
 test("a different store id under the same manifest leaves the database, WAL and SHM byte-identical", async () => {
-  await using({}, async ({ call, s }) => {
+  await using({}, async ({ call, s, assembly }) => {
     done(await call("issue.create", { title: "Registered" }));
     await using({}, async (other) => {
       done(await other.call("issue.create", { title: "Replacement" }));
@@ -115,10 +188,22 @@ test("a different store id under the same manifest leaves the database, WAL and 
           code: "PROJECT_ID_CONFLICT",
           retry: "reconcile_first",
           repair:
-            "Restore the registered store from backup, then run forge issue list.",
+            "Restore the registered store from backup. For an intentional replacement, move the project to an unregistered folder and run forge issue list there.",
         },
       });
       expect(snapshot()).toEqual(before);
+      await assembly.close();
+      const moved = join(s.dir, "moved");
+      renameSync(s.root, moved);
+      const next = await open(moved, s.deviceRoot, s.home, {});
+      try {
+        expect(
+          JSON.stringify(done((await next.cli(["issue", "list"])).envelope)),
+        ).toContain("Replacement");
+        done(await next.call("issue.create", { title: "Continued" }));
+      } finally {
+        await next.assembly.close();
+      }
     });
   });
 }, 30_000);

@@ -231,9 +231,20 @@ export async function registeredStoreCheck(
   root: string,
   signal?: AbortSignal,
 ): Promise<(owner: StateOwner) => void> {
-  const lease = await device.acquire(false, signal);
+  const lease = await device.acquire(true, signal);
   try {
-    const ids = registrationsAt(lease.value, root);
+    const ids = new Set<string>();
+    const where = canonicalRoot(root);
+    lease.value?.scanReadableValues(
+      REGISTRY_NAMESPACE,
+      REGISTRY_PREFIX,
+      REGISTRY_END,
+      (key, value) => {
+        const entry = registered(value);
+        if (entry && relative(entry.root, where) === "")
+          ids.add(key.slice(REGISTRY_PREFIX.length));
+      },
+    );
     return (owner) => {
       if (ids.size && !ids.has(identityOf(owner) ?? ""))
         throw new ForgeFailure({
@@ -242,7 +253,7 @@ export async function registeredStoreCheck(
             "The project store has moved or been replaced. Its identity differs from the store registered here.",
           retry: "reconcile_first",
           repair:
-            "Restore the registered store from backup, then run forge issue list.",
+            "Restore the registered store from backup. For an intentional replacement, move the project to an unregistered folder and run forge issue list there.",
         });
     };
   } finally {
