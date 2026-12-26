@@ -1,6 +1,9 @@
 import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
 import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
-import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
+import {
+  checkedCloudRefusalReason,
+  laneRefusalMessages,
+} from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
@@ -1155,6 +1158,17 @@ export function commandV3(
     );
   if (host.readOnly === true)
     throw store.fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+  if (op === "lane.stop" || op === "lane.dispatch" || op === "lane.resume") {
+    const reason = `${op}_unsupported` as const;
+    throw new ForgeFailure(
+      {
+        code: "INPUT_INVALID",
+        message: laneRefusalMessages[reason],
+        retry: "never",
+      },
+      reason,
+    );
+  }
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))

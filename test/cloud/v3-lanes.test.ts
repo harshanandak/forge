@@ -1,6 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 import { expect, test, setDefaultTimeout } from "bun:test";
-import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
+import { commandV3 } from "../../cloud/src/v3-commands.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  guardFixture,
+  newKey,
+  probe,
+  noWrites,
+  recovered,
+} from "./v3-project.fixture.ts";
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
     value: timingSafeEqual,
@@ -65,3 +74,83 @@ test("v3 lane.control reads the same authority across devices and restarts", asy
     (await second({}, { context: { device: { id: "laptop" } } })).error?.code,
   ).toBe("AUTH_DEVICE_MISMATCH");
 });
+test.each([
+  [
+    "lane.stop",
+    false,
+    "Nothing was stopped. An administrator can revoke a device token to block further requests with it.",
+  ],
+  [
+    "lane.stop",
+    true,
+    "Nothing was stopped. An administrator can revoke a device token to block further requests with it.",
+  ],
+  ["lane.dispatch", false, "Nothing was dispatched."],
+  ["lane.resume", false, "Nothing was resumed."],
+] as const)(
+  "v3 refuses %s (dry run %j) without changing history",
+  async (op, dryRun, outcome) => {
+    const f = guardFixture({
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+      ADMIN_TOKEN: newKey(),
+    });
+    using _db = f.db;
+    expect((await f.send(probe, {})).status).toBe(200);
+    const db = writableStore(f.storage);
+    const image = recovered(db, f.seal());
+    const head = image.head;
+    const call = {
+      op,
+      dryRun,
+      requestId: "req",
+      input:
+        op === "lane.dispatch"
+          ? { id: "work-1", dispatchId: "d", incarnation: "initial", epoch: 0 }
+          : { all: true },
+      context: {
+        actor: { kind: "agent", id: "fixture" },
+        session: { id: "fixture" },
+      },
+    };
+    expect(
+      (await f.send("command", call, { authorization: "Bearer invalid" })).body,
+    ).toMatchObject({
+      error: {
+        code: "AUTH_FORBIDDEN",
+        message: "Commands need a device token",
+      },
+    });
+    const effects = f.observeEffects();
+    for (const readOnly of [true, false]) {
+      try {
+        commandV3(db, f.seal(), image, JSON.stringify(call), {
+          project: "a",
+          device: "laptop",
+          session: "fixture",
+          principal: ["token", "token-id", "laptop"],
+          prefix: "forge",
+          expiresAt: 3600000,
+          now: 1,
+          readOnly,
+        });
+        throw new Error("Expected a refusal");
+      } catch (error) {
+        if (!(error instanceof ForgeFailure)) throw error;
+        expect(error.error).toMatchObject(
+          readOnly
+            ? { code: "AUTH_FORBIDDEN", message: "Viewer role is read-only" }
+            : {
+                code: "INPUT_INVALID",
+                message:
+                  op +
+                  " is not supported yet on this connected project. " +
+                  outcome,
+              },
+        );
+      }
+    }
+    expect(image.head).toBe(head);
+    expect(effects()).toEqual(noWrites);
+  },
+);

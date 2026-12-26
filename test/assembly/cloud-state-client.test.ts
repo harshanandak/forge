@@ -963,6 +963,38 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
 
 for (const [name, op, code, reasonId, input, message] of [
   [
+    "stop",
+    "lane.stop",
+    "INPUT_INVALID",
+    "lane.stop_unsupported",
+    {},
+    "lane.stop is not supported yet on this connected project. Nothing was stopped. An administrator can revoke a device token to block further requests with it.",
+  ],
+  [
+    "dispatch",
+    "lane.dispatch",
+    "INPUT_INVALID",
+    "lane.dispatch_unsupported",
+    {},
+    "lane.dispatch is not supported yet on this connected project. Nothing was dispatched.",
+  ],
+  [
+    "resume",
+    "lane.resume",
+    "INPUT_INVALID",
+    "lane.resume_unsupported",
+    {},
+    "lane.resume is not supported yet on this connected project. Nothing was resumed.",
+  ],
+  [
+    "wrong lane",
+    "lane.resume",
+    "INPUT_INVALID",
+    "lane.stop_unsupported",
+    {},
+    invalidMessage,
+  ],
+  [
     "open PR close",
     "issue.close",
     "INPUT_CONFLICT",
@@ -995,7 +1027,7 @@ for (const [name, op, code, reasonId, input, message] of [
     invalidMessage,
   ],
 ] as const)
-  test(`unmerged PR refusal (${name}) uses only the checked local message`, async () => {
+  test(`command refusal (${name}) uses only the checked local message`, async () => {
     const { client, bodies } = wired(
       JSON.stringify({
         ok: false,

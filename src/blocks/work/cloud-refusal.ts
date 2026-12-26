@@ -1,4 +1,17 @@
+export const laneRefusalMessages = {
+  "lane.stop_unsupported":
+    "lane.stop is not supported yet on this connected project. Nothing was stopped. An administrator can revoke a device token to block further requests with it.",
+  "lane.dispatch_unsupported":
+    "lane.dispatch is not supported yet on this connected project. Nothing was dispatched.",
+  "lane.resume_unsupported":
+    "lane.resume is not supported yet on this connected project. Nothing was resumed.",
+} as const;
+Object.freeze(laneRefusalMessages);
+
 const reasonOperations = {
+  "lane.stop_unsupported": ["lane.stop"],
+  "lane.dispatch_unsupported": ["lane.dispatch"],
+  "lane.resume_unsupported": ["lane.resume"],
   "receipt.delivery_mismatch": ["issue.close"],
   "receipt.pr_open": ["issue.close"],
   "receipt.pr_closed_unmerged": ["issue.close"],
