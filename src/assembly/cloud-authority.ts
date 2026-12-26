@@ -1,6 +1,6 @@
 import {
   type PrivateLocation,
-  deviceRootOverride,
+  homeOrDeviceRoot,
   privateLocation,
 } from "../adapters/fs/private-location.ts";
 // Cloud-served work operations run after request checks and before local state or approval handling.
@@ -334,8 +334,7 @@ export async function selectCloud(
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
   const location = privateLocation(deps.env);
-  const home =
-    deps.env.HOME ?? deps.env.USERPROFILE ?? deviceRootOverride(deps.env);
+  const home = homeOrDeviceRoot(deps.env);
   const binding = () => projectBinding(deps);
   if (isDispatch(blockId, declaredOp) && binding().kind === "unbound")
     throw noDispatchBinding();

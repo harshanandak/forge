@@ -210,6 +210,12 @@ export function createDeviceFiles(
     // Cloud: only a missing folder is absent; an inaccessible one is an integrity refusal, not "absent".
     if (!present(path)) {
       if (!create) return false;
+      if (
+        path === parent &&
+        typeof home !== "string" &&
+        !present(dirname(path))
+      )
+        privateDirectory(dirname(path));
       createPrivateDirectory(path);
       created = true;
     }

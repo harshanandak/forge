@@ -1,20 +1,31 @@
 import { join, resolve } from "node:path";
+import { envValue } from "../../contract/env-value.ts";
 
 export type PrivateLocation = string | { readonly deviceRoot: string };
 
+type Environment = Readonly<Record<string, string | undefined>>;
+
 export function deviceRootOverride(
-  env: Readonly<Record<string, string | undefined>>,
+  env: Environment,
+  platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  const value = env.FORGE_DEVICE_ROOT;
+  const value = envValue(env, "FORGE_DEVICE_ROOT", platform);
   return value === undefined || value.trim().length === 0 ? undefined : value;
 }
 
 export function privateLocation(
-  env: Readonly<Record<string, string | undefined>>,
+  env: Environment,
   home: string | undefined = env.HOME ?? env.USERPROFILE,
 ): PrivateLocation | undefined {
   const override = deviceRootOverride(env);
   return override === undefined ? home : { deviceRoot: resolve(override) };
+}
+
+export function homeOrDeviceRoot(env: Environment): string | undefined {
+  const home = env.HOME ?? env.USERPROFILE;
+  if (home !== undefined) return home;
+  const override = deviceRootOverride(env);
+  return override === undefined ? undefined : resolve(override);
 }
 
 export function privateRoot(location: PrivateLocation): string {

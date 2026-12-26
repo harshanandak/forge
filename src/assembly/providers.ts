@@ -1,5 +1,5 @@
 import {
-  deviceRootOverride,
+  homeOrDeviceRoot,
   privateLocation,
 } from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
@@ -688,7 +688,7 @@ export function createAssemblyProviders(
   suppliedProcess?: ProcessPort,
 ): AssemblyProviders {
   const env = hostEnv(options);
-  const cloudHome = env.HOME ?? env.USERPROFILE ?? deviceRootOverride(env);
+  const cloudHome = homeOrDeviceRoot(env);
   const port =
     suppliedProcess ??
     options.processPort ??

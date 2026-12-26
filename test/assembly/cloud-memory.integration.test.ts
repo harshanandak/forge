@@ -1806,7 +1806,8 @@ test("unreachable and expired decision reads never return empty success", () =>
       ok: false,
       error: {
         code: "AUTH_REQUIRED",
-        message: "No usable cloud credential is stored; run forge auth login.",
+        message:
+          "No usable cloud credential is stored. Check FORGE_DEVICE_ROOT and run forge auth login or forge remote connect.",
       },
     });
     expect(m.calls).toHaveLength(1);
