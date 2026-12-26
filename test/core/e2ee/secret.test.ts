@@ -7,6 +7,97 @@ import {
   removeDevice,
 } from "../../../src/core/e2ee/secret.ts";
 const a = { id: "a", key: crypto.getRandomValues(new Uint8Array(32)) };
+test("membership has only visible nonblank ids and envelope fields are own", async () => {
+  const e = await first();
+  const hidden = Object.defineProperty({ ...e.wrappedDeks }, "hidden", {
+    value: e.wrappedDeks.a,
+  });
+  for (const wrappedDeks of [
+    hidden,
+    { ...e.wrappedDeks, " ": e.wrappedDeks.a! },
+  ])
+    await invalid(openSecret({ ...e, wrappedDeks }, a, "token", 1));
+  const { v, ...rest } = e;
+  await invalid(
+    openSecret(
+      Object.assign(Object.create({ v }) as typeof e, rest, { extra: true }),
+      a,
+      "token",
+      1,
+    ),
+  );
+}, 5000);
+test("thenable rejection is observed while use fails synchronously", async () => {
+  const secret = await openSecret(await first(), a, "token", 1);
+  let observed = false;
+  expect(() =>
+    secret.use(() => ({
+      then(_: unknown, reject: (reason: Error) => void) {
+        observed = true;
+        reject(Error("fixture"));
+      },
+    })),
+  ).toThrow(ForgeFailure);
+  await Promise.resolve();
+  expect(observed).toBeTrue();
+}, 5000);
+async function invalid(result: Promise<unknown>) {
+  await expect(result).rejects.toThrow(ForgeFailure);
+  await expect(result).rejects.toMatchObject({
+    error: { code: "SECRET_ENVELOPE_INVALID" },
+  });
+}
+test("opening requires an own wrap before unwrapping", async () => {
+  await invalid(openSecret(await first(), b, "token", 1));
+}, 5000);
+test("survivors must already belong to the envelope", async () => {
+  await invalid(removeDevice(await pair(), a, "b", [c], "token", 1));
+}, 5000);
+test("device keys require exactly 32 bytes before wrapping", async () => {
+  for (const size of [31, 33])
+    await invalid(
+      sealSecret("token", new Uint8Array(), [
+        { ...a, key: new Uint8Array(size) },
+      ]),
+    );
+}, 5000);
+test("minimum epoch is a positive safe integer", async () => {
+  const e = await first();
+  for (const n of [0, -1, 0.5]) await invalid(openSecret(e, a, "token", n));
+  await invalid(openSecret({ ...e, keyEpoch: 2 ** 53 }, a, "token", 1));
+}, 5000);
+test("every unopened wrap must have the exact wrapped key shape", async () => {
+  const e = await pair();
+  const w = e.wrappedDeks.b!;
+  for (const bWrap of [
+    null,
+    { ...w, v: 2 },
+    { ...w, alg: "other" },
+    { ...w, extra: true },
+    { ...w, iv: " " },
+    { ...w, ct: "" },
+    { ...w, salt: 1 },
+  ]) {
+    await invalid(
+      openSecret(
+        { ...e, wrappedDeks: { ...e.wrappedDeks, b: bWrap } } as typeof e,
+        a,
+        "token",
+        1,
+      ),
+    );
+  }
+}, 5000);
+test("each use receives a fresh copy of the original bytes", async () => {
+  const secret = await openSecret(await first(), a, "token", 1);
+  const read = () => secret.use((bytes) => new TextDecoder().decode(bytes));
+  expect(read()).toBe(value);
+  expect(read()).toBe(value);
+}, 5000);
+test("blank secret ids and empty membership are refused", async () => {
+  await invalid(sealSecret(" ", new Uint8Array(), [a]));
+  await invalid(sealSecret("token", new Uint8Array(), []));
+}, 5000);
 const b = { id: "b", key: a.key };
 const value = crypto.randomUUID();
 const first = () => sealSecret("token", new TextEncoder().encode(value), [a]);
