@@ -220,5 +220,7 @@ test("inherited wrap does not authorise a device", async () => {
   const e = await first();
   const wrappedDeks = {};
   Object.setPrototypeOf(wrappedDeks, e.wrappedDeks);
-  await expect(openSecret({ ...e, wrappedDeks }, a,"token",1)).rejects.toThrow();
-},5000);
+  await expect(
+    openSecret({ ...e, wrappedDeks }, a, "token", 1),
+  ).rejects.toThrow();
+}, 5000);
