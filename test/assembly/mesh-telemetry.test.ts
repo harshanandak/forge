@@ -361,3 +361,45 @@ test("Windows system time already includes interrupt time", async () => {
     ).toBe(expected);
   }
 }, 5000);
+
+for (const [label, max, usage, expected] of [
+  ["fractional quota", "50000 100000", "100000", 80],
+  ["unlimited", "max 100000", "100000", 25],
+  ["invalid quota", "50000 0", "100000", 25],
+  ["invalid usage", "50000 100000", "100000x", 25],
+  ["missing usage", "50000 100000", undefined, 25],
+] as const)
+  test(
+    "cgroup " + label,
+    async () => {
+      let tick = 0;
+      const input = {
+        ...source(),
+        now: () => tick * 250,
+        readCpuFile(file: string) {
+          if (file === "cpu.max") return max;
+          if (usage === undefined) throw new Error("missing");
+          return `usage_usec ${tick++ ? usage : 0}\nuser_usec 0\n`;
+        },
+      };
+      expect(
+        (await sampleMeshTelemetry(".", signal, input)).cpuPressurePct,
+      ).toBe(expected);
+    },
+    5000,
+  );
+
+test("one falling core hidden by another core's increase", async () => {
+  const input = source();
+  const cpus = () => {
+    const cpu = input.cpus()[0]!;
+    const tick = cpu.times.user;
+    return [3 - tick, tick * 2].map((user) => ({
+      ...cpu,
+      times: { ...cpu.times, user },
+    }));
+  };
+  await expect(
+    sampleMeshTelemetry(".", signal, { ...input, cpus }),
+  ).rejects.toThrow("UNAVAILABLE");
+}, 5000);
