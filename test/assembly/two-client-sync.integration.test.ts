@@ -2,6 +2,7 @@ import { cloudReplyRefresherEnvironment } from "../../src/assembly/cloud-refresh
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createInterface } from "node:readline";
 import { once } from "node:events";
 import {
   mkdirSync,
@@ -187,6 +188,97 @@ async function observeRefresh(
   }
 }
 
+async function observeDelivery(
+  a: ReturnType<typeof profile>,
+  b: ReturnType<typeof profile>,
+  origin: string,
+  id: string,
+  revoke: () => Promise<unknown>,
+) {
+  await a.issue("claim", { id });
+  await b.issue("show", { id });
+  const env = cloudReplyRefresherEnvironment(
+    {
+      origin,
+      home: b.home,
+      device: b.env.FORGE_DEVICE_ID,
+      projects: [{ identity: PROJECT_ID, project }],
+    },
+    b.env,
+  );
+  const child = spawn(
+    "node",
+    [resolve(import.meta.dirname, "sync-observer.fixture.ts")],
+    { cwd: b.cwd, env, stdio: "pipe" },
+  );
+  const closed = once(child, "close");
+  const events: string[] = [];
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    events.push(line);
+  });
+  try {
+    await until(
+      "initial hello",
+      () => events.some((line) => line.includes(" hello ")),
+      4500,
+    );
+    const folder = join(b.home, ".forge", "cache", "cloud");
+    const files = readdirSync(folder).filter((file) =>
+      file.endsWith(".sqlite"),
+    );
+    expect(files).toHaveLength(1);
+    const db = new Database(join(folder, files[0]!), { readonly: true });
+    try {
+      const cached = (title: string) =>
+        !!db
+          .query(
+            "SELECT 1 FROM replies WHERE op = 'issue.show' AND json_extract(result, '$.title') = ?",
+          )
+          .get(title);
+      const update = (title: string, expectRevision: number) =>
+        a.issue("update", { id, title, expectRevision });
+      events.length = 0;
+      await update("Live sapphire", 1);
+      await until("pushed cache", () => cached("Live sapphire"), 3500);
+      const push = events.findIndex((line) => line.startsWith("changed push "));
+      expect(push).toBeGreaterThanOrEqual(0);
+      expect(events[push]).toMatch(/^changed push /);
+      expect(events[push]?.split(" ")[3]).toBe(id);
+      expect(events[push + 1]).toBe("fetch");
+      child.stdin.write("drop\n");
+      await until(
+        "socket closed",
+        () => events.some((line) => line.startsWith("close ")),
+        2500,
+      );
+      await update("Away sapphire", 2);
+      expect(cached("Live sapphire")).toBe(true);
+      child.stdin.write("resume\n");
+      await until("reconnected cache", () => cached("Away sapphire"), 4500);
+      const head = Number(events[push]?.split(" ")[2]);
+      expect(events.filter((line) => line.startsWith("changed "))).toEqual([
+        "changed push " + head + " " + id,
+        "changed hello " + (head + 1) + " " + id,
+      ]);
+      await revoke();
+      await until(
+        "revocation close",
+        () => events.includes("close 4401"),
+        4500,
+      );
+      const count = events.length;
+      await update("Revoked sapphire", 3);
+      expect(events.slice(count)).toEqual([]);
+      expect(cached("Away sapphire")).toBe(true);
+    } finally {
+      db.close();
+    }
+  } finally {
+    child.kill();
+    await closed;
+  }
+}
+
 test("two isolated CLI clients share issues and project memory through a restarted loopback serve", async () => {
   const dir = mkdtempSync(join(homedir(), "forge-sync-"));
   let host: ChildProcess | undefined;
@@ -206,7 +298,7 @@ test("two isolated CLI clients share issues and project memory through a restart
     const origin = "http://127.0.0.1:" + port;
     const data = ["--data-dir", join(dir, "data")];
     const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
-    await admin("init");
+    const initialized = await admin("init");
     await admin("register", "--project", project);
     async function start() {
       host = spawn(
@@ -225,6 +317,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       );
     }
     await start();
+    let tokenId = "";
     for (const c of [a, b]) {
       const minted = await admin(
         "device",
@@ -240,6 +333,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       );
       if (typeof minted["token"] !== "string")
         throw new Error("Missing device credential");
+      if (c === b) tokenId = String(minted["id"]);
       await c.call(
         ["remote", "connect", origin, "--token-stdin", "--project", project],
         minted["token"],
@@ -328,7 +422,23 @@ test("two isolated CLI clients share issues and project memory through a restart
     expect(await search(b, "project", shared)).toMatchObject([
       { text: { kind: "untrusted", text: shared } },
     ]);
-    if (process.platform === "linux") await observeRefresh(a, b, port, away);
+    if (process.platform === "linux") {
+      const detached = await b.issue("create", { title: "Detached" });
+      await observeRefresh(b, a, port, String(detached["id"]));
+      await observeDelivery(a, b, origin, away, async () => {
+        const response = await fetch(origin + "/p/" + project + "/revoke", {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            authorization: "Bearer " + String(initialized["adminToken"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ id: tokenId }),
+          signal: AbortSignal.timeout(3000),
+        });
+        expect(response.status).toBe(200);
+      });
+    }
   } finally {
     await stop();
     rmSync(dir, { recursive: true, force: true });
