@@ -2654,6 +2654,7 @@ test(
       404,
       "NOT_FOUND",
     );
+    refused(await change({ id: "?" }, "malformed"), 400, "INPUT_INVALID");
     refused(await change({ action: "bad" }, "bad"), 400, "INPUT_INVALID");
     refused(await send(f, dep), 409, "LEASE_NOT_HELD");
     await rawClaim(f);
