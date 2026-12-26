@@ -9,7 +9,6 @@ import {
   setTimeout as delay,
 } from "node:timers/promises";
 import { connect, createServer, TLSSocket } from "node:tls";
-import { mock } from "node:test";
 import { meshCertificate } from "../../src/assembly/mesh-certificate.ts";
 import {
   acceptMeshSession,
@@ -30,6 +29,18 @@ const ms = 1000;
 for (const tcp of [true, false])
   for (const role of ["hub", "worker"] as const)
     await checkMeshProof((peer, key) => adapter(peer.role, key, tcp), role);
+function replace(target: object, name: string, value: unknown) {
+  const own = Object.getOwnPropertyDescriptor(target, name);
+  Object.defineProperty(target, name, {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  return () => {
+    if (own) Object.defineProperty(target, name, own);
+    else Reflect.deleteProperty(target, name);
+  };
+}
 let released = 0;
 function release(channel: MeshChannel) {
   assert(Object.isFrozen(channel));
@@ -214,14 +225,14 @@ for (const kind of [
 for (const kind of ["export", "reuse"]) {
   const patch =
     kind === "reuse"
-      ? mock.method(TLSSocket.prototype, "isSessionReused", () => true)
-      : mock.method(TLSSocket.prototype, "exportKeyingMaterial", () => {
+      ? replace(TLSSocket.prototype, "isSessionReused", () => true)
+      : replace(TLSSocket.prototype, "exportKeyingMaterial", () => {
           throw new Error("no exporter");
         });
   const pair = fake(() => undefined);
   await assert.rejects(pair.open());
   assert(pair.a.destroyed);
-  patch.mock.restore();
+  patch();
   pair.b.destroy();
 }
 for (const abort of [true, false]) {
@@ -252,7 +263,7 @@ for (const hung of [true, false]) {
   await channel.prove(nonce, signal);
   let count = 0;
   a.once("close", () => count++);
-  if (hung) mock.method(a, "_destroy", () => undefined);
+  if (hung) replace(a, "_destroy", () => undefined);
   const first = channel.close();
   assert.equal(channel.close(), first);
   if (hung) await assert.rejects(Promise.resolve(first));
@@ -264,14 +275,10 @@ for (const hung of [true, false]) {
 }
 {
   const sockets: Socket[] = [];
-  const patch = mock.method(
-    Socket.prototype,
-    "connect",
-    function (this: Socket) {
-      sockets.push(this);
-      return this;
-    },
-  );
+  const patch = replace(Socket.prototype, "connect", function (this: Socket) {
+    sockets.push(this);
+    return this;
+  });
   assert.equal(await probeTcp(host, 1, signal, 10), false);
   const [late] = sockets;
   assert(late?.destroyed);
@@ -283,8 +290,8 @@ for (const hung of [true, false]) {
   await assert.rejects(pending);
   assert(sockets[1]?.destroyed);
   await assert.rejects(probeTcp(host, 1, controller.signal, ms));
-  assert.equal(patch.mock.callCount(), 2);
-  patch.mock.restore();
+  assert.equal(sockets.length, 2);
+  patch();
 }
 for (const legacy of [true, false]) {
   const [a, b] = duplexPair();
@@ -332,10 +339,10 @@ for (const kind of ["version", "reuse", "shortExport"] as const) {
   for (const side of ["client", "server"] as const) {
     const patch =
       kind === "version"
-        ? mock.method(TLSSocket.prototype, "getProtocol", () => "TLSv1.2")
+        ? replace(TLSSocket.prototype, "getProtocol", () => "TLSv1.2")
         : kind === "reuse"
-          ? mock.method(TLSSocket.prototype, "isSessionReused", () => true)
-          : mock.method(TLSSocket.prototype, "exportKeyingMaterial", () =>
+          ? replace(TLSSocket.prototype, "isSessionReused", () => true)
+          : replace(TLSSocket.prototype, "exportKeyingMaterial", () =>
               Buffer.alloc(16),
             );
     const [a, b] = duplexPair();
@@ -350,7 +357,7 @@ for (const kind of ["version", "reuse", "shortExport"] as const) {
     await clientOpen.catch(() => undefined);
     await serverDone.catch(() => undefined);
     assert(side === "server" ? b.destroyed : a.destroyed);
-    patch.mock.restore();
+    patch();
     a.destroy();
     b.destroy();
   }
@@ -423,14 +430,14 @@ for (let i = 0; i < 20; i++) {
   const done = acceptMeshSession(b, "hub", privateKey, control.signal, ms);
   const channel = await createMeshSession(a, control.signal, ms);
   await channel.prove(nonce, signal);
-  const hang = mock.method(a, "_destroy", () => undefined);
+  const hang = replace(a, "_destroy", () => undefined);
   const closed = channel.close();
   control.abort();
   await assert.rejects(Promise.resolve(closed));
   await assert.rejects(done);
   a.emit("error", new Error("late"));
   b.emit("error", new Error("late"));
-  hang.mock.restore();
+  hang();
   a.destroy();
   b.destroy();
 }
