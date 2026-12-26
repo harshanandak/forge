@@ -42,7 +42,7 @@ test("a warm reply-cache hit loads neither the http adapter nor the cloud lease 
   try {
     mkdirSync(join(root, ".forge"), { recursive: true });
     mkdirSync(home);
-    mkdirSync(deviceRoot);
+    mkdirSync(deviceRoot, { mode: 0o700 });
     writeFileSync(join(root, ".forge", "config.yaml"), config);
     writeFileSync(
       join(root, ".forge", "project.json"),
