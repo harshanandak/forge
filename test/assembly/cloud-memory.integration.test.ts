@@ -22,6 +22,10 @@ import {
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
 import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
+import {
+  INTENT_CONFLICT_MESSAGE,
+  INTENT_EXPIRED_MESSAGE,
+} from "../../src/contract/retry-key.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import {
@@ -512,6 +516,49 @@ test.each([
     }),
 );
 
+for (const [reasonId, message] of [
+  ["intent.conflict", INTENT_CONFLICT_MESSAGE],
+  ["intent.expired", INTENT_EXPIRED_MESSAGE],
+  ["intent.unknown", "The request conflicts with current cloud state."],
+  [undefined, "The request conflicts with current cloud state."],
+] as const)
+  test(`CLI and MCP use only checked shared write reasons (${reasonId ?? "missing"})`, () =>
+    lone(
+      () =>
+        Promise.resolve(
+          Response.json(
+            {
+              ok: false,
+              status: "FAIL",
+              warnings: [],
+              error: {
+                code: "INPUT_CONFLICT",
+                retry: "never",
+                reasonId,
+                message: "untrusted refusal text",
+              },
+            },
+            { status: 409 },
+          ),
+        ),
+      async (m) => {
+        const input = { ...note, intent_id: "note-retry" };
+        const cli = await memoryCli(m, "add", "--input", JSON.stringify(input));
+        const mcp = await createMcpHandlers(
+          m.assembly.catalog,
+          { expose: ["memory.add"] },
+          { context: m.context },
+        ).callTool("catalog_call", { op: "memory.add", input });
+        for (const reply of [cli, mcp]) {
+          expect(reply).toMatchObject({
+            ok: false,
+            error: { code: "INPUT_CONFLICT", message },
+          });
+          expect(JSON.stringify(reply)).not.toContain("untrusted refusal text");
+        }
+      },
+    ));
+
 test("a reply lost after the save, then a retry with the same intent_id, leaves one note", () => {
   let drops = 1;
   return pair(
@@ -530,7 +577,10 @@ test("a reply lost after the save, then a retry with the same intent_id, leaves 
       expect((await search(b, "lost")).hits).toHaveLength(1);
       expect(
         await a.call("memory.add", { ...input, text: "other words" }),
-      ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT", message: INTENT_CONFLICT_MESSAGE },
+      });
       const ids = a.calls.map(
         ({ body }) => (JSON.parse(body) as { requestId: string }).requestId,
       );
