@@ -2217,3 +2217,26 @@ test("a sent note timeout keeps reconcile_first with a recovery warning", async 
     await host.close();
   }
 }, 30000);
+
+test("shared forget suggests the configured memory noun", () =>
+  pair(serveHost, async (a, b) => {
+    const id = await added(a, note);
+    const config = JSON.parse(CONFIG) as {
+      blocks: { memory: { rename?: { memory: string } } };
+    };
+    config.blocks.memory.rename = { memory: "notes" };
+    writeFileSync(
+      join(b.root, ".forge", "config.yaml"),
+      JSON.stringify(config),
+    );
+    await b.restart();
+    expect(
+      await b.connect("notes.forget", { id, approval: forgetApproval }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: `This note is shared. Run forge notes propose-forget ${id} --source shared. Nothing was changed.`,
+      },
+    });
+  }));
