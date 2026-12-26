@@ -118,6 +118,8 @@ async function fixture(seedLink = true, pullUrl = url) {
     prBranch: "",
     localHead: "",
     retained: "",
+    origin: "",
+    hostname: "",
     ignored: "",
     indexEntries: "",
     truncateIndex: false,
@@ -238,7 +240,10 @@ async function fixture(seedLink = true, pullUrl = url) {
           flags.privateRefs.add(args[2].split(":")[1]!);
           flags.afterFetch?.();
         }
-        if (args[0] === "pr") {
+        if (args.includes("remote.origin.url") || args[1] === "get-url")
+          stdout = flags.origin;
+        else if (args[0] === "-G") stdout = "hostname " + flags.hostname;
+        else if (args[0] === "pr") {
           if (args[2] === pullUrl) flags.duringReceiptCheck?.();
           stdout = JSON.stringify({
             state: flags.prState,
@@ -1624,3 +1629,29 @@ for (const mode of [
       await f.dispose();
     }
   }, 30_000);
+
+test("SSH alias closes against the resolved PR repository", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "ssh://git@github-work/example/repo.git";
+    f.flags.hostname = "github.com";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls).toContainEqual(["-G", "github-work"]);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+test("SSH alias pointing elsewhere refuses cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github-work:example/repo.git";
+    f.flags.hostname = "other.example";
+    expect((await refusal(() => f.close())).message).toContain(
+      "other.example/example/repo",
+    );
+    expect(f.flags.present).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);

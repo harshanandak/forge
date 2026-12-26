@@ -6245,15 +6245,57 @@ const operations: Operations<WorkOperations> = {
       checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
         .split("\0")[0]!
         .slice(9);
-      const origin = noPr
-          ? ""
+      const originPin = async () => {
+        const expanded = await run(
+          ["remote", "get-url", "origin"],
+          checkout,
+          false,
+          true,
+        );
+        const origin = repositoryPin(expanded)
+          ? expanded
           : await run(
               ["config", "--get", "remote.origin.url"],
               checkout,
               false,
               true,
-            ),
-        pinnedRepo = hosted ? hostedRepo : repositoryPin(origin);
+            );
+        const pin = repositoryPin(origin);
+        if (!pin || origin.startsWith("https://")) return pin;
+        const host = pin.split("/")[0]!;
+        const validHost = /^[a-z0-9_][a-z0-9_.-]*$/i;
+        if (!validHost.test(host)) return pin;
+        const remaining = deadline - clock();
+        if (remaining <= 0) return pin;
+        try {
+          const ssh = executor.resolve("ssh", env);
+          if (ssh.kind !== "resolved") return pin;
+          const result = await executor.run(ssh, ["-G", host], {
+            cwd: checkout,
+            env,
+            signal,
+            timeoutMs: Math.min(2000, remaining),
+            maxOutputBytes: 65536,
+            sensitive: true,
+          });
+          if (result.exitCode !== 0 || result.truncated || result.timedOut)
+            return pin;
+          const lines = result.stdout
+            .split(/\r?\n/)
+            .filter((line) => /^hostname\s/i.test(line));
+          const resolved = lines.length === 1 ? lines[0]!.slice(8).trim() : "";
+          return validHost.test(resolved)
+            ? resolved.toLowerCase() + pin.slice(host.length)
+            : pin;
+        } catch {
+          return pin;
+        }
+      };
+      const pinnedRepo = hosted
+        ? hostedRepo
+        : noPr
+          ? undefined
+          : await originPin();
       const pull = noPr
         ? {
             state: "CLOSED",
