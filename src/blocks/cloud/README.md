@@ -37,6 +37,9 @@ connection and `forge remote disconnect` removes it and stops any tunnel supervi
 Run `forge remote dump <origin> --project <project> --admin-token-file <private-file> --out <new-folder>`
 to save v2 restore pages in filename order. A folder containing `.incomplete` is unusable.
 
+Run `forge remote restore <origin> --project <project> --admin-token-file <private-file> --from <folder>`
+on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
+
 Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
 outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
 

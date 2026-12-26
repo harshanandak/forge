@@ -24,6 +24,17 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     FORGE_CLOUD_ID_PREFIX: "forge",
   });
   let fault = "";
+  let restoring = false,
+    initialized = false;
+  const posted: string[] = [];
+  const counts = {
+    state_records: 1,
+    state_events: 0,
+    state_leases: 0,
+    state_requests: 0,
+    domain_cloud_requests: 0,
+    domain_cloud_command_receipts: 0,
+  };
   let deny = false,
     redirect = false,
     race = false;
@@ -32,8 +43,8 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
   const page = (n: number) => ({
     format: fault === "format" ? "bad" : "forge-cloud-dump-page/2",
     page: fault === "number" ? 5 : n,
-    last: n === 1,
-    next: n === 1 ? null : "a+b&c",
+    last: n === 2,
+    next: n === 2 ? null : n === 1 ? "end" : "a+b&c",
     ...(fault === "large" && { extra: "x".repeat(4 * 1024 * 1024) }),
     ...(fault === "echo" && { extra: admin }),
     tables: { state_records: [{ body: "private-record" }] },
@@ -48,7 +59,10 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         return new Response(null, { status: 401 });
       if (path === "/p/a/dump") {
         const cursor = new URL(req.url).searchParams.get("cursor");
-        if (req.method !== "GET" || !["start", "a+b&c"].includes(cursor ?? ""))
+        if (
+          req.method !== "GET" ||
+          !["start", "a+b&c", "end"].includes(cursor ?? "")
+        )
           return new Response(null, { status: 400 });
         if (fault === "INPUT_CONFLICT" || (cursor !== "start" && fault))
           return Response.json(
@@ -57,7 +71,36 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
           );
         return Response.json({
           ok: true,
-          value: page(cursor === "start" ? 0 : 1),
+          value: page(cursor === "start" ? 0 : cursor === "end" ? 2 : 1),
+        });
+      }
+      if (restoring && path === "/p/a/status")
+        return Response.json({
+          ok: true,
+          value: {
+            initialized,
+            ...(fault === "v3" ? { selected: true } : { dump: {} }),
+          },
+        });
+      if (restoring && path === "/p/a/restore" && req.method === "POST") {
+        const body = await req.text();
+        posted.push(body);
+        const { page, last } = JSON.parse(body) as {
+          page: number;
+          last: boolean;
+        };
+        if (page === 1 && fault === "fail")
+          return new Response(admin, { status: 503 });
+        initialized = last;
+        if (last && fault === "lost") return new Response(admin);
+        return Response.json({
+          ok: true,
+          value: {
+            page,
+            done: last,
+            restored: counts,
+            ...(last && { stopWindow: [123, 456] }),
+          },
         });
       }
       if (redirect)
@@ -138,10 +181,10 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
   try {
     const dump = (name: string) => run("dump", "--out", name);
     const folder = join(cwd, "backup");
-    expect((await dump("backup")).result).toEqual({ pages: 2, path: folder });
+    expect((await dump("backup")).result).toEqual({ pages: 3, path: folder });
     guard?.directory(folder);
     const files = readdirSync(folder).sort();
-    expect(files).toEqual(["000000.json", "000001.json"]);
+    expect(files).toEqual(["000000.json", "000001.json", "000002.json"]);
     files.forEach((name, n) => {
       const file = join(folder, name);
       expect(privateEntry(file, false)).toBe(true);
@@ -149,7 +192,48 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(page(n));
     });
     expect((await dump("backup")).code).not.toBe(0);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
+    restoring = true;
+    const restore = () => run("restore", "--from", "backup");
+    for (const name of [".incomplete", "000004.json", "private-record"]) {
+      writeFileSync(join(folder, name), "");
+      expect((await restore()).code).not.toBe(0);
+      rmSync(join(folder, name));
+    }
+    const last = join(folder, files[2]!);
+    const original = readFileSync(last, "utf8");
+    for (const change of [
+      { page: 3 },
+      { last: false },
+      { format: "bad" },
+      { tables: { state_records: [{ body: "x".repeat(4 * 1024 * 1024) }] } },
+    ]) {
+      writeFileSync(last, JSON.stringify({ ...page(2), ...change }));
+      expect((await restore()).code).not.toBe(0);
+    }
+    writeFileSync(last, original + "\n");
+    expect(calls).toHaveLength(3);
+    fault = "v3";
+    expect((await restore()).error.message).toContain("v3-backup.mjs");
+    expect(posted).toHaveLength(0);
+    fault = "fail";
+    expect((await restore()).error.message).toContain("page 1");
+    fault = "";
+    expect((await restore()).result).toEqual({
+      restored: { ...counts, state_records: 3 },
+      stopWindow: [123, 456],
+    });
+    const bodies = files.map((name) =>
+      readFileSync(join(folder, name), "utf8"),
+    );
+    expect(posted).toEqual([...bodies.slice(0, 2), ...bodies]);
+    expect((await restore()).error.message).toContain("initialized");
+    initialized = false;
+    fault = "lost";
+    expect((await restore()).error.message).toContain("page 2");
+    expect((await restore()).error.message).toContain("initialized");
+    expect(posted).toHaveLength(8);
+    restoring = false;
     for (fault of [
       "DUMP_CHANGED",
       "OTHER",

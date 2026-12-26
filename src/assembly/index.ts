@@ -2357,6 +2357,7 @@ async function assemble(
     "cloud.remote-status",
     "cloud.remote-hold",
     "cloud.remote-dump",
+    "cloud.remote-restore",
     "cloud.remote-provision",
     "cloud.remote-revoke",
   ]);

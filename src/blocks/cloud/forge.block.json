@@ -82,6 +82,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-restore": {
+      "cli": "remote.restore",
+      "args": ["url"],
+      "input": "schemas/remote-restore-input.json",
+      "output": "schemas/remote-restore-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-provision": {
       "cli": "remote.provision",
       "args": ["url"],
