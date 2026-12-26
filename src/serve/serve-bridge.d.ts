@@ -59,7 +59,8 @@ export type SyncCatchUp =
   | { readonly kind: "restored" }
   | { readonly kind: "bad-frame" };
 
-export type SyncTokenState = "live" | "revoked" | "expired" | "missing";
+export type SyncTokenState =
+  "live" | "revoked" | "expired" | "missing" | "approval-required";
 
 export interface V3Sync {
   info(
@@ -77,6 +78,7 @@ export interface V3Sync {
     seal: string,
     tokenId: string,
     now: number,
+    project?: string,
   ): SyncTokenState;
   touch(
     db: SqlDatabase,

@@ -6,6 +6,7 @@ export const SYNC_WS_MAX_PAYLOAD: number = 64 * 1024;
 
 export const SYNC_CLOSE: {
   readonly badFrame: readonly [number, string];
+  readonly approvalRequired: readonly [number, string];
   readonly revoked: readonly [number, string];
   readonly expired: readonly [number, string];
   readonly replaced: readonly [number, string];
@@ -14,6 +15,10 @@ export const SYNC_CLOSE: {
   readonly shuttingDown: readonly [number, string];
 } = {
   badFrame: [4400, "bad frame"],
+  approvalRequired: [
+    4401,
+    "The server owner must run forge serve device approve on the server.",
+  ],
   revoked: [4401, "token revoked"],
   expired: [4403, "token expired"],
   replaced: [4409, "replaced"],

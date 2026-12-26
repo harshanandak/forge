@@ -413,7 +413,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const tokenStateOf = (record: SyncRecord, now: number): string => {
     if (options.sync === undefined)
       return record.expiresAt <= now ? "expired" : "live";
-    return options.sync.tokenState(record.db, record.seal, record.tokenId, now);
+    return options.sync.tokenState(
+      record.db,
+      record.seal,
+      record.tokenId,
+      now,
+      record.project,
+    );
   };
 
   const tick = (): void => {
@@ -451,6 +457,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
           state = tokenStateOf(record, now);
         } catch {
           state = "revoked";
+        }
+        if (state === "approval-required") {
+          closeSyncSocket(record.socket, "approvalRequired");
+          continue;
         }
         if (state === "revoked" || state === "missing") {
           closeSyncSocket(record.socket, "revoked");
@@ -563,6 +573,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           presented,
           now,
           route.route === INVITE_REDEEM_ROUTE ? undefined : route.project,
+          route.project,
         )),
       };
     }
@@ -620,6 +631,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
       } catch {
         return;
       }
+      return;
+    }
+    if (state === "approval-required") {
+      closeSyncSocket(record.socket, "approvalRequired");
       return;
     }
     if (state === "revoked" || state === "missing") {

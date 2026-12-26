@@ -1,4 +1,5 @@
 import { createHmac, createHash, verify, createPublicKey } from "node:crypto";
+import { same } from "./tokens.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, type ServeReply } from "../../src/serve/errors.ts";
 import {
@@ -115,7 +116,7 @@ export async function requireLocalApproval(
   project: string,
   input: Record<string, unknown>,
   now: number,
-): Promise<ServeReply | undefined> {
+): Promise<ServeReply | string> {
   const {
     device,
     session,
@@ -180,7 +181,7 @@ export async function requireLocalApproval(
       )
         return denied;
       if (!consumeDeviceApproval(row, now, kind)) return denied;
-      return undefined;
+      return row.id!;
     });
   }
   const login = createDeviceLogin({
@@ -217,4 +218,32 @@ export async function requireLocalApproval(
       return { status: 429, body: refusal };
     throw error;
   }
+}
+
+export function linkApproval(
+  db: SqlDatabase,
+  seal: string,
+  token: string,
+  request: string,
+) {
+  db.run(
+    "CREATE TABLE IF NOT EXISTS serve_token_approvals(token TEXT PRIMARY KEY,request TEXT UNIQUE NOT NULL,mac TEXT NOT NULL)",
+  );
+  db.run("INSERT INTO serve_token_approvals VALUES(?,?,?)", [
+    token,
+    request,
+    mac(seal, JSON.stringify([token, request])),
+  ]);
+}
+export function hasApproval(db: SqlDatabase, seal: string, token: string) {
+  if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_token_approvals'"))
+    return false;
+  const row = db.get(
+    "SELECT request,mac FROM serve_token_approvals JOIN serve_device_approvals ON request=request_id WHERE token=?",
+    [token],
+  );
+  return (
+    typeof row?.mac === "string" &&
+    same(row.mac, mac(seal, JSON.stringify([token, row.request])))
+  );
 }

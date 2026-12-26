@@ -1,4 +1,8 @@
-import { requireLocalApproval } from "./serve-device-login.ts";
+import {
+  requireLocalApproval,
+  linkApproval,
+  hasApproval,
+} from "./serve-device-login.ts";
 import { needsBinding } from "./binding-socket.ts";
 import {
   createHash,
@@ -174,7 +178,8 @@ export type SyncCatchUp =
   | { readonly kind: "restored" }
   | { readonly kind: "bad-frame" };
 
-export type SyncTokenState = "live" | "revoked" | "expired" | "missing";
+export type SyncTokenState =
+  "live" | "revoked" | "expired" | "missing" | "approval-required";
 
 export interface V3Sync {
   info(
@@ -192,6 +197,7 @@ export interface V3Sync {
     seal: string,
     tokenId: string,
     now: number,
+    project?: string,
   ): SyncTokenState;
   touch(
     db: SqlDatabase,
@@ -1076,7 +1082,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       return { id };
     },
-    async authorize(db, sealText, presented, now, project) {
+    async authorize(
+      db,
+      sealText,
+      presented,
+      now,
+      project,
+      bindingProject = project,
+    ) {
       const parts = await tokenParts(presented);
       const token = authorizeV3Token(
         stateFor(db).db,
@@ -1084,6 +1097,15 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         parts,
         now,
       );
+      if (
+        bindingProject !== undefined &&
+        needsBinding(env, [bindingProject]) &&
+        !hasApproval(db, sealText, token.id)
+      )
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "The server owner must run forge serve device approve on the server.",
+        );
       if (project !== undefined)
         await assertApproverCurrent(stateFor(db), project, token.approver);
       return {
@@ -1171,7 +1193,13 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         ),
       };
     },
-    tokenState(db, sealText, tokenId, now) {
+    tokenState(db, sealText, tokenId, now, project = stateFor(db).project) {
+      if (
+        project !== undefined &&
+        needsBinding(env, [project]) &&
+        !hasApproval(db, sealText, tokenId)
+      )
+        return "approval-required";
       if (!hasV3Root(db)) return "missing";
       const token = authenticV3Token(
         stateFor(db).db,
@@ -1600,6 +1628,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const input = object(body);
       if (tracking) delete input.approver;
       const fields = deviceFields(input);
+      let approval: string | undefined;
       if (tracking) {
         const refusal = await requireLocalApproval(
           db,
@@ -1608,7 +1637,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           input,
           now,
         );
-        if (refusal) return refusal;
+        if (typeof refusal !== "string") return refusal;
+        approval = refusal;
       }
       ensureRoot(db, seal, state);
       const value = await issueV3Token(
@@ -1618,6 +1648,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         fields.approver ?? null,
       );
+      if (approval) linkApproval(db, call.seal, String(value.id), approval);
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "revoke") {

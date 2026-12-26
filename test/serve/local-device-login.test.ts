@@ -134,3 +134,20 @@ test("local approval is recorded after challenge cleanup and only one concurrent
     fingerprint: row.fingerprint,
   });
 });
+
+test("enabling approval refuses older bearer tokens and live sync sessions", async () => {
+  await using f = fixture(false);
+  const host = createV3Host({ env: { FORGE_BINDING_PROJECTS: "p" } });
+  try {
+    const reply = await f.post({ device: "d", session: "s", ttlMs: 60000 });
+    const { value } = reply.body as { value: { token: string; id: string } };
+    await expect(
+      host.tokens.authorize(f.db, seal, value.token, 1001, "p"),
+    ).rejects.toThrow("server owner");
+    expect(host.sync.tokenState(f.db, seal, value.id, 1001, "p")).toBe(
+      "approval-required",
+    );
+  } finally {
+    await host.close();
+  }
+});

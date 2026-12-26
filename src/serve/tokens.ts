@@ -50,6 +50,7 @@ export interface DeviceTokenIssuer {
     presented: string,
     now: number,
     project?: string,
+    bindingProject?: string,
   ): Promise<DeviceIdentity>;
   wellFormed(presented: string): boolean;
 }
