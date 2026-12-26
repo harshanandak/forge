@@ -273,3 +273,22 @@ test("register accepts different paths and folds letter case only on Windows", (
     expect(refusalOf(recased)).toEqual(pathRefusal);
   else expect(recased().path).toBe("/data/A.sqlite");
 }, 30_000);
+
+test("registry construction refuses broken or newer reader values before schema writes", () => {
+  const db = makeDatabase();
+  try {
+    new Registry(db).init();
+    const invalid = ["", "abc", "0", "-1", "1.5", "1e0", " 1", "3"];
+    for (const value of [...invalid, "9".repeat(400)]) {
+      db.run(
+        "INSERT OR REPLACE INTO serve_meta (key, value) VALUES ('min_reader_version', ?)",
+        [value],
+      );
+      db.execLog.length = 0;
+      expect(() => new Registry(db)).toThrow("newer Forge");
+      expect(db.execLog).toEqual([]);
+    }
+  } finally {
+    db.close();
+  }
+}, 30_000);

@@ -34,10 +34,37 @@ export interface ProjectRecord {
   readonly createdAt: number;
 }
 
+const SUPPORTED_READER_VERSION = 2;
+
+export function requireCompatibleReader(db: SqlDatabase): void {
+  if (
+    !db.get(
+      "SELECT 1 FROM sqlite_schema WHERE name='serve_meta' COLLATE NOCASE",
+    )
+  )
+    return;
+  const row = db.get(
+    "SELECT value, length(CAST(value AS BLOB)) AS bytes FROM serve_meta WHERE key='min_reader_version'",
+  );
+  if (!row) return;
+  const value = row.value;
+  if (
+    typeof value !== "string" ||
+    !/^[1-9][0-9]*$/.test(value) ||
+    Number(row.bytes) !== value.length ||
+    Number(value) > SUPPORTED_READER_VERSION
+  )
+    throw fail(
+      "UNAVAILABLE",
+      "This Serve data directory requires a newer Forge. Upgrade Forge before opening it.",
+    );
+}
+
 export class Registry {
   readonly #db: SqlDatabase;
 
   constructor(db: SqlDatabase) {
+    requireCompatibleReader(db);
     this.#db = db;
     db.exec(
       "CREATE TABLE IF NOT EXISTS serve_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",

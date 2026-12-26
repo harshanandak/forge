@@ -14,7 +14,7 @@ import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
-import { Registry } from "../../serve/registry.ts";
+import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import { switchToWal } from "../../serve/wal.ts";
 import type { V3Host } from "#serve-bridge";
@@ -24,6 +24,7 @@ import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
   backupServeData,
+  checkServeReader,
   restoreServeData,
   type OpenServeDatabase,
 } from "./backup.ts";
@@ -183,12 +184,13 @@ async function openMeta(dataDir: string): Promise<OpenMeta> {
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   const db = wrapBinding(binding);
   try {
+    requireCompatibleReader(db);
     await switchToWal(db);
+    return { registry: new Registry(db), dataDir, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
   }
-  return { registry: new Registry(db), dataDir, close: () => db.close() };
 }
 
 function projectStores(meta: OpenMeta): Promise<ProjectStore> {
@@ -221,9 +223,9 @@ function requireProjectName(project: string): string {
   return project;
 }
 
-const openDatabaseAt: OpenServeDatabase = async (path) => {
-  const connect = await loadBinding();
-  const binding = connect(path, false);
+const openDatabaseAt: OpenServeDatabase = async (path, mode) => {
+  const connect = await loadBinding(mode === "immutable");
+  const binding = connect(path, mode !== undefined);
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   return wrapBinding(binding);
 };
@@ -286,6 +288,7 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    await checkServeReader(dataDir, openDatabaseAt);
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {

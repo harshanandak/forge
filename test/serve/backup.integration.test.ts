@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
@@ -530,5 +531,136 @@ test("backup into a pre-existing empty output directory succeeds", async () => {
       "proj.sqlite",
       "serve-meta.sqlite",
     ]);
+  });
+}, 30_000);
+
+const registryFile = "serve-meta.sqlite";
+const readerQuery =
+  "SELECT value FROM serve_meta WHERE key='min_reader_version'";
+
+function setReader(dir: string, value: string): void {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    db.prepare(
+      "INSERT INTO serve_meta (key, value) VALUES ('min_reader_version', ?)",
+    ).run(value);
+  } finally {
+    db.close();
+  }
+}
+
+function directoryHashes(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir).map((name) => {
+      const bytes = readFileSync(join(dir, name));
+      return [name, createHash("sha256").update(bytes).digest("hex")];
+    }),
+  );
+}
+
+test("a registry without a minimum reader opens without changing its files", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const before = directoryHashes(dataDir);
+    await invoke("serve.backup", { dataDir, out: join(root, "backup") });
+    expect(directoryHashes(dataDir)).toEqual(before);
+    const db = new DatabaseSync(join(dataDir, registryFile));
+    try {
+      expect(db.prepare(readerQuery).get()).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+}, 30_000);
+
+test("a supported reader opens and backup and restore preserve its exact value", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "2");
+    await invoke("serve.register", { dataDir, project: "proj" });
+    await invoke("serve.backup", { dataDir, out });
+    await invoke("serve.restore", { dataDir: restored, from: out });
+    for (const dir of [dataDir, out, restored]) {
+      const db = new DatabaseSync(join(dir, registryFile));
+      try {
+        expect(db.prepare(readerQuery).get()?.value).toBe("2");
+      } finally {
+        db.close();
+      }
+    }
+  });
+}, 30_000);
+
+test("every Serve entry point refuses a newer reader before changing files", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    rmSync(join(dataDir, "serve.lock.sqlite"));
+    const bytes = readFileSync(join(dataDir, registryFile));
+    const before = directoryHashes(dataDir);
+    const files = [
+      { name: registryFile, bytes: bytes.length, sha256: before[registryFile] },
+    ];
+    writeFileSync(
+      join(dataDir, "manifest.json"),
+      JSON.stringify({ version: 1, createdAt: 1, files }),
+    );
+    const snapshot = directoryHashes(dataDir);
+    const project = "proj";
+    const cases = {
+      "serve.init": { dataDir },
+      "serve.register": { dataDir, project },
+      "serve.start": { dataDir, port: 0 },
+      "serve.device-mint": {
+        dataDir,
+        project,
+        device: "laptop",
+        session: "s1",
+        ttlMs: 60_000,
+      },
+      "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.backup": { dataDir, out },
+      "serve.restore": { dataDir: restored, from: dataDir },
+    };
+    expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
+    for (const [op, input] of Object.entries(cases)) {
+      await expect(
+        invoke(op, input, { signal: AbortSignal.abort() }),
+      ).rejects.toThrow("newer Forge");
+      expect(directoryHashes(dataDir)).toEqual(snapshot);
+      expect(existsSync(out)).toBeFalse();
+      expect(existsSync(restored)).toBeFalse();
+    }
+  });
+}, 30_000);
+
+test("a minimum reader committed in the WAL is checked before creating a lock", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("PRAGMA wal_autocheckpoint=0");
+      db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '3')");
+      const wal = readFileSync(path + "-wal");
+      expect(wal.length).toBeGreaterThan(0);
+      const lock = join(dataDir, "serve.lock.sqlite");
+      rmSync(lock);
+      await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+        "newer Forge",
+      );
+      expect(existsSync(lock)).toBeFalse();
+      expect(readFileSync(path + "-wal")).toEqual(wal);
+    } finally {
+      db.close();
+    }
   });
 }, 30_000);

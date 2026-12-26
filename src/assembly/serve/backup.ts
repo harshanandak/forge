@@ -26,10 +26,11 @@ import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";
 import type { SqlDatabase } from "../../ports/store.ts";
 import { fail } from "../../serve/errors.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
-import { Registry } from "../../serve/registry.ts";
+import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 
 export type OpenServeDatabase = (
   path: string,
+  mode?: "immutable" | "readOnly",
 ) => Promise<SqlDatabase & { close(): void }>;
 
 export interface ServeBackupResult {
@@ -51,6 +52,24 @@ interface ManifestEntry {
 }
 
 const REGISTRY_FILE = "serve-meta.sqlite";
+export async function checkServeReader(
+  dataDir: string,
+  openDatabase: OpenServeDatabase,
+  snapshot = false,
+): Promise<void> {
+  const path = join(dataDir, REGISTRY_FILE);
+  if (!pathExists(path)) return;
+  const db = await openDatabase(
+    path,
+    snapshot || !pathExists(path + "-wal") ? "immutable" : "readOnly",
+  );
+  try {
+    requireCompatibleReader(db);
+  } finally {
+    db.close();
+  }
+}
+
 const LOCK_FILE = "serve.lock.sqlite";
 const PROJECT_FILE = /^([a-z0-9][a-z0-9._-]{0,63})\.sqlite$/;
 
@@ -206,6 +225,7 @@ export async function backupServeData(input: {
   const registryPath = join(dataDir, REGISTRY_FILE);
   if (!pathExists(registryPath))
     throw fail("INPUT_INVALID", "Serve data directory is not initialized");
+  await checkServeReader(dataDir, input.openDatabase);
   const lock = await acquireServeExclusiveLock(dataDir);
   let staging: string | undefined;
   const handles: { close(): void }[] = [];
@@ -290,6 +310,21 @@ export async function restoreServeData(input: {
   } catch (error) {
     if ((error as { code?: unknown }).code === "INPUT_INVALID") throw error;
     throw fail("INPUT_INVALID", "Backup manifest is invalid");
+  }
+  const registryEntry = files.find((entry) => entry.name === REGISTRY_FILE);
+  if (registryEntry) {
+    let bytes: Buffer;
+    try {
+      bytes = readFileBytes(join(fromDir, REGISTRY_FILE));
+    } catch {
+      throw fail("INPUT_INVALID", "Backup registry is missing");
+    }
+    if (
+      bytes.length !== registryEntry.bytes ||
+      sha256Of(bytes) !== registryEntry.sha256
+    )
+      throw fail("INPUT_INVALID", "Backup registry failed verification");
+    await checkServeReader(fromDir, input.openDatabase, true);
   }
   if (pathExists(dataDir)) {
     if (!pathIsDirectory(dataDir))
