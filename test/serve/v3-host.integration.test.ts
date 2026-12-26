@@ -1479,3 +1479,81 @@ test("serve accepts a MiB of comment history across checkpoints", async () => {
     await h.close();
   }
 }, 30000);
+
+test("serve recovers from a full history tail on a refused write, never on a read", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (await post(h.url, "/p/proj/provision", { token: h.adminToken })).status,
+    ).toBe(200);
+    const { token } = await adminDevice(h);
+    const created = await resultOf(
+      await command(h, token, createCall("tail-create")),
+    );
+    const { id } = created.body.result as { id: string };
+    const { db } = await h.projects.open("proj");
+    const storage = serveStorageFor(db);
+    const claimed = await post(h.url, "/p/proj/claim", {
+      token,
+      body: {
+        subject: "issue:work-1",
+        holder: {
+          actor: { kind: "agent", id: "agent-1" },
+          session: { id: "s1", device: "laptop" },
+        },
+        ttlMs: 600_000,
+        requestId: "tail-claim",
+      },
+    });
+    expect(claimed.status).toBe(200);
+    let revision = 1;
+    const update = async () => {
+      const reply = await resultOf(
+        await command(h, token, {
+          ...createCall(`tail-${crypto.randomUUID()}`),
+          op: "issue.update",
+          input: {
+            id,
+            expectRevision: revision,
+            body: String(revision).padEnd(16_384, "x"),
+          },
+          context: {
+            actor: { kind: "agent", id: "agent-1" },
+            session: { id: "s1" },
+            leaseGeneration: 1,
+          },
+        }),
+      );
+      if (reply.status === 200) revision++;
+      return reply;
+    };
+    const covered = () =>
+      (
+        JSON.parse(
+          String(db.get("SELECT body FROM cloud_v3_root")?.body),
+        ) as { coveredHead: number }
+      ).coveredHead;
+    await storage.put("v3.maintenance", {
+      checkpoint: { attempts: 1, until: Date.now() + 3_600_000 },
+    });
+    let last = await update();
+    for (let index = 0; last.status === 200 && index < 100; index++)
+      last = await update();
+    expect(last.body.error).toMatchObject({ code: "STORAGE_LIMIT_EXCEEDED" });
+
+    await storage.delete("v3.maintenance");
+    const before = covered();
+    const shown = await command(h, token, {
+      ...createCall("tail-show"),
+      op: "issue.show",
+      input: { id },
+    });
+    expect(shown.status).toBe(200);
+    expect(covered()).toBe(before);
+    expect((await update()).status).not.toBe(200);
+    expect(covered()).not.toBe(before);
+    expect((await update()).status).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);

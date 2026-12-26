@@ -152,6 +152,11 @@ export function needsBucketGrowth(image: V3Image): boolean {
   );
 }
 
+export const upkeepDue = (image: V3Image): boolean =>
+  needsBucketGrowth(image) ||
+  image.head - image.root.coveredHead >= CHECKPOINT_TAIL_ROWS ||
+  image.tailBytes >= CHECKPOINT_TAIL_BYTES;
+
 export interface MaintainV3Input {
   readonly image?: V3Image | undefined;
   readonly db: SqlDatabase;

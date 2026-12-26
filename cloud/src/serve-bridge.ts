@@ -63,7 +63,7 @@ import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import {
   guardedCheckpoint,
   maintainV3,
-  needsBucketGrowth,
+  upkeepDue,
 } from "./v3-maintenance.ts";
 import {
   createPresence,
@@ -764,7 +764,7 @@ async function afterWrite(
 ): Promise<void> {
   if (image !== undefined && context !== undefined)
     recordPush(state, image, head, context, emitPush);
-  if (image !== undefined && (image.head !== head || needsBucketGrowth(image)))
+  if (image !== undefined && (image.head !== head || upkeepDue(image)))
     await maintain(db, seal, state, now);
 }
 
@@ -1390,20 +1390,21 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const replyBody: unknown = await response.json();
         return { status: response.status, body: replyBody };
       } finally {
-        await afterWrite(
-          db,
-          seal,
-          state,
-          image,
-          head,
-          Date.now(),
-          {
-            project: call.project,
-            prefix: prefixFor(options, call.project),
-            db: call.db,
-          },
-          emitPush,
-        );
+        if (commandKind(body) !== "read")
+          await afterWrite(
+            db,
+            seal,
+            state,
+            image,
+            head,
+            Date.now(),
+            {
+              project: call.project,
+              prefix: prefixFor(options, call.project),
+              db: call.db,
+            },
+            emitPush,
+          );
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {

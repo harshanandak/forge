@@ -505,6 +505,7 @@ export async function startHandoffServer(
       hostname,
       port,
       development: false,
+      maxRequestBodySize: 4 * MAX_COMMAND_BYTES,
       async fetch(request, server) {
         const remote = server.requestIP(request);
         if (remote?.address !== LOOPBACK)

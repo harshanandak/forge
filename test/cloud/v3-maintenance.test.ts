@@ -12,10 +12,11 @@ import {
   CHECKPOINT_TURN_ROWS,
   GROWTH_REQUEST_KEY,
   MAINTENANCE_KEY,
+  upkeepDue,
   V3_ARM_FLOOR_MS,
   V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
-import { bucketOf } from "../../cloud/src/v3-store.ts";
+import { bucketOf, PAGE_BYTES, type V3Image } from "../../cloud/src/v3-store.ts";
 import {
   guardFixture,
   noWrites,
@@ -1147,3 +1148,20 @@ test(
   },
   timeout,
 );
+
+test("upkeep stays due on a long history tail when every bucket exists", () => {
+  const due = (rows: number, tailBytes: number) =>
+    upkeepDue({
+      bucketFillBytes: PAGE_BYTES,
+      bucketUsage: Array.from({ length: 32 }, () => ({
+        snapshot: 0,
+        directory: 0,
+      })),
+      head: rows + 5,
+      root: { coveredHead: 5 },
+      tailBytes,
+    } as unknown as V3Image);
+  expect(due(255, PAGE_BYTES - 1)).toBeFalse();
+  expect(due(256, 0)).toBeTrue();
+  expect(due(1, PAGE_BYTES)).toBeTrue();
+}, 30_000);
