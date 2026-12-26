@@ -202,6 +202,10 @@ function upgradeStatus(
 
 async function harness(options?: {
   events?: string[];
+  tokenState?: Harness["sync"]["tokenState"];
+  onClosed?: (code: number) => void;
+  afterSend?: () => void;
+  pushes?: Set<Parameters<Harness["sync"]["onPush"]>[0]>;
   timers?: ServeTimers;
   syncHeartbeatMs?: number;
   syncSocketCap?: number;
@@ -226,7 +230,10 @@ async function harness(options?: {
           get readyState() {
             return socket.readyState;
           },
-          send: (data) => socket.send(data),
+          send: (data) => {
+            socket.send(data);
+            options?.afterSend?.();
+          },
           close: (code, reason) => socket.close(code, reason),
           terminate: () => socket.terminate(),
           ping: () => {
@@ -238,6 +245,7 @@ async function harness(options?: {
           onClose: (listener) =>
             socket.onClose((code, reason) => {
               events.push("socket:close");
+              options?.onClosed?.(code);
               listener(code, reason);
             }),
           onError: (listener) => socket.onError(listener),
@@ -255,7 +263,18 @@ async function harness(options?: {
       return host.handler(call);
     },
     tokens: host.tokens,
-    sync: host.sync,
+    sync: {
+      ...host.sync,
+      tokenState: options?.tokenState ?? host.sync.tokenState.bind(host.sync),
+      onPush(listener) {
+        options?.pushes?.add(listener);
+        const remove = host.sync.onPush(listener);
+        return () => {
+          options?.pushes?.delete(listener);
+          remove();
+        };
+      },
+    },
     sockets,
     ...(options?.timers === undefined ? {} : { timers: options.timers }),
     ...(options?.syncHeartbeatMs === undefined
@@ -625,6 +644,148 @@ test("shutdown closes sync sockets before project databases", async () => {
     await h.close().catch(() => undefined);
   }
 }, 30_000);
+
+for (const path of ["change", "heartbeat", "incoming"]) {
+  test(`a transient token read failure during ${path} closes before sending and the client catches up`, async () => {
+    const { createSyncSocketHub } = (await import(
+      new URL("../../dist/src/assembly/sync-socket-client.js", import.meta.url)
+        .href
+    )) as typeof import("../../src/assembly/sync-socket-client.ts");
+    const { createNodeSyncSocketFactory } = (await import(
+      new URL("../../dist/src/adapters/http/sync-socket.js", import.meta.url)
+        .href
+    )) as typeof import("../../src/adapters/http/sync-socket.ts");
+    const closed = Promise.withResolvers<number>();
+    const live = Promise.withResolvers<void>();
+    const reconnect = Promise.withResolvers<() => void>();
+    const changed = Promise.withResolvers<readonly string[]>();
+    let tick: () => void = () => undefined;
+    let ping: () => void = () => undefined;
+    let fail = false;
+    let sent = 0;
+    const events: string[] = [];
+    const h = await harness({
+      events,
+      timers: {
+        setInterval(callback) {
+          tick = callback;
+          return { cancel: () => undefined, unref: () => undefined };
+        },
+        clearInterval: () => undefined,
+      },
+      tokenState(...args) {
+        if (fail) {
+          fail = false;
+          throw new Error("busy");
+        }
+        return h.sync.tokenState(...args);
+      },
+      afterSend: () => {
+        sent += 1;
+      },
+      onClosed: closed.resolve,
+    });
+    const hub = createSyncSocketHub({
+      socketFactory: createNodeSyncSocketFactory(),
+      timers: {
+        set(callback, delay) {
+          if (delay >= 10000) ping = callback;
+          else reconnect.resolve(callback);
+          return { cancel: () => undefined };
+        },
+      },
+    });
+    let client: ReturnType<typeof hub.acquire> | undefined;
+    try {
+      await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+      const device = await adminDevice(h);
+      client = hub.acquire({
+        origin: h.url,
+        project: "proj",
+        credential: () => device.token,
+        selected: () => true,
+        reselect: () => undefined,
+        onLive: (ready) => {
+          if (ready) live.resolve();
+        },
+        onChanged: (change) => changed.resolve(change.issues),
+        onStop: (stop) => reconnect.reject(new Error(stop.kind)),
+      });
+      await live.promise;
+      sent = 0;
+      fail = true;
+      if (path === "heartbeat") tick();
+      if (path === "incoming") ping();
+      const write = () =>
+        createIssue(h, device.token, "sync-recover-1", "Recovered");
+      const issue = path === "change" ? await write() : undefined;
+      expect(await closed.promise).toBe(4411);
+      expect(sent).toBe(0);
+      expect(events).not.toContain("socket:ping");
+      const missed = issue ?? (await write());
+      (await reconnect.promise)();
+      expect(await changed.promise).toEqual([missed]);
+    } finally {
+      client?.dispose();
+      await h.close();
+    }
+  }, 30_000);
+}
+
+for (const state of ["revoked", "missing", "expired"] as const) {
+  test(`a change for ${state} credentials closes without sending`, async () => {
+    const h = await harness({ tokenState: () => state });
+    try {
+      await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+      const device = await adminDevice(h);
+      const client = connectClient(h.wsUrl, device.token);
+      await client.opened;
+      await createIssue(h, device.token, "sync-denied-1", "Denied");
+      expect(await client.closed).toMatchObject({
+        code: state === "expired" ? 4403 : 4401,
+      });
+      expect(client.messages).toHaveLength(0);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+}
+
+test("revocation after a queued frame stops the rest of a split push", async () => {
+  const pushes = new Set<Parameters<Harness["sync"]["onPush"]>[0]>();
+  let revoke: (() => void) | undefined;
+  const h = await harness({ pushes, afterSend: () => revoke?.() });
+  try {
+    await post(h.url, "/p/proj/provision", { token: h.adminToken, body: {} });
+    const device = await adminDevice(h);
+    const client = connectClient(h.wsUrl, device.token);
+    await client.opened;
+    const { db, seal } = await h.projectHandle();
+    const writer = await createServeV3Host();
+    revoke = () => {
+      revoke = undefined;
+      writer.tokens.revoke(db, seal, device.id, Date.now());
+    };
+    for (const push of pushes)
+      push({
+        db,
+        project: "proj",
+        epoch: "epoch",
+        head: 2,
+        issues: Array.from({ length: 600 }, (_, i) => "proj-" + (i + 1)),
+      });
+    expect(
+      await Promise.race([
+        client.closed.then((event) => event.code),
+        sleep(1000),
+      ]),
+    ).toBe(4401);
+    expect(client.messages).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+  expect(pushes.size).toBe(0);
+}, 30000);
 
 test("idle sync sockets own no timers beyond the single sweep interval", async () => {
   let intervals = 0;
