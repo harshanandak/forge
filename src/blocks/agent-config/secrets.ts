@@ -127,7 +127,7 @@ export function scanText(
   });
 }
 
-function isCredentialName(name: string): boolean {
+export function isCredentialName(name: string): boolean {
   return CREDENTIAL_NAME.test(name.toLowerCase().replace(/[^a-z\d]/g, ""));
 }
 
