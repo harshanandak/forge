@@ -61,7 +61,6 @@ async function reachable<T>(attempt: () => Promise<T>) {
   }
 }
 async function release<T>(signal: AbortSignal, send: () => T) {
-  signal.throwIfAborted();
   const stopped = Promise.withResolvers<never>();
   const cancel = () => stopped.reject(signal.reason);
   signal.addEventListener("abort", cancel, { once: true });
@@ -154,7 +153,6 @@ export async function openMesh<C extends MeshChannel, T>(
           signal.throwIfAborted();
           throw mismatch();
         }
-        signal.throwIfAborted();
         return await release(signal, () => credentials(channel, signal));
       } finally {
         await close(channel, ms);
