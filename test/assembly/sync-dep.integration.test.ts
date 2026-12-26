@@ -1,3 +1,4 @@
+import { CLOUD_REPLY_FRESH_MS } from "../../src/assembly/cloud-reply-reads.ts";
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -159,6 +160,7 @@ test("two connected clients see dependency changes through serve", async () => {
     expect(await b.issue("blocked")).toMatchObject({ items: [{ id }] });
     await a.issue("dep", { id, target, action: "remove", expectRevision: 2 });
     await a.issue("release", { id });
+    await Bun.sleep(CLOUD_REPLY_FRESH_MS + 1);
     expect((await b.issue("show", { id }))["dependsOn"]).toEqual([]);
     expect(await b.issue("blocked")).toMatchObject({ items: [] });
     expect((await b.issue("ready"))["items"]).toContainEqual(

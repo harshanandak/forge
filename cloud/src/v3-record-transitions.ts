@@ -356,7 +356,7 @@ export function depEffect(
   const { key, prefix, expectRevision, patch } = event;
   const id = `work-${key.slice(1)}`;
   const { target, action } = checkedDepInput({ ...patch, id, expectRevision });
-  if (!/^work-[1-9]\d*$/.test(target)) throw new Error("Invalid dependency");
+  if (!/^work-\d+$/.test(target)) throw new Error("Invalid dependency");
   const dependsOn = changedDependencies(
     (next) => {
       const value = load("record", `r${next.slice(5)}`);
