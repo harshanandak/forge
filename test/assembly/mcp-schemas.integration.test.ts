@@ -1,7 +1,13 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,6 +21,10 @@ import {
   type Assembly,
 } from "../../src/assembly/index.ts";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
+import { REPORT_SOURCE } from "../../src/assembly/reports.ts";
+import { isAgentCallable } from "../../src/contract/mcp.ts";
+import { mcpToolName } from "../../src/contract/naming.ts";
+import { parseProductRegistry } from "../../tools/product/model.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 setDefaultTimeout(30_000);
@@ -308,3 +318,91 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
     }
   });
 }
+
+test("every first-party MCP tool, listed by default or not, advertises an output schema that compiles offline", async () => {
+  const { createAssembly: createBuiltAssembly } =
+    await import("#built-assembly");
+  const registry = parseProductRegistry(
+    JSON.parse(
+      readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
+    ) as unknown,
+  );
+  const builtins = [
+    ...new Set([...Object.keys(firstPartyBlocks), REPORT_SOURCE.builtin]),
+  ];
+  const root = mkdtempSync(join(tmpdir(), "forge-mcp-first-party-"));
+  let assembly: Assembly | undefined;
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge", "config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: Object.fromEntries(
+          builtins.map((builtin) => [
+            builtin.slice("forge/".length),
+            {
+              source: { builtin },
+              ...(builtin === "forge/check"
+                ? { config: { commands: { test: "git --version" } } }
+                : {}),
+            },
+          ]),
+        ),
+        mcp: {
+          budget: 512,
+          expose: registry.features
+            .flatMap(({ operations }) => operations)
+            .filter(({ cli }) => cli !== "source-only")
+            .map(({ declaredOp }) => declaredOp),
+        },
+      }),
+    );
+    const running = await createBuiltAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+      providers: { env: {} },
+    });
+    assembly = running;
+    expect(running.catalog.unavailable()).toEqual([]);
+    const callable = await running.withTrust(() =>
+      running
+        .mcpMetadata()
+        .candidates.filter(({ declaration }) => isAgentCallable(declaration))
+        .map(({ op }) => mcpToolName(op)),
+    );
+    await withWire(running, "2026-07-28", async (rpc) => {
+      const tools = (await rpc("tools/list")).result?.tools ?? [];
+      const names = tools.map(({ name }) => name);
+      expect(names).toContain("memory_rules");
+      expect(callable).toContain("memory_rules");
+      expect(callable.filter((name) => !names.includes(name!))).toEqual([]);
+      const failures: string[] = [];
+      for (const tool of tools) {
+        try {
+          compile(tool.outputSchema);
+        } catch (error) {
+          failures.push(`${tool.name}: ${String(error)}`);
+        }
+      }
+      expect(failures).toEqual([]);
+      const rules = await rpc("tools/call", {
+        name: "memory_rules",
+        arguments: { notes: true },
+      });
+      const envelope = rules.result?.structuredContent;
+      expect(envelope).toMatchObject({
+        ok: true,
+        op: "memory.rules",
+        status: "OK",
+      });
+      const advertised = tools.find(({ name }) => name === "memory_rules");
+      expect(compile(advertised?.outputSchema)(envelope)).toMatchObject({
+        valid: true,
+      });
+    });
+  } finally {
+    await assembly?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
