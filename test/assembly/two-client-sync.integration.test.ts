@@ -234,7 +234,7 @@ test("two isolated CLI clients share issues and project memory through a restart
         "--session",
         c.env.FORGE_SESSION,
         "--ttl-ms",
-        "600000",
+        "7200000",
       );
       if (typeof minted["token"] !== "string")
         throw new Error("Missing device credential");
