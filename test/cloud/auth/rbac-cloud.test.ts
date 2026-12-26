@@ -221,8 +221,8 @@ function fixture(v3 = true) {
     directory,
     project: holder.project,
     changes: () => projectDb.query("SELECT total_changes() AS n").get(),
-    expire: () => {
-      expire = true;
+    expire: (on = true) => {
+      expire = on;
     },
     original: directoryObject.fetch.bind(directoryObject),
     restore: (subject: string) =>
@@ -771,22 +771,32 @@ test("expired membership at command recheck permits safe retry", async () => {
   const f = fixture(false);
   try {
     const { token } = await f.enroll("user_Stream", "member");
+    const command = (requestId: string, op: string, input: object) =>
+      f.send("/p/p/command", {
+        token,
+        json: {
+          requestId,
+          op,
+          input,
+          context: { actor: { kind: "human", id: "member" } },
+        },
+      });
+    const create = () =>
+      command("rbac-expired-write", "issue.create", { title: "Delayed" });
     f.expire();
-    const reply = await f.send("/p/p/command", {
-      token,
-      json: {
-        requestId: "rbac-expired-write",
-        op: "issue.create",
-        input: { title: "Delayed" },
-        context: { actor: { kind: "human", id: "member" } },
-      },
-    });
+    const reply = await create();
     expect(reply.status).toBe(503);
     expect(f.jsonOf(reply.text).error).toMatchObject({
       code: "UNAVAILABLE",
       retry: "safe",
       message: "Membership check expired. Try again.",
     });
+    f.expire(false);
+    expect((await create()).status).toBe(200);
+    expect((await create()).status).toBe(200);
+    const list = await command("rbac-expired-list", "issue.list", {});
+    expect(list.status).toBe(200);
+    expect(list.text.split('"Delayed"')).toHaveLength(2);
   } finally {
     f.close();
   }
