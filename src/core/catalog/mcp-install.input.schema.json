@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "client": {
+      "type": "string",
+      "enum": ["cursor", "t3-code"]
+    },
+    "apply": {
+      "type": "boolean",
+      "description": "Write the previewed entry."
+    },
+    "replace": {
+      "type": "boolean",
+      "description": "Allow replacing an edited Forge entry."
+    }
+  },
+  "required": ["client"],
+  "additionalProperties": false
+}
