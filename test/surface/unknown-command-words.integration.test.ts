@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { validateResultEnvelope } from "../../src/generated/validators.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import {
   reportFixture,
@@ -85,13 +86,13 @@ test("an unregistered word is not returned by MCP catalog.call or catalog.descri
     const reported: unknown[] = [];
     const handlers = createMcpHandlers(
       assembly.mcpCatalog,
-      {},
+      { expose: ["issue.list"] },
       { onReportFailure: (failure) => reported.push(failure) },
     );
     for (const tool of ["catalog_call", "catalog_describe"])
       for (const [op, message] of [
         [`${WORD}.list`, "Unknown command"],
-        [`config.${WORD}`, "Unknown config command"],
+        [`issue.${WORD}`, "Unknown issue command"],
       ] as const) {
         const reply = await handlers.callTool(tool, { op });
         expect(refusal(reply).message).toBe(message);
@@ -116,13 +117,12 @@ test("a typo keeps its catalog suggestion and a registered name may be shown", a
     expect(refusal(typo.envelope).suggest).toContain("issue.list");
     expect(typo.stdout).not.toContain("lsit");
   });
-  const handlers = createMcpHandlers(
-    fakeCatalog([candidate("sample.write", { effects: ["sample:write"] })]),
-    { readOnly: true },
+  const hidden = await dispatch(
+    fakeCatalog([candidate("sample.write", { callers: ["human"] })]),
+    "catalog.describe",
+    { op: "sample.write" },
+    { caller: "agent" },
   );
-  const hidden = await handlers.callTool("catalog_describe", {
-    op: "sample.write",
-  });
   expect(refusal(hidden).message).toBe("Unknown operation: sample.write");
 });
 
