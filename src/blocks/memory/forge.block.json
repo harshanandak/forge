@@ -82,6 +82,38 @@
       "stability": "stable",
       "timeoutMs": 5000
     },
+    "memory.reflog": {
+      "input": "schemas/reflog.input.json",
+      "output": "schemas/reflog.output.json",
+      "context": "device",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
+    "memory.diff": {
+      "input": "schemas/diff.input.json",
+      "output": "schemas/diff.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["id"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
+    "memory.blame": {
+      "input": "schemas/blame.input.json",
+      "output": "schemas/blame.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["scope"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.propose-forget": {
       "input": "schemas/propose-forget.input.json",
       "output": "schemas/propose-forget.output.json",

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": { "$ref": "defs.json#/$defs/NoteRef" },
+    "from": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Earlier revision to compare from."
+    },
+    "to": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Later revision to compare to."
+    }
+  },
+  "required": ["id"],
+  "additionalProperties": false
+}

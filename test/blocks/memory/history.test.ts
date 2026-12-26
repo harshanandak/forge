@@ -5,8 +5,8 @@ import type {
   StateEvent,
   StateRecord,
 } from "../../../src/generated/types.ts";
+import type { ExtendedStateClient } from "../../../src/ports/state.ts";
 import type {
-  ExtendedStateClient,
   ProjectStoreOptions,
   StoreLevels,
 } from "../../../src/assembly/levels.ts";
@@ -29,7 +29,16 @@ const day = (n: number) =>
   `2026-12-${String(n).padStart(2, "0")}T12:00:00.000Z`;
 
 interface StoreHarness {
-  readonly state: ExtendedStateClient & StoreLevels & { counts: { put: number; putMany: number; puttedRecords: number; history: number; events: number } };
+  readonly state: ExtendedStateClient &
+    StoreLevels & {
+      counts: {
+        put: number;
+        putMany: number;
+        puttedRecords: number;
+        history: number;
+        events: number;
+      };
+    };
   readonly events: StateEvent[];
   setCompacted(value: boolean): void;
   setActor(actor: Actor): void;
@@ -51,7 +60,9 @@ function makeStore(
     ...(options.defaultScope === undefined
       ? {}
       : { defaultScope: options.defaultScope }),
-    ...(options.inProject === undefined ? {} : { inProject: options.inProject }),
+    ...(options.inProject === undefined
+      ? {}
+      : { inProject: options.inProject }),
     ...options.levels,
   });
   const stamp = (record: StateRecord) => {
@@ -122,7 +133,10 @@ function setup(
 ) {
   let clock = day(1);
   const project = options.withProject
-    ? makeStore({ defaultScope: options.defaultScope ?? "alpha", inProject: true })
+    ? makeStore({
+        defaultScope: options.defaultScope ?? "alpha",
+        inProject: true,
+      })
     : undefined;
   const levels: Partial<StoreLevels> = options.withProject
     ? {
@@ -175,7 +189,9 @@ test("memory reflog pages newest first without gaps or repeats and classifies al
     defaultScope: "alpha",
     withProject: true,
   });
-  const validateOut = blockSchema("memory", "reflog.output.json", ["defs.json"]);
+  const validateOut = blockSchema("memory", "reflog.output.json", [
+    "defs.json",
+  ]);
   setTime("2026-12-01T10:00:00.000Z");
   setActor({ kind: "agent", id: "writer-a" });
   const first = (await call("memory.add", {
@@ -516,7 +532,9 @@ test("memory diff hides forgotten note text and follows moved notes like memory 
     status: string;
   };
   expect(forgotten.status).toBe("forgotten");
-  expect(JSON.stringify(forgotten)).not.toContain("TOP-SECRET-FORGOTTEN-MARKER");
+  expect(JSON.stringify(forgotten)).not.toContain(
+    "TOP-SECRET-FORGOTTEN-MARKER",
+  );
   expect(device.state.counts.history).toBe(historyBefore);
   expect(writes()).toBe(writesBefore);
 
@@ -724,9 +742,17 @@ test("memory blame tracks moved notes by destination history without misattribut
     tags: ["fact"],
   })) as { id: string };
   setTime(day(2));
-  await call("memory.add", { id: src.id, text: "v2 moved text", expectRevision: 1 });
+  await call("memory.add", {
+    id: src.id,
+    text: "v2 moved text",
+    expectRevision: 1,
+  });
   setTime(day(3));
-  await call("memory.add", { id: src.id, text: "v3 moved text", expectRevision: 2 });
+  await call("memory.add", {
+    id: src.id,
+    text: "v3 moved text",
+    expectRevision: 2,
+  });
   setTime(day(4));
   setActor({ kind: "human", id: "mover" });
   const moved = (await call("memory.move", {
@@ -879,5 +905,7 @@ test("memory reflog and blame use accepted owner rules when classifying", async 
   const reflog = (await call("memory.reflog", { scope: "alpha" })) as {
     entries: { id: string; revision: number; kind: string }[];
   };
-  expect(reflog.entries.some((row) => row.id === rule.id && row.revision === 1)).toBe(true);
+  expect(
+    reflog.entries.some((row) => row.id === rule.id && row.revision === 1),
+  ).toBe(true);
 });

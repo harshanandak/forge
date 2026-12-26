@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "entries": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "defs.json#/$defs/NoteId" },
+          "level": { "$ref": "defs.json#/$defs/Level" },
+          "origin": { "$ref": "defs.json#/$defs/Origin" },
+          "readOnly": { "$ref": "defs.json#/$defs/ReadOnly" },
+          "revision": { "type": "integer", "minimum": 1 },
+          "at": { "type": "string", "maxLength": 40 },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "kind": { "enum": ["agent", "human"] },
+              "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+            },
+            "required": ["kind", "id"],
+            "additionalProperties": false
+          },
+          "kind": {
+            "enum": [
+              "added",
+              "revised",
+              "replaced",
+              "moved",
+              "forgotten",
+              "restored"
+            ]
+          },
+          "scope": { "$ref": "defs.json#/$defs/Scope" }
+        },
+        "required": [
+          "id",
+          "level",
+          "origin",
+          "revision",
+          "at",
+          "actor",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "truncated": { "type": "boolean" },
+    "next": {
+      "type": "string",
+      "pattern": "^rf1:[0-9a-f]{16}:(0|[1-9][0-9]{0,8})$"
+    },
+    "compacted": { "const": true },
+    "compactedSources": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["entries", "truncated"],
+  "additionalProperties": false
+}

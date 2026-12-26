@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "found",
+        "not_found",
+        "forgotten",
+        "moved",
+        "unavailable",
+        "version_unavailable"
+      ]
+    },
+    "id": { "$ref": "defs.json#/$defs/NoteId" },
+    "level": { "$ref": "defs.json#/$defs/Level" },
+    "origin": { "$ref": "defs.json#/$defs/Origin" },
+    "readOnly": { "$ref": "defs.json#/$defs/ReadOnly" },
+    "movedFrom": { "$ref": "defs.json#/$defs/NoteId" },
+    "to": { "$ref": "defs.json#/$defs/NoteId" },
+    "next": { "type": "string" },
+    "project": { "type": "string", "maxLength": 64 },
+    "approval": { "$ref": "defs.json#/$defs/ApprovalAudit" },
+    "compacted": { "type": "boolean" },
+    "metadataUnavailable": { "const": true },
+    "fromRev": { "type": "integer", "minimum": 1 },
+    "toRev": { "type": "integer", "minimum": 1 },
+    "missing": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1 }
+    },
+    "fromVersion": {
+      "type": "object",
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1 },
+        "at": { "type": "string", "maxLength": 40 },
+        "actor": {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["agent", "human"] },
+            "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+          },
+          "required": ["kind", "id"],
+          "additionalProperties": false
+        },
+        "source": { "enum": ["event", "record"] },
+        "actorUnavailable": { "const": true },
+        "wasForgotten": { "const": true }
+      },
+      "required": ["revision", "source"],
+      "additionalProperties": false
+    },
+    "toVersion": {
+      "type": "object",
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1 },
+        "at": { "type": "string", "maxLength": 40 },
+        "actor": {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["agent", "human"] },
+            "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+          },
+          "required": ["kind", "id"],
+          "additionalProperties": false
+        },
+        "source": { "enum": ["event", "record"] },
+        "actorUnavailable": { "const": true },
+        "wasForgotten": { "const": true }
+      },
+      "required": ["revision", "source"],
+      "additionalProperties": false
+    },
+    "changed": { "type": "boolean" },
+    "fields": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "object",
+          "properties": {
+            "before": { "$ref": "defs.json#/$defs/Untrusted" },
+            "after": { "$ref": "defs.json#/$defs/Untrusted" },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": { "enum": ["equal", "removed", "added"] },
+                  "text": { "$ref": "defs.json#/$defs/Untrusted" }
+                },
+                "required": ["kind", "text"],
+                "additionalProperties": false
+              }
+            },
+            "linesTruncated": { "const": true }
+          },
+          "required": ["before", "after", "lines"],
+          "additionalProperties": false
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "before": { "type": ["string", "null"] },
+            "after": { "type": ["string", "null"] }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "tags": {
+          "type": "object",
+          "properties": {
+            "before": { "type": "array", "items": { "type": "string" } },
+            "after": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "links": {
+          "type": "object",
+          "properties": {
+            "before": { "type": "array", "items": { "type": "string" } },
+            "after": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "kind": {
+          "type": "object",
+          "properties": {
+            "before": { "type": ["string", "null"] },
+            "after": { "type": ["string", "null"] }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "date": {
+          "type": "object",
+          "properties": {
+            "before": { "type": ["string", "null"] },
+            "after": { "type": ["string", "null"] }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "rawTrail": {
+          "type": "object",
+          "properties": {
+            "before": { "type": "array", "items": { "type": "string" } },
+            "after": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "status": {
+          "type": "object",
+          "properties": {
+            "before": { "type": ["string", "null"] },
+            "after": { "type": ["string", "null"] }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        },
+        "proposedForget": {
+          "type": "object",
+          "properties": {
+            "before": { "type": "boolean" },
+            "after": { "type": "boolean" }
+          },
+          "required": ["before", "after"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["status"],
+  "additionalProperties": false
+}

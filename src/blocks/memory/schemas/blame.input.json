@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "scope": { "$ref": "defs.json#/$defs/Scope" },
+    "level": {
+      "$ref": "defs.json#/$defs/Level",
+      "description": "Device or project store only; omitted reads device and this project."
+    },
+    "after": {
+      "type": "string",
+      "pattern": "^[dp]:[1-9][0-9]{0,8}$",
+      "description": "Continue from the previous result's next value with the same filters."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "description": "At most this many entries; 50 when absent."
+    }
+  },
+  "required": ["scope"],
+  "additionalProperties": false
+}

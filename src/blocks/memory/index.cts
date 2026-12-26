@@ -42,6 +42,8 @@ const {
   computeSnapshotRev,
 } =
   require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
+const { memoryReflog, memoryDiff, memoryBlame } =
+  require("./history.ts") as typeof import("./history.ts");
 
 type Level = "device" | "project";
 interface Services {
@@ -4805,4 +4807,43 @@ module.exports = {
       decisions,
     };
   },
+  "memory.reflog": (args: Parameters<typeof memoryReflog>[0]) =>
+    memoryReflog(args, historyDeps),
+  "memory.diff": (args: Parameters<typeof memoryDiff>[0]) =>
+    memoryDiff(args, historyDeps),
+  "memory.blame": (args: Parameters<typeof memoryBlame>[0]) =>
+    memoryBlame(args, historyDeps),
+};
+
+const historyDeps: import("./history.ts").HistoryDeps = {
+  notePrefix: NOTE_PREFIX,
+  searchWindow: SEARCH_WINDOW,
+  listBytes: LIST_BYTES,
+  notesDefault: NOTES_DEFAULT,
+  deviceSource,
+  ownProject: (services) => ownProject(services as Services),
+  requireProject: (services) => requireProject(services as Services),
+  sourceFor: (services, id) => sourceFor(services as Services, id),
+  unreached: (found): found is import("./history.ts").HistoryUnreached =>
+    unreached(found),
+  followMoved: (source, record, project) =>
+    followMoved(source, record, project),
+  noteKey,
+  notePage: (source, options) => notePage(source, options),
+  readReplacements: (source, notes) =>
+    readReplacements(source, notes as readonly Note[]),
+  replacers: (index, note, config) =>
+    replacers(index as Replacements, note as Target, config as MemoryConfig),
+  trustOf: (record, value, revision) =>
+    trustOf(record, value as NoteValue, revision),
+  label: (source) => label(source),
+  fence,
+  audit: (approval, source) => audit(approval as NoteValue["approval"], source),
+  qualified,
+  qualifiedLinks,
+  resolvedScope: (config, services) =>
+    resolvedScope(config as MemoryConfig, services as Services),
+  serializedBytes,
+  canonical,
+  fail,
 };
