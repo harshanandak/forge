@@ -296,7 +296,11 @@ function check(tokens, depth) {
     }
     if (cmd === "xargs") {
       i++;
-      flags(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]);
+      flags([
+        ...["-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"],
+        ...["--arg-file", "--delimiter", "--max-args", "--max-chars"],
+        ...["--max-procs", "--process-slot-var"],
+      ]);
       continue;
     }
     if (cmd === "env") {
