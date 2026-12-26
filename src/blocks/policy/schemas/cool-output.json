@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "action": { "const": "cool" },
+    "changed": { "$ref": "#/$defs/cooldown" },
+    "returnsAt": { "type": "string" }
+  },
+  "required": ["action", "changed", "returnsAt"],
+  "additionalProperties": false,
+  "$defs": {
+    "cooldown": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "scope": { "type": "string" },
+        "startedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "actor": { "type": "string" },
+        "diffDigest": { "type": "string" },
+        "locked": { "type": "boolean" }
+      },
+      "required": [
+        "id",
+        "scope",
+        "startedAt",
+        "expiresAt",
+        "actor",
+        "diffDigest",
+        "locked"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

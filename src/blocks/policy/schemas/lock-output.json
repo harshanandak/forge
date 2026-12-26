@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "action": { "const": "lock" },
+    "lockedAt": { "type": "string" },
+    "changed": {
+      "type": "array",
+      "items": { "$ref": "cool-output.json#/$defs/cooldown" }
+    },
+    "count": { "type": "integer" },
+    "returnsAt": { "type": "string" }
+  },
+  "required": ["action", "lockedAt", "changed", "count", "returnsAt"],
+  "additionalProperties": false
+}

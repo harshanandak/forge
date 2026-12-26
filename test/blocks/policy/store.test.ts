@@ -40,6 +40,7 @@ function createFakeStore(): FakeStore {
       if (currentRev !== options.expectRevision)
         throw new Error(`REVISION_CONFLICT: ${currentRev}`);
       const record: StateRecord = {
+        namespace,
         key,
         value,
         revision: currentRev + 1,
