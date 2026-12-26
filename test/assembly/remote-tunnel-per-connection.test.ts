@@ -163,6 +163,36 @@ function world() {
           ...input,
         }),
       bindingPath,
+      readIssue: async (expected: string) => {
+        const { origin } = JSON.parse(readFileSync(bindingPath, "utf8")) as {
+          origin: string;
+        };
+        const client = createCloudLeaseClient({
+          key: { origin, identity, project: PROJECT },
+          credentials: credentialStore(openCloudFiles(sb.home), { handles }),
+          now: clk.now,
+          http: {
+            origin,
+            project: PROJECT,
+            leaseHolder: () => Promise.reject(new Error("unused")),
+            leaseWrite: () => Promise.reject(new Error("unused")),
+            command: (token, call) => {
+              if (token !== expected || call.op !== "issue.show")
+                throw new Error("unexpected issue request");
+              return Promise.resolve({ kind: "ok", result: { id: "forge-1" } });
+            },
+          },
+        });
+        return client.command(
+          {
+            requestId: "req-1",
+            op: "issue.show",
+            input: { id: "forge-1" },
+            context: {},
+          },
+          (result) => JSON.stringify(result) === '{"id":"forge-1"}',
+        );
+      },
       readsAndWrites: async (token: string): Promise<boolean> => {
         const { origin } = JSON.parse(readFileSync(bindingPath, "utf8")) as {
           origin: string;
@@ -228,6 +258,7 @@ function world() {
   return {
     sb,
     savedOrigins,
+    handleCount: () => values.size,
     running,
     killed,
     lines,
@@ -521,6 +552,41 @@ test("a reconnect that cannot stop the earlier tunnel reports it, and the next o
 
 const ONE_TOKEN = tokenFor("1111111111111111");
 const TWO_TOKEN = tokenFor("2222222222222222");
+
+const direct = { url: "https://serve.example.test" };
+
+for (const action of ["disconnect", "reconnect", "disconnect tunnel"])
+  test(`a direct clone still reads an issue after another clone performs ${action}`, async () => {
+    const w = world();
+    try {
+      let current = ONE_TOKEN;
+      const one = w.checkout("one", PROJECT_ID, {
+        readStdin: () => Promise.resolve(current),
+      });
+      const two = w.checkout("two", PROJECT_ID, {
+        readStdin: () => Promise.resolve(ONE_TOKEN),
+      });
+      await one.connect(action === "disconnect tunnel" ? {} : direct);
+      await two.connect(direct);
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      if (action === "reconnect") {
+        current = TWO_TOKEN;
+        await one.connect(direct);
+      } else {
+        await one.service.remoteDisconnect({});
+      }
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      if (action === "reconnect") {
+        expect(await one.readIssue(TWO_TOKEN)).toEqual({ id: "forge-1" });
+        await one.service.remoteDisconnect({});
+      }
+      await two.service.remoteDisconnect({});
+      expect(w.savedOrigins()).toEqual([]);
+      expect(w.handleCount()).toBe(0);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
 
 function twoCheckouts() {
   const w = world();
