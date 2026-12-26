@@ -361,7 +361,7 @@ test("sync upgrade without a token and with bad tokens is refused before a socke
     const httpUrl = h.wsUrl.replace("ws:", "http:");
     expect(await upgradeStatus(httpUrl, {})).toBe(401);
     expect(await upgradeStatus(httpUrl, { authorization: "Bearer junk" })).toBe(
-      401,
+      403,
     );
     expect(
       await upgradeStatus(httpUrl, {

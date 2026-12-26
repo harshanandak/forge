@@ -25,6 +25,7 @@ import {
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
 interface Harness {
+  readonly projects: ProjectStore;
   readonly url: string;
   readonly port: number;
   readonly adminToken: string;
@@ -131,6 +132,7 @@ async function harness(options?: {
   return {
     url: `http://127.0.0.1:${port}`,
     port,
+    projects,
     adminToken,
     deviceToken: issued.token,
     deviceId: issued.id,
@@ -228,10 +230,12 @@ test("project routes check bearer credentials before opening the store", async (
       request.end();
     });
   try {
-    opens.length = 0;
-    const refusal = await probe("command", "proj");
-    expect(refusal.status).toBe(401);
-    expect(opens).toEqual([]);
+    const other = await localDeviceTokenIssuer.issue(
+      (await h.projects.open("other")).db,
+      "seal",
+      { device: "other", session: "s2", ttlMs: 3_600_000 },
+      Date.now(),
+    );
     const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
     for (const route of [
       "command",
@@ -243,13 +247,30 @@ test("project routes check bearer credentials before opening the store", async (
       ...DIRECTORY_ROUTES,
       ...LEASE_ROUTES,
     ]) {
-      for (const project of ["proj", "ghost"]) {
-        opens.length = 0;
-        for (const token of [undefined, "junk"]) {
-          expect(await probe(route, project, token)).toEqual(refusal);
-          expect(opens).toEqual([]);
-        }
-        expect(await probe(route, project, unknown)).toEqual(refusal);
+      opens.length = 0;
+      for (const token of [undefined, "junk", unknown, other.token]) {
+        const existing = await probe(route, "proj", token);
+        expect(await probe(route, "ghost", token)).toEqual(existing);
+        const forbidden =
+          token === "junk" &&
+          !ADMIN_ROUTES.has(route) &&
+          !DIRECTORY_ROUTES.has(route) &&
+          route !== "test-v3";
+        expect(existing.status).toBe(forbidden ? 403 : 401);
+        const code =
+          token === undefined
+            ? "AUTH_REQUIRED"
+            : forbidden
+              ? "AUTH_FORBIDDEN"
+              : "AUTH_INVALID";
+        expect(JSON.parse(existing.body)).toMatchObject({
+          error: { code },
+          ...(route.startsWith("state/")
+            ? { status: "FAIL", warnings: [] }
+            : {}),
+        });
+        expect(existing.headers["cache-control"]).toBe("no-store");
+        if (token === undefined || token === "junk") expect(opens).toEqual([]);
       }
       expect((await probe(route, "ghost", h.adminToken)).status).toBe(404);
       const token =
@@ -265,19 +286,19 @@ test("project routes check bearer credentials before opening the store", async (
   }
 }, 30_000);
 
-test("command auth is uniform for missing, malformed and unknown tokens", async () => {
+test("command auth asymmetry holds for missing, malformed and unknown tokens", async () => {
   const h = await harness();
   try {
     const missing = await post(h.url, "/p/proj/command");
     expect(missing.status).toBe(401);
     expect(
       ((await missing.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_INVALID");
+    ).toBe("AUTH_REQUIRED");
     const malformed = await post(h.url, "/p/proj/command", { token: "junk" });
-    expect(malformed.status).toBe(401);
+    expect(malformed.status).toBe(403);
     expect(
       ((await malformed.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_INVALID");
+    ).toBe("AUTH_FORBIDDEN");
     const unknown = await post(h.url, "/p/proj/command", {
       token: `fct_${"0".repeat(16)}.${"A".repeat(43)}`,
     });
@@ -298,7 +319,7 @@ test("admin routes require the admin bearer and reject device tokens as invalid"
     expect(missing.status).toBe(401);
     expect(
       ((await missing.json()) as { error: { code: string } }).error.code,
-    ).toBe("AUTH_INVALID");
+    ).toBe("AUTH_REQUIRED");
     const device = await post(h.url, "/p/proj/status", {
       token: h.deviceToken,
     });
@@ -380,23 +401,21 @@ test("state refusals use the state failure envelope", async () => {
   try {
     const response = await post(h.url, "/p/proj/state/read");
     expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({
-      ok: false,
-      error: {
-        code: "AUTH_INVALID",
-        message: "Token is not valid",
-        retry: "never",
-      },
-    });
+    const body = (await response.json()) as {
+      status: string;
+      error: { code: string };
+      warnings: unknown[];
+    };
+    expect(body.status).toBe("FAIL");
+    expect(body.error.code).toBe("AUTH_REQUIRED");
+    expect(body.warnings).toEqual([]);
     const bogus = await post(h.url, "/p/proj/state/bogus", {
       token: h.deviceToken,
     });
     expect(bogus.status).toBe(404);
-    expect(await bogus.json()).toMatchObject({
-      status: "FAIL",
-      error: { code: "UNKNOWN_COMMAND" },
-      warnings: [],
-    });
+    expect(
+      ((await bogus.json()) as { error: { code: string } }).error.code,
+    ).toBe("UNKNOWN_COMMAND");
   } finally {
     await h.close();
   }
@@ -593,7 +612,7 @@ test("shutdown checkpoints every open project database", async () => {
   ).toBeTrue();
 }, 30_000);
 
-test("malformed bearer headers on command and state return the same refusal", async () => {
+test("malformed bearer headers on command and state are forbidden not required", async () => {
   const h = await harness();
   try {
     for (const path of ["/p/proj/command", "/p/proj/state/read"]) {
@@ -601,10 +620,10 @@ test("malformed bearer headers on command and state return the same refusal", as
         const response = await post(h.url, path, {
           headers: { authorization },
         });
-        expect(response.status).toBe(401);
+        expect(response.status).toBe(403);
         expect(
           ((await response.json()) as { error: { code: string } }).error.code,
-        ).toBe("AUTH_INVALID");
+        ).toBe("AUTH_FORBIDDEN");
       }
     }
     expect(h.calls).toHaveLength(0);
