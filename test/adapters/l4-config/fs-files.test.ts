@@ -637,31 +637,29 @@ describe("directory identity during listing", () => {
       const target = join(dir, "folder");
       writeFileSync(target, "");
       writeFileSync(join(outside, "private"), "");
-      if (mode === "bounded")
-        expect(listBoundedEntries(dir, "folder", 4)).toEqual({
-          names: [],
-          truncated: false,
-          error: "ENOTDIR",
-        });
-      else
-        expect(() => list(dir)).toThrow(
-          expect.objectContaining({ code: "ENOTDIR" }),
-        );
       const spy = onDirectoryOpen(unlimited, () => {
         nodeFs.renameSync(target, join(dir, "original"));
         linkDirectory(outside, target);
       });
       try {
         if (mode === "bounded")
-          expect(listBoundedEntries(dir, "folder", 4).names).toEqual([]);
-        else expect(() => list(dir)).toThrow();
+          expect(listBoundedEntries(dir, "folder", 4)).toEqual({
+            names: [],
+            truncated: false,
+            error: "ENOTDIR",
+          });
+        else
+          expect(() => list(dir)).toThrow(
+            expect.objectContaining({ code: "ENOTDIR" }),
+          );
+        expect(spy).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
       }
     });
 
     for (const swapped of [false, true]) {
-      test(`${mode} treats a folder ${swapped ? "swapped for a link and then removed" : "deleted at open"} as missing`, () => {
+      test(`${mode} refuses a folder ${swapped ? "swapped for a link and then removed" : "deleted at open"}`, () => {
         const dir = root();
         const outside = root();
         const target = join(dir, "folder");
@@ -682,9 +680,9 @@ describe("directory identity during listing", () => {
             expect(listBoundedEntries(dir, "folder", 4)).toEqual({
               names: [],
               truncated: false,
-              error: "ENOENT",
+              error: "REFUSED",
             });
-          else expect(list(dir)).toEqual([]);
+          else expect(() => list(dir)).toThrow(/changed during listing/);
           expect(spy).toHaveBeenCalled();
           expect(nodeFs.existsSync(target)).toBe(false);
         } finally {
