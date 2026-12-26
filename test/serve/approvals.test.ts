@@ -1,4 +1,5 @@
 import { expect, test, setDefaultTimeout } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +38,15 @@ function linked() {
   expect(hasApproval(db, seal, token)).toBe(true);
   return db;
 }
+test("v1 history signs the request id and complete stored data", () => {
+  const db = linked();
+  const row = db.get("SELECT data,signature FROM serve_approvals");
+  expect(row?.signature).toBe(
+    createHmac("sha256", seal)
+      .update(JSON.stringify(["forge/serve/approval/v1", id, row?.data]))
+      .digest("hex"),
+  );
+});
 for (const field of [
   ...Object.keys(request),
   "approverKind",
@@ -49,21 +59,31 @@ for (const field of [
     db.run("UPDATE serve_approvals SET data=json_set(data,?,'altered')", [
       "$." + field,
     ]);
+    expect(() => pending(db, seal, 4)).toThrow("Invalid approval store");
     expect(hasApproval(db, seal, token)).toBe(false);
   });
 }
+const duplicate =
+  "CREATE TABLE copies AS SELECT * FROM serve_approvals; INSERT INTO copies SELECT * FROM serve_approvals; DROP TABLE serve_approvals; ALTER TABLE copies RENAME TO serve_approvals";
+test("duplicate pending history fails before token assignment", () => {
+  const db = makeDatabase();
+  addPending(db, seal, request, 1);
+  db.exec(duplicate);
+  expect(() => pending(db, seal, 2)).toThrow("Invalid approval store");
+});
 for (const [name, sql] of Object.entries({
   "history copied to another request id":
     "UPDATE serve_approvals SET id='other'",
   "missing table": "DROP TABLE serve_approvals",
   "unreadable history": "UPDATE serve_approvals SET data='{'",
-  "duplicate history":
-    "CREATE TABLE copies AS SELECT * FROM serve_approvals; INSERT INTO copies SELECT * FROM serve_approvals; DROP TABLE serve_approvals; ALTER TABLE copies RENAME TO serve_approvals",
+  "duplicate history": duplicate,
   "missing history": "DELETE FROM serve_approvals",
 })) {
   test(name + " fails closed", () => {
     const db = linked();
     db.exec(sql);
+
+    if (name === "missing table") expect(pending(db, seal, 2)).toEqual([]);
     expect(hasApproval(db, seal, token)).toBe(false);
   });
 }
@@ -122,12 +142,18 @@ test("16 live requests refuse without changing file and concurrent approvals hav
   const db = makeDatabase(path),
     other = makeDatabase(path);
   try {
-    for (let i = 0; i < 16; i++)
+    for (let i = 0; i < 15; i++)
       addPending(db, seal, { ...request, id: String(i) }, 1);
+    other.exec("PRAGMA busy_timeout=0");
+    db.transaction(() => {
+      addPending(db, seal, { ...request, id: "15" }, 1);
+      expect(() => addPending(other, seal, request, 1)).toThrow();
+    });
+    expect(() => addPending(other, seal, request, 1)).toThrow();
+    expect(pending(other, seal, 1)).toHaveLength(16);
     const before = readFileSync(path);
     expect(() => addPending(db, seal, request, 1)).toThrow();
     expect(readFileSync(path)).toEqual(before);
-    other.exec("PRAGMA busy_timeout=0");
     db.transaction(() => {
       approve(db, seal, "0", 2);
       expect(() => approve(other, seal, "0", 2)).toThrow();
