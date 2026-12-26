@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/up.integration.test.ts":
     "Runs the built setup CLI with Node for skills and block admission.",
+  "test/assembly/mesh-session.integration.test.ts":
+    "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
@@ -105,6 +107,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/cloud-reply-cache-hit-modules.integration.test.ts":
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
+  "test/assembly/cloud-retry.integration.test.ts":
+    "Launches selected Node for the loopback host and isolated CLI delivery fault scenarios.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
   "test/assembly/early-exit.integration.test.ts":

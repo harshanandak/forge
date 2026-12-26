@@ -1,9 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
+
+import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 
 const timeout = 30_000;
 type Backup = {
@@ -131,6 +140,224 @@ test(
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  },
+  timeout,
+);
+
+const pages = ["directory:0", "snapshot:0", "transcript:0"].map(
+  (id, index) => ({ id, body: index === 1 ? "é".repeat(100_000) : "[]" }),
+);
+const manifest = {
+  pages: pages.map(({ id, body }) => ({
+    id,
+    bytes: Buffer.byteLength(body),
+    hash: digestBytes(body),
+  })),
+};
+const pin = digestBytes(canonicalJson(manifest));
+const header = {
+  type: "manifest",
+  format: "forge-cloud-export-stream/1",
+  manifest,
+  pin,
+  pageCount: pages.length,
+};
+const frames = pages.map((page, index) => ({ type: "page", index, ...page }));
+const done = { type: "done", pin, pageCount: pages.length };
+const stream = (items: unknown[] = frames, end: unknown = done) =>
+  [header, ...items, end].map((item) => JSON.stringify(item)).join("\n") + "\n";
+
+const fixture = String.raw`
+import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
+const {next,pin,failure,legacy} = JSON.parse(fs.readFileSync("settings","utf8"));
+const read = fs.readFileSync;
+fs.readFileSync = (path,...args)=>{
+  if (!legacy && path==="backup") throw new Error("whole backup read");
+  return read(path,...args);
+};
+syncBuiltinESMExports();
+let staged = next;
+globalThis.fetch = async (url,init)=>{
+  const route = url.pathname.split("/").at(-1);
+  const auth = init.headers.get("authorization");
+  if(auth!=="Bearer "+read("token","utf8")) throw new Error("authorization");
+  if(failure==="transport") throw new Error(auth);
+  if(failure==="echo") return Response.json({ok:false,error:{message:auth}});
+  if(route==="export" && init.method==="POST" && init.headers.get("accept")==="application/x-ndjson"){
+    const bytes = read("wire");
+    let offset = 0;
+    return new Response(new ReadableStream({pull(controller){
+      if(offset>=bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(offset,offset+4093));
+      offset+=4093;
+    }}));
+  }
+  if(route==="status" && init.method==="GET"){
+    const initialized = staged===3;
+    return Response.json({ok:true,value:{initialized,stopped:true,v3:{activated:initialized},restore:{pin,next:staged}}});
+  }
+  if(route==="restore" && init.method==="POST" && init.headers.get("x-forge-manifest-digest")===pin){
+    const body = JSON.parse(init.body);
+    if(body.page!==staged) throw new Error("out of order");
+    fs.appendFileSync("sent",init.body+"\n");
+    staged++;
+    return Response.json({ok:true,value:{}});
+  }
+  throw new Error("unexpected request");
+};
+`;
+
+function withFixture(
+  work: (
+    run: (
+      command: string,
+      wire: string,
+      next?: number,
+      failure?: string,
+      legacy?: boolean,
+    ) => ReturnType<typeof cli>,
+    dir: string,
+  ) => void,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "v3-stream-"));
+  try {
+    writeFileSync(join(dir, "token"), secret);
+    writeFileSync(join(dir, "fixture.mjs"), fixture);
+    work((command, wire, next = 0, failure = "", legacy = false) => {
+      writeFileSync(
+        join(dir, "settings"),
+        JSON.stringify({ pin, next, failure, legacy }),
+      );
+      writeFileSync(join(dir, command === "export" ? "wire" : "backup"), wire);
+      return spawnSync(
+        "node",
+        [
+          "--import",
+          "./fixture.mjs",
+          fileURLToPath(new URL(toolPath, import.meta.url)),
+          command,
+          "project",
+          "backup",
+          ...(command === "export" ? ["--stream"] : []),
+          "--url",
+          "http://127.0.0.1:1",
+          "--token-file",
+          "token",
+        ],
+        { cwd: dir, encoding: "utf8", timeout: 20_000, windowsHide: true },
+      );
+    }, dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test(
+  "streaming export writes a verified NDJSON backup line-by-line and refuses hash or count mismatch without leaving a partial file",
+  () => {
+    withFixture((run, dir) => {
+      const wire = stream();
+      for (const broken of [
+        wire.replace('"body":"[]"', '"body":"{}"'),
+        wire.replace('"body":"[]"', '"body":"short"'),
+        wire.replace('"index":0', '"index":1'),
+        wire.replace('"index":0,"id":"directory:0"', '"index":0,"id":"wrong"'),
+        wire.replace('"pageCount":3', '"pageCount":4'),
+        stream(frames, { ...done, pageCount: 4 }),
+        stream(frames, { ...done, pin: "wrong" }),
+        wire.slice(0, wire.lastIndexOf('{"type":"done"')),
+        wire + "{}\n",
+        JSON.stringify(header) + "\n" + "x".repeat(2 * 1024 * 1024 + 1),
+      ]) {
+        expect(run("export", broken).status).toBe(1);
+        expect(readdirSync(dir).sort()).toEqual([
+          "fixture.mjs",
+          "settings",
+          "token",
+          "wire",
+        ]);
+      }
+      expect(run("export", wire).status).toBe(0);
+      const file = join(dir, "backup");
+      expect(readFileSync(file, "utf8")).toBe(wire);
+      if (process.platform !== "win32")
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      writeFileSync(file, "keep");
+      expect(run("export", wire).status).toBe(1);
+      expect(readFileSync(file, "utf8")).toBe("keep");
+      expect(readdirSync(dir).sort()).toEqual([
+        "backup",
+        "fixture.mjs",
+        "settings",
+        "token",
+        "wire",
+      ]);
+    });
+  },
+  timeout,
+);
+
+function sent(dir: string) {
+  return readFileSync(join(dir, "sent"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as unknown);
+}
+const requests = pages.map((item, page) => ({
+  ...item,
+  page,
+  ...(page === 0 ? { manifest } : {}),
+}));
+test(
+  "streaming upload restores an NDJSON backup page-by-page and resumes from status.restore.next without loading the full file",
+  () => {
+    for (const next of [0, 1, 2])
+      withFixture((run, dir) => {
+        expect(run("upload", stream(), next).status).toBe(0);
+        expect(sent(dir)).toEqual(requests.slice(next));
+      });
+    withFixture((run, dir) => {
+      expect(
+        run("upload", stream(frames, { ...done, pageCount: 4 })).status,
+      ).toBe(1);
+      expect(sent(dir)).toEqual(requests.slice(0, 2));
+    });
+  },
+  timeout,
+);
+
+test(
+  "streaming export and upload never print the bearer token on transport, parse, or hash failures",
+  () => {
+    for (const command of ["export", "upload"])
+      withFixture((run) => {
+        for (const [wire, failure] of [
+          [stream(), "transport"],
+          [stream(), "echo"],
+          [stream().replace('"body":"[]"', '"body":"{}"'), ""],
+          [JSON.stringify(header) + "\n" + secret, ""],
+          [stream().replace('"body":"[]"', '"body":"' + secret + '"'), ""],
+        ] as const) {
+          const result = run(command, wire, 0, failure);
+          expect(result.status).toBe(1);
+          expect(result.stdout + result.stderr).not.toContain(secret);
+        }
+      });
+  },
+  timeout,
+);
+
+test(
+  "legacy JSON backups still upload cleanly without regression",
+  () => {
+    withFixture((run, dir) => {
+      expect(
+        run("upload", JSON.stringify({ manifest, pin, pages }), 0, "", true)
+          .status,
+      ).toBe(0);
+      expect(sent(dir)).toEqual(requests);
+    });
   },
   timeout,
 );

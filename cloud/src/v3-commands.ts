@@ -1226,7 +1226,11 @@ export function commandV3(
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const { requestId: id, fingerprint } = prepareReceipt(
+  const {
+    requestId: id,
+    fingerprint,
+    intent,
+  } = prepareReceipt(
     "command",
     principal,
     requestId,
@@ -1237,8 +1241,9 @@ export function commandV3(
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
     const { result, retryUntil, status } = prior.outcome;
     if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
-      expiredReplay(status !== "ok");
-    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+      expiredReplay(status !== "ok", intent);
+    if (prior.outcome.fingerprint !== fingerprint)
+      throw requestConflict(intent);
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
@@ -1246,6 +1251,7 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (call.replayOnly) expiredReplay(false, intent);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {

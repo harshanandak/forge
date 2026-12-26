@@ -483,7 +483,14 @@ const rank = (order: readonly string[], issue: Stored): number => {
   return at === -1 ? order.length : at;
 };
 
-const encodeCursor = (row: Row, order: ListOrder, updatedAt: number): string =>
+const READ_INDEX_CACHE_BUDGET_BYTES = 8 * 1024 * 1024;
+const ISSUE_COLLECTIONS = ["record", "outcome"] as const;
+type IndexedRow = Omit<Row, "value">;
+const encodeCursor = (
+  row: IndexedRow,
+  order: ListOrder,
+  updatedAt: number,
+): string =>
   order === "updated"
     ? `u:${updatedAt}:${row.numericId}`
     : `i:${row.numericId}`;
@@ -515,6 +522,167 @@ export function rowUpdatedAt(
   if (typeof updatedAt !== "string") throw invalid();
   row.updatedAt = updatedAt;
   return updatedAt;
+}
+
+function indexedUpdatedAt(
+  db: SqlDatabase,
+  image: store.V3Image,
+  row: IndexedRow,
+): string {
+  if (row.updatedAt !== undefined) return row.updatedAt;
+  const updatedAt = updatedAtOf(db, image, row.key, row.revision, row.stored);
+  if (typeof updatedAt !== "string") throw invalid();
+  row.updatedAt = updatedAt;
+  return updatedAt;
+}
+
+interface StampedRow {
+  readonly row: IndexedRow;
+  readonly at: number;
+}
+interface UpdatedOrder {
+  readonly rows: readonly StampedRow[];
+  readonly hasInvalid: boolean;
+}
+interface IssueReadIndex {
+  readonly stamp: ReadImageStamp;
+  readonly rows: readonly IndexedRow[];
+  readonly statusById: ReadonlyMap<string, string>;
+  openRows?: readonly IndexedRow[];
+  byId?: readonly IndexedRow[];
+  openById?: readonly IndexedRow[];
+  byUpdated?: UpdatedOrder;
+  openByUpdated?: UpdatedOrder;
+}
+
+const issueReadIndexes = createBoundedImageCache<IssueReadIndex>(
+  READ_INDEX_CACHE_BUDGET_BYTES,
+  true,
+);
+
+function issueIndexBytes(rows: readonly IndexedRow[]): number {
+  let bytes = 256 + rows.length * 440;
+  for (const row of rows) {
+    for (const label of row.stored.labels) bytes += 32 + label.length * 2;
+    for (const dep of row.stored.dependsOn) bytes += 32 + dep.length * 2;
+  }
+  return bytes;
+}
+
+function issueReadIndex(db: SqlDatabase, image: store.V3Image): IssueReadIndex {
+  const cacheable = canUseReadCache(image);
+  const existing = cacheable ? issueReadIndexes.get(image) : undefined;
+  if (
+    existing !== undefined &&
+    sameReadStamp(existing.stamp, image, ISSUE_COLLECTIONS)
+  )
+    return existing;
+  const rows = scanV3Records(db, image).map(({ value: _value, ...row }) => row);
+  const statusById = new Map(rows.map((row) => [row.id, row.stored.status]));
+  const built: IssueReadIndex = {
+    stamp: readStampOf(image, ISSUE_COLLECTIONS),
+    rows,
+    statusById,
+  };
+  if (cacheable) issueReadIndexes.set(image, built, issueIndexBytes(rows));
+  return built;
+}
+
+export function issueReadIndexCacheStats(): {
+  readonly bytes: number;
+  readonly count: number;
+  readonly budgetBytes: number;
+} {
+  return {
+    bytes: issueReadIndexes.bytes(),
+    count: issueReadIndexes.count(),
+    budgetBytes: READ_INDEX_CACHE_BUDGET_BYTES,
+  };
+}
+
+function openRowsOf(index: IssueReadIndex): readonly IndexedRow[] {
+  return (index.openRows ??= index.rows.filter(
+    (row) => row.stored.status === "open",
+  ));
+}
+
+function byIdOf(
+  index: IssueReadIndex,
+  onlyOpen: boolean,
+): readonly IndexedRow[] {
+  if (onlyOpen)
+    return (index.openById ??= openRowsOf(index).toSorted(
+      (a, b) => a.numericId - b.numericId,
+    ));
+  return (index.byId ??= index.rows.toSorted(
+    (a, b) => a.numericId - b.numericId,
+  ));
+}
+
+function buildUpdatedOrder(
+  db: SqlDatabase,
+  image: store.V3Image,
+  source: readonly IndexedRow[],
+): UpdatedOrder {
+  const stamped: StampedRow[] = [];
+  for (const row of source) {
+    let at: number;
+    try {
+      at = Date.parse(indexedUpdatedAt(db, image, row));
+    } catch {
+      return { rows: [], hasInvalid: true };
+    }
+    if (!Number.isFinite(at)) return { rows: [], hasInvalid: true };
+    stamped.push({ row, at });
+  }
+  stamped.sort((a, b) => b.at - a.at || b.row.numericId - a.row.numericId);
+  return { rows: stamped, hasInvalid: false };
+}
+
+function byUpdatedOf(
+  db: SqlDatabase,
+  image: store.V3Image,
+  index: IssueReadIndex,
+  onlyOpen: boolean,
+): UpdatedOrder {
+  if (onlyOpen)
+    return (index.openByUpdated ??= buildUpdatedOrder(
+      db,
+      image,
+      openRowsOf(index),
+    ));
+  return (index.byUpdated ??= buildUpdatedOrder(db, image, index.rows));
+}
+
+function firstAfterId(sorted: readonly IndexedRow[], id: number): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (sorted[mid]!.numericId <= id) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function firstAfterUpdated(
+  sorted: readonly StampedRow[],
+  updatedAt: number,
+  id: number,
+): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const item = sorted[mid]!;
+    if (
+      item.at > updatedAt ||
+      (item.at === updatedAt && item.row.numericId >= id)
+    )
+      low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 function list(
@@ -551,8 +719,8 @@ function list(
       ? undefined
       : storedId(by.parent, prefix, minted(image));
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
-  const rows = scanV3Records(db, image);
-  const statusById = new Map(rows.map((row) => [row.id, row.stored.status]));
+  const index = issueReadIndex(db, image);
+  const statusById = index.statusById;
   const closed = (dep: string) => statusById.get(dep) === "closed";
   const leases = new Map<string, Record<string, unknown> | undefined>();
   const lease = (id: string) => {
@@ -579,11 +747,9 @@ function list(
       Date.parse(String(held.expiresAt)) <= now
     );
   };
-  const labelOrder = CLOUD_LABEL_ORDER;
-  const picked: Row[] = [];
-  for (const row of rows) {
+  const matches = (row: IndexedRow): boolean => {
     const { id, stored: v } = row;
-    const ok =
+    return (
       (by.parent === undefined || v.parent === parent) &&
       (by.kind === undefined || v.kind === by.kind) &&
       wanted.every((name) => v.labels.includes(name)) &&
@@ -594,20 +760,37 @@ function list(
       (!onlyReady ||
         (v.status === "open" &&
           v.dependsOn.every(closed) &&
-          !holdsLease(lease(id), now)));
-    if (!ok) continue;
-    picked.push(row);
-    if (
-      listOrder === undefined &&
-      labelOrder.length === 0 &&
-      picked.length > limit
-    )
-      break;
-  }
+          !holdsLease(lease(id), now)))
+    );
+  };
+  const onlyOpen =
+    onlyReady || wantBlocked || wantStale || by.status === "open";
+  const labelOrder = CLOUD_LABEL_ORDER;
+  const eligible =
+    listOrder !== undefined && (onlyReady || wantStale)
+      ? new Set(openRowsOf(index).filter(matches))
+      : undefined;
+  const accepts = (row: IndexedRow) => eligible?.has(row) ?? matches(row);
   const ranked = (() => {
     if (listOrder === "updated") {
-      const stamped = picked.map((row) => {
-        const at = Date.parse(rowUpdatedAt(db, image, row));
+      const ordered = byUpdatedOf(db, image, index, onlyOpen);
+      if (!ordered.hasInvalid) {
+        const start =
+          cursor?.order === "updated"
+            ? firstAfterUpdated(ordered.rows, cursor.updatedAt, cursor.id)
+            : 0;
+        const picked: IndexedRow[] = [];
+        for (let i = start; i < ordered.rows.length; i++) {
+          const row = ordered.rows[i]!.row;
+          if (!accepts(row)) continue;
+          picked.push(row);
+          if (picked.length > limit) break;
+        }
+        return picked;
+      }
+      const source = onlyOpen ? openRowsOf(index) : index.rows;
+      const stamped = source.filter(accepts).map((row) => {
+        const at = Date.parse(indexedUpdatedAt(db, image, row));
         if (!Number.isFinite(at)) throw invalid();
         return { row, at };
       });
@@ -623,10 +806,24 @@ function list(
       return positioned.map(({ row }) => row);
     }
     if (listOrder === "id") {
-      const sorted = picked.toSorted((a, b) => a.numericId - b.numericId);
-      return cursor?.order === "id"
-        ? sorted.filter((row) => row.numericId > cursor.id)
-        : sorted;
+      const sorted = byIdOf(index, onlyOpen);
+      const start =
+        cursor?.order === "id" ? firstAfterId(sorted, cursor.id) : 0;
+      const picked: IndexedRow[] = [];
+      for (let i = start; i < sorted.length; i++) {
+        const row = sorted[i]!;
+        if (!accepts(row)) continue;
+        picked.push(row);
+        if (picked.length > limit) break;
+      }
+      return picked;
+    }
+    const source = onlyOpen ? openRowsOf(index) : index.rows;
+    const picked: IndexedRow[] = [];
+    for (const row of source) {
+      if (!accepts(row)) continue;
+      picked.push(row);
+      if (labelOrder.length === 0 && picked.length > limit) break;
     }
     return labelOrder.length === 0
       ? picked
@@ -645,18 +842,20 @@ function list(
           last,
           listOrder,
           listOrder === "updated"
-            ? Date.parse(rowUpdatedAt(db, image, last))
+            ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
       : undefined;
   return {
     items: page.map((row) => {
+      const value = store.readV3Value(db, image, "record", row.key);
+      if (!isObject(value)) throw invalid();
       const record = {
         namespace: "forge/work",
         key: `issue:${row.id}`,
-        value: row.value,
+        value,
         revision: row.revision,
-        updatedAt: rowUpdatedAt(db, image, row),
+        updatedAt: indexedUpdatedAt(db, image, row),
       };
       const itemLease = lease(row.id);
       const item = shownItem(record, row.id, itemLease, now, prefix);
