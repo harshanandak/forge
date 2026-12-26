@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
+import {
+  createSqliteStore,
+  StoreRestoringError,
+} from "../../../src/adapters/store-sqlite/index.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 
 test("statement cache reuses statements, clears on DDL/errors/restore, and closes cleanly", async () => {
@@ -50,6 +59,94 @@ test("statement cache reuses statements, clears on DDL/errors/restore, and close
     expect(() => db.get("SELECT id FROM cache_test WHERE id=?", [1])).toThrow();
   } finally {
     await opened.handle.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("open connection refuses reads, snapshots, and transactions when the store file is replaced, fenced, or removed", async () => {
+  if (process.platform === "win32") return;
+  const dir = mkdtempSync(join(tmpdir(), "forge-stmt-replace-"));
+  try {
+    const setup = async (name: string) => {
+      const path = join(dir, name);
+      const opened = await createSqliteStore(dir).open({
+        path,
+        readOnly: false,
+      });
+      if (!opened.ok) throw new Error(opened.unavailable.reason);
+      const owner = new StateOwner(opened.handle.value, {
+        now: () => 1_800_000_000_000,
+      });
+      owner.initialize();
+      owner.put(
+        "forge/work",
+        "issue:work-1",
+        { id: "work-1", title: "Original", status: "open" },
+        { kind: "agent", id: "tester" },
+      );
+      return { path, db: opened.handle.value, handle: opened.handle };
+    };
+
+    const fenced = await setup("fenced.sqlite");
+    try {
+      expect(() =>
+        fenced.db.readSnapshot!(() => {
+          fenced.db.get("SELECT key FROM state_records WHERE key=?", [
+            "issue:work-1",
+          ]);
+          writeFileSync(`${fenced.path}.restore-lock`, "fence");
+          return fenced.db.get("SELECT key FROM state_records WHERE key=?", [
+            "issue:work-1",
+          ]);
+        }),
+      ).toThrow(StoreRestoringError);
+    } finally {
+      await fenced.handle.close();
+    }
+
+    const replaced = await setup("replaced.sqlite");
+    try {
+      const copy = join(dir, "replacement.sqlite");
+      copyFileSync(replaced.path, copy);
+      expect(() =>
+        replaced.db.readSnapshot!(() => {
+          replaced.db.get("SELECT key FROM state_records WHERE key=?", [
+            "issue:work-1",
+          ]);
+          renameSync(copy, replaced.path);
+          return replaced.db.get("SELECT key FROM state_records WHERE key=?", [
+            "issue:work-1",
+          ]);
+        }),
+      ).toThrow("Store identity changed; reopen required");
+      expect(() =>
+        replaced.db.get("SELECT key FROM state_records WHERE key=?", [
+          "issue:work-1",
+        ]),
+      ).toThrow("Store identity changed; reopen required");
+    } finally {
+      await replaced.handle.close();
+    }
+
+    const removed = await setup("removed.sqlite");
+    try {
+      expect(() =>
+        removed.db.transaction(() => {
+          removed.db.run("DELETE FROM state_records WHERE key=?", [
+            "issue:work-1",
+          ]);
+          rmSync(removed.path);
+        }),
+      ).toThrow();
+      expect(() =>
+        removed.db.get("SELECT key FROM state_records WHERE key=?", [
+          "issue:work-1",
+        ]),
+      ).toThrow();
+    } finally {
+      await removed.handle.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
