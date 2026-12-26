@@ -43,9 +43,7 @@ export interface UpDeps {
   initManifest(name?: string): { id: string };
   isCloudBound(): boolean;
   localStoreExists(): boolean;
-  checkLocalStore(): Promise<
-    { message: string; next?: readonly string[] } | undefined
-  >;
+  checkLocalStore(): Promise<string | undefined>;
   hasSkillsTargets(): boolean;
   syncSkills(): Promise<{ ok: boolean; detail: string }>;
   reconcile(): Promise<{
@@ -75,10 +73,6 @@ const strs = (v: unknown) =>
 const addUnique = (out: string[], items: readonly string[]) => {
   for (const x of items) if (!out.includes(x)) out.push(x);
 };
-const repairCmds = (repair?: string) =>
-  [
-    ...new Set(repair?.match(/\bforge\s+[a-z0-9-]+(?:\s+[a-z0-9-]+)*/g) ?? []),
-  ].filter((c) => !/\bstore\s+reinit\b/.test(c));
 
 export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   const dry = input.dryRun === true || input.check === true;
@@ -119,11 +113,9 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
     const ok = deps.localStoreExists();
     add("storage", ok ? "skipped" : "planned", ok ? "present" : "checked");
   } else {
-    const issue = await deps.checkLocalStore();
-    if (issue) {
-      add("storage", "needs_action", issue.message);
-      if (issue.next) addUnique(next, issue.next);
-    } else {
+    const msg = await deps.checkLocalStore();
+    if (msg !== undefined) add("storage", "needs_action", msg);
+    else {
       const ok = deps.localStoreExists();
       add("storage", ok ? "done" : "skipped", ok ? "readable" : "not created");
     }
@@ -194,8 +186,7 @@ export function buildUpDeps(host: UpHost): UpDeps {
         await host.checkLocalStore();
         return undefined;
       } catch (e) {
-        if (e instanceof ForgeFailure)
-          return { message: e.error.message, next: repairCmds(e.error.repair) };
+        if (e instanceof ForgeFailure) return e.error.message;
         throw e;
       }
     },

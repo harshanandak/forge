@@ -11,7 +11,8 @@
         "manifest": { "type": "boolean" },
         "config": { "type": "boolean" },
         "projectId": { "type": "string" },
-        "name": { "type": "string" }
+        "name": { "type": "string" },
+        "error": { "type": "string" }
       },
       "additionalProperties": false
     },
@@ -30,6 +31,7 @@
       "required": ["mode"],
       "properties": {
         "mode": { "enum": ["local", "cloud", "uninitialized"] },
+        "error": { "type": "string" },
         "remote": {
           "type": "object",
           "required": ["status"],
@@ -37,7 +39,8 @@
             "status": { "type": "string" },
             "origin": { "type": "string" },
             "project": { "type": "string" },
-            "transport": { "type": "string" }
+            "transport": { "type": "string" },
+            "error": { "type": "string" }
           },
           "additionalProperties": false
         }
@@ -61,13 +64,10 @@
             },
             "additionalProperties": false
           }
-        }
+        },
+        "error": { "type": "string" }
       },
       "additionalProperties": false
-    },
-    "activity": {
-      "type": "object",
-      "additionalProperties": { "type": "integer", "minimum": 0 }
     }
   },
   "additionalProperties": false

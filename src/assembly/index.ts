@@ -3189,9 +3189,6 @@ async function assemble(
               throw new ForgeFailure(foregroundRequired);
             const { readStatusSnapshot, watchStatus } = await loadStatus();
             const binding = cloudBindingMod ?? (await loadCloudBinding());
-            const mark = watching
-              ? (await import("./command.ts")).markStreamedOutput
-              : undefined;
             const read = (s: AbortSignal) =>
               readStatusSnapshot(
                 {
@@ -3218,25 +3215,31 @@ async function assemble(
                       false,
                       {},
                     ),
-                  acquireWork: (ws) => projectState.acquire(false, ws),
+                  checkLocalStore: async (ws) => {
+                    const lease = await projectState.acquire(false, ws);
+                    await lease.close();
+                  },
                 },
                 s,
               );
-            const snap = watching
-              ? await watchStatus(read, {
-                  ...(typeof input.intervalMs === "number"
-                    ? { intervalMs: input.intervalMs }
-                    : {}),
-                  ...(typeof input.maxTicks === "number"
-                    ? { maxTicks: input.maxTicks }
-                    : {}),
-                  ...(signal ? { signal } : {}),
-                  emit: (frame) => {
-                    mark?.();
-                    process.stdout.write(`${JSON.stringify(frame)}\n`);
-                  },
-                })
-              : await read(signal ?? new AbortController().signal);
+            if (!watching) {
+              const snap = await read(signal ?? new AbortController().signal);
+              return { ...success(request.op, snap), warnings: call.warnings };
+            }
+            const { suppressStreamedEnvelope } = await import("./command.ts");
+            const snap = await watchStatus(read, {
+              ...(typeof input.intervalMs === "number"
+                ? { intervalMs: input.intervalMs }
+                : {}),
+              ...(typeof input.maxTicks === "number"
+                ? { maxTicks: input.maxTicks }
+                : {}),
+              ...(signal ? { signal } : {}),
+              emit: (frame) => {
+                process.stdout.write(`${JSON.stringify(frame)}\n`);
+              },
+            });
+            suppressStreamedEnvelope();
             return { ...success(request.op, snap), warnings: call.warnings };
           }
           const configHandler = call.configOperations[request.op];

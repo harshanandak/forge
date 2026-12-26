@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { ForgeFailure } from "../contract/failure.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import {
   projectManifestExists,
@@ -13,6 +14,7 @@ export interface StatusSnapshot {
     config: boolean;
     projectId?: string;
     name?: string;
+    error?: string;
   };
   config: {
     valid: boolean;
@@ -21,19 +23,21 @@ export interface StatusSnapshot {
   };
   storage: {
     mode: "local" | "cloud" | "uninitialized";
+    error?: string;
     remote?: {
       status: string;
       origin?: string;
       project?: string;
       transport?: string;
+      error?: string;
     };
   };
   blocks: {
     ready: boolean;
     pendingCount: number;
     pending: readonly { name: string; status: string }[];
+    error?: string;
   };
-  activity?: Readonly<Record<string, number>>;
 }
 export interface StatusHost {
   manifestRoot: string;
@@ -51,21 +55,19 @@ export interface StatusHost {
   cloudBinding():
     { kind: "unbound" } | { kind: "bound"; origin: string; project: string };
   reconcile(signal: AbortSignal): Promise<ResultEnvelope>;
-  acquireWork(signal: AbortSignal): Promise<
-    | {
-        value?:
-          | { list(ns: string, prefix: string): readonly { value: unknown }[] }
-          | undefined;
-        close(): Promise<void>;
-      }
-    | undefined
-  >;
+  checkLocalStore(signal: AbortSignal): Promise<void>;
 }
 
 const asObj = (v: unknown) =>
   v && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : undefined;
+const errorMessage = (err: unknown): string =>
+  err instanceof ForgeFailure
+    ? err.error.message
+    : err instanceof Error
+      ? err.message
+      : String(err);
 
 export async function readStatusSnapshot(
   host: StatusHost,
@@ -73,11 +75,12 @@ export async function readStatusSnapshot(
 ): Promise<StatusSnapshot> {
   let manifestPresent = false;
   let manifest: { id: string; name?: string } | undefined;
+  let manifestError: string | undefined;
   try {
     manifestPresent = projectManifestExists(host.manifestRoot);
     if (manifestPresent) manifest = readProjectManifest(host.manifestRoot);
-  } catch {
-    manifest = undefined;
+  } catch (err) {
+    manifestError = errorMessage(err);
   }
   const show = host.readConfig();
   const hasStore = existsSync(join(host.stateRoot, ".forge", "state.sqlite"));
@@ -89,10 +92,20 @@ export async function readStatusSnapshot(
     if (b.kind === "bound")
       storage = {
         mode: "cloud",
-        remote: { status: "connected", origin: b.origin, project: b.project },
+        remote: { status: "bound", origin: b.origin, project: b.project },
       };
-  } catch {
-    storage = { mode: "uninitialized", remote: { status: "error" } };
+  } catch (err) {
+    storage = {
+      mode: "uninitialized",
+      remote: { status: "error", error: errorMessage(err) },
+    };
+  }
+  if (storage.mode === "local" && hasStore) {
+    try {
+      await host.checkLocalStore(signal);
+    } catch (err) {
+      storage = { mode: "local", error: errorMessage(err) };
+    }
   }
   let blocks: StatusSnapshot["blocks"] = {
     ready: show.valid,
@@ -100,49 +113,39 @@ export async function readStatusSnapshot(
     pending: [],
   };
   if (show.configured && show.valid) {
-    const res = await host.reconcile(signal);
-    const v = res.ok ? asObj(res.result) : undefined;
-    const rows = Array.isArray(v?.blocks) ? v.blocks : [];
-    const pending = rows.flatMap((x) => {
-      const r = asObj(x);
-      return typeof r?.instance === "string" &&
-        typeof r?.status === "string" &&
-        r.status !== "ready"
-        ? [{ name: r.instance, status: r.status }]
-        : [];
-    });
-    blocks = {
-      ready: res.ok && v?.ready === true,
-      pendingCount: pending.length,
-      pending,
-    };
-  }
-  let activity: Record<string, number> | undefined;
-  if (
-    storage.mode === "local" &&
-    hasStore &&
-    show.instances.some(
-      (i) => i.enabled && asObj(i.source)?.builtin === "forge/work",
-    )
-  ) {
     try {
-      const lease = await host.acquireWork(signal);
-      if (lease) {
-        try {
-          const rows = lease.value?.list("forge/work", "issue:") ?? [];
-          const count = (st: string) =>
-            rows.filter((r) => asObj(r.value)?.status === st).length;
-          activity = {
-            open: count("open"),
-            closed: count("closed"),
-            total: rows.length,
-          };
-        } finally {
-          await lease.close();
-        }
+      const res = await host.reconcile(signal);
+      if (!res.ok)
+        blocks = {
+          ready: false,
+          pendingCount: 0,
+          pending: [],
+          error: res.error.message,
+        };
+      else {
+        const v = asObj(res.result);
+        const rows = Array.isArray(v?.blocks) ? v.blocks : [];
+        const pending = rows.flatMap((x) => {
+          const r = asObj(x);
+          return typeof r?.instance === "string" &&
+            typeof r?.status === "string" &&
+            r.status !== "ready"
+            ? [{ name: r.instance, status: r.status }]
+            : [];
+        });
+        blocks = {
+          ready: v?.ready === true,
+          pendingCount: pending.length,
+          pending,
+        };
       }
-    } catch {
-      activity = undefined;
+    } catch (err) {
+      blocks = {
+        ready: false,
+        pendingCount: 0,
+        pending: [],
+        error: errorMessage(err),
+      };
     }
   }
   return {
@@ -151,6 +154,7 @@ export async function readStatusSnapshot(
       config: show.configured,
       ...(manifest?.id ? { projectId: manifest.id } : {}),
       ...(manifest?.name ? { name: manifest.name } : {}),
+      ...(manifestError ? { error: manifestError } : {}),
     },
     config: {
       valid: show.valid,
@@ -162,7 +166,6 @@ export async function readStatusSnapshot(
     },
     storage,
     blocks,
-    ...(activity ? { activity } : {}),
   };
 }
 
