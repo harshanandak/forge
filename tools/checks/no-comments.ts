@@ -43,9 +43,21 @@ export function checkComments(
     );
     directory = mkdtempSync(join(tmpdir(), "forge-comment-lint-"));
     const config = join(directory, "bunfig.toml");
+    const snapshotFile = join(directory, "snapshot.json");
     writeFileSync(
       config,
       `[lint]\nplugins = [${JSON.stringify(plugin)}]\n[lint.rules]\n"forge/no-comments" = "error"\n`,
+    );
+    writeFileSync(
+      snapshotFile,
+      JSON.stringify({
+        head: snapshot.head,
+        files: [...snapshot.files.entries()].map(([file, entry]) => [
+          file,
+          entry.text,
+          [...entry.added],
+        ]),
+      }),
     );
     const result = spawnSync(
       executable,
@@ -59,7 +71,7 @@ export function checkComments(
         "--format",
         "json",
         "--rule",
-        `forge/no-comments: ["error", ${JSON.stringify({ base: options.base, ...(options.roots ? { roots: options.roots } : {}) })}]`,
+        `forge/no-comments: ["error", ${JSON.stringify({ base: options.base, ...(options.roots ? { roots: options.roots } : {}), snapshotFile })}]`,
         "--",
         ...snapshot.files.keys(),
       ],

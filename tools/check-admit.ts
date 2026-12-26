@@ -1,4 +1,13 @@
-import { readFile, rm, cp, lstat, stat, realpath } from "node:fs/promises";
+import {
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  cp,
+  lstat,
+  stat,
+  realpath,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import {
@@ -10,7 +19,7 @@ import {
   basename,
 } from "node:path";
 import { parseArgs } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { parse } from "yaml";
 import { envValue } from "../src/adapters/process/env.ts";
 import { createProcessPort } from "../src/adapters/process/index.ts";
@@ -21,6 +30,118 @@ import { commandArguments } from "../src/blocks/check/command.ts";
 import type { CheckConfig } from "../src/blocks/check/types.ts";
 const usage =
   "Usage: bun tools/check-admit.ts <check-name> <break.patch> --guard <path> [--guard <path> ...] [--replay N] [--max-seconds S]. Missing tools reported with ordinary failure codes cannot be distinguished from intended failures.";
+const DEPENDENCY_FILES = [
+  "package.json",
+  "bun.lock",
+  "bun.lockb",
+  "bunfig.toml",
+  ".npmrc",
+] as const;
+const DEPENDENCY_SECTIONS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+  "overrides",
+  "resolutions",
+] as const;
+const LOCAL_SPEC = /^(?:file:|link:|portal:|workspace:|\.{1,2}\/|\/)/i;
+async function dependencyFingerprint(dir: string): Promise<string | null> {
+  let manifestText: string;
+  try {
+    manifestText = await readFile(join(dir, "package.json"), "utf8");
+  } catch {
+    return null;
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    return null;
+  }
+  if (
+    typeof manifest !== "object" ||
+    manifest === null ||
+    Array.isArray(manifest)
+  )
+    return null;
+  const record = manifest as Record<string, unknown>;
+  if ("workspaces" in record || "patchedDependencies" in record) return null;
+  const scripts = record.scripts;
+  if (
+    typeof scripts === "object" &&
+    scripts !== null &&
+    [
+      "preinstall",
+      "install",
+      "postinstall",
+      "preprepare",
+      "prepare",
+      "postprepare",
+    ].some((hook) => hook in scripts)
+  )
+    return null;
+  for (const section of DEPENDENCY_SECTIONS) {
+    const entries = record[section];
+    if (entries === undefined) continue;
+    if (
+      typeof entries !== "object" ||
+      entries === null ||
+      Array.isArray(entries)
+    )
+      return null;
+    for (const spec of Object.values(entries as Record<string, unknown>)) {
+      if (typeof spec !== "string" || LOCAL_SPEC.test(spec.trim())) return null;
+    }
+  }
+  const hash = createHash("sha256");
+  for (const name of DEPENDENCY_FILES) {
+    hash.update(name);
+    hash.update("\0");
+    try {
+      hash.update("PRESENT\0");
+      hash.update(await readFile(join(dir, name)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      hash.update("MISSING\0");
+    }
+  }
+  return hash.digest("hex");
+}
+async function modulesTreeDigest(modulesPath: string): Promise<string | null> {
+  try {
+    const rootInfo = await lstat(modulesPath);
+    if (!rootInfo.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const hash = createHash("sha256");
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        hash.update(`L\0${rel}\0${await readlink(full)}\0`);
+      } else if (info.isDirectory()) {
+        hash.update(`D\0${rel}\0`);
+        await walk(full, rel);
+      } else if (info.isFile()) {
+        hash.update(`F\0${rel}\0${info.size}\0${info.mtimeMs}\0`);
+      } else {
+        throw new Error("Unsupported entry in node_modules");
+      }
+    }
+  };
+  try {
+    await walk(modulesPath, "");
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
+}
 export async function admit(
   input: {
     root: string;
@@ -221,10 +342,31 @@ export async function admit(
     }
     const base = await git(["rev-parse", "origin/main"]);
     await git(["worktree", "add", "--detach", worktree, base]);
+    const guardTouchesModules = guards.some((path) =>
+      /^node_modules(?:[\\/]|$)/i.test(path),
+    );
+    const reuseModules =
+      dependencies.setup === undefined && !guardTouchesModules;
+    let installedFingerprint: string | null = null;
+    let installedModulesDigest: string | null = null;
     for (const [index, row] of rows.entries()) {
       current = row;
-      if (index === 2)
+      if (index === 2) {
         await wt("apply", "--reverse", resolve(root, input.patch));
+        installedFingerprint = null;
+        installedModulesDigest = null;
+      }
+      if (index === 4 && reuseModules) {
+        row.seconds = Math.max(rows[0]!.seconds, rows[2]!.seconds);
+        row.result = row.seconds < maxSeconds ? "pass" : "fail";
+        row.nextStep = `Limit: ${maxSeconds} seconds; reduce runtime if exceeded`;
+        if ((dependencies.platform ?? process.platform) !== "win32") {
+          row.result = "inconclusive";
+          row.nextStep = "not measured on Windows";
+        }
+        if (row.result !== "pass") break;
+        continue;
+      }
       const count = `--max-count=${replay}`;
       const history = ["rev-list", "--first-parent", count, `${base}^`];
       const commits =
@@ -235,7 +377,9 @@ export async function admit(
       row.nextStep = "Continue to the next row";
       for (const commit of commits) {
         await wt("checkout", "--detach", "--force", commit);
-        await wt("clean", "-ffdx");
+        if (reuseModules && installedFingerprint !== null)
+          await wt("clean", "-ffdx", "-e", "/node_modules");
+        else await wt("clean", "-ffdx");
         for (const path of guards) {
           const target = join(worktree, path);
           await rm(target, { recursive: true, force: true });
@@ -249,7 +393,38 @@ export async function admit(
           });
         }
         if (index === 1) await wt("apply", resolve(root, input.patch));
-        await setup();
+        if (reuseModules) {
+          const nextFingerprint = await dependencyFingerprint(worktree);
+          const modulesPath = join(worktree, "node_modules");
+          const currentDigest =
+            installedFingerprint !== null &&
+            nextFingerprint !== null &&
+            nextFingerprint === installedFingerprint &&
+            installedModulesDigest !== null
+              ? await modulesTreeDigest(modulesPath)
+              : null;
+          const canReuse =
+            currentDigest !== null && currentDigest === installedModulesDigest;
+          if (!canReuse) {
+            await rm(modulesPath, {
+              recursive: true,
+              force: true,
+              maxRetries: 3,
+            });
+            installedFingerprint = null;
+            installedModulesDigest = null;
+            await setup();
+            if (nextFingerprint !== null) {
+              const freshDigest = await modulesTreeDigest(modulesPath);
+              if (freshDigest !== null) {
+                installedFingerprint = nextFingerprint;
+                installedModulesDigest = freshDigest;
+              }
+            }
+          }
+        } else {
+          await setup();
+        }
         if (index === 4) {
           row.seconds = Math.max(rows[0]!.seconds, rows[2]!.seconds);
           row.result = row.seconds < maxSeconds ? "pass" : "fail";

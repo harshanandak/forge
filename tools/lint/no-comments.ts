@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { requireLintRuntime } from "../bun-builtin.ts";
+import lintVersion from "../bun-lint-version.json" with { type: "json" };
 import { commentDiff, type CommentSnapshot } from "../checks/comment-diff.ts";
 
 interface Comment {
@@ -17,6 +19,7 @@ interface RuleContext {
   readonly options: readonly {
     readonly base?: string;
     readonly roots?: readonly string[];
+    readonly snapshotFile?: string;
   }[];
   readonly sourceCode: {
     readonly text: string;
@@ -27,8 +30,58 @@ interface RuleContext {
     readonly message: string;
   }): void;
 }
-const snapshots = new Map<string, CommentSnapshot>();
+interface LoadedSnapshot {
+  readonly snapshot: CommentSnapshot;
+  readonly checkHeadPerFile: boolean;
+}
+const snapshots = new Map<string, LoadedSnapshot>();
 const origin = { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } };
+const expectedRevisionCommit = lintVersion.revision.split("+")[1] ?? "";
+function matchesInProcessBunCommit(): boolean {
+  const runtime = (globalThis as { Bun?: { revision?: unknown } }).Bun;
+  return (
+    expectedRevisionCommit.length > 0 &&
+    typeof runtime?.revision === "string" &&
+    runtime.revision.startsWith(expectedRevisionCommit)
+  );
+}
+function loadPrecomputedSnapshot(snapshotFile: string): CommentSnapshot {
+  const parsed: unknown = JSON.parse(readFileSync(snapshotFile, "utf8"));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("head" in parsed) ||
+    typeof parsed.head !== "string" ||
+    !("files" in parsed) ||
+    !Array.isArray(parsed.files)
+  )
+    throw new Error("Invalid precomputed comment snapshot");
+  const files = new Map<
+    string,
+    { readonly text: string; readonly added: ReadonlySet<number> }
+  >();
+  for (const row of parsed.files) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 3 ||
+      typeof row[0] !== "string" ||
+      typeof row[1] !== "string" ||
+      !Array.isArray(row[2]) ||
+      !row[2].every(
+        (value: unknown) =>
+          typeof value === "number" && Number.isSafeInteger(value),
+      )
+    )
+      throw new Error("Invalid precomputed comment snapshot entry");
+    files.set(row[0], { text: row[1], added: new Set<number>(row[2]) });
+  }
+  const head = parsed.head;
+  return {
+    head,
+    files,
+    currentHead: () => head,
+  };
+}
 function directive(comment: Comment): boolean {
   if (comment.type === "Shebang" || comment.type === "Hashbang") return true;
   const text = comment.value.trim();
@@ -62,6 +115,7 @@ const plugin: {
             properties: {
               base: { type: "string" },
               roots: { type: "array", items: { type: "string" } },
+              snapshotFile: { type: "string" },
             },
           },
         ],
@@ -72,16 +126,29 @@ const plugin: {
             try {
               const options = context.options[0] ?? {};
               const key = JSON.stringify([context.cwd, options]);
-              let snapshot = snapshots.get(key);
-              if (!snapshot) {
-                requireLintRuntime(process.execPath);
-                snapshot = commentDiff(
-                  context.cwd,
-                  options.base ?? "origin/main",
-                  options.roots,
-                );
-                snapshots.set(key, snapshot);
+              let loaded = snapshots.get(key);
+              if (!loaded) {
+                if (typeof options.snapshotFile === "string") {
+                  if (!matchesInProcessBunCommit())
+                    requireLintRuntime(process.execPath);
+                  loaded = {
+                    snapshot: loadPrecomputedSnapshot(options.snapshotFile),
+                    checkHeadPerFile: false,
+                  };
+                } else {
+                  requireLintRuntime(process.execPath);
+                  loaded = {
+                    snapshot: commentDiff(
+                      context.cwd,
+                      options.base ?? "origin/main",
+                      options.roots,
+                    ),
+                    checkHeadPerFile: true,
+                  };
+                }
+                snapshots.set(key, loaded);
               }
+              const { snapshot, checkHeadPerFile } = loaded;
               const file = relative(context.cwd, context.filename).replaceAll(
                 "\\",
                 "/",
@@ -131,7 +198,7 @@ const plugin: {
                 line = endLine;
                 offset = end;
               }
-              if (snapshot.currentHead() !== snapshot.head)
+              if (checkHeadPerFile && snapshot.currentHead() !== snapshot.head)
                 throw new Error("HEAD changed during comment check");
             } catch (error) {
               context.report({

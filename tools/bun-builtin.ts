@@ -4,15 +4,34 @@
 // script of the same name and loops forever. Detection reads `bun --help`, which never resolves a
 // package script, so the detector cannot recurse.
 import { spawnSync } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
 import lintVersion from "./bun-lint-version.json" with { type: "json" };
 
+const revisionCache = new Map<string, string | undefined>();
+
+function revisionCacheKey(executable: string): string | undefined {
+  try {
+    const resolved = realpathSync(executable);
+    const info = statSync(resolved);
+    if (!info.isFile()) return undefined;
+    return `${resolved}\0${info.size}\0${info.mtimeMs}\0${info.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export function bunRevision(executable: string): string | undefined {
+  const key = revisionCacheKey(executable);
+  if (key !== undefined && revisionCache.has(key))
+    return revisionCache.get(key);
   const result = spawnSync(executable, ["--revision"], {
     encoding: "utf8",
     timeout: 15_000,
     windowsHide: true,
   });
-  return result.status === 0 ? result.stdout.trim() : undefined;
+  const revision = result.status === 0 ? result.stdout.trim() : undefined;
+  if (key !== undefined) revisionCache.set(key, revision);
+  return revision;
 }
 
 export function requireLintRuntime(executable: string): void {
