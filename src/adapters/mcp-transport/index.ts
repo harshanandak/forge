@@ -284,6 +284,7 @@ export function createMcpTransport(
                 ...(instructions === undefined ? {} : { instructions }),
               },
             );
+            let beforeList: (() => void) | undefined;
             if (bind) {
               if (era === "modern")
                 bind(
@@ -292,6 +293,14 @@ export function createMcpTransport(
                 );
               else {
                 let requested = false;
+                beforeList = () => {
+                  if (requested || closed) return;
+                  requested = true;
+                  bind(
+                    undefined,
+                    "Client listed tools before initialization completed.",
+                  );
+                };
                 const requestRoots = async () => {
                   if (requested || closed) return;
                   requested = true;
@@ -344,6 +353,7 @@ export function createMcpTransport(
               async ({ cursor }) => {
                 if (cursor !== undefined && cursor !== "")
                   throw new ProtocolError(-32602, "Unknown cursor.");
+                beforeList?.();
                 return {
                   tools: (await options.handlers.listTools()).map((tool) => ({
                     ...tool,

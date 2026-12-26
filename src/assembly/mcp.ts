@@ -4,7 +4,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { mcpToolName } from "../contract/naming.ts";
 import { mcpGuide } from "../contract/mcp-guide.ts";
 import { isAgentCallable, selectMcpTools } from "../contract/mcp.ts";
-import { existsSync, statSync } from "node:fs";
+import { pathIsDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeProjectPathProbe } from "../adapters/fs/project-files.ts";
@@ -296,7 +296,7 @@ function localDirectory(uri: string) {
     const url = new URL(uri);
     if (url.host || url.pathname.startsWith("//")) return;
     const root = nodeProjectPathProbe(fileURLToPath(url)).realRoot();
-    if (root && statSync(root).isDirectory()) return root;
+    if (root && pathIsDirectory(root)) return root;
   } catch {
     return;
   }
@@ -315,7 +315,9 @@ export function assemblyMcp(
       const initial = start.value;
       if (
         !discoverRoots ||
-        existsSync(join(assembly.root, ".forge", "config.yaml"))
+        nodeProjectPathProbe(assembly.root).realPath(
+          join(".forge", "config.yaml"),
+        )
       )
         return createMcpTransport().open(initial);
       let selected: Assembly | undefined;

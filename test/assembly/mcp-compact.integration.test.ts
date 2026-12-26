@@ -112,6 +112,7 @@ async function withMcpServer(
     roots?: string[] | "silent" | "disconnect" | "error";
     modern?: boolean;
     change?: boolean;
+    earlyList?: boolean;
   },
 ): Promise<string> {
   mkdirSync(join(root, ".forge"), { recursive: true });
@@ -193,6 +194,7 @@ async function withMcpServer(
         capabilities,
         clientInfo,
       });
+      if (client?.earlyList) await run(rpc);
       child.stdin.write(
         '{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
       );
@@ -218,7 +220,9 @@ async function withMcpServer(
     expect(await closed).toBe(0);
   }
   expect(requests).toBe(
-    client?.roots && !client.modern && client.cwd !== root ? 1 : 0,
+    client?.roots && !client.modern && !client.earlyList && client.cwd !== root
+      ? 1
+      : 0,
   );
   return stderr;
 }
@@ -514,6 +518,29 @@ test("unsupported, invalid and unanswered roots keep start tools with one safe d
       expect(stderr).toMatch(reason);
       expect(stderr).not.toContain("private");
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listing tools before initialized keeps the start folder after initialization", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-early-list-"));
+  try {
+    const cwd = join(root, "empty");
+    mkdirSync(cwd);
+    const stderr = await withMcpServer(
+      root,
+      projectConfig,
+      async (rpc) => {
+        const names = (await rpc("tools/list")).result?.tools?.map(
+          (t) => t.name,
+        );
+        expect(names).toContain("catalog_list");
+        expect(names).not.toContain("issue_list");
+      },
+      { cwd, roots: [pathToFileURL(root).href], earlyList: true },
+    );
+    expect(stderr).toMatch(/before initialization/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
