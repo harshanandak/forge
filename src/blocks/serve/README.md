@@ -23,7 +23,22 @@ raw leases and admin device management.
 ## Local device approval
 
 Set `FORGE_BINDING_PROJECTS` to a comma-separated list of registered project
-ids in the server and administration environments. The default is off.
+IDs when starting the server. The default is off. For example, run
+`FORGE_BINDING_PROJECTS=my-project forge serve start --data-dir /srv/forge-serve --port 8787`.
+An unknown project stops startup. The server saves the setting in its
+registry. Removing the variable does not turn it off. Local minting is
+blocked even if the admin shell has no such variable. The server refuses
+existing tokens without a recorded approval, including on sync connections.
+
+The server checks the device key at issuance. Afterwards, anyone who
+holds the token can use it. A copied token gives full access until it
+expires or is revoked. Revoke exposed tokens before disabling approval,
+since unexpired older tokens can work again.
+
+To turn approval off, run
+`forge serve binding disable --data-dir /srv/forge-serve --project my-project`
+locally and restart the server. The stored opt-out overrides the environment.
+
 Startup refuses an existing organisation directory without generation
 tracking. There is no backfill. For selected projects use these commands
 on the server, including for the first device.
@@ -31,8 +46,13 @@ on the server, including for the first device.
 ```sh
 forge serve device list --data-dir <dir> --project <id>
 forge serve device approve --data-dir <dir> --project <id> --id <request-id>
+forge serve device deny --data-dir <dir> --project <id> --id <request-id>
 forge serve device revoke --data-dir <dir> --project <id> --id <token-id>
 ```
+
+Check the session, agent, harness and lifetime before approval. All six
+labels must use printable ASCII and are limited to 100 characters each.
+Deny frees a slot immediately. Each project allows 16 starts per minute.
 
 Compare the device id and SHA-256 fingerprint of its raw Ed25519 public
 key through a trusted channel. Name and requester are unverified labels.

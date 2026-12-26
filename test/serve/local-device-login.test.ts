@@ -275,3 +275,23 @@ test("altering a request seal refuses listing", async () => {
     "Invalid device request store",
   );
 });
+
+test("serve guides and help explain stored policy, old tokens and copied bearer access", async () => {
+  for (const path of [
+    "../../src/blocks/serve/README.md",
+    "../../docs/serve.md",
+    "../../src/blocks/serve/docs.json",
+  ]) {
+    const text = (
+      await Bun.file(new URL(path, import.meta.url)).text()
+    ).replace(/\s+/g, " ");
+    for (const phrase of [
+      "FORGE_BINDING_PROJECTS",
+      "forge serve binding disable",
+      "existing tokens",
+      "at issuance",
+      "copied token gives full access until it expires or is revoked",
+    ])
+      expect(text).toContain(phrase);
+  }
+});

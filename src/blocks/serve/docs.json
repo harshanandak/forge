@@ -25,7 +25,7 @@
     },
     "serve.device-mint": {
       "title": "Mint a serve device token",
-      "summary": "Issue a device token for a registered project. The token text is shown once; only its SHA-256 hash is stored.",
+      "summary": "Issue a bearer token once. Projects with stored approval requirements refuse local minting even when FORGE_BINDING_PROJECTS is unset.",
       "examples": [
         {
           "input": {
@@ -52,7 +52,7 @@
     },
     "serve.device-approve": {
       "title": "Approve a pending device request",
-      "summary": "Approve the exact request id on the server. This records access to the server account and does not identify a person.",
+      "summary": "Approve the exact request ID on the server. Check the fingerprint and lifetime. The server checks the key at issuance. A copied token gives full access until it expires or is revoked.",
       "examples": [
         {
           "input": {
@@ -102,7 +102,7 @@
     },
     "serve.start": {
       "title": "Start Forge serve",
-      "summary": "Run the Forge serve Node HTTP host in the foreground until interrupted. Shutdown drains project queues, checkpoints WAL files, then closes.",
+      "summary": "Start the HTTP host. Set FORGE_BINDING_PROJECTS to comma-separated registered IDs to persist approval requirements. This blocks existing tokens without approval. Run forge serve binding disable locally and restart to turn it off.",
       "examples": [
         {
           "input": {

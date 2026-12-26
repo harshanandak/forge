@@ -26,6 +26,31 @@ stored. Per-project seals are generated at registration, persisted in the
 registry database (a private, owner-only file), and stay stable across
 restarts.
 
+## Local device approval
+
+Set `FORGE_BINDING_PROJECTS` to a comma-separated list of registered project
+IDs when starting the server. The default is off. For example, run
+`FORGE_BINDING_PROJECTS=my-project forge serve start --data-dir /srv/forge-serve --port 8787`.
+An unknown project stops startup. The server saves the setting in its
+registry. Removing the variable does not turn it off. Local minting is
+blocked even if the admin shell has no such variable. The server refuses
+existing tokens without a recorded approval, including on sync connections.
+
+The server checks the device key at issuance. Afterwards, anyone who
+holds the token can use it. A copied token gives full access until it
+expires or is revoked. Revoke exposed tokens before disabling approval,
+since unexpired older tokens can work again.
+
+To turn approval off, run
+`forge serve binding disable --data-dir /srv/forge-serve --project my-project`
+locally and restart the server. The stored opt-out overrides the environment.
+
+Startup refuses an existing directory without generation tracking.
+Use `forge serve device list` to compare the request and public key
+fingerprint through a trusted channel. Run `forge serve device approve`
+or `forge serve device deny` with the same `--data-dir` and `--project`
+and the exact `--id` from the list. See the [device request protocol](../src/blocks/serve/README.md#local-device-approval).
+
 ## Backup and restore
 
 `serve backup` and `serve restore` are offline operations. Locking is
