@@ -34,16 +34,16 @@ function linked() {
   const db = makeDatabase();
   addPending(db, seal, request, 1);
   approve(db, seal, id, 2);
-  linkApproval(db, seal, token, id, 3);
-  expect(hasApproval(db, seal, token)).toBe(true);
+  linkApproval(db, seal, token, id, 3, request);
+  expect(hasApproval(db, seal, token, request)).toBe(true);
   return db;
 }
-test("v1 history signs the request id and complete stored data", () => {
+test("v2 history signs the request id and complete stored data", () => {
   const db = linked();
   const row = db.get("SELECT data,signature FROM serve_approvals");
   expect(row?.signature).toBe(
     createHmac("sha256", seal)
-      .update(JSON.stringify(["forge/serve/approval/v1", id, row?.data]))
+      .update(JSON.stringify(["forge/serve/approvals/v2", row?.data]))
       .digest("hex"),
   );
 });
@@ -57,10 +57,10 @@ for (const field of [
   test("approval binds " + field, () => {
     const db = linked();
     db.run("UPDATE serve_approvals SET data=json_set(data,?,'altered')", [
-      "$." + field,
+      "$[0][1]." + field,
     ]);
     expect(() => pending(db, seal, 4)).toThrow("Invalid approval store");
-    expect(hasApproval(db, seal, token)).toBe(false);
+    expect(hasApproval(db, seal, token, request)).toBe(false);
   });
 }
 const duplicate =
@@ -73,7 +73,7 @@ test("duplicate pending history fails before token assignment", () => {
 });
 for (const [name, sql] of Object.entries({
   "history copied to another request id":
-    "UPDATE serve_approvals SET id='other'",
+    "UPDATE serve_approvals SET data=json_set(data,'$[0][0]','other')",
   "missing table": "DROP TABLE serve_approvals",
   "unreadable history": "UPDATE serve_approvals SET data='{'",
   "duplicate history": duplicate,
@@ -84,13 +84,13 @@ for (const [name, sql] of Object.entries({
     db.exec(sql);
 
     if (name === "missing table") expect(pending(db, seal, 2)).toEqual([]);
-    expect(hasApproval(db, seal, token)).toBe(false);
+    expect(hasApproval(db, seal, token, request)).toBe(false);
   });
 }
 test("reads and failed decisions create nothing and recording leaves reader metadata alone", () => {
   const db = makeDatabase();
   expect(pending(db, seal, 1)).toEqual([]);
-  expect(hasApproval(db, seal, token)).toBe(false);
+  expect(hasApproval(db, seal, token, request)).toBe(false);
   expect(() => approve(db, seal, id, 1)).toThrow("Device request unavailable");
   expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
   addPending(db, seal, request, 1);
@@ -121,14 +121,14 @@ test("owner text escapes controls and invisible characters", () => {
 });
 test("one approval per token and one token per final approval", () => {
   const db = linked();
-  expect(hasApproval(db, "wrong", token)).toBe(false);
-  expect(hasApproval(db, seal, "other")).toBe(false);
+  expect(hasApproval(db, "wrong", token, request)).toBe(false);
+  expect(hasApproval(db, seal, "other", request)).toBe(false);
   expect(() => deny(db, seal, id, 4)).toThrow();
   expect(() => addPending(db, seal, request, 4)).toThrow();
-  expect(() => linkApproval(db, seal, "other", id, 4)).toThrow();
+  expect(() => linkApproval(db, seal, "other", id, 4, request)).toThrow();
   addPending(db, seal, { ...request, id: "two" }, 4);
   approve(db, seal, "two", 5);
-  expect(() => linkApproval(db, seal, token, "two", 6)).toThrow();
+  expect(() => linkApproval(db, seal, token, "two", 6, request)).toThrow();
 });
 test("failure after writing rolls back and leaves no cached decision", () => {
   const db = makeDatabase();
@@ -136,11 +136,11 @@ test("failure after writing rolls back and leaves no cached decision", () => {
   expect(() =>
     db.transaction(() => {
       approve(db, seal, id, 2);
-      linkApproval(db, seal, token, id, 3);
+      linkApproval(db, seal, token, id, 3, request);
       throw Error("abort");
     }),
   ).toThrow("abort");
-  expect(hasApproval(db, seal, token)).toBe(false);
+  expect(hasApproval(db, seal, token, request)).toBe(false);
   expect(pending(db, seal, 3)).toEqual([request]);
 });
 test("16 live requests refuse without changing file and concurrent approvals have one winner", () => {
@@ -178,15 +178,17 @@ function signed(
   key: string | number,
   row: unknown,
 ) {
-  const data = JSON.stringify(row);
+  const entries = history(db).filter(([id]) => id !== key);
+  const data = JSON.stringify([...entries, [key, row]]);
   const signature = createHmac("sha256", seal)
-    .update(JSON.stringify(["forge/serve/approval/v1", key, data]))
+    .update(JSON.stringify(["forge/serve/approvals/v2", data]))
     .digest("hex");
-  db.run("INSERT OR REPLACE INTO serve_approvals VALUES(?,?,?)", [
-    key,
-    data,
-    signature,
-  ]);
+  db.run("UPDATE serve_approvals SET data=?,signature=?", [data, signature]);
+}
+function history(db: ReturnType<typeof makeDatabase>) {
+  return JSON.parse(
+    String(db.get("SELECT data FROM serve_approvals")?.data),
+  ) as [string, Record<string, unknown>][];
 }
 test("empty seal fails before reading history", () => {
   expect(() => pending(makeDatabase(), "", 1)).toThrow(
@@ -200,14 +202,7 @@ for (const [name, key, inner] of [
 ] as const) {
   test(name, () => {
     const db = linked();
-    const row = JSON.parse(
-      String(db.get("SELECT data FROM serve_approvals")?.data),
-    ) as Record<string, unknown>;
-    if (key !== inner) db.exec("DELETE FROM serve_approvals");
-    if (typeof key === "number")
-      db.exec(
-        "DROP TABLE serve_approvals; CREATE TABLE serve_approvals(id,data,signature)",
-      );
+    const row = history(db)[0]?.[1];
     signed(db, key, { ...row, id: inner });
     expect(() => pending(db, seal, 4)).toThrow("Invalid approval store");
   });
@@ -220,7 +215,13 @@ for (const [name, change] of Object.entries({
   test(name, () => {
     const db = linked();
     const row = db.get("SELECT * FROM serve_approvals");
-    const malformed = { ...db, all: () => [{ ...row, ...change }] };
+    const malformed = {
+      ...db,
+      all: (sql: string) =>
+        sql.includes("sqlite_schema")
+          ? [{ name: "serve_approvals", type: "table" }]
+          : [{ ...row, ...change }],
+    };
     if ("signature" in change && typeof change.signature !== "string")
       change.signature.set(Buffer.from(String(row?.signature)));
     expect(() => pending(malformed, seal, 4)).toThrow("Invalid approval store");
@@ -264,24 +265,22 @@ for (const [name, value, now] of [
     const db = makeDatabase();
     addPending(db, seal, request, 1);
     approve(db, seal, id, 2);
-    expect(() => linkApproval(db, seal, value, id, now)).toThrow(
+    expect(() => linkApproval(db, seal, value, id, now, request)).toThrow(
       "Device request unavailable",
     );
   });
 }
 test("signed denial cannot authorize or receive a token", () => {
   const db = linked();
-  const row = JSON.parse(
-    String(db.get("SELECT data FROM serve_approvals")?.data),
-  ) as Record<string, unknown>;
+  const row = history(db)[0]?.[1];
   signed(db, id, { ...row, status: "denied" });
-  expect(hasApproval(db, seal, token)).toBe(false);
+  expect(hasApproval(db, seal, token, request)).toBe(false);
   addPending(db, seal, { ...request, id: "two" }, 3);
   approve(db, seal, "two", 3);
-  linkApproval(db, seal, token, "two", 3);
-  expect(hasApproval(db, seal, token)).toBe(true);
+  linkApproval(db, seal, token, "two", 3, request);
+  expect(hasApproval(db, seal, token, request)).toBe(true);
   signed(db, id, { ...row, status: "denied", tokenHash: null });
-  expect(() => linkApproval(db, seal, "other", id, 4)).toThrow(
+  expect(() => linkApproval(db, seal, "other", id, 4, request)).toThrow(
     "Device request unavailable",
   );
 });
@@ -301,4 +300,117 @@ test("two unlinked approvals do not share a token", () => {
     approve(db, seal, key, 2);
   }
   expect(pending(db, seal, 3)).toEqual([]);
+});
+function refused(action: () => unknown, code = "INPUT_INVALID") {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toMatchObject({ error: { code, retry: "never" } });
+    return;
+  }
+  throw Error("Expected refusal");
+}
+for (const field of ["device", "fingerprint", "project"]) {
+  const wrong = { ...request, [field]: "other" };
+  test("link checks " + field, () => {
+    const db = makeDatabase();
+    addPending(db, seal, request, 1);
+    approve(db, seal, id, 2);
+    refused(() => linkApproval(db, seal, token, id, 3, wrong));
+    linkApproval(db, seal, token, id, 3, request);
+  });
+  test("lookup checks " + field, () => {
+    expect(hasApproval(linked(), seal, token, wrong)).toBe(false);
+  });
+}
+test("restoring one old entry invalidates history", () => {
+  const db = makeDatabase();
+  addPending(db, seal, request, 1);
+  db.exec("CREATE TABLE old AS SELECT * FROM serve_approvals");
+  addPending(db, seal, { ...request, id: "two" }, 1);
+  deny(db, seal, id, 2);
+  db.exec(
+    "UPDATE serve_approvals SET data=json_set(data,'$[0]',json((SELECT data -> 0 FROM old)))",
+  );
+  refused(() => pending(db, seal, 3), "UNAVAILABLE");
+});
+for (const [name, sql] of Object.entries({
+  "deleted row": "DELETE FROM serve_approvals",
+  "renamed table":
+    "ALTER TABLE serve_approvals RENAME TO tmp; ALTER TABLE tmp RENAME TO Serve_Approvals",
+}))
+  test(name + " blocks reads and writes", () => {
+    const db = linked();
+    db.exec(sql);
+    refused(() => pending(db, seal, 4), "UNAVAILABLE");
+    refused(
+      () => addPending(db, seal, { ...request, id: "two" }, 4),
+      "UNAVAILABLE",
+    );
+    expect(hasApproval(db, seal, token, request)).toBe(false);
+  });
+test("all timed operations refuse unsafe clocks", () => {
+  const db = makeDatabase();
+  addPending(db, seal, request, 1);
+  for (const now of [
+    2.5,
+    Infinity,
+    -Infinity,
+    NaN,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    refused(() => pending(db, seal, now));
+    refused(() => addPending(db, seal, { ...request, id: "two" }, now));
+    refused(() => approve(db, seal, id, now));
+    refused(() => deny(db, seal, id, now));
+  }
+  approve(db, seal, id, 2);
+  for (const now of [
+    2.5,
+    Infinity,
+    -Infinity,
+    NaN,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])
+    refused(() => linkApproval(db, seal, token, id, now, request));
+});
+test("admission bounds ids and text", () => {
+  const db = makeDatabase();
+  for (const key of ["", "a b", "a\n", "a\u200b", "é", "a".repeat(129)])
+    refused(() => addPending(db, seal, { ...request, id: key }, 1));
+  for (const field of [
+    "device",
+    "fingerprint",
+    "name",
+    "requester",
+    "session",
+    "project",
+    "agent",
+    "harness",
+  ])
+    refused(() =>
+      addPending(db, seal, { ...request, [field]: "x".repeat(513) }, 1),
+    );
+  addPending(db, seal, { ...request, id: "_-".repeat(64) }, 1);
+});
+test("owner text escapes lone surrogates and combining marks", () => {
+  const db = makeDatabase();
+  addPending(db, seal, { ...request, name: "\ud800a\u0301\u20dd" }, 1);
+  expect(pending(db, seal, 1)[0]?.name).toBe("\\ud800a\\u0301\\u20dd");
+});
+test("full store retains links and reserves denied ids until expiry", () => {
+  const db = linked();
+  for (let i = 0; i < 127; i++) {
+    const key = String(i);
+    addPending(db, seal, { ...request, id: key }, 4);
+    if (i === 0) approve(db, seal, key, 5);
+    else deny(db, seal, key, 5);
+  }
+  refused(() => addPending(db, seal, { ...request, id: "new" }, 6));
+  refused(() => addPending(db, seal, { ...request, id: "1" }, 6));
+  addPending(db, seal, { ...request, id: "1", expiresAt: 30 }, 20);
+  expect(hasApproval(db, seal, token, request)).toBe(true);
+  expect(
+    db.get("SELECT json_array_length(data) AS n FROM serve_approvals")?.n,
+  ).toBe(2);
 });
