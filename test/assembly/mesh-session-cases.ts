@@ -232,9 +232,9 @@ for (const kind of ["export", "reuse", "certificate"]) {
             "getPeerX509Certificate",
             () => undefined,
           )
-      : replace(TLSSocket.prototype, "exportKeyingMaterial", () => {
-          throw new Error("no exporter");
-        });
+        : replace(TLSSocket.prototype, "exportKeyingMaterial", () => {
+            throw new Error("no exporter");
+          });
   const pair = fake(() => undefined);
   await assert.rejects(pair.open());
   assert(pair.a.destroyed);
@@ -473,10 +473,7 @@ for (const cancelled of [false, true]) {
     () => "closed",
     () => "rejected",
   );
-  assert.equal(
-    await Promise.race([outcome, delay(20, "waiting")]),
-    "waiting",
-  );
+  assert.equal(await Promise.race([outcome, delay(20, "waiting")]), "waiting");
   assert.equal(await Promise.race([outcome, delay(2000, "hung")]), "rejected");
   stalled();
   pair.b.destroy();
