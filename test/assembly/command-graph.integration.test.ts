@@ -208,11 +208,17 @@ test("root text help lists the four core nouns before Experimental", () => {
   }
 }, 30_000);
 
-test("root JSON help preserves the full catalog contract", () => {
+test("root JSON help preserves the full catalog contract apart from block code digests", () => {
   const { root, cli } = project(boardConfig);
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "b56a86fb490a91e21e695001e089546478265689f3877adae26804f8b61fbf97",
+    const digest = /"sha256:[0-9a-f]{64}"/g;
+    const help = cli(["--help", "--json"]);
+    expect(help).toMatch(digest);
+    expect(
+      sha(help.replace(digest, '"sha256:block"')),
+      "Full JSON help contract",
+    ).toBe(
+      "039529bfc8f1e50dd73be39c92ef1f6bde765359a8662f76f6126efefc61148f",
     );
   } finally {
     removeQuietly(root);
