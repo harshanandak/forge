@@ -11,6 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { greenBase } from "../../tools/ci/green-base.ts";
+import { changedPaths, classifyChange } from "../../tools/ci/change-scope.ts";
+import { gitExecutable } from "../../tools/git-executable.ts";
 import { nativeTargets } from "../../tools/release/native-packages.ts";
 
 setDefaultTimeout(1_000);
@@ -228,7 +231,19 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   assert.deepEqual(changes.steps[1]?.with, { "fetch-depth": 0 });
   assert.match(
     changes.steps[3]?.run ?? "",
-    /branch=main&event=push&status=success&head_sha=\$BEFORE/,
+    /bun tools\/ci\/green-base\.ts >> "\$GITHUB_OUTPUT"/,
+  );
+  assert.match(
+    readFileSync(
+      new URL("../../tools/ci/green-base.ts", import.meta.url),
+      "utf8",
+    ),
+    /branch=main&event=push&status=success&per_page=30/,
+  );
+  assert.ok(
+    changes.steps[4]?.run?.includes(
+      'BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}"',
+    ),
   );
   assert.match(
     changes.steps[4]?.run ?? "",
@@ -1293,3 +1308,78 @@ test("title and description edits leave pending, failed and missing CI Gate resu
     assert.equal(selects(metadata, event), field !== "base");
   }
 }, 1000);
+
+test("main compares through cancelled pushes only from a successful ancestor", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "green-base-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, {
+      cwd,
+      encoding: "utf8",
+      timeout: 5000,
+    }).trim();
+  function commit(file: string, value: string) {
+    writeFileSync(join(cwd, file), value);
+    git("add", file);
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-qm",
+      value,
+    );
+    return git("rev-parse", "HEAD");
+  }
+  try {
+    git("init", "-q");
+    const green = commit("guard.ts", "initial");
+    const cancelled = commit("notes.md", "docs");
+    const docsTip = commit("notes.md", "updated docs");
+    const changed = commit("guard.ts", "changed");
+    const head = commit("notes.md", "more docs");
+    function check(
+      before: string,
+      list: () => string,
+      expected: string,
+      guard: boolean,
+      tip = head,
+    ) {
+      const verified = greenBase(before, cwd, list);
+      assert.equal(verified, expected);
+      const result = classifyChange(
+        {
+          EVENT: "push",
+          BASE_SHA: verified || before,
+          VERIFIED_BEFORE: verified,
+          HEAD_SHA: tip,
+          COMMENT_GUARD_PATHS: "guard.ts",
+        },
+        (base, end) => changedPaths(base, end, cwd),
+      );
+      assert.equal(result.comment_guard, guard);
+    }
+    check(changed, () => changed, changed, false);
+    check(cancelled, () => green, green, false, docsTip);
+    check(changed, () => green, green, true);
+    check(
+      changed,
+      () => [head, "invalid", "f".repeat(40), changed].join("\n"),
+      changed,
+      false,
+    );
+    check(changed, () => head, "", true);
+    check(
+      changed,
+      () => {
+        throw new Error("API unavailable");
+      },
+      "",
+      true,
+    );
+    for (const before of ["", "invalid", "0".repeat(40)])
+      check(before, () => green, "", true);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10_000);

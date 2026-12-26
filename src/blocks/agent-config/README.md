@@ -112,7 +112,7 @@ Both operations refuse when this device is bound to a different profile, and ref
 
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.
 
-A stdio MCP server whose environment uses declared references is started through a secret provider. Doppler is the default and needs its project and config:
+A stdio MCP server whose environment uses declared references is started through a secret provider. Choose a provider explicitly in `secretBlock`. Doppler requires both project and config:
 
 ```yaml
 secretBlock:
