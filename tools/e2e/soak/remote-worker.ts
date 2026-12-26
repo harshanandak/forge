@@ -159,11 +159,17 @@ if (req.mode === "command") {
   const replies = await runPool(count, concurrency, (i) =>
     postJson(req.url, "/command", {
       tool: req.tool ?? "issue_comment",
-      input: {
-        id: req.issue,
-        body: `${req.intentPrefix ?? "wb"}-${i}`,
-        intent_id: `${req.intentPrefix ?? "wb"}-${i}`,
-      },
+      input:
+        req.tool === "issue_create"
+          ? {
+              title: `${req.intentPrefix ?? "wb"}-${i}`,
+              intent_id: `${req.intentPrefix ?? "wb"}-${i}`,
+            }
+          : {
+              id: req.issue,
+              body: `${req.intentPrefix ?? "wb"}-${i}`,
+              intent_id: `${req.intentPrefix ?? "wb"}-${i}`,
+            },
       principal: req.principal,
     }),
   );

@@ -110,8 +110,7 @@ function startRemoteServer(
     `STATE=$BASE/${stateName}`,
     "mkdir -p $STATE $BASE/home $BASE/userprofile $BASE/xdg",
     `export FORGE_DEVICE_ROOT=$BASE/device HOME=$BASE/home USERPROFILE=$BASE/userprofile XDG_CONFIG_HOME=$BASE/xdg FORGE_DAEMON=0`,
-    `nohup nice -n 10 bun --cwd $BASE/app tools/e2e/handoff/serve.ts $STATE ${port} > $BASE/${stateName}.log 2>&1 < /dev/null &`,
-    "PID=$!",
+    `nohup nice -n 10 bun --cwd $BASE/app tools/e2e/handoff/serve.ts $STATE ${port} > $BASE/${stateName}.log 2>&1 < /dev/null & PID=$!`,
     "echo PID=$PID",
     "for i in $(seq 1 30); do if grep -q '\"url\"' $BASE/" + stateName + ".log 2>/dev/null; then cat $BASE/" + stateName + ".log; exit 0; fi; sleep 0.2; done",
     "cat $BASE/" + stateName + ".log >&2",
@@ -583,9 +582,10 @@ export async function runDistributedSuite(options: {
       const claim1 = await postCommand(
         tunnelUrl,
         "issue_claim",
-        { id: issueId, ttlSeconds: 2, intent_id: `b-c1-${seed}` },
+        { id: issueId, ttlSeconds: 5, intent_id: `b-c1-${seed}` },
         "holder-one",
       );
+      const claim1At = Date.now();
       const gen1 = (claim1.body as { result?: { generation?: number } })?.result?.generation;
       if (!claim1.ok || gen1 !== 1) failures.push(`holder-one claim failed: ${claim1.code}`);
 
@@ -604,11 +604,13 @@ export async function runDistributedSuite(options: {
         input: { id: issueId, ttlSeconds: 10, intent_id: `b-early-${seed}` },
         principal: "holder-two",
       });
+      const earlyElapsedMs = Date.now() - claim1At;
       const earlyTakeover = JSON.parse(earlyRaw.stdout.trim()) as CommandReply;
       if (earlyTakeover.ok || earlyTakeover.code !== "LEASE_HELD")
-        failures.push(`early takeover expected LEASE_HELD, got ok=${earlyTakeover.ok} code=${earlyTakeover.code}`);
+        failures.push(`early takeover (at ${earlyElapsedMs}ms / 5000ms ttl) expected LEASE_HELD, got ok=${earlyTakeover.ok} code=${earlyTakeover.code}`);
 
-      await Bun.sleep(2800);
+      const remainingWait = Math.max(500, 6000 - (Date.now() - claim1At));
+      await Bun.sleep(remainingWait);
 
       const expiredWrite = await postCommand(
         tunnelUrl,
@@ -660,6 +662,7 @@ export async function runDistributedSuite(options: {
         metrics: {
           gen1,
           gen2,
+          earlyElapsedMs,
           earlyTakeoverCode: earlyTakeover.code ?? "ok",
           expiredWriteCode: expiredWrite.code ?? "ok",
           staleWriteCode: staleWrite.code ?? "ok",
