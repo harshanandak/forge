@@ -3211,7 +3211,10 @@ async function assemble(
                     false,
                     {},
                   ),
-                acquireWork: (ws) => projectState.acquire(false, ws),
+                checkLocalStore: async (ws) => {
+                  const lease = await projectState.acquire(false, ws);
+                  await lease.close();
+                },
               },
               signal ?? new AbortController().signal,
             );

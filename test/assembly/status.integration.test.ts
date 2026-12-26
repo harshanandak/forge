@@ -9,11 +9,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly } from "../../src/assembly/index.ts";
-import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
+import {
+  PROJECT_MANIFEST,
+  initProjectManifest,
+} from "../../src/assembly/project-manifest.ts";
 import {
   readStatusSnapshot,
   type StatusHost,
 } from "../../src/assembly/status.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fakeProcess } from "../adapters/process/fake-process.ts";
 
 setDefaultTimeout(30_000);
@@ -50,17 +54,7 @@ function makeHost(
         result: { ready: true, blocks: [] },
         warnings: [],
       }),
-    acquireWork: () =>
-      Promise.resolve({
-        value: {
-          list: () => [
-            { value: { status: "open" } },
-            { value: { status: "open" } },
-            { value: { status: "closed" } },
-          ],
-        },
-        close: () => Promise.resolve(),
-      }),
+    checkLocalStore: () => Promise.resolve(),
     ...overrides,
   };
 }
@@ -107,7 +101,7 @@ test("forge status is strictly read-only in an uninitialized directory and creat
   }
 });
 
-test("forge status reports config, storage mode, custom block readiness, and enabled block summary", async () => {
+test("forge status reports config, local and bound cloud storage mode, and custom block readiness", async () => {
   const repo = tempRepo();
   try {
     mkdirSync(join(repo.root, ".forge"), { recursive: true });
@@ -143,7 +137,6 @@ test("forge status reports config, storage mode, custom block readiness, and ena
         pendingCount: 1,
         pending: [{ name: "custom", status: "admission_required" }],
       },
-      activity: { open: 2, closed: 1, total: 3 },
     });
     const cloudSnap = await readStatusSnapshot(
       makeHost(repo.root, {
@@ -158,12 +151,93 @@ test("forge status reports config, storage mode, custom block readiness, and ena
     expect(cloudSnap.storage).toEqual({
       mode: "cloud",
       remote: {
-        status: "connected",
+        status: "bound",
         origin: "https://forge.example",
         project: "demo",
       },
     });
-    expect(cloudSnap.activity).toBeUndefined();
+  } finally {
+    repo.close();
+  }
+});
+
+test("forge status surfaces real errors when manifest, cloud binding, block check, or store cannot be read", async () => {
+  const repo = tempRepo();
+  try {
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    writeFileSync(join(repo.root, PROJECT_MANIFEST), "{not json");
+    const badManifest = await readStatusSnapshot(
+      makeHost(repo.root),
+      new AbortController().signal,
+    );
+    expect(badManifest.initialized.manifest).toBe(true);
+    expect(badManifest.initialized.error).toContain("not valid JSON");
+
+    writeFileSync(
+      join(repo.root, ".forge", "state.sqlite"),
+      "not a valid sqlite db",
+    );
+    const badBinding = await readStatusSnapshot(
+      makeHost(repo.root, {
+        cloudBinding: () => {
+          throw new ForgeFailure({
+            code: "INPUT_CONFLICT",
+            message: "binding disagrees with manifest",
+            retry: "never",
+          });
+        },
+      }),
+      new AbortController().signal,
+    );
+    expect(badBinding.storage).toEqual({
+      mode: "uninitialized",
+      remote: {
+        status: "error",
+        error: "binding disagrees with manifest",
+      },
+    });
+
+    const badBlocks = await readStatusSnapshot(
+      makeHost(repo.root, {
+        reconcile: () =>
+          Promise.resolve({
+            ok: false,
+            op: "block.reconcile",
+            status: "FAIL",
+            error: {
+              code: "UNAVAILABLE",
+              message: "trust database unreadable",
+              retry: "never",
+            },
+            warnings: [],
+          }),
+      }),
+      new AbortController().signal,
+    );
+    expect(badBlocks.blocks).toEqual({
+      ready: false,
+      pendingCount: 0,
+      pending: [],
+      error: "trust database unreadable",
+    });
+
+    const badStore = await readStatusSnapshot(
+      makeHost(repo.root, {
+        checkLocalStore: () =>
+          Promise.reject(
+            new ForgeFailure({
+              code: "STORE_BUSY",
+              message: "SQLITE_BUSY: database is locked",
+              retry: "safe",
+            }),
+          ),
+      }),
+      new AbortController().signal,
+    );
+    expect(badStore.storage).toEqual({
+      mode: "local",
+      error: "SQLITE_BUSY: database is locked",
+    });
   } finally {
     repo.close();
   }
