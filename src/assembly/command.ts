@@ -38,7 +38,7 @@ export function localCommandOptions(
     mcp: {
       async open(transportOptions) {
         const { assemblyMcp } = await import("./mcp.ts");
-        return assemblyMcp(assembly).open(transportOptions);
+        return assemblyMcp(assembly, true).open(transportOptions);
       },
     },
   };
