@@ -63,6 +63,12 @@
       "examples": [{ "input": { "scope": "general" } }],
       "description": "Reads only across the device store and this project's store (or the selected level). Filters strictly to the requested scope and skips forgotten and replaced notes. Uses textRevision so metadata writes do not overwrite text attribution, and walks destination history for moved notes with movedFrom. Reports compacted:true and omits unknown actors/times when history is compacted. Pages with limit and after (next)."
     },
+    "memory.reflog": {
+      "title": "List recent note changes",
+      "summary": "List note changes newest first without revealing note text.",
+      "examples": [{ "input": { "limit": 10 } }],
+      "description": "Reads device and current project history. Narrow by level or scope. Pass next as cursor with the same filters to continue the same snapshot. A replacement names the new note. Compacted or unavailable history is flagged."
+    },
     "memory.propose-forget": {
       "title": "Propose forgetting a note",
       "summary": "Mark a note for the owner to forget while keeping it readable.",

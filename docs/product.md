@@ -205,6 +205,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `memory.move` · CLI `forge memory move` · MCP tool `memory_move`
 - `forge/memory` / `memory.proposals` · CLI `forge memory proposals` · MCP tool `memory_proposals`
 - `forge/memory` / `memory.propose-forget` · CLI `forge memory propose-forget` · MCP tool `memory_propose-forget`
+- `forge/memory` / `memory.reflog` · CLI `forge memory reflog` · MCP tool `memory_reflog`
 - `forge/memory` / `memory.reject` · CLI `forge memory reject` · MCP tool `memory_reject`
 - `forge/memory` / `memory.restore` · CLI `forge memory restore` · MCP tool `memory_restore`
 - `forge/memory` / `memory.rules` · CLI `forge memory rules` · MCP tool `memory_rules`

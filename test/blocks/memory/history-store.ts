@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../../src/contract/author.ts";
 import type {
   Actor,
@@ -132,7 +133,13 @@ export function setupHistory(
       }
     },
   });
-  const services = { state: device.state, levels: device.state };
+  const services = {
+    crypto: {
+      sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+    },
+    state: device.state,
+    levels: device.state,
+  };
   const call = async (op: string, input: unknown = {}, config = {}) =>
     (await entry[op]!({ input, config, services })) as Record<string, unknown>;
   const writes = () =>

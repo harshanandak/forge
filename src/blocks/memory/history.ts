@@ -33,6 +33,7 @@ export type HistoryNoteValue = {
     at?: string | undefined;
   }[];
   readonly textRevision?: number;
+  readonly replaces?: readonly string[];
   readonly from?: string;
   readonly deleted?: true;
   readonly proposal?: unknown;
@@ -414,17 +415,7 @@ export async function memoryBlame(
     deps.fail("INPUT_INVALID", "Invalid blame cursor.");
   const startTag = match?.[1] as "d" | "p" | undefined;
   const startBefore = match ? Number(match[2]!) : undefined;
-  const sources: { tag: "d" | "p"; source: HistorySource }[] = [];
-  if (input.level !== "project")
-    sources.push({ tag: "d", source: deps.deviceSource(services.state) });
-  if (input.level === "project") deps.requireProject(services);
-  if (
-    input.level === "project" ||
-    (input.level === undefined && services.levels.inProject)
-  ) {
-    const own = await deps.ownProject(services);
-    if (own) sources.push({ tag: "p", source: own });
-  }
+  const sources = await historySources(input.level, services, deps);
   const limit = input.limit ?? deps.notesDefault;
   const entries: Record<string, unknown>[] = [];
   let bytes = 64;
@@ -479,5 +470,163 @@ export async function memoryBlame(
     truncated,
     ...(truncated && next !== undefined ? { next } : {}),
     ...(compacted ? { compacted: true } : {}),
+  };
+}
+
+async function historySources(
+  level: HistoryLevel | undefined,
+  services: HistoryServices,
+  deps: HistoryDeps,
+) {
+  const sources: { tag: "d" | "p"; source: HistorySource }[] = [];
+  if (level !== "project")
+    sources.push({ tag: "d", source: deps.deviceSource(services.state) });
+  if (level === "project") deps.requireProject(services);
+  if (
+    level === "project" ||
+    (level === undefined && services.levels.inProject)
+  ) {
+    const own = await deps.ownProject(services);
+    if (own) sources.push({ tag: "p", source: own });
+  }
+  return sources;
+}
+
+function changeKind(
+  value: HistoryNoteValue,
+  prior: HistoryNoteValue | undefined,
+) {
+  if (value.movedTo || (!prior && value.from)) return "moved";
+  if (value.deleted) return "forgotten";
+  if (prior?.deleted) return "restored";
+  if (!prior && value.replaces?.length) return "replaced";
+  return prior ? "revised" : "added";
+}
+
+const LOG_CURSOR = /^([a-f0-9]{64}):(\d{1,16}):(\d{1,16}):(\d{1,16})$/;
+
+export async function memoryReflog(
+  {
+    input,
+    services,
+  }: {
+    input: {
+      level?: HistoryLevel;
+      scope?: string;
+      cursor?: string;
+      limit?: number;
+    };
+    services: HistoryServices;
+  },
+  deps: HistoryDeps,
+): Promise<Record<string, unknown>> {
+  const sources = await historySources(input.level, services, deps);
+  const cursor =
+    input.cursor === undefined ? null : LOG_CURSOR.exec(input.cursor);
+  const digest = services.crypto.sha256(
+    deps.canonical([
+      input.scope ?? null,
+      input.level ?? null,
+      sources.map(({ source }) => source.prefix),
+    ]),
+  );
+  if (input.cursor !== undefined && cursor?.[1] !== digest)
+    deps.fail(
+      "INPUT_INVALID",
+      "Repeat the original scope and level or start again without a cursor.",
+    );
+  const sizes = { d: 0, p: 0 };
+  const rows: {
+    id: string;
+    revision: number;
+    at: string;
+    actor: Actor;
+    kind: string;
+    sequence: number;
+  }[] = [];
+  let compacted = false;
+  let unavailable = false;
+  for (const { tag, source } of sources) {
+    let events: readonly StateEvent[];
+    try {
+      events = source.state.events();
+    } catch (error) {
+      if (!isCheckpointRequired(error)) throw error;
+      compacted = true;
+      if (cursor && Number(cursor[tag === "d" ? 2 : 3]) !== 0)
+        return {
+          entries: [],
+          truncated: false,
+          compacted: true,
+          unavailable: true,
+        };
+      continue;
+    }
+    const size = cursor ? Number(cursor[tag === "d" ? 2 : 3]) : events.length;
+    if (size > events.length)
+      deps.fail(
+        "INPUT_INVALID",
+        "History changed. Start again without a cursor.",
+      );
+    sizes[tag] = size;
+    const previous = new Map<string, StateEvent>();
+    for (let sequence = 0; sequence < size; sequence++) {
+      const event = events[sequence]!;
+      const match = /^note\/(\d{9})$/.exec(event.key);
+      if (!match || event.type !== "forge/memory:record.updated@1") continue;
+      const value = eventValue(event);
+      const last = previous.get(event.key);
+      previous.set(event.key, event);
+      const prior = last && eventValue(last);
+      if (
+        !value ||
+        (last && !prior) ||
+        event.revision !== (last?.revision ?? 0) + 1
+      ) {
+        unavailable = true;
+        continue;
+      }
+      const scope = value.deleted ? prior?.scope : value.scope;
+      if (input.scope !== undefined && input.scope !== scope) continue;
+      rows.push({
+        id: source.prefix + "/note-" + Number(match[1]),
+        revision: event.revision,
+        at: event.at,
+        actor: actorOf(event.actor),
+        kind: changeKind(value, prior),
+        sequence,
+      });
+    }
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.at.localeCompare(a.at) ||
+      b.sequence - a.sequence ||
+      a.id.localeCompare(b.id),
+  );
+  const start = cursor ? Number(cursor[4]) : 0;
+  if (start > rows.length)
+    deps.fail("INPUT_INVALID", "Cursor is outside this history.");
+  const entries = [];
+  let bytes = 256;
+  for (
+    let i = start;
+    i < rows.length && entries.length < (input.limit ?? deps.notesDefault);
+    i++
+  ) {
+    const { sequence: _sequence, ...row } = rows[i]!;
+    bytes += deps.serializedBytes(row) + 1;
+    if (bytes > deps.listBytes) break;
+    entries.push(row);
+  }
+  const end = start + entries.length;
+  const truncated = end < rows.length;
+  return {
+    entries,
+    truncated,
+    ...(truncated ? { next: [digest, sizes.d, sizes.p, end].join(":") } : {}),
+    ...(compacted ? { compacted: true } : {}),
+    ...(unavailable ? { unavailable: true } : {}),
   };
 }

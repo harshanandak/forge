@@ -680,3 +680,33 @@ test("an edit is a partial update: omitted metadata is kept, and clearing is exp
   expect(await found({ scope: "repo:forge" })).toBe(0);
   expect(await found({})).toBe(1);
 }, 60_000);
+
+test("history reads leave an unopened device store untouched", async () => {
+  const { h, agent } = await open();
+  const existed = existsSync(h.deviceRoot);
+  expect(
+    done(await h.call("memory.diff", { id: "device/note-1" }, agent)),
+  ).toMatchObject({ status: "not_found" });
+  expect(
+    done(await h.call("memory.blame", { scope: "alpha" }, agent)),
+  ).toMatchObject({ entries: [] });
+  expect(done(await h.call("memory.reflog", {}, agent))).toMatchObject({
+    entries: [],
+  });
+  expect(existsSync(h.deviceRoot)).toBe(existed);
+  expect(existsSync(join(h.deviceRoot, "records.sqlite"))).toBe(false);
+}, 30000);
+
+test("reflog reads note events from the device state port", async () => {
+  const { h, agent } = await open();
+  const { id } = done(
+    await h.call(
+      "memory.add",
+      { level: "device", scope: "alpha", text: "device note" },
+      agent,
+    ),
+  ) as Added;
+  expect(
+    done(await h.call("memory.reflog", { scope: "alpha" }, agent)),
+  ).toMatchObject({ entries: [{ id, revision: 1, kind: "added" }] });
+}, 30000);

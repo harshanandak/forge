@@ -919,6 +919,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.reflog",
+          "cli": "forge memory reflog",
+          "mcp": { "exposure": "tool", "name": "memory_reflog" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.propose-forget",
           "cli": "forge memory propose-forget",
           "mcp": { "exposure": "tool", "name": "memory_propose-forget" }

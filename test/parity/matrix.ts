@@ -550,6 +550,7 @@ export const ONLY: Readonly<
         "memory_forget",
         "memory_move",
         "memory_proposals",
+        "memory_reflog",
         "memory_reject",
         "memory_restore",
         "memory_rules",
