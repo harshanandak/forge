@@ -276,6 +276,7 @@ function refuseUpgrade(
     `HTTP/1.1 ${status} ${UPGRADE_STATUS_TEXT[status] ?? "Error"}\r\n` +
     "content-type: application/json; charset=utf-8\r\n" +
     `content-length: ${Buffer.byteLength(body)}\r\n` +
+    "cache-control: no-store\r\n" +
     "connection: close\r\n\r\n";
   try {
     socket.write(head + body, () => socket.destroy());
@@ -572,16 +573,47 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
   };
 
+  const openProject = async (
+    route: Extract<Route, { kind: "project" | "test-v3" }>,
+    presented: string | undefined | null,
+  ) => {
+    const adminOnly = route.kind === "test-v3" || route.admin;
+    if (presented === undefined)
+      throw fail("AUTH_REQUIRED", "A bearer token is required");
+    if (presented === null) {
+      if (adminOnly || route.directory)
+        throw fail("AUTH_REQUIRED", "A bearer token is required");
+      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+    }
+    const admin = options.registry.isAdmin(presented);
+    if (!admin && (adminOnly || !tokens.wellFormed(presented))) {
+      if (adminOnly || route.directory)
+        throw fail("AUTH_INVALID", "An admin token is required");
+      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+    }
+    try {
+      const handle = await options.projects.open(route.project);
+      knownHandles.set(route.project, handle);
+      return { handle, presented };
+    } catch (error) {
+      if (
+        !admin &&
+        error instanceof ForgeFailure &&
+        error.error.code === "NOT_FOUND"
+      )
+        throw fail("AUTH_INVALID", "Token is not valid");
+      throw error;
+    }
+  };
+
   const authorize = async (
     route: Extract<Route, { kind: "project" }>,
     handle: ProjectHandle,
-    presented: string | undefined | null,
+    presented: string,
     now: number,
   ): Promise<ServeAuth> => {
     const { db, seal } = handle;
     if (route.admin || route.directory) {
-      if (presented === undefined || presented === null)
-        throw fail("AUTH_REQUIRED", "A bearer token is required");
       if (options.registry.isAdmin(presented)) return { kind: "admin" };
       if (route.admin || !tokens.wellFormed(presented))
         throw fail("AUTH_INVALID", "An admin token is required");
@@ -596,10 +628,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
         )),
       };
     }
-    if (presented === undefined)
-      throw fail("AUTH_REQUIRED", "A bearer token is required");
-    if (presented === null)
-      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     if (!tokens.wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
@@ -824,10 +852,8 @@ export function createServeServer(options: ServeOptions): ServeServer {
       refuseUpgrade(socket, 403, "AUTH_FORBIDDEN", "Sync needs a device token");
       return;
     }
-    const presented = bearerOf(request);
     const projectId = route.project;
-    const handle = await options.projects.open(projectId);
-    knownHandles.set(projectId, handle);
+    const { handle, presented } = await openProject(route, bearerOf(request));
     const syncService = options.sync;
     const socketsPort = options.sockets;
     await queue.run(projectId, async () => {
@@ -880,7 +906,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     const projectId = route.project;
-    const presented = bearerOf(request);
+    const bearer = bearerOf(request);
     const mcp =
       route.kind === "project" && route.route === "mcp" && !route.state;
     if (
@@ -898,7 +924,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return;
     }
     if (mcp) {
-      if (presented === undefined) {
+      if (bearer === undefined) {
         send(
           request,
           response,
@@ -907,7 +933,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
         );
         return;
       }
-      if (presented === null || !tokens.wellFormed(presented)) {
+      if (
+        bearer === null ||
+        (!options.registry.isAdmin(bearer) && !tokens.wellFormed(bearer))
+      ) {
         send(
           request,
           response,
@@ -917,44 +946,21 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return;
       }
     }
-    if (route.kind === "test-v3") {
-      if (!options.testV3) {
-        send(request, response, unknownCommand(), discard);
-        return;
-      }
-      if (presented === undefined || presented === null) {
-        send(
-          request,
-          response,
-          refusal("AUTH_REQUIRED", "A bearer token is required"),
-          discard,
-        );
-        return;
-      }
-      if (!options.registry.isAdmin(presented)) {
-        send(
-          request,
-          response,
-          refusal("AUTH_INVALID", "An admin token is required"),
-          discard,
-        );
-        return;
-      }
+    if (route.kind === "test-v3" && !options.testV3) {
+      send(request, response, unknownCommand(), discard);
+      return;
     }
     try {
-      let handle: ProjectHandle;
-      try {
-        handle = await options.projects.open(projectId);
-      } catch (error) {
-        if (
-          mcp &&
-          error instanceof ForgeFailure &&
-          error.error.code === "NOT_FOUND"
-        )
-          throw fail("AUTH_INVALID", "Token is not valid");
-        throw error;
+      const { handle, presented } = await openProject(route, bearer);
+      if (mcp && !tokens.wellFormed(presented)) {
+        send(
+          request,
+          response,
+          refusal("AUTH_FORBIDDEN", "MCP needs a device token"),
+          discard,
+        );
+        return;
       }
-      knownHandles.set(projectId, handle);
       const routeName =
         route.kind === "test-v3"
           ? route.route === ""
@@ -967,11 +973,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         route.kind === "test-v3" ? "INPUT_INVALID" : route.bodyCode;
       const authorizeRequest = async (): Promise<ServeAuth> => {
         if (route.kind === "test-v3") {
-          if (
-            presented === undefined ||
-            presented === null ||
-            !options.registry.isAdmin(presented)
-          )
+          if (!options.registry.isAdmin(presented))
             throw fail("AUTH_INVALID", "An admin token is required");
           return { kind: "admin" };
         }
@@ -987,10 +989,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
           throw error;
         }
       };
-      const requireMcpDevice = (auth: ServeAuth): void => {
-        if (mcp && auth.kind !== "device")
-          throw fail("AUTH_FORBIDDEN", "MCP needs a device token");
-      };
       const finish = async (
         first: ServeAuth | undefined,
         body: string,
@@ -998,7 +996,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
         const auth = await authorizeRequest();
         if (first !== undefined && auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
-        requireMcpDevice(auth);
         if (options.handler === undefined) return unknownCommand(state);
         return options.handler({
           project: projectId,
@@ -1011,7 +1008,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
           now: nowOf(),
           method: request.method ?? "",
           search,
-          presented: presented ?? undefined,
+          presented,
           ...(route.kind === "project" ? manifestDigestOf(request) : {}),
           ...(routeName === "hold" ? holdDeviceOf(request) : {}),
         });
@@ -1020,7 +1017,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (request.method === "POST") {
         const first = await queue.run(projectId, async () => {
           const auth = await authorizeRequest();
-          requireMcpDevice(auth);
           return auth;
         });
         const body = await readUpload(

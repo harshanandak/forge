@@ -11,6 +11,9 @@ import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 const { ForgeFailure } = (await import(
   new URL("../../dist/src/contract/failure.js", import.meta.url).href
 )) as typeof import("../../src/contract/failure.ts");
+const { localDeviceTokenIssuer } = (await import(
+  new URL("../../dist/src/serve/tokens.js", import.meta.url).href
+)) as typeof import("../../src/serve/tokens.ts");
 const { ProjectStore } = (await import(
   new URL("../../dist/src/serve/project-store.js", import.meta.url).href
 )) as typeof import("../../src/serve/project-store.ts");
@@ -31,6 +34,7 @@ const { approverOf } = (await import(
 )) as typeof import("../../cloud/src/tokens.ts");
 
 interface Harness {
+  readonly projects: InstanceType<typeof ProjectStore>;
   readonly url: string;
   readonly adminToken: string;
   readonly tokens: DeviceTokenIssuer;
@@ -69,6 +73,7 @@ async function harness(options?: {
   return {
     url: `http://127.0.0.1:${port}`,
     adminToken,
+    projects,
     tokens: host.tokens,
     handlerCalls: () => calls,
     close: () => server.close(),
@@ -209,6 +214,53 @@ test("a revoke between the two auth checks stops the v3 handler", async () => {
     expect(authorizeCalls).toBe(2);
   } finally {
     await h.close();
+  }
+}, 30_000);
+
+test("local and v3 tokens reveal revocation or expiry only with the right secret", async () => {
+  for (const issuer of [localDeviceTokenIssuer, undefined]) {
+    const h = await harness(issuer ? { tokens: issuer } : {});
+    try {
+      const tokens = issuer ?? h.tokens;
+      const { db, seal } = await h.projects.open("proj");
+      const probe = async (project: string, token: string) => {
+        const response = await post(h.url, `/p/${project}/command`, { token });
+        const headers = new Headers(response.headers);
+        headers.delete("date");
+        return {
+          status: response.status,
+          headers: Object.fromEntries(headers),
+          body: await response.text(),
+        };
+      };
+      const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+      const refusal = await probe("proj", unknown);
+      expect(refusal.status).toBe(401);
+      expect(JSON.parse(refusal.body)).toMatchObject({
+        error: { code: "AUTH_INVALID" },
+      });
+      for (const code of ["AUTH_REVOKED", "AUTH_EXPIRED"]) {
+        const now = Date.now();
+        const issued = await tokens.issue(
+          db,
+          seal,
+          { device: "laptop", session: "s1", ttlMs: 60_000 },
+          code === "AUTH_EXPIRED" ? now - 120_000 : now,
+        );
+        if (code === "AUTH_REVOKED") tokens.revoke(db, seal, issued.id, now);
+        const matched = await probe("proj", issued.token);
+        expect(matched.status).toBe(401);
+        expect(JSON.parse(matched.body)).toMatchObject({ error: { code } });
+        const wrong = issued.token.replace(/\.(.)/, (_, first: string) =>
+          first === "A" ? ".B" : ".A",
+        );
+        expect(await probe("proj", wrong)).toEqual(refusal);
+        expect(await probe("ghost", wrong)).toEqual(refusal);
+        expect(await probe("ghost", issued.token)).toEqual(refusal);
+      }
+    } finally {
+      await h.close();
+    }
   }
 }, 30_000);
 

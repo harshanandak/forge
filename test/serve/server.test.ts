@@ -7,8 +7,12 @@ import {
 import { connect as netConnect } from "node:net";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
-import { ADMIN_ROUTES } from "../../src/serve/router.ts";
-import { Registry } from "../../src/serve/registry.ts";
+import {
+  ADMIN_ROUTES,
+  DIRECTORY_ROUTES,
+  LEASE_ROUTES,
+} from "../../src/serve/router.ts";
+import { Registry, sha256Hex } from "../../src/serve/registry.ts";
 import {
   createServeServer,
   type ServeCall,
@@ -21,6 +25,8 @@ import {
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
 interface Harness {
+  replaceAdmin(token: string): void;
+  readonly projects: ProjectStore;
   readonly url: string;
   readonly port: number;
   readonly adminToken: string;
@@ -50,6 +56,7 @@ const echoHandler =
   };
 
 async function harness(options?: {
+  opens?: string[];
   handler?: ServeHandler;
   tokens?: DeviceTokenIssuer;
   testV3?: boolean;
@@ -60,7 +67,8 @@ async function harness(options?: {
   refusalDiscardMaxBytes?: number;
   refusalDiscardTimeoutMs?: number;
 }): Promise<Harness> {
-  const registry = new Registry(makeDatabase());
+  const registryDb = makeDatabase();
+  const registry = new Registry(registryDb);
   const adminToken = registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   registry.register("other", "/data/other.sqlite", 1);
@@ -68,10 +76,33 @@ async function harness(options?: {
   const projects = new ProjectStore(registry, "/data", opener.open, (db) =>
     (db as TestDatabase).close(),
   );
+  const open = projects.open.bind(projects);
+  projects.open = (id) => {
+    options?.opens?.push(id);
+    return open(id);
+  };
+  const unused = (): never => {
+    throw new Error("Unexpected sync operation");
+  };
   const calls: ServeCall[] = [];
   const server = createServeServer({
     registry,
     projects,
+    ...(options?.opens === undefined
+      ? {}
+      : {
+          sync: {
+            info: () => undefined,
+            catchUp: unused,
+            tokenState: unused,
+            touch: unused,
+            sweep: () => 0,
+            rotateEpoch: unused,
+            onPush: () => () => undefined,
+            onRevoke: () => () => undefined,
+          },
+          sockets: { handleUpgrade: unused, close: () => Promise.resolve() },
+        }),
     handler: options?.handler ?? echoHandler(calls),
     ...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
     ...(options?.testV3 === undefined ? {} : { testV3: options.testV3 }),
@@ -103,7 +134,13 @@ async function harness(options?: {
   return {
     url: `http://127.0.0.1:${port}`,
     port,
+    projects,
     adminToken,
+    replaceAdmin(token) {
+      registryDb.run("UPDATE serve_meta SET value=? WHERE key='admin_hash'", [
+        sha256Hex(token),
+      ]);
+    },
     deviceToken: issued.token,
     deviceId: issued.id,
     calls,
@@ -157,6 +194,173 @@ test("unknown, login and oauth routes refuse as unknown commands", async () => {
         ((await response.json()) as { error: { code: string } }).error.code,
       ).toBe("UNKNOWN_COMMAND");
     }
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("project routes check bearer credentials before opening the store", async () => {
+  const opens: string[] = [];
+  const h = await harness({ opens, testV3: true });
+  const probe = (
+    route: string,
+    project: string,
+    token?: string,
+    authorization = token === undefined ? undefined : `Bearer ${token}`,
+  ) =>
+    new Promise<{
+      status: number;
+      body: string;
+      headers: IncomingMessage["headers"];
+    }>((resolve, reject) => {
+      const upgrade = route === "sync";
+      const request = httpRequest(
+        h.url + "/p/" + project + "/" + route,
+        {
+          method: upgrade ? "GET" : "POST",
+          headers: {
+            ...(upgrade ? { connection: "upgrade", upgrade: "websocket" } : {}),
+            ...(authorization === undefined ? {} : { authorization }),
+          },
+        },
+        (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          response.on("end", () => {
+            const { date: _date, ...headers } = response.headers;
+            resolve({ status: response.statusCode ?? 0, body, headers });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  try {
+    opens.length = 0;
+    for (const header of ["Basic x", "Bearer"]) {
+      for (const project of ["proj", "ghost"]) {
+        for (const route of ["status", "members", "sync", "mcp"]) {
+          const reply = await probe(route, project, undefined, header);
+          const required = route === "status" || route === "members";
+          expect(reply.status).toBe(required ? 401 : 403);
+          expect(JSON.parse(reply.body)).toMatchObject({
+            error: { code: required ? "AUTH_REQUIRED" : "AUTH_FORBIDDEN" },
+          });
+        }
+      }
+    }
+    expect(opens).toEqual([]);
+    const other = await localDeviceTokenIssuer.issue(
+      (await h.projects.open("other")).db,
+      "seal",
+      { device: "other", session: "s2", ttlMs: 3_600_000 },
+      Date.now(),
+    );
+    const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+    for (const route of [
+      "command",
+      "mcp",
+      "state/read",
+      "state/commit",
+      "test-v3",
+      ...ADMIN_ROUTES,
+      ...DIRECTORY_ROUTES,
+      ...LEASE_ROUTES,
+    ]) {
+      opens.length = 0;
+      for (const token of [undefined, "junk", unknown, other.token]) {
+        const existing = await probe(route, "proj", token);
+        expect(await probe(route, "ghost", token)).toEqual(existing);
+        const forbidden =
+          token === "junk" &&
+          !ADMIN_ROUTES.has(route) &&
+          !DIRECTORY_ROUTES.has(route) &&
+          route !== "test-v3";
+        expect(existing.status).toBe(forbidden ? 403 : 401);
+        const code =
+          token === undefined
+            ? "AUTH_REQUIRED"
+            : forbidden
+              ? "AUTH_FORBIDDEN"
+              : "AUTH_INVALID";
+        expect(JSON.parse(existing.body)).toMatchObject({
+          error: { code },
+          ...(route.startsWith("state/")
+            ? { status: "FAIL", warnings: [] }
+            : {}),
+        });
+        expect(existing.headers["cache-control"]).toBe("no-store");
+        if (token === undefined || token === "junk") expect(opens).toEqual([]);
+      }
+      expect((await probe(route, "ghost", h.adminToken)).status).toBe(404);
+      const token =
+        ADMIN_ROUTES.has(route) || route === "test-v3"
+          ? h.adminToken
+          : h.deviceToken;
+      expect((await probe(route, "proj", token)).status).toBe(
+        route === "sync" ? 409 : 200,
+      );
+    }
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+for (const route of ["command", "mcp"]) {
+  test(`an admin bearer on an existing ${route} route is forbidden`, async () => {
+    const h = await harness();
+    try {
+      const response = await post(h.url, "/p/proj/" + route, {
+        token: h.adminToken,
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: { code: "AUTH_FORBIDDEN" },
+      });
+      expect(h.calls).toHaveLength(0);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+}
+
+for (const route of ["status", "members", "test-v3"]) {
+  test(`${route} rejects a replaced admin bearer after reading the body`, async () => {
+    const h = await harness({
+      testV3: true,
+      onBodyRead: () => h.replaceAdmin("replacement"),
+    });
+    try {
+      const token = route === "status" ? h.deviceToken : h.adminToken;
+      if (route === "status") h.replaceAdmin(token);
+      const response = await post(h.url, "/p/proj/" + route, { token });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({
+        error: { code: "AUTH_INVALID", message: "An admin token is required" },
+      });
+      expect(h.calls).toHaveLength(0);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+}
+
+test("members refuses a device bearer promoted to admin during upload", async () => {
+  const h = await harness({
+    onBodyRead: () => h.replaceAdmin(h.deviceToken),
+  });
+  try {
+    const response = await post(h.url, "/p/proj/members", {
+      token: h.deviceToken,
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: { code: "AUTH_INVALID" },
+    });
     expect(h.calls).toHaveLength(0);
   } finally {
     await h.close();
@@ -456,11 +660,11 @@ test("test-v3 routes need both the flag and the admin bearer", async () => {
   }
 }, 30_000);
 
-test("unregistered projects refuse as not found without a handler call", async () => {
+test("unregistered projects refuse admin requests as not found without a handler call", async () => {
   const h = await harness();
   try {
     const response = await post(h.url, "/p/ghost/command", {
-      token: h.deviceToken,
+      token: h.adminToken,
     });
     expect(response.status).toBe(404);
     expect(
