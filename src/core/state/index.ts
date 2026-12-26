@@ -43,6 +43,7 @@ import {
   stateMigrations,
   migrate,
   type Migration,
+  type StoreUpgrade,
   retentionTables,
   assertRetention,
   assertRetentionAuthority,
@@ -84,6 +85,15 @@ export interface StateImageStore extends SqlDatabase {
     prepare: (candidate: SqlDatabase) => void,
     verify: () => void,
   ): void;
+}
+
+export interface UpgradeStore extends StateImageStore {
+  backupBeside(label: string): UpgradeBackup;
+}
+
+export interface UpgradeBackup {
+  readonly name: string;
+  discard(): void;
 }
 
 export interface Fence {
@@ -1635,6 +1645,7 @@ export class StateOwner {
     domains: readonly ReviewedDomain[] = [],
     stagedRestore = false,
     existingOnly = false,
+    beforeUpgrade?: (upgrade: StoreUpgrade) => void,
   ): void {
     for (const domain of domains) {
       namespaceValid(domain.namespace);
@@ -1696,6 +1707,7 @@ export class StateOwner {
           );
       },
       existingOnly,
+      beforeUpgrade,
     );
     this.#knownMigrations = new Set([
       ...stateMigrations.map((migration) => migration.id),
