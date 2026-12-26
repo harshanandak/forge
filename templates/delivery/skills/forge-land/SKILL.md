@@ -31,15 +31,15 @@ A refused merge because the head moved means run the gate again. Never merge wit
 
 1. `gh pr view <n> --json state,mergeCommit,headRefOid` must show `MERGED`, `headRefOid` equal to `<head>` and a valid `mergeCommit.oid`; otherwise the merge is not verified: stop. Keep its merge commit SHA.
 2. Base CI: `gh run list --branch <base> --commit <sha>`. Wait through the harness, not a sleep loop. Red is a new bug: file at p0 or p1 and fix forward.
-3. Claim before closing: `forge issue claim <slice>`. Run `forge issue links <slice>`; if the newest `delivers` link is not the PR being landed (or none exists), add the current PR URL first with `forge issue link <slice> --relation delivers --url "<pr url>"` while holding the claim. For a lane, run `forge lane close <slice> --pr <n> --receipt <id>` (gate or merge-commit `check run` receipt). Without a lane, run `forge issue close <slice> --reason "merged in <sha>" --receipt <id>`. Exit 2 (`LANE_CLEANUP_INCOMPLETE`): closed; check `result.leftover`. On `RECEIPT_HEAD_MISMATCH` or `PR_NOT_MERGED`, stop; never switch to `withoutReceipt`. On `UNAVAILABLE`, retry.
+3. Claim before closing: `forge issue claim <slice>`. Run `forge issue links <slice>`; if the newest `delivers` link is not the PR being landed (or none exists), add the current PR URL first with `forge issue link <slice> --relation delivers --url "<pr url>"` while holding the claim. For a lane, run `forge lane close <slice> --pr <n> --receipt <id>` with the gate's receipt or a `check run` receipt at the merge commit. Without a lane, run `forge issue close <slice> --reason "merged in <sha>" --receipt <id>`. Exit 2 (`LANE_CLEANUP_INCOMPLETE`): closed; check `result.leftover`. On `RECEIPT_HEAD_MISMATCH` or `PR_NOT_MERGED`, stop; never switch to `withoutReceipt`. On `UNAVAILABLE`, retry.
 4. Before `forge lane close <slice> --no-pr --dropped "<reason>"`, require the owner's reply naming delete-worktree and, at base, delete-branch. Silence is not approval. Dirty checkouts refuse; ahead commits retain their branch.
 5. Stop watching after verify: run `forge agent wait <n> --done`, do each step, then follow `then`. Same cleanup when abandoning or handing back the PR.
 
 ## Learn
 
 - Save future-session facts: `forge memory add --input '{"text":"...","level":"device","scope":"<name>","tags":["..."]}'`. Use the lowercase repo name from `gh repo view --json name --jq '.name|ascii_downcase'` as `<name>`.
-- Propose a standing rule: `forge decision propose --input '{"title":"...","text":"..."}'`. On `format_missing`, follow the returned `repair`, then propose again. Only after `proposed`, hand it to a human for `decision.adopt`; adoption makes it binding.
-- Repeated mistakes: test or lint first, a skill line second, AGENTS.md last.
+- Propose a standing rule: `forge decision propose --input '{"title":"...","text":"..."}'`. On `format_missing`, follow the returned `repair`, then propose again. Then a human runs `decision.adopt` to bind it.
+- Repeated mistakes: test/lint first, skill second, AGENTS.md last.
 
 ## Re-plan
 
