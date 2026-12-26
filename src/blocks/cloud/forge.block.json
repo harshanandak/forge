@@ -49,11 +49,12 @@
     },
     "cloud.remote-status": {
       "cli": "remote.status",
+      "args": ["url"],
       "input": "schemas/remote-status-input.json",
       "output": "schemas/remote-status-output.json",
       "context": "device",
       "timeoutMs": 60000,
-      "effects": ["files:read"],
+      "effects": ["files:read", "external:network"],
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"

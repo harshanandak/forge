@@ -34,6 +34,9 @@ SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel)
 `tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
 connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
+outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
+
 `forge remote hold <url> --project <name> --admin-token-env <NAME>` shows whether
 the project is free, held or reserved for a named move. It works without a checkout.
 For a hold, it shows the host's time and the device the client reported, which is not verified.

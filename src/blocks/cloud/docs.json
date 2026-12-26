@@ -43,8 +43,11 @@
     },
     "cloud.remote-status": {
       "title": "Show the remote serve connection",
-      "summary": "Report whether this checkout is bound to a remote forge serve, its origin, project, device and token id, and any running tunnel supervisor. Never prints the token and writes nothing.",
+      "summary": "With an origin and admin credential, report project initialization and capacity or v3 state. Without arguments, report whether this checkout is bound to a remote forge serve, its origin, project, device and token id, and any running tunnel supervisor. Never prints the token and writes nothing.",
       "examples": [
+        {
+          "command": "forge remote status https://host.example --project my-project --admin-token-file admin.txt"
+        },
         {
           "command": "forge remote status"
         }
