@@ -344,7 +344,7 @@ test("every first-party MCP tool, listed by default or not, advertises an output
             {
               source: { builtin },
               ...(builtin === "forge/check"
-                ? { config: { commands: { test: "node --version" } } }
+                ? { config: { commands: { test: "git --version" } } }
                 : {}),
             },
           ]),
