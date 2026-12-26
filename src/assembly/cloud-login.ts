@@ -1,3 +1,4 @@
+import { privateLocation } from "../adapters/fs/private-location.ts";
 import {
   attendedSession,
   codeConfirmation,
@@ -360,7 +361,10 @@ async function login(
       retry: "never",
       repair: "Run forge project init, commit the file, then log in.",
     });
-  const files = openCloudFiles(deps.home, deps.security);
+  const files = openCloudFiles(
+    privateLocation(deps.env, deps.home),
+    deps.security,
+  );
   const store = cloudCredentialStoreFor(files, deps);
   const target = resolveTarget(
     asked,
@@ -589,7 +593,7 @@ async function logout(
       "INPUT_CONFLICT",
     );
   const store = cloudCredentialStoreFor(
-    openCloudFiles(deps.home, deps.security),
+    openCloudFiles(privateLocation(deps.env, deps.home), deps.security),
     deps,
   );
   const tokenId = await store.remove(binding, {

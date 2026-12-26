@@ -332,9 +332,9 @@ class Host {
       attempt,
       sshLog,
       binding: join(root, ".forge", "cloud.json"),
-      credentials: join(this.dir, home, ".forge", "cloud", "credentials.json"),
+      credentials: join(env.FORGE_DEVICE_ROOT, "cloud", "credentials.json"),
       filesHolding: (text: string) =>
-        [root, join(this.dir, home)].flatMap((base) =>
+        [root, join(this.dir, home), env.FORGE_DEVICE_ROOT].flatMap((base) =>
           readdirSync(base, { recursive: true, withFileTypes: true })
             .filter((f) => f.isFile())
             .filter((f) =>

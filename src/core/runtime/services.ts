@@ -90,6 +90,10 @@ export class InvocationServices {
   readonly #monotonic: () => number;
   #monotonicBound: number;
   #active = true;
+  #serviceAccessed = false;
+  get serviceAccessed(): boolean {
+    return this.#serviceAccessed;
+  }
   readonly #cleanupErrors: unknown[] = [];
   readonly #authorize: () => void;
   readonly #strict: boolean;
@@ -430,6 +434,7 @@ export class InvocationServices {
       const target =
         typeof entry === "function" ? (..._args: unknown[]) => undefined : {};
       const read = (key: string | symbol): unknown => {
+        this.#serviceAccessed = true;
         this.check();
         if (stateClient && key === "put")
           return (...args: Parameters<DeletableStateClient["put"]>) => {
@@ -567,6 +572,7 @@ export class InvocationServices {
           };
         },
         apply: (_target, _this, args: unknown[]) => {
+          this.#serviceAccessed = true;
           this.check();
           const output: unknown = Reflect.apply(
             entry as (...args: unknown[]) => unknown,

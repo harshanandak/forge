@@ -92,7 +92,7 @@ test("the built CLI creates the reply cache on the first show and serves the sec
       result: SHOW.result,
     });
     expect(f.requests).toHaveLength(1);
-    const cacheDir = join(String(f.env.HOME), ".forge", "cache", "cloud");
+    const cacheDir = join(String(f.env.FORGE_DEVICE_ROOT), "cache", "cloud");
     expect(
       readdirSync(cacheDir).filter((name) => name.endsWith(".sqlite")),
     ).toHaveLength(1);

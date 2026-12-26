@@ -298,6 +298,15 @@ export function failureEnvelope(
     status: INCOMPLETE_CODES.has(failure.code) ? "INCOMPLETE" : "FAIL",
     error: {
       ...failure,
+      ...(request &&
+      !failure.repair &&
+      (failure.code === "BLOCK_EXECUTION_FAILED" ||
+        failure.code === "INPUT_INVALID" ||
+        failure.code === "CONTEXT_MISSING")
+        ? {
+            repair: `Run forge catalog describe ${request.op} to check the input and required context.`,
+          }
+        : {}),
       ...(message === undefined ? {} : { message }),
       retry: started
         ? "reconcile_first"
@@ -665,13 +674,23 @@ export class Runtime {
         warnings: [],
       };
     } catch (error) {
-      result = failureEnvelope(request, error, started, () =>
-        timeoutMessage &&
-        invocation !== undefined &&
-        !inherited &&
-        invocation.remainingMs() <= 0
-          ? timeoutMessage()
-          : undefined,
+      const rejectedBeforeService =
+        error instanceof ForgeFailure &&
+        (error.error.code === "INPUT_INVALID" ||
+          error.error.code === "CONTEXT_MISSING") &&
+        error.error.retry === "never" &&
+        invocation?.serviceAccessed === false;
+      result = failureEnvelope(
+        request,
+        error,
+        started && !rejectedBeforeService,
+        () =>
+          timeoutMessage &&
+          invocation !== undefined &&
+          !inherited &&
+          invocation.remainingMs() <= 0
+            ? timeoutMessage()
+            : undefined,
       );
       failure = error;
     }

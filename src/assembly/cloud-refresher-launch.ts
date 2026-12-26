@@ -1,3 +1,8 @@
+import {
+  deviceRootOverride,
+  privateLocation,
+  privateRoot,
+} from "../adapters/fs/private-location.ts";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProcessHandoff } from "../adapters/process/handoff.ts";
@@ -91,6 +96,9 @@ export function cloudReplyRefresherEnvironment(
     const value = source[name];
     if (value !== undefined) env[name] = value;
   }
+  if (deviceRootOverride(source) !== undefined)
+    env.FORGE_DEVICE_ROOT = privateRoot(privateLocation(source)!);
+  else delete env.FORGE_DEVICE_ROOT;
   env[CLOUD_REPLY_REFRESH_ENV] = JSON.stringify({
     schema: 2,
     origin: config.origin,
@@ -113,7 +121,10 @@ export function startCloudReplyRefresher(
   )
     return false;
   const now = (options.now ?? Date.now)();
-  const memoryKey = [options.home, options.key.origin].join("\0");
+  const memoryKey = [
+    privateRoot(privateLocation(options.env, options.home)!),
+    options.key.origin,
+  ].join("\0");
   const recent = recentSpawns.get(memoryKey);
   if (recent !== undefined && withinRespawnInterval(recent, now)) return false;
   const previous = options.session.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);

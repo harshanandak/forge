@@ -1,3 +1,4 @@
+import { privateLocation } from "../src/adapters/fs/private-location.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAssembly, localCall } from "../src/assembly/index.ts";
@@ -94,10 +95,7 @@ export function boundDispatch(
 }
 
 async function connectRunner(root: string) {
-  if (
-    cloudBinding(root, process.env.HOME ?? process.env.USERPROFILE).kind !==
-    "bound"
-  )
+  if (cloudBinding(root, privateLocation(process.env)).kind !== "bound")
     return undefined;
   const assembly = await createAssembly({
     root,

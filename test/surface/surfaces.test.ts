@@ -134,6 +134,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     status: "INCOMPLETE" as const,
   };
   const catalog = fakeCatalog([entry], refusal);
+  const displayed = {
+    ...refusal,
+    error: { ...refusal.error, disposition: { retry: "unsafe" as const } },
+  };
   expect((await runCli(catalog, ["--help"])).stdout).not.toContain(entry.op);
   expect((await runCli(catalog, ["catalog.list"])).stdout).not.toContain(
     entry.op,
@@ -164,10 +168,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     error: { code: "UNKNOWN_COMMAND" },
   });
   expect(await handlers.callTool("catalog_call", { op: entry.op })).toEqual(
-    refusal,
+    displayed,
   );
   expect((await runCli(catalog, [entry.op, "--input", "{}"])).envelope).toEqual(
-    refusal,
+    displayed,
   );
   expect(
     (
@@ -177,7 +181,7 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
         JSON.stringify({ op: entry.op }),
       ])
     ).envelope,
-  ).toEqual(refusal);
+  ).toEqual(displayed);
   expect(catalog.calls).toHaveLength(3);
 }, 30_000);
 
@@ -323,9 +327,13 @@ test("05538ad7: failures retain their full envelope and contract exit, batches s
     const mcp = await createMcpHandlers(catalog).callTool("sample_echo", {
       value: "x",
     });
-    expect(JSON.parse(cli.stdout)).toEqual(answer);
-    expect(hook.envelope).toEqual(answer);
-    expect(mcp).toEqual(answer);
+    const displayed = {
+      ...answer,
+      error: { ...answer.error, disposition: { retry: "unsafe" as const } },
+    };
+    expect(JSON.parse(cli.stdout)).toEqual(displayed);
+    expect(hook.envelope).toEqual(displayed);
+    expect(mcp).toEqual(displayed);
     expect(cli.exitCode).toBe(exit);
     expect(hook.exitCode).toBe(exit);
     expect(exitCode(answer)).toBe(exit);

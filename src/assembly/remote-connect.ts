@@ -1,3 +1,9 @@
+import {
+  type PrivateLocation,
+  deviceRootOverride,
+  privateLocation,
+  privateRoot,
+} from "../adapters/fs/private-location.ts";
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer, isIP } from "node:net";
@@ -297,6 +303,7 @@ const TUNNEL_INHERITED_ENV = [
   "APPDATA",
   "LOCALAPPDATA",
   "ProgramData",
+  "FORGE_DEVICE_ROOT",
   "SSH_AUTH_SOCK",
 ] as const;
 
@@ -315,6 +322,9 @@ export function tunnelEnvironment(
     const value = envValue(defined, name, platform);
     if (value !== undefined) env[name] = value;
   }
+  const deviceRoot = deviceRootOverride(env);
+  if (deviceRoot !== undefined) env.FORGE_DEVICE_ROOT = resolvePath(deviceRoot);
+  else delete env.FORGE_DEVICE_ROOT;
   env[REMOTE_TUNNEL_ENV] = JSON.stringify({ schema: 1, ...config });
   return env;
 }
@@ -393,7 +403,7 @@ export function checkoutTunnelFiles(root: string): readonly [string, string] {
 }
 
 export function writeTunnelStateFile(
-  home: string,
+  home: PrivateLocation,
   file: string,
   state: TunnelState,
 ): void {
@@ -401,7 +411,7 @@ export function writeTunnelStateFile(
 }
 
 export function readTunnelState(
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   file: string,
 ): TunnelState | undefined {
   if (home === undefined || home === "") return undefined;
@@ -446,7 +456,12 @@ export function readTunnelState(
   }
 }
 
-function removeTunnelRecord({ home }: RemoteDeps, record: TunnelRecord): void {
+function remoteLocation(deps: RemoteDeps) {
+  return privateLocation(deps.env, deps.home);
+}
+
+function removeTunnelRecord(deps: RemoteDeps, record: TunnelRecord): void {
+  const home = remoteLocation(deps);
   if (readTunnelState(home, record.file)?.pid !== record.pid) return;
   try {
     openCloudFiles(home).remove(record.file);
@@ -628,6 +643,7 @@ export async function runRemoteTunnelProcess(
       (e): e is [string, string] => e[1] !== undefined,
     ),
   );
+  delete cleanEnv.FORGE_DEVICE_ROOT;
   let wroteState = false;
   await runTunnelSupervisor(config, {
     process: createProcessPort({ supervision: TUNNEL_SUPERVISION }),
@@ -637,7 +653,11 @@ export async function runRemoteTunnelProcess(
     wait: abortableSleep,
     writeState: (state) => {
       try {
-        writeTunnelStateFile(config.home, config.stateFile, state);
+        writeTunnelStateFile(
+          privateLocation(env, config.home)!,
+          config.stateFile,
+          state,
+        );
         wroteState = true;
       } catch (error) {
         if (!wroteState) throw error;
@@ -1099,7 +1119,7 @@ function connectionTunnels(
 ): readonly (TunnelRecord & TunnelState)[] {
   const files = checkoutTunnelFiles(deps.root);
   return [...files, LEGACY_SHARED_TUNNEL_FILE].flatMap((file) => {
-    const state = readTunnelState(deps.home, file);
+    const state = readTunnelState(remoteLocation(deps), file);
     return state === undefined ||
       (file === LEGACY_SHARED_TUNNEL_FILE &&
         (boundOrigin === undefined || state.origin !== boundOrigin))
@@ -1110,13 +1130,18 @@ function connectionTunnels(
 
 function heldElsewhere(deps: RemoteDeps, origin: string, bound?: string) {
   const mine = connectionTunnels(deps, bound).map(({ file }) => file);
-  const listed = listBoundedEntries(deps.home ?? "", ".forge/cloud", 4_096);
+  const listed = listBoundedEntries(
+    privateRoot(remoteLocation(deps)!),
+    "cloud",
+    4_096,
+  );
   if (listed.truncated || listed.error !== undefined) return true;
   return listed.names.some(
     (name) =>
       /^remote-tunnel\..*json$/.test(name) &&
       !mine.includes(name) &&
-      (readTunnelState(deps.home, name)?.origin ?? origin) === origin,
+      (readTunnelState(remoteLocation(deps), name)?.origin ?? origin) ===
+        origin,
   );
 }
 
@@ -1184,7 +1209,7 @@ function reportUnmatchedLegacyTunnel(
   records: readonly TunnelRecord[],
 ): void {
   const file = LEGACY_SHARED_TUNNEL_FILE;
-  const state = readTunnelState(deps.home, file);
+  const state = readTunnelState(remoteLocation(deps), file);
   if (state === undefined || records.some((r) => r.file === file)) return;
   if (hasEnded(deps, { ...state, file }))
     removeTunnelRecord(deps, { ...state, file });
@@ -1263,7 +1288,7 @@ async function waitForTunnel(
   const deadline = now() + (deps.readyTimeoutMs ?? 30_000);
   for (;;) {
     if (deps.signal.aborted) throw cancelled();
-    const state = readTunnelState(deps.home, config.stateFile);
+    const state = readTunnelState(remoteLocation(deps), config.stateFile);
     if (state !== undefined && matchesConfig(state)) {
       if (state.startedAt !== undefined)
         onLaunched({ ...state, file: config.stateFile });
@@ -1394,7 +1419,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             : "Install cloudflared, or connect with a direct URL.",
         );
     }
-    const files = openCloudFiles(deps.home, deps.security);
+    const files = openCloudFiles(remoteLocation(deps), deps.security);
     const store = cloudCredentialStoreFor(files, deps);
     const bindingBefore = readBinding(deps.root);
     const project =
@@ -1573,7 +1598,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       running.find((record) => record.origin === binding.origin) ?? running[0];
     const alive = state !== undefined;
     const credential = cloudCredentialStoreFor(
-      openCloudFiles(deps.home, deps.security),
+      openCloudFiles(remoteLocation(deps), deps.security),
       deps,
     ).lookup(
       {
@@ -1687,7 +1712,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         if (snapshot !== undefined)
           checkBindingBytes(deps.root, snapshot.bytes);
         const store = cloudCredentialStoreFor(
-          openCloudFiles(deps.home, deps.security),
+          openCloudFiles(remoteLocation(deps), deps.security),
           deps,
         );
         if (snapshot === undefined) {
@@ -1819,7 +1844,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const local = localDeviceId(deps);
     const device = wireDeviceId(local);
     const store = cloudCredentialStoreFor(
-      openCloudFiles(deps.home, deps.security),
+      openCloudFiles(remoteLocation(deps), deps.security),
       deps,
     );
     const checkSource = (): void => {

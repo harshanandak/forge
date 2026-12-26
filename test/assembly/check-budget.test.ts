@@ -106,7 +106,7 @@ test("assembled check.run preserves command config errors and exit 6", async () 
       );
       expect(response.envelope).toMatchObject({
         ok: false,
-        error: { code: "INPUT_INVALID", retry: "reconcile_first" },
+        error: { code: "INPUT_INVALID", retry: "never" },
       });
       expect(response.exitCode).toBe(6);
       if (!response.envelope.ok) {

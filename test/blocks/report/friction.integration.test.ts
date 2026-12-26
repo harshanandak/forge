@@ -316,7 +316,10 @@ test("capture-store-busy-never-changes-or-delays-the-original-result", async () 
     await f.withAssembly(async ({ options }) => {
       const started = Date.now();
       const result = await dispatch(catalog, op, { value: "x" }, options);
-      expect(result).toEqual(answer);
+      expect(result).toEqual({
+        ...answer,
+        error: { ...answer.error, disposition: { retry: "unsafe" } },
+      });
       expect(Date.now() - started).toBeLessThan(1500);
     });
   });

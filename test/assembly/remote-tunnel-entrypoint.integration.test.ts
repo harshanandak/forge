@@ -34,6 +34,7 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
     cwd: childCwd,
     env: {
       ...process.env,
+      FORGE_DEVICE_ROOT: sb.deviceRoot,
       [REMOTE_TUNNEL_ENV]: JSON.stringify({
         schema: 1,
         transport: "ssh",
@@ -53,14 +54,14 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
   });
   try {
     const deadline = Date.now() + 10_000;
-    let state = readTunnelState(sb.home, STATE_FILE);
+    let state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
     while (
       (state === undefined || state.pid !== child.pid) &&
       child.exitCode === null &&
       Date.now() < deadline
     ) {
       await new Promise((done) => setTimeout(done, 50));
-      state = readTunnelState(sb.home, STATE_FILE);
+      state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
     }
     expect(child.exitCode).toBeNull();
     expect(state?.pid).toBe(child.pid);
@@ -113,6 +114,7 @@ test.skipIf(process.platform === "win32")(
       cwd: childCwd,
       env: {
         ...process.env,
+        FORGE_DEVICE_ROOT: sb.deviceRoot,
         PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
         [REMOTE_TUNNEL_ENV]: JSON.stringify({
           schema: 1,
@@ -133,7 +135,7 @@ test.skipIf(process.platform === "win32")(
     });
     try {
       const deadline = Date.now() + 15_000;
-      let state = readTunnelState(sb.home, STATE_FILE);
+      let state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
       while (
         (state === undefined ||
           state.pid !== child.pid ||
@@ -142,7 +144,7 @@ test.skipIf(process.platform === "win32")(
         Date.now() < deadline
       ) {
         await new Promise((done) => setTimeout(done, 50));
-        state = readTunnelState(sb.home, STATE_FILE);
+        state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
       }
       expect(child.exitCode).toBeNull();
       expect(state?.pid).toBe(child.pid);

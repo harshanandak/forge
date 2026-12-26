@@ -34,6 +34,7 @@ const LOCKED_CREATE_OUTCOME = {
     code: "BLOCK_EXECUTION_FAILED",
     retry: "never",
     message: "Could not file a device report.",
+    disposition: { retry: "unsafe" },
   },
   warnings: [],
 } as const;

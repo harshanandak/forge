@@ -954,10 +954,15 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
     expect(bodies).toHaveLength(1);
     expect(JSON.parse(json.stdout)).toEqual({
       ...envelope,
-      error: { code, message, retry: "never" },
+      error: {
+        code,
+        message,
+        retry: "never",
+        disposition: { retry: "unsafe" },
+      },
     });
     expect(text.stdout).toBe(
-      `ok: false\nop: ${op}\nstatus: FAIL\nerror:\n  code: ${code}\n  message: ${message}\n  retry: never\nwarnings:\n\n`,
+      `ok: false\nop: ${op}\nstatus: FAIL\nerror:\n  code: ${code}\n  message: ${message}\n  retry: never\n  disposition:\n    retry: unsafe\nwarnings:\n\n`,
     );
   }, 10_000);
 

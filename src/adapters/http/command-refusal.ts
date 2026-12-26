@@ -128,9 +128,14 @@ export function refusalDetails(
   const suffix = typeof id === "string" ? QUALIFIED.exec(id)?.[2] : undefined;
   let details: RefusalDetails = {};
   if (code === "APPROVAL_REQUIRED") {
+    const keys = Object.keys(error).sort().join();
+    const disposition = record(error.disposition);
     if (
       call.op !== "lane.resume" ||
-      Object.keys(error).sort().join() !== "code,message,retry" ||
+      (keys !== "code,message,retry" &&
+        (keys !== "code,disposition,message,retry" ||
+          disposition?.retry !== "unsafe" ||
+          Object.keys(disposition).length !== 1)) ||
       typeof error.message !== "string" ||
       error.message.length === 0 ||
       error.message.length > 2000 ||

@@ -9,6 +9,12 @@
     "code": { "$ref": "common.json#/$defs/ErrorCode" },
     "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
     "retry": { "$ref": "#/$defs/RetryPosture" },
+    "disposition": {
+      "type": "object",
+      "required": ["retry"],
+      "properties": { "retry": { "enum": ["safe", "unsafe"] } },
+      "additionalProperties": false
+    },
     "pointer": { "$ref": "common.json#/$defs/JsonPointer" },
     "flag": { "type": "string", "maxLength": 100 },
     "expected": {},

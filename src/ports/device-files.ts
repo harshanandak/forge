@@ -1,3 +1,5 @@
+export type PrivateLocation = string | { readonly deviceRoot: string };
+
 export interface ExecutablePin {
   readonly path: string;
   readonly size: number;
