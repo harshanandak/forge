@@ -194,7 +194,7 @@ export async function doctor(
     }
     if (match[2] !== "1") continue;
     const role =
-      /^(?:(?:\S*\/)?(?:node|bun)\s+)?(?:\S*\/)?(forge(?:-daemon)?)(?:\.[jt]s)?(?:\s|$)/.exec(
+      /^(?:(?:\S*\/)?node\s+)?(?:\S*\/)?(forge(?:-daemon)?)(?:\.[jt]s)?(?:\s|$)/.exec(
         match[4]!,
       )?.[1];
     if (role) info.push(role + " pid " + match[1] + " age " + match[3]);

@@ -51,14 +51,11 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
+  const capture = !["doctor", "doctor.check"].includes(
+    argv.find((word) => !word.startsWith("-")) ?? "",
+  );
   return runCommand(argv, {
-    ...localCommandOptions(
-      assembly,
-      catalog,
-      !["doctor", "doctor.check"].includes(
-        argv.find((word) => !word.startsWith("-")) ?? "",
-      ),
-    ),
+    ...localCommandOptions(assembly, catalog, capture),
     ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
   });
 }
