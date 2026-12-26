@@ -65,7 +65,7 @@ function hasJwtHeader(token: string): boolean {
   return false;
 }
 
-function normalize(value: string): string {
+export function normalizeReportText(value: string): string {
   return value
     .normalize("NFKC")
     .split(QUOTED_PART)
@@ -94,7 +94,7 @@ export function redactReport(
   labels: readonly string[],
 ): string {
   if (PASTED.test(message)) return MASK;
-  const text = normalize(message);
+  const text = normalizeReportText(message);
   if (PASTED.test(text)) return MASK;
   const patterns = [
     CREDENTIAL,
@@ -110,7 +110,7 @@ export function redactReport(
     URI_PATH,
   ];
   for (const label of labels) {
-    const literal = normalize(label);
+    const literal = normalizeReportText(label);
     if (literal.trim())
       patterns.push(
         new RegExp(

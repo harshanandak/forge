@@ -98,6 +98,8 @@ import {
   MEMBER_ROLE,
   roleAllows,
   type DirectoryPort,
+  type DirectoryIdentity,
+  memberAllowed,
   type MemberRole,
 } from "./auth/directory.ts";
 import {
@@ -1768,10 +1770,28 @@ export class Project {
     const listProjects = async (
       approver: string,
       now: number,
+      identity: DirectoryIdentity,
     ): Promise<readonly webLogin.PortalProject[]> => {
+      const directory = this.#browser.directory;
+      const owner = await this.#isConfiguredOwner(approver);
+      const roles = owner
+        ? undefined
+        : await directory?.memberRoles?.(
+            projects,
+            identity.issuer,
+            identity.subject,
+          );
       const out: webLogin.PortalProject[] = [];
       let calls = 0;
       for (const project of projects) {
+        if (
+          !owner &&
+          !(
+            roles?.has(project) ??
+            (await memberAllowed(directory, project, identity))
+          )
+        )
+          continue;
         if (project !== own && calls >= MAX_FANOUT_PROJECTS) {
           out.push(stale(project));
           continue;
@@ -1836,9 +1856,13 @@ export class Project {
       ownProject: own,
       listProjects,
       revokeIn,
-      revokeAll: async (approver) => {
+      revokeAll: async (approver, identity) => {
         const out: webLogin.PortalRevokeOutcome[] = [];
-        for (const entry of await listProjects(approver, Date.now())) {
+        for (const entry of await listProjects(
+          approver,
+          Date.now(),
+          identity,
+        )) {
           if (entry.stale) {
             out.push({ project: entry.project, status: "stale", count: 0 });
             continue;
