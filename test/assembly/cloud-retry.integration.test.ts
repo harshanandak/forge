@@ -557,20 +557,42 @@ for (const refused of [
         expect(seen[1]!.replayOnly).toBeUndefined();
         const list = await a.issue("list");
         expect(list["items"] as unknown[]).toHaveLength(1);
-        const file = readdirSync(a.deviceRoot, {recursive:true,encoding:"utf8"}).find(p=>p.endsWith("pending-writes.json"))!;
-        const path = join(a.deviceRoot,file);
+        const file = readdirSync(a.deviceRoot, {
+          recursive: true,
+          encoding: "utf8",
+        }).find((p) => p.endsWith("pending-writes.json"))!;
+        const path = join(a.deviceRoot, file);
         const full = refused.code === "QUOTA_EXHAUSTED";
-        if(full) writeFileSync(path,JSON.stringify(Array.from({length:128},(_,i)=>({key:String(i),retainUnknown:true}))));
+        if (full)
+          writeFileSync(
+            path,
+            JSON.stringify(
+              Array.from({ length: 128 }, (_, i) => ({
+                key: String(i),
+                retainUnknown: true,
+              })),
+            ),
+          );
         else {
           rmSync(path);
           mkdirSync(path);
         }
-        const input = { title: full ? "full" : "unreadable", kind:"task" };
-        const blocked = await a.run(["issue","create","--input",JSON.stringify(input)]);
+        const input = { title: full ? "full" : "unreadable", kind: "task" };
+        const blocked = await a.run([
+          "issue",
+          "create",
+          "--input",
+          JSON.stringify(input),
+        ]);
         expect(seen).toHaveLength(2);
-        expect(blocked).toMatchObject({ok:false,error:{code:"UNAVAILABLE",retry:"never"}});
-        expect(!blocked.ok && blocked.error.message).toContain("Nothing was sent");
-        await a.issue("create",{...input,intent_id:"deliberate"});
+        expect(blocked).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE", retry: "never" },
+        });
+        expect(!blocked.ok && blocked.error.message).toContain(
+          "Nothing was sent",
+        );
+        await a.issue("create", { ...input, intent_id: "deliberate" });
         expect(seen).toHaveLength(3);
       });
     } finally {
