@@ -672,7 +672,10 @@ async function assemble(
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
-  const deviceState = LocalState.deviceRecords(deviceRoot);
+  const upgradeWarnings: Array<ResultEnvelope["warnings"][number]> = [];
+  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) =>
+    void upgradeWarnings.push(warning);
+  const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
   const getObservations = lazy(async () => {
     const instance = (await loadReportDebug()).reportObservations(
@@ -1173,7 +1176,11 @@ async function assemble(
       async invoke(request, signal, invoked) {
         invoking += 1;
         try {
-          return await catalog.invoke(request, signal, invoked);
+          const result = await catalog.invoke(request, signal, invoked);
+          const upgraded = upgradeWarnings.splice(0);
+          return upgraded.length === 0
+            ? result
+            : { ...result, warnings: [...upgraded, ...result.warnings] };
         } finally {
           invoking -= 1;
           if (invoking === 0) beforeExecution = undefined;
@@ -3618,7 +3625,11 @@ async function assemble(
               },
               { now: Date.now },
             );
-            const device = LocalState.deviceRecords(deviceRoot);
+            const device = LocalState.deviceRecords(
+              deviceRoot,
+              false,
+              noteUpgrade,
+            );
             const projectState = createProjectState(device);
             const readDevice = LocalState.deviceRecords(deviceRoot);
             const readProject = createProjectState(readDevice);
@@ -4941,6 +4952,7 @@ async function assemble(
                 input as ReportConfiguration,
                 home,
                 configureSignal,
+                noteUpgrade,
               );
           const { binding } = setting;
           const affirmative = "yes";

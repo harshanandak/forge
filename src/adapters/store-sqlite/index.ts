@@ -38,6 +38,7 @@ import {
   openStoreFile,
   removeDurable,
   reservePrivateFile,
+  linkDurable,
   renameDurable,
   writePrivateFile,
   securedFileOps,
@@ -45,7 +46,7 @@ import {
   syncParentDirectory,
   type DirectorySyncPort,
 } from "./file-ops.ts";
-import type { StateImageStore } from "../../core/state/index.ts";
+import type { UpgradeStore } from "../../core/state/index.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   StorePort,
@@ -623,6 +624,18 @@ export async function loadBinding(): Promise<
   }
   return (path, readOnly) =>
     trackConnection(path, () => connect(path, readOnly));
+}
+
+function assertSameRows(live: SqlDatabase, copy: SqlDatabase): void {
+  const names = "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY 1";
+  const rows = (db: SqlDatabase) =>
+    db.all(names).map(({ name }) => {
+      const table = String(name).replaceAll('"', '""');
+      const count = db.get(`SELECT count(*) AS n FROM "${table}"`);
+      return `${table}:${String(count?.n)}`;
+    });
+  if (rows(live).join() !== rows(copy).join())
+    throw new Error("Store backup does not match the store");
 }
 
 function wrap(raw: Binding): SqlDatabase {
@@ -1337,7 +1350,51 @@ export function createSqliteStore(
               exit?.();
             }
           });
-        const value: StateImageStore = {
+        const value: UpgradeStore = {
+          backupBeside(label) {
+            assertOpen();
+            if (path === ":memory:")
+              throw new Error("In-memory stores have no backup location");
+            const backup = `${path}.before-${label}-${randomUUID()}`;
+            const directory = makePrivateTempDirectory(
+              `${path}.upgrade-`,
+              hooks.fs,
+            );
+            const staged = join(directory, "backup.sqlite");
+            let failed: unknown;
+            try {
+              const source = connect(path, true);
+              try {
+                source.exec(`VACUUM INTO '${staged.replaceAll("'", "''")}'`);
+              } finally {
+                source.close();
+              }
+              adoptPrivateFile(staged, hooks.fs);
+              const copy = connect(staged, true);
+              try {
+                check(wrap(copy));
+                assertSameRows(value, wrap(copy));
+              } finally {
+                copy.close();
+              }
+              syncFile(staged);
+              linkDurable(staged, backup, hooks.fs);
+            } catch (error) {
+              failed = error;
+              throw error;
+            } finally {
+              removeDurable(
+                directory,
+                { recursive: true, force: true },
+                hooks.fs,
+                failed,
+              );
+            }
+            return {
+              name: basename(backup),
+              discard: () => removeDurable(backup, { force: true }, hooks.fs),
+            };
+          },
           exportImage(inspect) {
             assertOpen();
             if (active || snapshotActive)

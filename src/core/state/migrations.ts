@@ -367,16 +367,43 @@ function compatibilityCheck(
   };
 }
 
+export interface StoreUpgrade {
+  readonly from: string;
+  readonly to: string;
+}
+
+function pendingUpgrade(
+  db: SqlDatabase,
+  migrations: readonly Migration[],
+): StoreUpgrade | undefined {
+  const tables = db
+    .all("SELECT name FROM sqlite_schema WHERE type='table'")
+    .map((row) => row.name);
+  if (tables.length === 0) return undefined;
+  const applied = new Set(
+    tables.includes("state_migrations")
+      ? db.all("SELECT id FROM state_migrations").map((row) => row.id)
+      : [],
+  );
+  const to = migrations.findLast(({ id }) => !applied.has(id))?.id;
+  if (to === undefined) return undefined;
+  const from = migrations.findLast(({ id }) => applied.has(id))?.id ?? "none";
+  return { from, to };
+}
+
 export function migrate(
   db: SqlDatabase,
   migrations: readonly Migration[] = stateMigrations,
   after?: () => void,
   existingOnly = false,
+  beforeUpgrade?: (upgrade: StoreUpgrade) => void,
 ): void {
   const verify = compatibilityCheck(db, migrations);
   db.transaction(() => {
     if (existingOnly) assertStoreSchema(db, migrations);
     else verify();
+    const upgrade = beforeUpgrade && pendingUpgrade(db, migrations);
+    if (upgrade) beforeUpgrade(upgrade);
     db.exec(
       "CREATE TABLE IF NOT EXISTS state_migrations (id TEXT PRIMARY KEY NOT NULL)",
     );

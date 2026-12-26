@@ -261,7 +261,7 @@ there would be ignored too.
 - **Undo a throwaway demo:** delete the demo folder. Its project store is
   inside the folder.
 - **Undo a store upgrade:** restore the pre-upgrade project and device store
-  backups, as described under Upgrade and rollback below. Issue and comment
+  backups (Forge saves the device one itself), as described under Upgrade and rollback below. Issue and comment
   history is a ledger; there is no generic undo command for it.
 
 ### Windows private directory
@@ -284,6 +284,18 @@ The store upgrade in 0.0.11 is one-way. Back up both the project and device
 stores before upgrading. Upgrade every Forge installation on the machine
 together. Older builds can fail with schema or context errors on upgraded
 stores, including writes in other projects that use the shared device store.
+
+On `main` (unreleased on main), a write that has to upgrade an existing device
+store first saves `records.sqlite.before-<migration>-<id>` beside it and names
+that file in the result's `warnings`. If the backup fails, the write is refused
+and the store stays as it was. Project stores are upgraded without a backup.
+To go back, stop every Forge process, keep the upgraded `records.sqlite`
+elsewhere, and copy the backup to `records.sqlite`. Notes, claims and reports
+saved after the upgrade are not in the backup.
+
+To try another Forge build without touching your own device store, set
+`FORGE_DEVICE_ROOT` to a new, empty private folder outside any Git work tree.
+`FORGE_HOME` does not isolate a run.
 
 Retain migration `003_device_session_identity`. To roll back, restore both
 pre-upgrade backups and run the older build. Existing leases without a device

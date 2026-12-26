@@ -1,7 +1,14 @@
 ﻿import { dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
-import { StateOwner } from "../core/state/index.ts";
-import { assertStoreSchema } from "../core/state/migrations.ts";
+import {
+  StateOwner,
+  type UpgradeStore,
+  type UpgradeBackup,
+} from "../core/state/index.ts";
+import {
+  assertStoreSchema,
+  type StoreUpgrade,
+} from "../core/state/migrations.ts";
 import {
   createSqliteStore,
   holdPrivateDeviceRoot,
@@ -32,7 +39,7 @@ import type { OwnedHandle } from "../ports/lifetime.ts";
 import type { SqlDatabase, StoreGuardExit, StorePort } from "../ports/store.ts";
 import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import type { Unavailable } from "../generated/types.ts";
+import type { Unavailable, Warning } from "../generated/types.ts";
 
 let security: PrivateFileGuard | undefined;
 let deviceSecurity: PrivateFileGuard | undefined;
@@ -92,6 +99,36 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
+const upgradeDeferred = new Error("Device store upgrade deferred");
+
+export type DeviceUpgrade = "skip" | ((warning: Warning) => void);
+
+function backUpDeviceStore(db: SqlDatabase, to: string): UpgradeBackup {
+  try {
+    return (db as UpgradeStore).backupBeside(to);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: `This write must first upgrade the device store, but Forge could not back it up (${reason.slice(0, 500)}). Nothing was changed. Free some disk space or fix access to the device folder, then run the command again.`,
+      retry: "safe",
+    });
+  }
+}
+
+function discardUnused(
+  db: SqlDatabase,
+  { to }: StoreUpgrade,
+  backup: UpgradeBackup,
+): void {
+  try {
+    if (!db.get("SELECT 1 FROM state_migrations WHERE id=?", [to]))
+      backup.discard();
+  } catch {
+    return;
+  }
+}
+
 interface Entry {
   readonly authority: AuthorityLock | undefined;
   readonly handle: OwnedHandle<SqlDatabase>;
@@ -117,6 +154,7 @@ export class LocalState {
   #closed = false;
   #deviceRecords = false;
   #strictDeviceRead = false;
+  #upgrade: DeviceUpgrade | undefined;
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
@@ -139,10 +177,15 @@ export class LocalState {
     this.#verifyOwner = verifyOwner;
     this.#authority = authority;
   }
-  static deviceRecords(root: string, strictRead = false): LocalState {
+  static deviceRecords(
+    root: string,
+    strictRead = false,
+    upgrade?: DeviceUpgrade,
+  ): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
     state.#deviceRecords = true;
     state.#strictDeviceRead = strictRead;
+    state.#upgrade = upgrade;
     return state;
   }
   static deviceTrust(root: string): LocalState {
@@ -381,7 +424,9 @@ export class LocalState {
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write) owner.initialize([], false, verifiedExisting);
+      if (write && this.#deviceRecords)
+        this.#initializeDevice(owner, result.handle.value);
+      else if (write) owner.initialize([], false, verifiedExisting);
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;
@@ -400,8 +445,28 @@ export class LocalState {
       return entry;
     } catch (error) {
       await result.handle.close();
+      if (error === upgradeDeferred) return undefined;
       throw error;
     }
+  }
+  #initializeDevice(owner: StateOwner, db: SqlDatabase): void {
+    const done: { upgrade: StoreUpgrade; backup: UpgradeBackup }[] = [];
+    try {
+      owner.initialize([], false, false, (upgrade) => {
+        if (this.#upgrade === "skip") throw upgradeDeferred;
+        done.push({ upgrade, backup: backUpDeviceStore(db, upgrade.to) });
+      });
+    } catch (error) {
+      for (const { upgrade, backup } of done)
+        discardUnused(db, upgrade, backup);
+      throw error;
+    }
+    if (typeof this.#upgrade !== "function") return;
+    for (const { upgrade, backup } of done)
+      this.#upgrade({
+        code: "STORE_UPGRADED",
+        message: `Forge upgraded the device store from ${upgrade.from} to ${upgrade.to}. Older Forge builds can no longer write to it. The previous store is saved beside it as ${backup.name}.`,
+      });
   }
   /** Trust retains a pinned reader/writer for its synchronous admission checks. */
   open(

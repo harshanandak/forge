@@ -74,9 +74,11 @@ const handler =
     const project = localProject();
     if (!project) refuse("CONTEXT_MISSING", "Initialize the Board project.");
     const write = target.declaration.effects.length > 0;
-    const device = LocalState.deviceRecords(deviceRoot, true);
-    const state = await device.acquire(write, signal);
     const warnings: Warning[] = [];
+    const device = LocalState.deviceRecords(deviceRoot, true, (warning) =>
+      warnings.push(warning),
+    );
+    const state = await device.acquire(write, signal);
     try {
       signal?.throwIfAborted();
       if (localProject() !== project)
