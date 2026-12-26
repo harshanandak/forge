@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   createProcessPort,
   laneCommands,
@@ -61,12 +61,29 @@ function mergedFixture(sandbox: string) {
   return { repo, git, branch, worktree, local, tracked, head, merge, pull };
 }
 
-test("release verifies a squash landing and refuses unsafe unregistered worktrees", async () => {
+type Commands = Awaited<ReturnType<typeof laneCommands>>;
+
+async function withRelease(
+  check: (
+    fixture: ReturnType<typeof mergedFixture> & {
+      sandbox: string;
+      good: Commands["good"];
+      release: (
+        path?: string,
+        ...flags: string[]
+      ) => ReturnType<Commands["cli"]>;
+      refused: (reason: RegExp, path?: string) => Promise<void>;
+      failRemoval: (mode: "registered" | "unregister" | "") => void;
+    },
+  ) => Promise<void>,
+  landed = true,
+) {
   const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "forge-release-")));
-  let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
+  let commands: Commands | undefined;
   try {
-    const { repo, git, branch, worktree, local, tracked, head, merge, pull } =
-      mergedFixture(sandbox);
+    const fixture = mergedFixture(sandbox);
+    const { repo, git, worktree, merge } = fixture;
+    if (landed) git("push", "origin", merge + ":refs/heads/main");
     const port = createProcessPort({
       supervision: {
         cleanupTimeoutMs: 5000,
@@ -100,31 +117,66 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
       expect(reply.error?.message).toMatch(reason);
       expect(existsSync(path)).toBe(true);
     };
+    await check({
+      ...fixture,
+      sandbox,
+      good,
+      release,
+      refused,
+      failRemoval(mode) {
+        failure = mode;
+      },
+    });
+  } finally {
+    await commands?.dispose();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+test("release requires a squash landing on main and a merged PR in the same repository", async () => {
+  await withRelease(async ({ git, merge, pull, refused }) => {
     await refused(/not on main/);
     git("push", "origin", merge + ":refs/heads/main");
     pull("OPEN");
     await refused(/MERGED/);
     pull("MERGED", "https://github.com/example/other");
     await refused(/MERGED/);
-    pull();
+  }, false);
+}, 30000);
+
+test("release respects worktree and run locks", async () => {
+  await withRelease(async ({ repo, git, worktree, refused }) => {
     git("worktree", "lock", worktree);
     await refused(/locked/);
     git("worktree", "unlock", worktree);
     const lock = join(repo, ".git", "forge-lane-task.lock");
     writeFileSync(lock, "busy");
     await refused(/run lock/);
-    rmSync(lock);
+  });
+}, 30000);
+
+test("release refuses modified and untracked files", async () => {
+  await withRelease(async ({ tracked, local, worktree, refused }) => {
     writeFileSync(tracked, "dirty");
     await refused(/not clean/);
     local("restore", "tracked");
     writeFileSync(join(worktree, "new"), "new");
     await refused(/not clean/);
-    rmSync(join(worktree, "new"));
+  });
+}, 30000);
+
+test("release refuses hidden index changes", async () => {
+  await withRelease(async ({ local, refused }) => {
     for (const flag of ["skip-worktree", "assume-unchanged"]) {
       local("update-index", "--" + flag, "tracked");
       await refused(new RegExp(flag));
       local("update-index", "--no-" + flag, "tracked");
     }
+  });
+}, 30000);
+
+test("release protects leased and outside worktrees", async () => {
+  await withRelease(async ({ good, repo, git, head, sandbox, refused }) => {
     const { id } = await good("issue.create", { title: "Active lease" });
     await good("issue.claim", { id });
     const leased = join(repo, ".worktrees", String(id));
@@ -133,11 +185,20 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     const outside = join(sandbox, "outside");
     git("worktree", "add", "-b", "outside", outside, head);
     await refused(/\.worktrees/, outside);
+  });
+}, 30000);
+
+test("release keeps a branch ahead of the PR", async () => {
+  await withRelease(async ({ local, refused, git, branch }) => {
     local("commit", "--allow-empty", "-m", "extra");
     const extra = local("rev-parse", "HEAD");
     await refused(/kept feature/);
     expect(git("rev-parse", branch)).toBe(extra);
-    local("reset", "--soft", head);
+  });
+}, 30000);
+
+test("release requires consent to discard ignored files", async () => {
+  await withRelease(async ({ git, branch, worktree, refused, release }) => {
     writeFileSync(join(worktree, "secret"), "private");
     await refused(/ignored/);
     const result = await release(worktree, "--discard-ignored");
@@ -148,41 +209,80 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
     });
     expect(existsSync(worktree)).toBe(false);
     expect(git("branch", "--list", branch)).toBe("");
+  });
+}, 30000);
+
+test("release requires manual cleanup of a recreated folder", async () => {
+  await withRelease(async ({ git, worktree, branch, refused }) => {
+    git("worktree", "remove", worktree);
+    git("branch", "-D", branch);
     mkdirSync(worktree);
     const manual =
       /no longer tracks.*worktree.*inspect.*delete.*yourself.*release again/i;
     await refused(manual);
-    rmSync(worktree, { recursive: true });
-    git("worktree", "add", "-b", branch, worktree, head);
-    failure = "registered";
-    await refused(/Retry forge lane release --worktree .* --pr 42/);
-    failure = "unregister";
-    await refused(manual);
-    failure = "";
-    await refused(manual);
-    expect(readFileSync(tracked, "utf8")).toBe("feature\n");
-    expect(git("rev-parse", branch)).toBe(head);
-    rmSync(worktree, { recursive: true });
+  });
+}, 30000);
 
-    pull("OPEN");
-    expect((await release()).error?.message).toMatch(/MERGED/);
-    expect(git("rev-parse", branch)).toBe(head);
-    pull();
-    expect((await release(join(sandbox, "missing"))).ok).toBe(false);
-    const holder = join(repo, ".worktrees", "holder");
-    git("worktree", "add", holder, branch);
-    expect((await release()).result).toMatchObject({
-      removed: false,
-      keptBranch: branch,
-    });
-    git("worktree", "remove", holder);
-    git("update-ref", "refs/heads/" + branch, extra, head);
-    expect((await release()).result).toMatchObject({
-      removed: false,
-      keptBranch: branch,
-    });
-    expect(git("rev-parse", branch)).toBe(extra);
-    git("update-ref", "refs/heads/" + branch, head, extra);
+test("release distinguishes registered and unregistered removal failures", async () => {
+  await withRelease(
+    async ({ git, worktree, branch, head, tracked, failRemoval, refused }) => {
+      const manual =
+        /no longer tracks.*worktree.*inspect.*delete.*yourself.*release again/i;
+      git("worktree", "remove", worktree);
+      git("worktree", "add", worktree, branch);
+      const checkedOut = readFileSync(tracked);
+      failRemoval("registered");
+      await refused(/Retry forge lane release --worktree .* --pr 42/);
+      failRemoval("unregister");
+      await refused(manual);
+      failRemoval("");
+      await refused(manual);
+      expect(readFileSync(tracked)).toEqual(checkedOut);
+      expect(git("rev-parse", branch)).toBe(head);
+    },
+  );
+}, 30000);
+
+test("release checks the PR and path even for a missing worktree", async () => {
+  await withRelease(
+    async ({ git, worktree, pull, release, branch, head, sandbox }) => {
+      git("worktree", "remove", worktree);
+      pull("OPEN");
+      expect((await release()).error?.message).toMatch(/MERGED/);
+      expect(git("rev-parse", branch)).toBe(head);
+      pull();
+      expect((await release(join(sandbox, "missing"))).ok).toBe(false);
+    },
+  );
+}, 30000);
+
+test("release keeps a checked out or advanced branch after removal", async () => {
+  await withRelease(
+    async ({ local, git, worktree, repo, branch, head, release }) => {
+      local("commit", "--allow-empty", "-m", "extra");
+      const extra = local("rev-parse", "HEAD");
+      local("reset", "--soft", head);
+      git("worktree", "remove", worktree);
+      const holder = join(repo, ".worktrees", "holder");
+      git("worktree", "add", holder, branch);
+      expect((await release()).result).toMatchObject({
+        removed: false,
+        keptBranch: branch,
+      });
+      git("worktree", "remove", holder);
+      git("update-ref", "refs/heads/" + branch, extra, head);
+      expect((await release()).result).toMatchObject({
+        removed: false,
+        keptBranch: branch,
+      });
+      expect(git("rev-parse", branch)).toBe(extra);
+    },
+  );
+}, 30000);
+
+test("release finishes missing worktree cleanup once", async () => {
+  await withRelease(async ({ git, worktree, branch, release }) => {
+    git("worktree", "remove", worktree);
     expect((await release(".worktrees/task")).result).toEqual({
       removed: true,
       worktree: ".worktrees/task",
@@ -192,15 +292,19 @@ test("release verifies a squash landing and refuses unsafe unregistered worktree
       removed: false,
       worktree: ".worktrees/task",
     });
+  });
+}, 30000);
+
+test("release retains a differently named branch at the same path", async () => {
+  await withRelease(async ({ git, worktree, branch, head, release }) => {
+    git("worktree", "remove", worktree);
+    git("branch", "-D", branch);
     git("worktree", "add", "-b", "other", worktree, head);
     const other = await release(".worktrees/task");
     expect(other.ok, JSON.stringify(other)).toBe(true);
     expect(other.result).toMatchObject({ removed: true, keptBranch: "other" });
     expect(git("rev-parse", "other")).toBe(head);
-  } finally {
-    await commands?.dispose();
-    rmSync(sandbox, { recursive: true, force: true });
-  }
+  });
 }, 30000);
 
 async function releaseFixture(
@@ -238,7 +342,9 @@ test("release clears only the missing merged worktree registration", async () =>
     const reply = await release();
     expect(reply.ok, JSON.stringify(reply)).toBe(true);
     expect(reply.result).toMatchObject({ removed: true });
-    expect(git("worktree", "list", "--porcelain")).toContain(sibling);
+    expect(git("worktree", "list", "--porcelain")).toContain(
+      sibling.split(sep).join("/"),
+    );
     expect(git("branch", "--list", "feature")).toBe("");
   });
 }, 30000);
