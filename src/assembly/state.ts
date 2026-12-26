@@ -11,6 +11,7 @@ import {
 } from "../core/state/migrations.ts";
 import {
   createSqliteStore,
+  StoreRestoringError,
   holdPrivateDeviceRoot,
   openDeviceRecordStore,
   type PrivateDeviceRoot,
@@ -352,6 +353,8 @@ export class LocalState {
       };
       try {
         exit?.verify?.();
+        if (existsSync(`${this.#path}.restore-lock`))
+          throw new StoreRestoringError();
         linkDurable(pending.path, this.#path, pending.files, noteFailure);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -426,6 +429,11 @@ export class LocalState {
       const guard = authority
         ? () => authority.enter(() => this.#beforeWrite?.())
         : readGuard;
+      if (write && this.#projectRoot !== undefined && exists && guard) {
+        const exit = guard();
+        using _publication = { [Symbol.dispose]: exit };
+        exit.verify?.();
+      }
       return await this.#openEntry(
         write,
         exists || requireExisting,
