@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { redactDoctorReport } from "../../src/assembly/doctor-redactor.ts";
+setDefaultTimeout(5000);
 const facts = { hosts: ["localbox"], users: ["riley"], homes: ["custom-root"] };
 function share(value: unknown) {
   const result = redactDoctorReport(value, facts);
@@ -102,3 +103,32 @@ test("both scans allow only complete supplied names", () =>
       new Set(["issue.create"]),
     ),
   ).toEqual({ ok: true, text: '["issue.create","[hidden-1]","[hidden-2]"]' }));
+const password = "short-private-value";
+const detail = "Authentication failed for short-private-value";
+test("credential embedded in earlier diagnostics", () =>
+  expect(share({ detail, password })).not.toContain(password));
+test("credential embedded in later diagnostics", () =>
+  expect(share({ password, detail })).not.toContain(password));
+test("credential embedded in a normalized object key", () =>
+  expect(share({ [detail.toUpperCase()]: 1, password })).not.toContain(
+    password.toUpperCase(),
+  ));
+test("nested credential names and values embedded in diagnostics", () => {
+  const text = share({
+    detail: "failed private-label and short-private-value",
+    credentials: [{ "private-label": password }],
+  });
+  expect(text).not.toContain("private-label");
+  expect(text).not.toContain(password);
+});
+for (const key of ["ｐａｓｓｗｏｒｄ", "apiKey", "api_key", "api-key"]) {
+  test(`normalized credential field ${key}`, () =>
+    expect(share({ [key]: password })).not.toContain(password));
+}
+test("finished scan refuses a credential embedded in the mask", () =>
+  expect(redactDoctorReport({ password: "hid" }, facts)).toEqual({
+    ok: false,
+    reason: "residual",
+  }));
+test("empty credentials do not hide unrelated diagnostics", () =>
+  expect(share({ password: "", detail: "ready" })).toContain("ready"));

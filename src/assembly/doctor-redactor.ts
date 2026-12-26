@@ -36,6 +36,7 @@ export function redactDoctorReport(
     const labels = [...facts.hosts, ...facts.users, ...facts.homes]
       .map(normalize)
       .filter(Boolean);
+    const credentials = new Set<string>();
     const masks = new Map<string, string>();
     const active = new Set<object>();
     function sensitive(text: string) {
@@ -55,6 +56,7 @@ export function redactDoctorReport(
     }
     function clean(text: string, confidential = false) {
       charge(JSON.stringify(text).length);
+      if (confidential && text) credentials.add(normalize(text));
       if (!confidential && !masks.has(text) && !sensitive(text)) return text;
       const mask = masks.get(text) ?? `[hidden-${masks.size + 1}]`;
       masks.set(text, mask);
@@ -95,7 +97,7 @@ export function redactDoctorReport(
           while (Object.hasOwn(entries, name)) name += "#";
           entries[name] = visit(
             descriptor.value,
-            confidential || isCredentialName(key),
+            confidential || isCredentialName(normalize(key)),
           );
         }
       }
@@ -104,10 +106,16 @@ export function redactDoctorReport(
       return array ? items : entries;
     }
     const initial = visit(report);
+    for (const credential of credentials) labels.push(credential);
     remaining = limit;
     const text = JSON.stringify(masks.size ? visit(report) : initial);
     if (text.length > limit) throw Error();
-    let residual = Boolean(secretShape(text) || secretShape(normalize(text)));
+    const normalized = normalize(text);
+    let residual = Boolean(secretShape(text) || secretShape(normalized));
+    for (const credential of credentials) {
+      if (normalized.includes(credential))
+        return { ok: false, reason: "residual" };
+    }
     JSON.parse(text, (_key: string, value: unknown) => {
       if (sensitive(_key) || (typeof value === "string" && sensitive(value)))
         residual = true;
