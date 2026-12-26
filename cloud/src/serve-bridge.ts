@@ -67,6 +67,11 @@ import {
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
+import {
+  EXPORT_STREAM_CONTENT_TYPE,
+  createExportNdjsonStream,
+  exportV3SinglePage,
+} from "./v3-export-stream.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
 import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
@@ -144,6 +149,7 @@ export interface V3Call {
   readonly presented: string | undefined;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export interface V3HostOptions {
@@ -1714,7 +1720,29 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "export" && call.method === "POST") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
       const projectIdentity = exportIdentityOf(body);
+      const streamRequested =
+        /(?:^|,)\s*application\/x-ndjson(?:\s*;|\s*,|\s*$)/i.test(
+          call.accept ?? "",
+        ) || new URLSearchParams(call.search).get("format") === "stream";
+      if (streamRequested)
+        return {
+          status: 200,
+          body: undefined,
+          headers: { "content-type": EXPORT_STREAM_CONTENT_TYPE },
+          stream: createExportNdjsonStream(
+            db,
+            seal,
+            call.project,
+            Project.admitLeaseRequest,
+            undefined,
+            undefined,
+            undefined,
+            projectIdentity,
+          ),
+        };
       const { rootHash: _rootHash, ...value } = exportV3(
         db,
         seal,
@@ -1724,6 +1752,26 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         undefined,
         undefined,
         projectIdentity,
+      );
+      return { status: 200, body: { ok: true, value } };
+    }
+    if (route === "export/page" && call.method === "GET") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
+      const params = new URLSearchParams(call.search);
+      const rawIndex = params.get("index") ?? "";
+      const index = /^[0-9]+$/.test(rawIndex) ? Number(rawIndex) : NaN;
+      const pin = params.get("pin") ?? "";
+      if (!Number.isSafeInteger(index))
+        throw fail("INPUT_INVALID", "index must be a non-negative integer");
+      if (pin === "") throw fail("INPUT_INVALID", "pin is required");
+      const value = exportV3SinglePage(
+        db,
+        seal,
+        call.project,
+        Project.admitLeaseRequest,
+        index,
+        pin,
       );
       return { status: 200, body: { ok: true, value } };
     }
