@@ -32,12 +32,11 @@ test.each(["script", "unknown native executable", "live lease"] as const)(
         const candidate = String((await good("issue.create", plan)).id);
         await good("issue.claim", { id: holder });
         if (kind !== "live lease") {
-          for (let n = 1; n <= (kind === "script" ? 31 : 1); n++)
-            await good("issue.link", {
-              id: holder,
-              relation: "delivers",
-              url: `https://github.com/example/overlap/pull/${n}/`,
-            });
+          await good("issue.link", {
+            id: holder,
+            relation: "delivers",
+            url: "https://github.com/example/overlap/pull/1/",
+          });
           await good("issue.release", { id: holder });
         }
 

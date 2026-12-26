@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "expectedHead": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "file": { "type": "string", "minLength": 1 }
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
