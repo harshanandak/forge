@@ -34,7 +34,7 @@ test("inactive bundled operations and nouns name the import that enables them", 
         },
       });
       if (result.ok) throw new Error("Expected inactive operation refusal");
-      expect(result.error.message).toBe(`Unknown operation: ${op}`);
+      expect(result.error.message).toBe("Unknown command");
       expect(validateResultEnvelope(result).ok).toBe(true);
     }
     const bare = await runCli(assembly.catalog, ["issue", "--json"], options);
@@ -49,8 +49,16 @@ test("inactive bundled operations and nouns name the import that enables them", 
         },
       },
     });
+    const unknown = failure("UNKNOWN_COMMAND", "Unknown command");
+    const disabled = {
+      ...unknown,
+      error: {
+        ...unknown.error,
+        hint: "Enable the forge/work block in .forge/config.yaml to use issue.",
+      },
+    };
     expect(await dispatch(assembly.catalog, "issue.lsit", {}, options)).toEqual(
-      failure("UNKNOWN_COMMAND", "Unknown operation: issue.lsit"),
+      disabled,
     );
     const provider = shippedTemplates().get("delivery");
     if (provider === undefined)
@@ -71,7 +79,7 @@ test("inactive bundled operations and nouns name the import that enables them", 
     );
     for (const op of ["issue.list", "issue.show", "issue."]) {
       expect(await dispatch(assembly.catalog, op, {}, options)).toEqual(
-        failure("UNKNOWN_COMMAND", `Unknown operation: ${op}`),
+        disabled,
       );
     }
   } finally {
@@ -174,7 +182,7 @@ test("hidden operations stay unknown and typos retain their exact suggestions", 
   expect(
     await dispatch(catalog, "issue.lsit", {}, { caller: "agent" }),
   ).toEqual(
-    failure("UNKNOWN_COMMAND", "Unknown operation: issue.lsit", ["issue.list"]),
+    failure("UNKNOWN_COMMAND", "Unknown issue command", ["issue.list"]),
   );
   expect(catalog.calls).toHaveLength(0);
 }, 30_000);

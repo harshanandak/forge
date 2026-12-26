@@ -38,7 +38,7 @@ export const counterfactuals: readonly Counterfactual[] = [
     from: "!call.inProject && !configured.configured",
     to: "false",
     journey: "anywhere",
-    evidence: "Unknown operation: memory.search",
+    evidence: "Unknown command",
   },
   {
     file: "assembly/index.js",
