@@ -216,6 +216,8 @@ export function json(value: unknown): string {
     seen.add(input);
     let result: unknown;
     if (Array.isArray(input)) {
+      if (Reflect.ownKeys(input).length !== input.length + 1)
+        invalid("State arrays must not contain holes or named properties");
       for (let index = 0; index < input.length; index++)
         if (!Object.hasOwn(input, index))
           invalid("State arrays must not contain holes");
