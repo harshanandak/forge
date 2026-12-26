@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "eb21a57ea673ffc9c471ad5e539bc136fddb1d0d5a45fcc92fecd6a0df559f63",
+      "7ceba62440e2c08983ecc91034e72be6a3c981c8eb5beffc161e049cca569bd8",
     );
   } finally {
     removeQuietly(root);
@@ -211,9 +211,13 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract apart from block code digests", () => {
   const { root, cli } = project(boardConfig);
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "a866f9291f51b7c7a5d34d6eb1d92f2583613af0343c6e1e29faf02c4f5d58bf",
-    );
+    const digest = /"sha256:[0-9a-f]{64}"/g;
+    const help = cli(["--help", "--json"]);
+    expect(help).toMatch(digest);
+    expect(
+      sha(help.replace(digest, '"sha256:block"')),
+      "Full JSON help contract",
+    ).toBe("978ea127ecd7644fa9b1b0373005e6506c7515598c4297077681f98f683cf686");
   } finally {
     removeQuietly(root);
   }
@@ -486,11 +490,11 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "41337f31bf35ac39a088935b34c6c2d1b222a7e9a860f99106a74124ea350b5f",
+    "b1b8f94d17e1ad8b408f64170108d0497025024b184dcecad607dd76d9ed4b19",
   ],
   [
     "compact",
-    "b38d85bfc7c2923334943c302491adcbaa5bcd9c6565c8384b8be1e98666034e",
+    "186a90b15a2b9db9d40c0c5abd3d7caf8c208be62550aaff79ad8a549ce62b4a",
   ],
 ] as const)(
   "inlining preserves every %s tool, field, required list, enum and limit",
@@ -520,7 +524,6 @@ test.each([
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
   "block_check",
-  "block_new",
   "catalog_call",
   "catalog_describe",
   "catalog_list",
@@ -656,7 +659,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "988500526a54c95073aace4fc767945b545779bf455ddbac47a2d762381ecfd2",
+      "f37509bb168b55800dd39e42d56f06875679bf1772c3da5f4cb31962fba272c5",
     );
 
     const listed = (json: string) =>

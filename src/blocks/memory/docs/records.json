@@ -3,7 +3,7 @@
   "operations": {
     "memory.projects": {
       "title": "List registered memory projects",
-      "summary": "Find project ids and names for cross-project memory searches on this device.",
+      "summary": "List the projects whose memory you can search.",
       "description": "Lists projects by name, then id, up to 8 per page; pass next as cursor to continue. reachable false means the store is missing, replaced, damaged or busy. Pass an id in projects when names repeat. A moved project is registered again by its next project memory write.",
       "examples": [{ "input": {} }]
     },
