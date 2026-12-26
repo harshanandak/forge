@@ -149,3 +149,30 @@ test("a rollback after the marker write leaves the project uninitialized", async
     value: { initialized: false },
   });
 }, 30_000);
+
+test("storage without kv writes no marker when the first receipt rolls back", async () => {
+  const f = guardFixture();
+  const transaction = f.storage.transactionSync.bind(f.storage);
+  let rolledBack = 0;
+  f.storage.transactionSync = (body) =>
+    transaction(() => {
+      const result = body();
+      const receipts = f.db
+        .query("SELECT 1 FROM sqlite_master WHERE name='domain_cloud_requests'")
+        .get()
+        ? f.db.query("SELECT 1 FROM domain_cloud_requests").all()
+        : [];
+      if (receipts.length > 0) {
+        rolledBack++;
+        throw new Error("commit failed");
+      }
+      return result;
+    });
+  f.restart(false);
+  expect((await f.send("claim", input, owner)).status).toBe(500);
+  expect(rolledBack).toBeGreaterThan(0);
+  expect(f.values.has(PROVISIONED)).toBe(false);
+  expect((await f.send("status")).body).toMatchObject({
+    value: { initialized: false },
+  });
+}, 30_000);

@@ -4356,13 +4356,12 @@ export class Project {
       tokenLive(expiresAt);
     };
     recheck();
-    let pending: Promise<void> | undefined;
+    const { kv } = this.#storage;
+    const provisionedBefore = this.#provisioned;
     const provision = () => {
       if (principal[0] !== "owner" || this.#provisioned) return false;
-      const kv = this.#storage.kv;
-      if (kv) kv.put(PROVISIONED, true);
-      else pending = this.#storage.put(PROVISIONED, true);
-      return kv !== undefined;
+      kv?.put(PROVISIONED, true);
+      return true;
     };
     try {
       return this.#lease(
@@ -4380,8 +4379,9 @@ export class Project {
         expiresAt,
       );
     } finally {
-      if (pending) {
-        await pending;
+      if (!kv && !provisionedBefore && this.#provisioned) {
+        this.#provisioned = false;
+        await this.#storage.put(PROVISIONED, true);
         this.#provisioned = true;
       }
     }
