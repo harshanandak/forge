@@ -146,6 +146,9 @@ test("R5 a related report recovers a sanitized provider stack across assembly re
     error: {
       code: "BLOCK_EXECUTION_FAILED",
       retry: "never",
+      disposition: { retry: "unsafe" },
+      repair:
+        "Run forge catalog describe issue.show to check the input and required context.",
       message: "block execution failed",
       observed: { cause: { name: "Error" } },
     },

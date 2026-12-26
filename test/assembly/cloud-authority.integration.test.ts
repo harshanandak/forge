@@ -4757,6 +4757,7 @@ for (const [source, noun, ids] of [
           ...localRefusal(heldBy("0007"), 0),
           message:
             "Another holder has the lease. Read the lease state to reconcile before retrying.",
+          disposition: { retry: "unsafe" as const },
         };
         expect(want.code).toBe("LEASE_HELD");
         let sent = 0;
@@ -5500,7 +5501,16 @@ for (const [code, retry, status, kept] of [
         ok: false,
         op: "issue.show",
         status,
-        error: { ...failure, retry: kept },
+        error: {
+          ...failure,
+          retry: kept,
+          ...(code === "INPUT_INVALID"
+            ? {
+                repair:
+                  "Run forge catalog describe issue.show to check the input and required context.",
+              }
+            : {}),
+        },
         warnings: [],
       });
       expect(r.net.calls).toHaveLength(0);

@@ -30,6 +30,7 @@ const MCP_BUSY: FailureEnvelope = {
     code: "MCP_BUSY",
     message: `Forge is running ${MCP_TOOL_CONCURRENCY_LIMIT} MCP tool calls. Wait for a call to finish, then retry.`,
     retry: "safe",
+    disposition: { retry: "safe" },
   },
   warnings: [],
 };

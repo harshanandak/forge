@@ -4,6 +4,10 @@ import type { ProcessPort } from "../../../src/ports/process.ts";
 import { checkCrypto } from "../../../src/blocks/check/support.ts";
 import { planSpawn } from "../../../src/adapters/process/plan.ts";
 import { refuse } from "../../../src/core/trust/index.ts";
+import {
+  ForgeFailure,
+  validateForgeError,
+} from "../../../src/contract/index.ts";
 
 setDefaultTimeout(1000);
 const head = "a".repeat(40);
@@ -32,7 +36,7 @@ type Result = {
   reviewRounds?: number;
   nextSteps?: string[];
 };
-function fixture() {
+function fixture(noRemote = false) {
   const pr = {
     headRefOid: head,
     state: "OPEN",
@@ -244,10 +248,12 @@ function fixture() {
           : args[0] === "api" && Array.isArray(value)
             ? value.map((item) => JSON.stringify(item)).join("\n")
             : JSON.stringify(value),
-        stderr: empty
-          ? `no ${args.includes("--required") ? "required " : ""}checks reported on the 'fixture' branch\n`
-          : "",
-        exitCode: empty ? 1 : 0,
+        stderr: noRemote
+          ? "no git remotes found"
+          : empty
+            ? `no ${args.includes("--required") ? "required " : ""}checks reported on the 'fixture' branch\n`
+            : "",
+        exitCode: noRemote || empty ? 1 : 0,
         signal: null,
         timedOut: false,
         truncated: false,
@@ -1185,3 +1191,30 @@ test("foreign PR since token returns INPUT_INVALID and a valid cursor still work
   await expectInvalidSince(f.read, foreign);
   expect(await f.read(valid.next)).toBeNull();
 });
+
+test("pr.state without a remote gives a URL command", async () => {
+  const had = Object.hasOwn(globalThis, "fail");
+  const previous: unknown = Reflect.get(globalThis, "fail");
+  Reflect.set(globalThis, "fail", refuse);
+  try {
+    let caught: unknown;
+    try {
+      await fixture(true).read();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ForgeFailure);
+    const error = (caught as ForgeFailure).error;
+    const checked = validateForgeError(error);
+    expect(checked.ok, JSON.stringify(checked)).toBe(true);
+    expect(error).toEqual({
+      code: "INPUT_INVALID",
+      message:
+        "No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/7",
+      retry: "never",
+    });
+  } finally {
+    if (had) Reflect.set(globalThis, "fail", previous);
+    else Reflect.deleteProperty(globalThis, "fail");
+  }
+}, 5000);

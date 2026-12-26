@@ -54,6 +54,7 @@ test("inactive bundled operations and nouns name the import that enables them", 
       ...unknown,
       error: {
         ...unknown.error,
+        disposition: { retry: "unsafe" as const },
         hint: "Enable the forge/work block in .forge/config.yaml to use issue.",
       },
     };
@@ -186,7 +187,11 @@ test("hidden operations stay unknown and typos retain their exact suggestions", 
     await dispatch(catalog, "issue.lsit", {}, { caller: "agent" }),
   ).toEqual({
     ...typo,
-    error: { ...typo.error, hint: "Run forge --help to list commands." },
+    error: {
+      ...typo.error,
+      disposition: { retry: "unsafe" as const },
+      hint: "Run forge --help to list commands.",
+    },
   });
   expect(catalog.calls).toHaveLength(0);
 }, 30_000);
