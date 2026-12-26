@@ -5,6 +5,7 @@ import {
   validateLeaseHolder,
   validateLeaseRecord,
 } from "../../generated/validators.ts";
+import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
 import type { LeaseConflict, LeaseHolder } from "../../generated/types.ts";
 import { storageDetailsOf, type StorageDetails } from "./storage-refusal.ts";
 
@@ -129,6 +130,7 @@ export function storageFields(
     ...(typeof message === "string" &&
     message.trim() &&
     message.length <= 2000 &&
+    redactDiagnosticPaths(message) === message &&
     clean({ storageMessage: message }, token)
       ? { storageMessage: message }
       : {}),
