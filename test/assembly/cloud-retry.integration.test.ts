@@ -627,7 +627,7 @@ for (const mode of ["CLI", "MCP"])
           },
         ];
         const mcp = mode === "MCP";
-        const out = await spawnCapture(
+        const child = spawn(
           "node",
           [
             "--import",
@@ -637,20 +637,26 @@ for (const mode of ["CLI", "MCP"])
               ? ["--mcp"]
               : ["issue", "create", "--input", JSON.stringify(input)]),
           ],
-          {
-            cwd: a.cwd,
-            env: a.env,
-            timeout: 20000,
-            ...(mcp
-              ? {
-                  input: messages
-                    .map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n")
-                    .join(""),
-                }
-              : {}),
-          },
+          { cwd: a.cwd, env: a.env, timeout: 20000 },
         );
-        expect(out.status).toBe(0);
+        const closed = once(child, "close");
+        const out = { stdout: "", stderr: "" };
+        child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+          out.stderr += chunk;
+        });
+        child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+          out.stdout += chunk;
+          if (mcp && out.stdout.split("\n").length >= 3) child.stdin.end();
+        });
+        if (mcp)
+          child.stdin.write(
+            messages
+              .map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n")
+              .join(""),
+          );
+        else child.stdin.end();
+        await closed;
+        expect(child.exitCode).toBe(0);
         const replies = out.stdout
           .trim()
           .split("\n")
