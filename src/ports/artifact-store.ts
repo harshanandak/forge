@@ -53,7 +53,7 @@ interface BlobStat {
 export async function batchStat(
   keys: readonly string[],
   stat: ArtifactStore["stat"],
-) {
+): Promise<Map<string, BlobStat>> {
   if (keys.length > 100) throw new BlobError("BLOB_BATCH_LIMIT");
   const result = new Map<string, BlobStat>();
   for (const key of keys) {
@@ -62,7 +62,7 @@ export async function batchStat(
   }
   return result;
 }
-export function checkRead(size: number, options: ReadOptions) {
+export function checkRead(size: number, options: ReadOptions): void {
   if (!Number.isSafeInteger(options?.maxBytes) || size > options.maxBytes)
     throw new BlobError("BLOB_TOO_LARGE");
   const r = options.range;
