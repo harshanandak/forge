@@ -3643,7 +3643,12 @@ async function assemble(
             const device = LocalState.deviceRecords(
               deviceRoot,
               false,
-              noteUpgrade,
+              (warning) => {
+                if (outermostCall.getStore()?.open) return noteUpgrade(warning);
+                process.stderr
+                  .once("error", () => undefined)
+                  .write(`Warning: ${warning.message}\n`);
+              },
             );
             const projectState = createProjectState(device);
             const readDevice = LocalState.deviceRecords(deviceRoot);
