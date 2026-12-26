@@ -432,15 +432,16 @@ export function revokeV3Token(
     const coveredUntil = siblingExpiry(peers, token, new Set([id]), now);
     const sibling = coveredUntil > now;
     if (token.revokedAt === null && !sibling) left = [device, session];
-    const released = !activationDigest
-      ? store.revokeV3Leases(
-          db,
-          seal,
-          (image = loadImage()),
-          { ...token, coveredUntil },
-          now,
-        )
-      : [];
+    const released =
+      !activationDigest && (!sibling || coveredUntil < token.expiresAt)
+        ? store.revokeV3Leases(
+            db,
+            seal,
+            (image = loadImage()),
+            { ...token, coveredUntil },
+            now,
+          )
+        : [];
     if (token.revokedAt === null) {
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
@@ -485,7 +486,12 @@ export function revokeV3TokensByApprover(
       const sibling = coveredUntil > now;
       const key = JSON.stringify([device, session]);
       if (!sibling) leaving.set(key, [device, session]);
-      if (!activationDigest) releasing.set(key, { ...token, coveredUntil });
+      if (
+        !activationDigest &&
+        token.expiresAt >
+          (releasing.get(key)?.expiresAt ?? (sibling ? coveredUntil : 0))
+      )
+        releasing.set(key, { ...token, coveredUntil });
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
         `UPDATE ${V3_TOKENS} SET revoked_at=?, mac=? WHERE id=? AND revoked_at IS NULL`,
