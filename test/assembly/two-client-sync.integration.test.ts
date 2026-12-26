@@ -135,6 +135,7 @@ async function observeRefresh(
 ) {
   b.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
   try {
+    await a.issue("claim", { id });
     await b.issue("show", { id });
     await until(
       "B refresher connection",
@@ -266,9 +267,10 @@ test("two isolated CLI clients share issues and project memory through a restart
     expect(replies.map((r) => (r.ok ? "winner" : r.error.code)).sort()).toEqual(
       ["LEASE_HELD", "winner"],
     );
+    await b.issue("claim", { id: other });
     const update = { id: other, expectRevision: 1, title: "Violet" };
     await b.issue("update", update);
-    const stale = await a.run([
+    const stale = await b.run([
       "issue",
       "update",
       "--input",
@@ -285,12 +287,24 @@ test("two isolated CLI clients share issues and project memory through a restart
       ];
     const shared = "marigold";
     const local = "periwinkle";
-    await a.call(["memory", "add", "--level", "project", "--text", shared]);
-    expect(await search(b, "project", shared)).toMatchObject([
-      { text: shared },
+    await a.call([
+      "memory",
+      "add",
+      "--input",
+      JSON.stringify({ level: "project", text: shared }),
     ]);
-    await a.call(["memory", "add", "--level", "device", "--text", local]);
-    expect(await search(a, "device", local)).toMatchObject([{ text: local }]);
+    expect(await search(b, "project", shared)).toMatchObject([
+      { text: { kind: "untrusted", text: shared } },
+    ]);
+    await a.call([
+      "memory",
+      "add",
+      "--input",
+      JSON.stringify({ level: "device", text: local }),
+    ]);
+    expect(await search(a, "device", local)).toMatchObject([
+      { snippet: { kind: "untrusted", text: local } },
+    ]);
     expect(await search(b, "device", local)).toEqual([]);
     expect(await search(b, "project", local)).toEqual([]);
     await stop();
@@ -311,7 +325,7 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     await comments();
     expect(await search(b, "project", shared)).toMatchObject([
-      { text: shared },
+      { text: { kind: "untrusted", text: shared } },
     ]);
     if (process.platform === "linux") await observeRefresh(a, b, port, away);
   } finally {
