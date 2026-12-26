@@ -819,3 +819,58 @@ export const linuxDeviceFs = {
   readUtf8: (path: string): string => readFileSync(path, "utf8"),
   statfsType: (path: string): number => statfsSync(path).type >>> 0,
 };
+
+export function privateNames(root: string): string[] {
+  return readdirSync(root);
+}
+
+export function readSameBytes(path: string, info: BigIntStats): Uint8Array {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const current = fstatSync(fd, { bigint: true });
+    if (!sameFile(info, current) || info.size !== current.size)
+      throw conflict();
+    const bytes = new Uint8Array(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!n) throw conflict();
+      offset += n;
+    }
+    if (fstatSync(fd, { bigint: true }).size !== info.size) throw conflict();
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function stagePrivateBytes<T>(
+  path: string,
+  write: (fd: number, held: BigIntStats) => Promise<T>,
+): Promise<T> {
+  const fd = createPrivateFile(path, false);
+  let failed = false;
+  try {
+    const result = await write(fd, fstatSync(fd, { bigint: true }));
+    fsyncSync(fd);
+    return result;
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    finishUpload(failed, () => closeSync(fd));
+  }
+}
+
+export function finishUpload(failed: boolean, cleanup: () => void): void {
+  try {
+    cleanup();
+  } catch (error) {
+    if (!failed) throw error;
+  }
+}
