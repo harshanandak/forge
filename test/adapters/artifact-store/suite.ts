@@ -118,6 +118,39 @@ export function conformance(factory: () => Fixture) {
     ).rejects.toThrow("BLOB_UPLOAD_INTERRUPTED");
     expect(names()).toEqual([]);
   });
+  for (const [outcome, settle] of Object.entries({
+    fails: () => Promise.reject(new Error("cleanup")),
+    hangs: () => new Promise<never>(() => {}),
+  }))
+    scenario(
+      "abort closes a stalled input once even when its cleanup " + outcome,
+      async ({ store, names }, key) => {
+        const controller = new AbortController();
+        const stalled = Promise.withResolvers<void>();
+        let closed = 0;
+        const input = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => {
+              stalled.resolve();
+              return new Promise<never>(() => {});
+            },
+            return: () => {
+              closed++;
+              return settle();
+            },
+          }),
+        };
+        const writing = store.put(key, input, {
+          ...options(),
+          signal: controller.signal,
+        });
+        await stalled.promise;
+        controller.abort();
+        await expect(writing).rejects.toThrow("BLOB_UPLOAD_INTERRUPTED");
+        expect(closed).toBe(1);
+        expect(names()).toEqual([]);
+      },
+    );
   scenario("reader during multipart write", async ({ store }, key) => {
     const ready = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();

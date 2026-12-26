@@ -120,9 +120,21 @@ export async function receiveBlob(
   });
   if (signal?.aborted) throw interrupted;
   signal?.addEventListener("abort", abort, { once: true });
+  let close: (() => unknown) | undefined;
   try {
+    const iterator =
+      input instanceof Uint8Array
+        ? [input].values()
+        : input[Symbol.asyncIterator]();
+    close = () => iterator.return?.();
     const chunks = async () => {
-      for await (const chunk of input instanceof Uint8Array ? [input] : input) {
+      while (true) {
+        const next = await iterator.next();
+        if (next.done) {
+          close = undefined;
+          return;
+        }
+        const chunk = next.value;
         if (signal?.aborted) throw interrupted;
         if (!(chunk instanceof Uint8Array)) throw interrupted;
         size += chunk.length;
@@ -141,5 +153,6 @@ export async function receiveBlob(
     throw error instanceof BlobError ? error : interrupted;
   } finally {
     signal?.removeEventListener("abort", abort);
+    if (close) void Promise.try(close).catch(() => undefined);
   }
 }
