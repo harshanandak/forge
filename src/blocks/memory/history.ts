@@ -33,11 +33,11 @@ export type HistoryNoteValue = {
     at?: string | undefined;
   }[];
   readonly textRevision?: number;
+  readonly from?: string;
   readonly deleted?: true;
   readonly proposal?: unknown;
   readonly proposedForget?: true;
   readonly movedTo?: string;
-  readonly from?: string;
   readonly approval?: unknown;
   readonly status?: string;
 };
@@ -53,7 +53,31 @@ export type HistoryNote = {
   readonly record: StateRecord;
 };
 export type HistoryDeps = {
+  readonly searchWindow: number;
+  readonly listBytes: number;
+  readonly notesDefault: number;
+  deviceSource(state: ExtendedStateClient): HistorySource;
   ownProject(s: HistoryServices): Promise<HistorySource | undefined>;
+  requireProject(s: HistoryServices): void;
+  notePage(
+    source: HistorySource,
+    options: { before?: number; limit: number; descending: boolean },
+  ): readonly HistoryNote[];
+  readReplacements(
+    source: HistorySource,
+    notes: readonly HistoryNote[],
+  ): unknown;
+  replacers(index: unknown, note: HistoryNote, config: unknown): string[];
+  serializedBytes(value: unknown): number;
+  fail(
+    code: string,
+    message: string,
+    details?: {
+      observed?: unknown;
+      retry?: "never" | "safe" | "reconcile_first";
+      expected?: unknown;
+    },
+  ): never;
   sourceFor(
     s: HistoryServices,
     id: string,
@@ -315,5 +339,167 @@ export async function memoryDiff(
     ...(!fromSnap.value || !toSnap.value ? { metadataUnavailable: true } : {}),
     changed: Object.keys(fields).length > 0,
     fields,
+  };
+}
+
+const BLAME_CURSOR = /^([dp]):([1-9][0-9]{0,8})$/;
+
+function blameNote(source: HistorySource, note: HistoryNote) {
+  const { id, record, value } = note;
+  const base = {
+    id,
+    scope: value.scope!,
+    ...(value.from === undefined ? {} : { movedFrom: value.from }),
+  };
+  const needsHistory =
+    value.from !== undefined || value.previous.at(-1)?.text === value.text;
+  const target = value.textRevision ?? record.revision;
+  let compacted = false;
+  let event: StateEvent | undefined;
+  try {
+    if (needsHistory) {
+      const page = source.state.history({ key: record.key, limit: 501 });
+      for (const candidate of page) {
+        const snap = eventValue(candidate);
+        if (snap?.text !== value.text || snap.deleted) break;
+        event = candidate;
+      }
+      if (event && event.revision > 1 && event === page.at(-1))
+        event = undefined;
+    } else {
+      const hit = source.state.history({
+        key: record.key,
+        before: target + 1,
+        limit: 1,
+      })[0];
+      if (hit?.revision === target && eventValue(hit)?.text === value.text)
+        event = hit;
+    }
+  } catch (error) {
+    if (!isCheckpointRequired(error)) throw error;
+    compacted = true;
+  }
+  if (event)
+    return {
+      compacted,
+      row: {
+        ...base,
+        revision: event.revision,
+        at: event.at,
+        actor: actorOf(event.actor),
+      },
+    };
+  const known = needsHistory
+    ? record.revision === 1
+    : target === record.revision;
+  return {
+    compacted,
+    row: {
+      ...base,
+      ...(compacted ? { compacted: true } : {}),
+      ...(known
+        ? {
+            revision: record.revision,
+            actor: actorOf(record.updatedBy),
+            at: record.updatedAt,
+          }
+        : {
+            unavailable: true,
+            ...(needsHistory
+              ? {}
+              : {
+                  revision: target,
+                  ...(value.textAt ? { at: value.textAt } : {}),
+                }),
+          }),
+    },
+  };
+}
+
+export async function memoryBlame(
+  args: {
+    input: {
+      scope: string;
+      level?: HistoryLevel;
+      after?: string;
+      limit?: number;
+    };
+    config?: unknown;
+    services: HistoryServices;
+  },
+  deps: HistoryDeps,
+): Promise<Record<string, unknown>> {
+  const { input, config = {}, services } = args;
+  const match =
+    input.after === undefined ? null : BLAME_CURSOR.exec(input.after);
+  if (input.after !== undefined && !match)
+    deps.fail("INPUT_INVALID", "Invalid blame cursor.");
+  const startTag = match?.[1] as "d" | "p" | undefined;
+  const startBefore = match ? Number(match[2]!) : undefined;
+  const sources: { tag: "d" | "p"; source: HistorySource }[] = [];
+  if (input.level !== "project")
+    sources.push({ tag: "d", source: deps.deviceSource(services.state) });
+  if (input.level === "project") deps.requireProject(services);
+  if (
+    input.level === "project" ||
+    (input.level === undefined && services.levels.inProject)
+  ) {
+    const own = await deps.ownProject(services);
+    if (own) sources.push({ tag: "p", source: own });
+  }
+  const limit = input.limit ?? deps.notesDefault;
+  const entries: Record<string, unknown>[] = [];
+  let bytes = 64;
+  let compacted = false;
+  let truncated = false;
+  let next: string | undefined;
+  let started = startTag === undefined;
+  for (const { tag, source } of sources) {
+    if (!started) {
+      if (tag !== startTag) continue;
+      started = true;
+    }
+    const before = tag === startTag ? startBefore : undefined;
+    const records = deps.notePage(source, {
+      ...(before === undefined ? {} : { before }),
+      limit: deps.searchWindow,
+      descending: true,
+    });
+    const index = deps.readReplacements(source, records);
+    for (const note of records) {
+      if (
+        note.value.deleted === true ||
+        note.value.status !== undefined ||
+        note.value.scope !== input.scope ||
+        deps.replacers(index, note, config).length > 0
+      )
+        continue;
+      if (entries.length >= limit) {
+        truncated = true;
+        break;
+      }
+      const blamed = blameNote(source, note);
+      compacted ||= blamed.compacted;
+      const size = deps.serializedBytes(blamed.row) + 1;
+      if (entries.length > 0 && bytes + size > deps.listBytes) {
+        truncated = true;
+        break;
+      }
+      entries.push(blamed.row);
+      bytes += size;
+      next = `${tag}:${note.number}`;
+    }
+    if (!truncated && records.length === deps.searchWindow) {
+      truncated = true;
+      next = `${tag}:${records.at(-1)!.number}`;
+    }
+    if (truncated) break;
+  }
+  return {
+    scope: input.scope,
+    entries,
+    truncated,
+    ...(truncated && next !== undefined ? { next } : {}),
+    ...(compacted ? { compacted: true } : {}),
   };
 }

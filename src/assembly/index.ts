@@ -361,6 +361,7 @@ const DEVICE_MEMORY_OPS = new Set([
   "memory.list",
   "memory.show",
   "memory.diff",
+  "memory.blame",
   "memory.proposals",
   "memory.add",
 ]);

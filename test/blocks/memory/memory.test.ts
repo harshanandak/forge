@@ -690,7 +690,7 @@ test("an edit is a partial update: omitted metadata is kept, and clearing is exp
   expect(await found({})).toBe(1);
 }, 60_000);
 
-test("diff preserves an older device store and its permissions", async () => {
+test("diff and blame preserve an older device store and its permissions", async () => {
   const { h, agent } = await open();
   mkdirSync(h.deviceRoot, { recursive: true, mode: 0o700 });
   const path = join(h.deviceRoot, "records.sqlite");
@@ -713,5 +713,9 @@ test("diff preserves an older device store and its permissions", async () => {
   expect(
     done(await h.call("memory.diff", { id: "device/note-1" }, agent)),
   ).toMatchObject({ status: "not_found" });
+  expect(snapshot()).toEqual(before);
+  expect(
+    done(await h.call("memory.blame", { scope: "alpha" }, agent)),
+  ).toMatchObject({ entries: [] });
   expect(snapshot()).toEqual(before);
 }, 30000);
