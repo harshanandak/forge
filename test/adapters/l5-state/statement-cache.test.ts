@@ -82,8 +82,8 @@ test("open connection refuses reads, snapshots, and transactions when the store 
         "forge/work",
         "issue:work-1",
         { id: "work-1", title: "Original", status: "open" },
-        0,
         { kind: "agent", id: "tester" },
+        0,
       );
       return { path, db: opened.handle.value, handle: opened.handle };
     };
