@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { isUpCommand } from "../src/assembly/up-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -44,10 +43,13 @@ async function main(): Promise<void> {
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
   if (
-    !isUpCommand(argv) &&
     daemonMode !== "0" &&
     argv[0] !== "--mcp" &&
-    argv[0] !== "--hook"
+    argv[0] !== "--hook" &&
+    !(
+      (argv.includes("up") || argv.includes("project.up")) &&
+      (await import("../src/assembly/up-command.ts")).isUpCommand(argv)
+    )
   ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
