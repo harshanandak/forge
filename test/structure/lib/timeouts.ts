@@ -1,16 +1,9 @@
+import * as ts from "typescript/unstable/ast";
+import { member, parseFiles } from "./syntax.ts";
 import type { SourceFile, Violation } from "./repo.ts";
 import { TEST_FILE } from "./repo.ts";
 
-/**
- * Every test declares an explicit timeout: a third argument on the call (a number or a `{ timeout }`
- * options object), or a top-level `setDefaultTimeout(<number>)` earlier in the file. A configured
- * default is not enough, because the bunfig `timeout` was silently ignored in the past.
- */
-
-const FILE_DEFAULT = /^[ \t]*setDefaultTimeout\(\s*\d[\d_]*\s*\)/m;
-/** Modifiers that return the real test function: `test.each(table)(name, fn, timeout)`, `test.skipIf(cond)(...)`. */
-const CURRIED = ["each", "skipIf", "if", "todoIf"];
-const TEST_CALL = /(?<![\w.$])(?:test|it)((?:\.\w+)*)\s*\(/g;
+// Other structure guards still use maskLiterals. Timeout checks use syntax only.
 const LINE_END = /[\n\r\u2028\u2029]/;
 const REGEX_PREFIX =
   /(?<=[([{:;,=!&|?}*/%<>^~]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof))/y;
@@ -101,71 +94,95 @@ export function maskLiterals(text: string): string {
   return out;
 }
 
-/** Arguments of the call whose opening bracket is at `open`, split on top-level commas. */
-function callArguments(
-  code: string,
-  open: number,
-): { args: string[]; end: number } {
-  const args: string[] = [];
-  let depth = 0;
-  let argStart = open + 1;
-  for (let i = open; i < code.length; i += 1) {
-    const ch = code[i];
-    if (ch === "(" || ch === "[" || ch === "{") {
-      depth += 1;
-    } else if (ch === ")" || ch === "]" || ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        args.push(code.slice(argStart, i));
-        return { args, end: i + 1 };
-      }
-    } else if (ch === "," && depth === 1) {
-      args.push(code.slice(argStart, i));
-      argStart = i + 1;
-    }
+const curried = new Set(["each", "skipIf", "if", "todoIf"]);
+
+function registration(node: ts.CallExpression, names: Set<string>): boolean {
+  let fn = node.expression;
+  let applied = false;
+  if (ts.isCallExpression(fn)) {
+    applied = true;
+    fn = fn.expression;
   }
-  return { args, end: code.length };
+  let factory = false;
+  while (
+    ts.isPropertyAccessExpression(fn) ||
+    ts.isElementAccessExpression(fn)
+  ) {
+    const key = member(fn);
+    if (key === "skip" || key === "todo") return false;
+    if (key && curried.has(key)) factory = true;
+    fn = fn.expression;
+  }
+  return applied === factory && ts.isIdentifier(fn) && names.has(fn.text);
 }
 
-function lineOf(text: string, index: number): number {
-  return text.slice(0, index).split("\n").length;
-}
-
-export function findMissingTimeouts(files: readonly SourceFile[]): Violation[] {
+export async function findMissingTimeouts(
+  files: readonly SourceFile[],
+): Promise<Violation[]> {
   const violations: Violation[] = [];
-  for (const file of files) {
-    if (!TEST_FILE.test(file.path)) continue;
-    const code = maskLiterals(file.text);
-    const defaultAt =
-      FILE_DEFAULT.exec(code)?.index ?? Number.POSITIVE_INFINITY;
-    for (const match of code.matchAll(TEST_CALL)) {
-      const start = match.index;
-      const modifiers = (match[1] ?? "").split(".").filter(Boolean);
-      if (
-        modifiers.includes("skip") ||
-        modifiers.includes("todo") ||
-        start > defaultAt
-      )
-        continue;
-      let open = start + match[0].length - 1;
-      if (modifiers.some((m) => CURRIED.includes(m))) {
-        // test.each(table)(name, fn, timeout): the call is the second parenthesised group
-        const first = callArguments(code, open);
-        const next = /^\s*\(/.exec(code.slice(first.end));
-        if (next === null) continue;
-        open = first.end + next[0].length - 1;
+  await parseFiles(
+    files.filter((f) => TEST_FILE.test(f.path)),
+    (file, source) => {
+      const names = new Set(["test", "it"]);
+      for (const stmt of source.statements) {
+        if (
+          !ts.isImportDeclaration(stmt) ||
+          !ts.isStringLiteral(stmt.moduleSpecifier) ||
+          stmt.moduleSpecifier.text !== "bun:test"
+        )
+          continue;
+        const bindings = stmt.importClause?.namedBindings;
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const item of bindings.elements) {
+            if (
+              item.propertyName?.text === "test" ||
+              item.propertyName?.text === "it"
+            )
+              names.add(item.name.text);
+          }
+        }
       }
-      const timeout = callArguments(code, open).args[2]?.trim();
-      if (timeout === undefined || timeout === "") {
-        violations.push({
-          rule: "test-timeouts",
-          file: file.path,
-          line: lineOf(code, start),
-          message:
-            "test declares no explicit timeout; pass one as the third argument or call setDefaultTimeout(<ms>) at the top of the file",
-        });
+      function visit(node: ts.Node): void {
+        if (ts.isCallExpression(node) && registration(node, names)) {
+          const timeout = node.arguments?.[2];
+          if (
+            !timeout ||
+            ts.isStringLiteralLikeNode(timeout) ||
+            ts.isTemplateExpression(timeout) ||
+            ts.isRegularExpressionLiteral(timeout)
+          ) {
+            violations.push({
+              rule: "test-timeouts",
+              file: file.path,
+              line:
+                source.getLineAndCharacterOfPosition(node.getStart(source))
+                  .line + 1,
+              message:
+                "test declares no explicit timeout; pass one as the third argument or call setDefaultTimeout(<ms>) at the top of the file",
+            });
+          }
+        }
+        node.forEachChild(visit);
       }
-    }
-  }
+      for (const stmt of source.statements) {
+        if (
+          ts.isExpressionStatement(stmt) &&
+          ts.isCallExpression(stmt.expression)
+        ) {
+          const call = stmt.expression;
+          if (
+            ts.isIdentifier(call.expression) &&
+            call.expression.text === "setDefaultTimeout" &&
+            call.arguments?.length === 1 &&
+            call.arguments[0] &&
+            ts.isNumericLiteral(call.arguments[0]) &&
+            /^\d[\d_]*$/.test(call.arguments[0].getText(source))
+          )
+            break;
+        }
+        visit(stmt);
+      }
+    },
+  );
   return violations;
 }

@@ -1,8 +1,6 @@
 import { builtinModules } from "node:module";
-import { resolve } from "node:path";
 import * as ts from "typescript/unstable/ast";
-import { API } from "typescript/unstable/async";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
+import { member, parseFiles } from "./syntax.ts";
 import type { SourceFile, Violation } from "./repo.ts";
 import { CODE_FILE, isTestFile } from "./repo.ts";
 
@@ -221,16 +219,6 @@ function pureCrypto(node: ts.Node): boolean {
   );
 }
 
-function member(node: ts.Node): string | undefined {
-  if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  if (
-    ts.isElementAccessExpression(node) &&
-    ts.isStringLiteralLikeNode(node.argumentExpression)
-  )
-    return node.argumentExpression.text;
-  return undefined;
-}
-
 function moduleReference(node: ts.Node): ts.Node | undefined {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
     return node.moduleSpecifier;
@@ -253,35 +241,9 @@ export async function findPlatformViolations(
   files: readonly SourceFile[],
 ): Promise<Violation[]> {
   const violations: Violation[] = [];
-  const pure = files.filter((f) => isPureFile(f.path));
-  if (!pure.length) return [];
-  const mount = resolve("/.platform-boundary").replaceAll("\\", "/");
-  const config = mount + "/tsconfig.json";
-  const inputs = pure.map((file, i) => ({
-    file,
-    path: mount + "/" + i + "-" + file.path.split("/").at(-1),
-  }));
-  const virtual = Object.fromEntries(
-    inputs.map(({ file, path }) => [path, file.text]),
-  );
-  virtual[config] = JSON.stringify({
-    compilerOptions: {
-      allowJs: true,
-      noLib: true,
-      noResolve: true,
-      types: [],
-      moduleDetection: "force",
-    },
-    files: inputs.map((input) => input.path),
-  });
-  const api = new API({ fs: createVirtualFileSystem(virtual) });
-  try {
-    const snapshot = await api.updateSnapshot({ openProjects: [config] });
-    const project = snapshot.getProject(config);
-    if (!project) throw new Error("Missing platform guard parser project");
-    for (const { file, path } of inputs) {
-      const source = await project.program.getSourceFile(path);
-      if (!source) throw new Error("Missing parser input: " + file.path);
+  await parseFiles(
+    files.filter((f) => isPureFile(f.path)),
+    async (file, source, project) => {
       const report = (node: ts.Node, message: string): void => {
         violations.push({
           rule: "platform-boundary",
@@ -361,9 +323,7 @@ export async function findPlatformViolations(
             report(ref, `reads ambient ${ref.text}; use a port`);
         });
       }
-    }
-  } finally {
-    await api.close();
-  }
+    },
+  );
   return violations;
 }
