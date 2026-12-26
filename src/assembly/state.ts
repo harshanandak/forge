@@ -6,7 +6,9 @@ import {
   type UpgradeBackup,
 } from "../core/state/index.ts";
 import {
+  assertStoreCompatible,
   assertStoreSchema,
+  NewerStoreError,
   type StoreUpgrade,
 } from "../core/state/migrations.ts";
 import {
@@ -99,6 +101,19 @@ export class StateUnavailable extends ForgeFailure {
       retry: "never",
     });
     this.unavailable = unavailable;
+  }
+}
+
+function assertReadable(db: SqlDatabase): void {
+  try {
+    assertStoreCompatible(db);
+  } catch (error) {
+    if (error instanceof NewerStoreError) throw error;
+    throw new StateUnavailable({
+      kind: "unavailable",
+      reason: "Forge's stored data opened, but could not be read",
+      remedy: "Restore the store from a backup, then run the command again",
+    });
   }
 }
 
@@ -560,6 +575,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
+      if (!write) assertReadable(result.handle.value);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&
