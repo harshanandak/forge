@@ -211,9 +211,10 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
-    console.log("help-digests", [
-      ...new Set(cli(["--help", "--json"]).match(/[a-f0-9]{64}/g)),
-    ]);
+    console.log(
+      "help-base64",
+      Buffer.from(cli(["--help", "--json"])).toString("base64"),
+    );
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
       "a72a9f650131a0d4c1f4aca6f125896b40dbf048364768656eaa3a1c45a94f37",
     );
@@ -894,6 +895,8 @@ test("unfinished scope moves suggest the configured memory noun", () => {
       "forge/memory\n    rename:\n      memory: notes",
     ),
   );
+  const device = mkdtempSync(join(tmpdir(), "forge-move-device-"));
+  env.FORGE_DEVICE_ROOT = device;
   try {
     expect(
       spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
@@ -923,5 +926,6 @@ test("unfinished scope moves suggest the configured memory noun", () => {
     });
   } finally {
     removeQuietly(root);
+    removeQuietly(device);
   }
 }, 30_000);
