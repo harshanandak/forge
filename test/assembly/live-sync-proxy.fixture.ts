@@ -35,13 +35,17 @@ export function syncProxy(origin: string) {
         headers,
         body: req.body,
         redirect: "error",
-      });
+      }).catch(() => new Response(null, { status: 503 }));
     },
     websocket: {
       open(ws) {
         current = ws;
         const { upstream } = ws.data;
         upstream.onmessage = ({ data }) => {
+          if (data === "pong") {
+            ws.send("pong");
+            return;
+          }
           const frame = JSON.parse(String(data)) as Change;
           if (frame.type === "changed") {
             changes.push(frame);

@@ -7,7 +7,12 @@ import { PROJECT_ID } from "./cloud-fixture.ts";
 export const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 export const project = "loopback";
 
-export function profile(dir: string, name: string, blocks: string[]) {
+export function profile(
+  dir: string,
+  name: string,
+  blocks: string[],
+  timeout = 6000,
+) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
   mkdirSync(home, { mode: 0o700 });
@@ -49,7 +54,7 @@ export function profile(dir: string, name: string, blocks: string[]) {
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
-      timeout: 6000,
+      timeout,
       ...(input === undefined ? {} : { input }),
     });
     let reply: ResultEnvelope;
