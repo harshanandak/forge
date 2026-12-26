@@ -70,6 +70,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-dump": {
+      "cli": "remote.dump",
+      "args": ["url"],
+      "input": "schemas/remote-dump-input.json",
+      "output": "schemas/remote-dump-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-provision": {
       "cli": "remote.provision",
       "args": ["url"],

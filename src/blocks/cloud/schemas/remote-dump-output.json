@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "pages": { "type": "integer", "minimum": 1 },
+    "path": { "type": "string" }
+  },
+  "required": ["pages", "path"]
+}

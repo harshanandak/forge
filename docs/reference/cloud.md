@@ -464,6 +464,12 @@ A `logged-out` result lists the origin and project, and includes `tokenId` only 
 
 ## Dump and restore in pages
 
+Run `forge remote dump <origin> --project <project> --admin-token-file <private-file> --out <new-folder>` for v2.
+The command returns only the page count and private folder path. Each file from `000000.json` onward
+holds one restore body. Never restore a folder containing `.incomplete`. On `DUMP_CHANGED`, pause writes
+and retry in a new folder. Six tables of 30,000 rows bound the export to 180,000 pages.
+For v3 use `cloud/scripts/v3-backup.mjs`.
+
 Use pages when a project is too big for one dump. The limits are counted in SQL, not by loading rows.
 
 1. `GET dump?cursor=start` returns page 0. Each page is `{ format: "forge-cloud-dump-page/2", page, last, next, tables }` and its whole document, counted in UTF-8 bytes with its arrays, commas, metadata and cursor, is at most 4 MiB (`DUMP_PAGE_BYTES`) and never more than the 8 MiB restore body. A row is never split: a row that cannot fit alone with that envelope, or an empty or final page whose envelope alone is over the budget, is refused as `DUMP_TOO_LARGE` (413). The `next` cursor serializes `{ p, t, k, w }`: page number, table index, last key and export watermark. The watermark is a 32-character lowercase hexadecimal epoch, a dot and a zero-padded 19-digit mutation revision; a restore starts a fresh epoch. A cursor is at most 3,145,827 characters; `parseDump` refuses text over 8 MiB of UTF-8 before parsing.

@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,16 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     redirect = false,
     race = false;
   const calls: string[] = [],
-    secrets: string[] = [admin];
+    secrets: string[] = [admin, "private-record"];
+  const page = (n: number) => ({
+    format: fault === "format" ? "bad" : "forge-cloud-dump-page/2",
+    page: fault === "number" ? 5 : n,
+    last: n === 1,
+    next: n === 1 ? null : "a+b&c",
+    ...(fault === "large" && { extra: "x".repeat(4 * 1024 * 1024) }),
+    ...(fault === "echo" && { extra: admin }),
+    tables: { state_records: [{ body: "private-record" }] },
+  });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -36,6 +46,20 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       calls.push(path);
       if (req.headers.get("authorization") !== "Bearer " + admin)
         return new Response(null, { status: 401 });
+      if (path === "/p/a/dump") {
+        const cursor = new URL(req.url).searchParams.get("cursor");
+        if (req.method !== "GET" || !["start", "a+b&c"].includes(cursor ?? ""))
+          return new Response(null, { status: 400 });
+        if (fault === "INPUT_CONFLICT" || (cursor !== "start" && fault))
+          return Response.json(
+            { ok: false, error: { code: fault, message: admin } },
+            { status: 409 },
+          );
+        return Response.json({
+          ok: true,
+          value: page(cursor === "start" ? 0 : 1),
+        });
+      }
       if (redirect)
         return Response.redirect(new URL(req.url).origin + "/unexpected");
       if (deny)
@@ -112,6 +136,45 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     return { code, ...reply };
   }
   try {
+    const dump = (name: string) => run("dump", "--out", name);
+    const folder = join(cwd, "backup");
+    expect((await dump("backup")).result).toEqual({ pages: 2, path: folder });
+    guard?.directory(folder);
+    const files = readdirSync(folder).sort();
+    expect(files).toEqual(["000000.json", "000001.json"]);
+    files.forEach((name, n) => {
+      const file = join(folder, name);
+      expect(privateEntry(file, false)).toBe(true);
+      guard?.file(file);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(page(n));
+    });
+    expect((await dump("backup")).code).not.toBe(0);
+    expect(calls).toHaveLength(2);
+    for (fault of [
+      "DUMP_CHANGED",
+      "OTHER",
+      "INPUT_CONFLICT",
+      "number",
+      "format",
+      "large",
+      "echo",
+    ]) {
+      const result = await dump(fault);
+      expect(result.code).not.toBe(0);
+      if (fault === "INPUT_CONFLICT" || fault === "DUMP_CHANGED")
+        expect(result.error).toMatchObject({ code: fault });
+      if (fault === "INPUT_CONFLICT")
+        expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
+      if (["number", "format", "large", "echo"].includes(fault))
+        expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
+      if (fault === "OTHER" || fault === "DUMP_CHANGED")
+        expect(readdirSync(join(cwd, fault)).sort()).toEqual([
+          ".incomplete",
+          "000000.json",
+        ]);
+    }
+    fault = "";
+    secrets.pop();
     const provision = (out: string) =>
       run(
         "provision",

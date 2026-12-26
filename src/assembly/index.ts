@@ -2356,6 +2356,7 @@ async function assemble(
   const deviceRemote = new Set([
     "cloud.remote-status",
     "cloud.remote-hold",
+    "cloud.remote-dump",
     "cloud.remote-provision",
     "cloud.remote-revoke",
   ]);
