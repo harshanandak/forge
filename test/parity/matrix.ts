@@ -544,6 +544,8 @@ export const ONLY: Readonly<
         "decision_supersede",
         "memory_accept",
         "memory_attach",
+        "memory_blame",
+        "memory_diff",
         "memory_export",
         "memory_forget",
         "memory_move",

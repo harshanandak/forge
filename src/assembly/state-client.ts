@@ -248,6 +248,7 @@ export function createStateClient(options: {
     },
     now: () => Date.now(),
     formatComment,
+    namespaceRevision: () => owner?.namespaceRevision(namespace) ?? 0,
     get: (key: string) => owner?.get(namespace, key),
     list: (prefix?: string) => owner?.list(namespace, prefix) ?? [],
     count: (prefix: string) => owner?.count(namespace, prefix) ?? 0,
