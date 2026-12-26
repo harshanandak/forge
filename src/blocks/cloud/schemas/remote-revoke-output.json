@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "released": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["released"]
+}
