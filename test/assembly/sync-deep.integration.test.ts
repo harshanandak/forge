@@ -217,7 +217,7 @@ test("deep sync", async () => {
           value: { body: string };
         }[];
         expect(records.map((r) => r.value.body)).toEqual(expected);
-        expect(records).toEqual((await a.issue("comments", { id }))["records"]);
+        expect((await a.issue("comments", { id }))["records"]).toEqual(records);
         delete env.NODE_OPTIONS;
       }
       expect(revision).toBe(5);
@@ -382,6 +382,7 @@ require("node:module").syncBuiltinESMExports()`,
         "--query",
         "marigold",
       ];
+      expect((await b.call(search))["hits"]).toHaveLength(1);
       expect((await b.call(search))["hits"]).toEqual(
         (await a.call(search))["hits"],
       );
