@@ -70,6 +70,7 @@ const FIELDS = [
   "input",
   "context",
   "dryRun",
+  "replayOnly",
   "closeRevision",
   "includeDeliveryPolicy",
   "snapshotRev",
@@ -181,6 +182,7 @@ export interface PreparedCommand {
   readonly context: BoundContext;
   readonly dispatchSession?: string;
   readonly writerSession?: Session;
+  readonly replayOnly?: true;
   readonly dryRun?: true;
   readonly closeRevision?: WriteCall["closeRevision"];
   readonly includeDeliveryPolicy?: true;
@@ -209,6 +211,9 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     "input" in call &&
     validateRequestId(call.requestId).ok &&
     validateOperationName(call.op).ok &&
+    (call.replayOnly === undefined ||
+      (call.replayOnly === true &&
+        (call.op === "issue.create" || call.op === "issue.comment"))) &&
     (call.dryRun === undefined || typeof call.dryRun === "boolean");
   const checked = closed ? validateAmbientContext(call.context) : undefined;
   if (!closed || !checked?.ok)
@@ -305,6 +310,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     ...(op === "cloud.head-write" && session !== undefined
       ? { writerSession: { ...session, device: host.device } }
       : {}),
+    ...(call.replayOnly === true ? { replayOnly: true as const } : {}),
     ...(call.dryRun === true ? { dryRun: true as const } : {}),
     ...(closeRevision === undefined ? {} : { closeRevision }),
     ...(includeDeliveryPolicy === undefined ? {} : { includeDeliveryPolicy }),
@@ -474,6 +480,7 @@ export function runCommand(
     const { db, owner } = host.open();
     guardLegacy(db, requestId, scoped);
     const writeCall = {
+      ...(call.replayOnly ? { replayOnly: true as const } : {}),
       requestId,
       principal: host.principal,
       input,

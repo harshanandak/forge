@@ -8,6 +8,7 @@ import {
   record,
   refused,
   replay,
+  expiredReplay,
   withDenialCapacity,
 } from "./issue-receipts.ts";
 import {
@@ -53,6 +54,7 @@ export function prepareReceipt(
 }
 
 export interface CommandWriteCall {
+  readonly replayOnly?: boolean | undefined;
   readonly identity: ReceiptIdentity;
   readonly recheck: () => void;
   readonly expiresAt: number | undefined;
@@ -82,6 +84,7 @@ export function commandWrite<Fields, Result>(
     replayed?.(prior as Result);
     return prior as Result;
   }
+  if (call.replayOnly) expiredReplay(false);
   let fields: Fields;
   try {
     fields = check();
