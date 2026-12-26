@@ -1,3 +1,4 @@
+import { commandsFor, type McpCandidate } from "../../contract/mcp.ts";
 import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
 import {
@@ -135,7 +136,10 @@ const RECHECK_UNAVAILABLE = {
 };
 
 type Run = { stdout: string; exitCode: number | null };
-type Operation = { blockId: string; declaredOp: string; op: string };
+type Operation = Pick<
+  McpCandidate,
+  "blockId" | "declaredOp" | "op" | "declaration"
+>;
 type BaselineEntry = { revision: number; pendingCount: number };
 export type DecisionBaseline = ReadonlyMap<string, BaselineEntry>;
 
@@ -746,6 +750,7 @@ function readShownDigests(file: string): Set<string> | undefined {
 function collectStopFindings(
   matched: readonly Readonly<Record<string, unknown>>[],
   baseline: DecisionBaseline | undefined,
+  operations: readonly Operation[] = [],
 ): { messages: string[]; keys: string[] } {
   const messages: string[] = [];
   const keys: string[] = [];
@@ -757,7 +762,7 @@ function collectStopFindings(
     const missing = pendingTargetsOf(decision);
     if (missing.length > 0) {
       messages.push(
-        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run forge decision doc-sync ${id} --expect-revision ${rev} --pr <pr> after merge (obligations clear only on verified merge).`,
+        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run ${commandsFor(operations, "decision.doc-sync", (e) => e.blockId === "forge/memory")[0] ?? "forge decision doc-sync"} ${id} --expect-revision ${rev} --pr <pr> after merge (obligations clear only on verified merge).`,
       );
       for (const target of missing) keys.push(findingDigest(id, rev, target));
       continue;
@@ -780,16 +785,19 @@ function collectStopFindings(
 export function evaluateStopFindings(
   matched: readonly Readonly<Record<string, unknown>>[],
   baseline: DecisionBaseline | undefined,
+  operations: readonly Operation[] = [],
 ): string[] {
-  return collectStopFindings(matched, baseline).messages;
+  return collectStopFindings(matched, baseline, operations).messages;
 }
 
+type Matched = readonly Readonly<Record<string, unknown>>[];
+type StopCatalog = { matched: Matched; operations: readonly Operation[] };
 export type StopReader = (
   target: string,
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
-) => Promise<readonly Readonly<Record<string, unknown>>[]>;
+) => Promise<Matched | StopCatalog>;
 
 export async function readIssueForMatch(
   command: (args: string[]) => Promise<Run>,
@@ -826,7 +834,7 @@ async function readMatchedDecisions(
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
-): Promise<readonly Readonly<Record<string, unknown>>[]> {
+): Promise<Matched | StopCatalog> {
   const deadline = Date.now() + RECHECK_TIMEOUT_MS;
   const run = createCliRunner(target, session, RECHECK_TIMEOUT_MS, signal);
   const command = (args: string[]) => run(args, deadline - Date.now());
@@ -843,9 +851,12 @@ async function readMatchedDecisions(
     () => collectStableDecisions(decisionListOp, invoke, "superseded"),
     { allSuccessors: true },
   );
-  return matchAdoptedDecisions(linked, touchedIds, (id) =>
-    readIssueForMatch(command, issueShowOp, id),
-  );
+  return {
+    operations,
+    matched: await matchAdoptedDecisions(linked, touchedIds, (id) =>
+      readIssueForMatch(command, issueShowOp, id),
+    ),
+  };
 }
 
 export async function recheckStop(
@@ -865,14 +876,16 @@ export async function recheckStop(
   const base = stamp(device, at.target, at.session);
   const baseline = readBaseline(base + ".decisions");
   const deadline = now() + RECHECK_TIMEOUT_MS;
-  let matched: readonly Readonly<Record<string, unknown>>[];
+  let result: Matched | StopCatalog;
   try {
-    matched = await reader(at.target, at.session, touchedIds, signal);
+    result = await reader(at.target, at.session, touchedIds, signal);
   } catch {
     return RECHECK_UNAVAILABLE;
   }
   if (now() >= deadline) return RECHECK_UNAVAILABLE;
-  const { messages, keys } = collectStopFindings(matched, baseline);
+  const { matched, operations } =
+    "matched" in result ? result : { matched: result, operations: [] };
+  const { messages, keys } = collectStopFindings(matched, baseline, operations);
   if (messages.length === 0) return allow;
   const reminder = messages.join(" ").replace(/\s+/g, " ").trim();
   const shownFile = base + ".stop-shown";

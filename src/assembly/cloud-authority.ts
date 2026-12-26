@@ -294,9 +294,11 @@ export async function deviceNoteWarnings(
     root,
     stateRoot,
     localState,
+    commandsFor,
     inProject,
   }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState"> & {
     readonly inProject: boolean;
+    readonly commandsFor?: (op: string) => readonly string[];
   },
   blockId: string,
   declared: string,
@@ -305,7 +307,7 @@ export async function deviceNoteWarnings(
 ): Promise<Warning[]> {
   if (blockId === "forge/cloud")
     return CONNECTS.has(declared)
-      ? localNoteWarnings(localState, "connect")
+      ? localNoteWarnings(localState, "connect", commandsFor)
       : [];
   if (
     blockId !== MEMORY_BLOCK ||
@@ -319,7 +321,7 @@ export async function deviceNoteWarnings(
   } catch {
     connected = true;
   }
-  return connected ? [localReadWarning(declared)] : [];
+  return connected ? [localReadWarning(declared, commandsFor)] : [];
 }
 
 /** The cloud's envelope for a bound project's served operation; undefined when the local runtime should run. */

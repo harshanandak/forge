@@ -70,7 +70,6 @@ import {
   formatProblem as schemaDiagnostic,
 } from "../contract/input-error.ts";
 import {
-  cliWords,
   CORE_NOUNS,
   nounCollisions,
   nounRefusal,
@@ -87,6 +86,7 @@ import {
 } from "../generated/validators.ts";
 import {
   cliOperation,
+  commandsFor,
   renamedOperation,
   type McpCandidate,
 } from "../contract/mcp.ts";
@@ -1240,19 +1240,6 @@ async function assemble(
       retry: failure?.retry ?? "never",
     });
   }
-  function commandsFor(
-    candidates: readonly McpCandidate[],
-    declaredOp: string,
-    include?: (entry: McpCandidate) => boolean,
-  ): readonly string[] {
-    return candidates
-      .filter(
-        (entry) =>
-          entry.declaredOp === declaredOp && (!include || include(entry)),
-      )
-      .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
-  }
-
   function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
     const ignoredConfig = new Map<
@@ -4480,13 +4467,15 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
-        const instanceCommands = (instance: string) => (declaredOp: string) =>
+        const instanceCommands = (instance?: string) => (declaredOp: string) =>
           commandsFor(
             current.candidates,
             declaredOp,
             (entry) =>
               entry.builtin === true &&
-              current.catalog.resolve(entry.op).operation.instance === instance,
+              (instance === undefined ||
+                current.catalog.resolve(entry.op).operation.instance ===
+                  instance),
           );
         let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
@@ -4497,7 +4486,11 @@ async function assemble(
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             if (current.blocks.get(instance)?.shipped)
-              clients.commandsFor = instanceCommands(instance);
+              clients.commandsFor = (declaredOp: string) =>
+                current.blocks.get(instance)?.manifest.id === "forge/agent" &&
+                declaredOp === "memory.rules"
+                  ? instanceCommands()(declaredOp)
+                  : instanceCommands(instance)(declaredOp);
             let namespace: string | undefined;
             if (
               workOperation === "lane.start" &&
@@ -5371,6 +5364,12 @@ async function assemble(
               stateRoot,
               localState: () => projectState.acquire(false, signal),
               inProject: call.inProject,
+              commandsFor:
+                target.blockId === "forge/cloud"
+                  ? instanceCommands()
+                  : instanceCommands(
+                      current.catalog.resolve(request.op).operation.instance,
+                    ),
             },
             target.blockId,
             target.declaredOp ?? "",

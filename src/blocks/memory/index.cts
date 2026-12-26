@@ -954,16 +954,23 @@ function readReplacements(
 function activeReplacer(source: Source, note: Note, config: MemoryConfig) {
   return replacers(readReplacements(source, [note]), note, config)[0];
 }
-function movedPointer(to: string) {
+const showCommand = (services: Services) =>
+  services.commandsFor?.("memory.show")[0] ?? "forge memory show";
+function movedPointer(to: string, services: Services) {
   const project = parseRef(to)?.project;
   return {
     status: "moved" as const,
     to,
-    next: `Run forge memory show ${to} from a host ${project ? `inside project ${project}` : "on this device"}.`,
+    next: `Run ${showCommand(services)} ${to} from a host ${project ? `inside project ${project}` : "on this device"}.`,
   };
 }
 /** Follow only into this host's project, and never resolve a second tombstone. */
-function followMoved(source: Source, record: StateRecord, project?: Source) {
+function followMoved(
+  services: Services,
+  source: Source,
+  record: StateRecord,
+  project?: Source,
+) {
   const original = noteOf(source, record);
   const to = original.value.movedTo;
   if (!original.value.deleted || to === undefined)
@@ -974,12 +981,12 @@ function followMoved(source: Source, record: StateRecord, project?: Source) {
     ref?.level !== "project" ||
     project.prefix !== `project/${ref.project}`
   )
-    return movedPointer(to);
+    return movedPointer(to, services);
   const destination = project.state.get(noteKey(ref.number));
-  if (!destination) return movedPointer(to);
+  if (!destination) return movedPointer(to, services);
   const note = noteOf(project, destination);
   if (note.value.deleted && note.value.movedTo !== undefined)
-    return movedPointer(note.value.movedTo);
+    return movedPointer(note.value.movedTo, services);
   return { source: project, ...note, movedFrom: original.id };
 }
 /**
@@ -1819,8 +1826,8 @@ module.exports = {
       "Before a task, search memory for its topic; prefer hits scoped " +
         (scope === "general" ? "general" : scope + " or general") +
         ".",
-      'forge memory search "<topic>"',
-      "forge memory show <id>",
+      `${services.commandsFor?.("memory.search")[0] ?? "forge memory search"} "<topic>"`,
+      `${showCommand(services)} <id>`,
     ].join("\n");
     const lines: string[] = [];
     const selected: { id: string; revision: number; scope: string }[] = [];
@@ -2003,7 +2010,7 @@ module.exports = {
         for (const original of records) {
           const resolved =
             original.value?.deleted && ids.has(original.id)
-              ? followMoved(source, original.record, project)
+              ? followMoved(services, source, original.record, project)
               : { source, ...original };
           if ("status" in resolved) {
             moved.push({ id: original.id, ...resolved });
@@ -2167,7 +2174,7 @@ module.exports = {
     if (responseOmissions)
       warnings.push({
         code: "ATTACH_RESPONSE_LIMIT",
-        message: `${responseOmissions} asked note${responseOmissions === 1 ? "" : "s"} exceeded the response limit; request them again in another call.${oversized ? ` Read an individually oversized note in full with forge memory show ${oversized}.` : ""}`,
+        message: `${responseOmissions} asked note${responseOmissions === 1 ? "" : "s"} exceeded the response limit; request them again in another call.${oversized ? ` Read an individually oversized note in full with ${showCommand(services)} ${oversized}.` : ""}`,
       });
     const packet = fence(lines.join("\n"), "memory:attach");
     const packetSize = measure(packet.text);
@@ -2877,6 +2884,7 @@ module.exports = {
     const initial = found.source.state.get(noteKey(found.number));
     if (!initial) return { status: "not_found" as const };
     const resolved = followMoved(
+      services,
       found.source,
       initial,
       (initial.value as NoteValue).movedTo !== undefined &&
@@ -2893,7 +2901,7 @@ module.exports = {
             status: "forgotten" as const,
             ...audit(value.approval, `memory:${qualified(input.id)}`),
           }
-        : movedPointer(value.movedTo);
+        : movedPointer(value.movedTo, services);
     const index = readReplacements(source, [resolved]);
     const replacedBy = replacers(index, resolved, config);
     if (

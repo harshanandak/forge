@@ -1,3 +1,4 @@
+import { evaluateStopFindings } from "../../src/assembly/agent-config/orientation.ts";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -212,7 +213,7 @@ test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "dff49bd32c47f620a660a7d7ebed744f28b115048bf2d754bd3e80e558f770ce",
+      "745ae5c8c18ab085dc4a0e88b2cfdd006c8ccbd70703cb74c12414df1b024ab1",
     );
   } finally {
     removeQuietly(root);
@@ -920,6 +921,75 @@ test("unfinished scope moves suggest the configured memory noun", () => {
         next: "forge notes move --scope alpha --to project --limit 1",
       },
     });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 30_000);
+
+test("renamed groups supply startup, moved note, guard and help commands", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes\n      decision: ruling",
+    ) +
+      `  agent:
+    source:
+      builtin: forge/agent
+    rename:
+      agent: assistant
+    config:
+      adapters:
+        - id: plain
+          detect: [PLAIN]
+          guard:
+            kind: none
+`,
+  );
+  const device = mkdtempSync(join(tmpdir(), "forge-hints-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    const {
+      result: { id },
+    } = JSON.parse(
+      cli(["notes", "add", "--input", '{"text":"example","level":"project"}']),
+    ) as { result: { id: string } };
+    const rules = cli(["notes", "rules"]);
+    cli([
+      "notes",
+      "move",
+      "--input",
+      JSON.stringify({ id, to: "device", expectRevision: 1 }),
+    ]);
+    const shown = cli(["notes", "show", id]);
+    const guard = cli(["assistant", "guard", "plain"]);
+    expect(cli(["notes", "show", "--help"])).toContain(
+      "forge notes search --input -",
+    );
+    const help = cli(["--help"]);
+    const {
+      result: { operations },
+    } = JSON.parse(cli(["--help", "--json"])) as {
+      result: {
+        operations: NonNullable<Parameters<typeof evaluateStopFindings>[2]>;
+      };
+    };
+    expect(
+      evaluateStopFindings(
+        [{ id: "D", revision: 1, pendingDocTargets: ["a"] }],
+        undefined,
+        operations,
+      )[0],
+    ).toContain("forge ruling doc-sync D");
+    expect(rules).toContain("forge notes search");
+    expect(rules).toContain("forge notes show");
+    expect(shown).toContain("Run forge notes show");
+    expect(guard).toContain("forge assistant guard");
+    expect(guard).toContain("forge notes rules");
+    expect(help).toContain("forge notes search --input -");
   } finally {
     removeQuietly(root);
     removeQuietly(device);
