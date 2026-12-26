@@ -113,6 +113,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for config fallback coverage.",
   "test/assembly/deleted-store.integration.test.ts":
     "Launches selected Node for deleted store coverage.",
+  "test/assembly/device-stage1.integration.test.ts":
+    "Runs the Node CLI to check local folder help and foreground refusals.",
   "test/assembly/device-store-upgrade.integration.test.ts":
     "Runs the packaged CLI under Node to upgrade a device store.",
   "test/assembly/device-store.integration.test.ts":
