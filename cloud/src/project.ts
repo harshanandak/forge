@@ -4358,9 +4358,11 @@ export class Project {
     recheck();
     let pending: Promise<void> | undefined;
     const provision = () => {
-      if (principal[0] !== "owner" || this.#provisioned) return;
-      if (this.#storage.kv) this.#storage.kv.put(PROVISIONED, true);
+      if (principal[0] !== "owner" || this.#provisioned) return false;
+      const kv = this.#storage.kv;
+      if (kv) kv.put(PROVISIONED, true);
       else pending = this.#storage.put(PROVISIONED, true);
+      return kv !== undefined;
     };
     try {
       return this.#lease(
@@ -4378,7 +4380,10 @@ export class Project {
         expiresAt,
       );
     } finally {
-      if (pending) await pending;
+      if (pending) {
+        await pending;
+        this.#provisioned = true;
+      }
     }
   }
 
@@ -4449,7 +4454,7 @@ export class Project {
   #lease(
     command: LeaseCommand,
     checkExpiry: () => void,
-    provision: () => void,
+    provision: () => boolean,
     requireArm: () => void,
     expiresAt?: number,
   ): LeaseRecord {
@@ -4478,17 +4483,18 @@ export class Project {
     }
     requireArm();
     const commit = <T>(work: () => T) => {
+      let provisioned = false;
       const result = withDenialCapacity(
         this.#open().db,
         expiresAt,
         checkExpiry,
         () => {
           const value = work();
-          provision();
+          provisioned = provision();
           return value;
         },
       );
-      if (this.#storage.kv) this.#provisioned = true;
+      if (provisioned) this.#provisioned = true;
       return result;
     };
     try {

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { writableStore } from "../../cloud/src/store.ts";
+import { hasV2Data, PROVISIONED, STAGED } from "../../cloud/src/v3-store.ts";
 import { guardFixture } from "./v3-project.fixture.ts";
 
 const owner = {
@@ -62,6 +64,79 @@ test("a failed provisioning write rolls back the first refusal receipt", async (
   f.restart(false);
   expect((await f.send("renew", input, owner)).status).toBe(500);
   expect(f.db.query("SELECT * FROM domain_cloud_requests").all()).toEqual([]);
+  expect((await f.send("status")).body).toMatchObject({
+    value: { initialized: false },
+  });
+}, 30_000);
+
+test("an unprovisioned project rejects token writes and remains restorable", async () => {
+  const f = guardFixture();
+  f.restart(false);
+  const authorization = `Bearer fct_${"a".repeat(16)}.${"b".repeat(43)}`;
+  expect(await f.send("claim", input, { authorization })).toMatchObject({
+    status: 401,
+    body: { error: { code: "AUTH_INVALID" } },
+  });
+  expect(f.values.has(PROVISIONED)).toBe(false);
+  expect(
+    hasV2Data(
+      writableStore(f.storage),
+      f.values.get(PROVISIONED),
+      f.values.get(STAGED),
+    ),
+  ).toBe(false);
+}, 30_000);
+
+for (const kv of [false, true]) {
+  test(`only the first owner write stores the marker with kv ${kv}`, async () => {
+    const f = guardFixture();
+    let writes = 0;
+    const put = (key: string, value: unknown) => {
+      if (key === PROVISIONED) writes++;
+      f.values.set(key, value);
+    };
+    if (kv) Object.assign(f.storage, { kv: { put } });
+    else f.storage.put = async (key, value) => put(key, value);
+    f.restart(false);
+    expect((await f.send("claim", input, owner)).status).toBe(200);
+    expect(f.values.get(PROVISIONED)).toBe(true);
+    expect(writes).toBe(1);
+    const next = { ...input, requestId: "next" };
+    expect((await f.send("renew", next, owner)).status).toBe(200);
+    expect(writes).toBe(1);
+  }, 30_000);
+}
+
+test("a rejected pending marker put leaves provisioning unset", async () => {
+  const f = guardFixture();
+  const put = f.storage.put;
+  f.storage.put = (key, value) =>
+    key === PROVISIONED
+      ? Promise.reject(new Error("provisioning failed"))
+      : put(key, value);
+  f.restart(false);
+  expect((await f.send("claim", input, owner)).status).toBe(500);
+  expect(f.values.has(PROVISIONED)).toBe(false);
+  expect((await f.send("status")).body).toMatchObject({
+    value: { initialized: false },
+  });
+}, 30_000);
+
+test("a rollback after the marker write leaves the project uninitialized", async () => {
+  const f = guardFixture();
+  const transaction = f.storage.transactionSync;
+  Object.assign(f.storage, {
+    kv: { put: (key: string, value: unknown) => f.values.set(key, value) },
+  });
+  f.storage.transactionSync = (body) =>
+    transaction(() => {
+      const result = body();
+      if (f.values.delete(PROVISIONED)) throw new Error("commit failed");
+      return result;
+    });
+  f.restart(false);
+  expect((await f.send("claim", input, owner)).status).toBe(500);
+  expect(f.values.has(PROVISIONED)).toBe(false);
   expect((await f.send("status")).body).toMatchObject({
     value: { initialized: false },
   });
