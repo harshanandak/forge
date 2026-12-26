@@ -45,7 +45,6 @@ async function addRuleWhenFree(common: string, rule: string): Promise<void> {
   addRule(common, rule);
 }
 
-/** Keeps a project's live store out of Git through the repository's local exclude file. */
 export async function excludeStore(
   root: string,
   port: ProcessPort,
