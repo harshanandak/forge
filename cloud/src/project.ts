@@ -940,9 +940,10 @@ export class Project {
   readonly #ownProjects: readonly string[];
   readonly #memberCache = new Map<
     string,
-    { until: number; role: MemberRole | undefined }
+    { until: number; role: MemberRole }
   >();
-  readonly #pendingMembers = new Map<string, { readers: number }>();
+  readonly #pendingMembers = new Map<string, symbol>();
+  readonly #membershipReads = createCommandRateLimiter();
   #configuredOwner: string | undefined;
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
@@ -1379,6 +1380,25 @@ export class Project {
     return same(approver, this.#configuredOwner);
   }
 
+  #revokeApprover(project: string, input: Record<string, unknown>) {
+    const hasId = input.id !== undefined,
+      hasApprover = input.approver !== undefined;
+    if (hasId === hasApprover)
+      throw fail("INPUT_INVALID", "Exactly one of id or approver is required");
+    const presented = input.approver;
+    if (
+      hasApprover &&
+      (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
+    )
+      throw fail(
+        "INPUT_INVALID",
+        "approver must be 64 lowercase hex characters",
+      );
+    if (typeof presented === "string")
+      this.#invalidateMember(project, presented);
+    return presented;
+  }
+
   #invalidateMember(project: string, approver: string): void {
     this.#pendingMembers.delete(`${project}\0${approver}`);
     this.#memberCache.delete(`${project}\0${approver}`);
@@ -1391,11 +1411,6 @@ export class Project {
     if (approver == null || approver === this.#configuredOwner) return false;
     const entry = this.#memberCache.get(`${project}\0${approver}`);
     if (!entry || Date.now() >= entry.until) return undefined;
-    if (entry.role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
     return !roleAllows(entry.role, "write");
   }
 
@@ -1429,15 +1444,8 @@ export class Project {
         "Membership is no longer granted for this project",
       );
     const cacheKey = `${project}\0${approver}`;
-    const now = Date.now();
     const cached = fresh ? undefined : this.#memberCache.get(cacheKey);
-    if (cached !== undefined && now < cached.until) {
-      if (cached.role !== undefined) return cached.role;
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    }
+    if (cached && Date.now() < cached.until) return cached.role;
     if (
       directory.approverRole === undefined &&
       directory.isApproverMember === undefined
@@ -1448,8 +1456,9 @@ export class Project {
         retry: "safe",
       });
     for (let attempt = 0; attempt < 3; attempt++) {
-      const pending = this.#pendingMembers.get(cacheKey) ?? { readers: 0 };
-      pending.readers++;
+      if (!this.#membershipReads.take(cacheKey, Date.now(), false).allowed)
+        throw this.#membershipExpired();
+      const pending = Symbol();
       this.#pendingMembers.set(cacheKey, pending);
       try {
         let role: MemberRole | undefined;
@@ -1467,22 +1476,26 @@ export class Project {
             retry: "safe",
           });
         }
-        if (this.#pendingMembers.get(cacheKey) !== pending) continue;
-        this.#memberCache.set(cacheKey, {
-          until: Date.now() + MEMBER_RECHECK_MS,
-          role,
-        });
-        if (role === undefined)
+        if (this.#pendingMembers.get(cacheKey) !== pending) {
+          const newer = this.#memberCache.get(cacheKey);
+          if (newer && newer !== cached && Date.now() < newer.until && !fresh)
+            return newer.role;
+          continue;
+        }
+        if (role === undefined) {
+          this.#memberCache.delete(cacheKey);
           throw fail(
             "AUTH_FORBIDDEN",
             "Membership is no longer granted for this project",
           );
+        }
+        this.#memberCache.set(cacheKey, {
+          until: Date.now() + MEMBER_RECHECK_MS,
+          role,
+        });
         return role;
       } finally {
-        if (
-          --pending.readers === 0 &&
-          this.#pendingMembers.get(cacheKey) === pending
-        )
+        if (this.#pendingMembers.get(cacheKey) === pending)
           this.#pendingMembers.delete(cacheKey);
       }
     }
@@ -2962,22 +2975,7 @@ export class Project {
         if (route === "revoke") {
           const gone = (device: string, session: string) =>
             this.#presence.drop(device, session);
-          const hasId = input.id !== undefined,
-            hasApprover = input.approver !== undefined;
-          if (hasId === hasApprover)
-            throw fail(
-              "INPUT_INVALID",
-              "Exactly one of id or approver is required",
-            );
-          const presented = input.approver;
-          if (
-            hasApprover &&
-            (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
-          )
-            throw fail(
-              "INPUT_INVALID",
-              "approver must be 64 lowercase hex characters",
-            );
+          const presented = this.#revokeApprover(segments[2]!, input);
           let value:
             | { revoked: string[] }
             | ReturnType<typeof revokeV3Token>
@@ -3326,22 +3324,8 @@ export class Project {
         const input = object(await bounded(request));
         if (!(await this.#isProvisioned()))
           throw fail("INPUT_INVALID", "No such device token");
-        const hasId = input.id !== undefined,
-          hasApprover = input.approver !== undefined;
-        if (hasId === hasApprover)
-          throw fail(
-            "INPUT_INVALID",
-            "Exactly one of id or approver is required",
-          );
-        const presented = input.approver;
-        if (
-          hasApprover &&
-          (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
-        )
-          throw fail(
-            "INPUT_INVALID",
-            "approver must be 64 lowercase hex characters",
-          );
+        const presented = this.#revokeApprover(segments[2]!, input);
+        const hasId = input.id !== undefined;
         const id = hasId ? text(input, "id") : undefined;
         const { db, owner } = this.#openWrite(),
           now = Date.now();

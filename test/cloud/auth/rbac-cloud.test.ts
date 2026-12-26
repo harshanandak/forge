@@ -1,6 +1,8 @@
 import { read, commit } from "../state-input.fixture.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import * as legacy from "../../../cloud/src/issue-commands.ts";
+import { COMMAND_TOKEN_LIMIT } from "../../../cloud/src/command-rate-limit.ts";
 import * as commands from "../../../cloud/src/v3-commands.ts";
 import * as policy from "../../../cloud/src/merge-policy.ts";
 import { Project } from "../../../cloud/src/project.ts";
@@ -992,3 +994,203 @@ for (const route of [
     }
   }, 30000);
 }
+
+function memberWrite(
+  f: ReturnType<typeof fixture>,
+  approver: string,
+  requestId: string,
+) {
+  return f.project.fetch(
+    new Request(ORIGIN + "/p/p/mcp", {
+      method: "POST",
+      headers: {
+        "X-Forge-Owner": approver,
+        "X-Forge-Owner-Expires": String(start + day),
+      },
+      body: JSON.stringify(writeBody(requestId)),
+    }),
+  );
+}
+
+function writeBody(requestId: string) {
+  return {
+    op: "issue.create",
+    requestId,
+    input: { title: "Restricted" },
+    context: { actor: { kind: "human", id: "member" } },
+  };
+}
+
+for (const scenario of ["warm", "pending", "newer viewer"] as const) {
+  test(`MCP rejects stale membership after ${scenario} lookup`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const { approver, subject } = await f.enroll("user_Race", "member");
+      const revoke = async () => {
+        await f.directory.revokeMember("p", ISSUER, subject);
+        const response = await f.project.fetch(
+          new Request(ORIGIN + "/p/p/revoke", {
+            method: "POST",
+            body: JSON.stringify({ approver }),
+          }),
+        );
+        expect(response.status).toBe(200);
+      };
+      if (scenario === "warm") {
+        expect((await memberWrite(f, approver, "rbac-warm-cache")).status).toBe(
+          200,
+        );
+        await revoke();
+      } else {
+        f.lookups.mockImplementationOnce(async (request) => {
+          const answer = await f.original(request);
+          if (scenario === "pending") await revoke();
+          else {
+            f.change(subject, "viewer");
+            expect(
+              (await memberWrite(f, approver, "rbac-newer-role")).status,
+            ).toBe(403);
+          }
+          return answer;
+        });
+      }
+      expect((await memberWrite(f, approver, "rbac-stale-role")).status).toBe(
+        403,
+      );
+      expect((await memberWrite(f, approver, "rbac-follow-up")).status).toBe(
+        403,
+      );
+    } finally {
+      f.close();
+    }
+  }, 30_000);
+}
+
+test("directory invite redemption immediately admits a previously absent member", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const subject = "user_Invited";
+    const approver = await approverOf({ issuer: ISSUER, subject });
+    expect((await memberWrite(f, approver, "rbac-before-invite")).status).toBe(
+      403,
+    );
+    await f.enroll(subject, "member");
+    expect((await memberWrite(f, approver, "rbac-after-invite")).status).toBe(
+      200,
+    );
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+for (const path of ["v2", "MCP", "after prepareCloseProof"]) {
+  test(`viewer cannot write via ${path}`, async () => {
+    const f = fixture(path !== "v2");
+    const prepare = spyOn(commands, "prepareCloseProof");
+    try {
+      if (path !== "v2") await f.provision();
+      const { subject, approver, token } = await f.enroll(
+        "user_Viewer",
+        path === "after prepareCloseProof" ? "member" : "viewer",
+      );
+      if (path === "after prepareCloseProof")
+        prepare.mockImplementationOnce(() => {
+          f.change(subject, "viewer");
+          return Promise.resolve(undefined);
+        });
+      const reply =
+        path === "MCP"
+          ? await memberWrite(f, approver, "rbac-viewer-mcp")
+          : await f.send("/p/p/command", {
+              token,
+              json: writeBody("rbac-viewer-device"),
+            });
+      expect(reply.status).toBe(403);
+      if (path === "after prepareCloseProof")
+        expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      prepare.mockRestore();
+      f.close();
+    }
+  }, 30_000);
+}
+
+test("v2 viewer cannot open writable storage even before command recheck", async () => {
+  const f = fixture(false);
+  const run = spyOn(legacy, "runCommand");
+  try {
+    const { token } = await f.enroll("user_Viewer", "viewer");
+    run.mockImplementationOnce((_, host) => {
+      host.open();
+      return new Response();
+    });
+    const reply = await f.send("/p/p/command", {
+      token,
+      json: writeBody("rbac-open-viewer"),
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(reply.status).toBe(403);
+  } finally {
+    run.mockRestore();
+    f.close();
+  }
+}, 30_000);
+
+test("absent membership cannot cause unlimited directory reads", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const approver = await approverOf({
+      issuer: ISSUER,
+      subject: "user_Absent",
+    });
+    for (let i = 0; i < COMMAND_TOKEN_LIMIT; i++)
+      expect((await memberWrite(f, approver, "rbac-absent")).status).toBe(403);
+    expect((await memberWrite(f, approver, "rbac-absent")).status).toBe(503);
+    expect(
+      f.lookups.mock.calls.filter(
+        ([r]) => new URL(r.url).pathname === "/approver-member",
+      ),
+    ).toHaveLength(COMMAND_TOKEN_LIMIT);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("v2 revoke by approver clears membership for subsequent device requests", async () => {
+  const f = fixture(false);
+  try {
+    const { token, subject, approver } = await f.enroll(
+      "user_Legacy",
+      "member",
+    );
+    expect(
+      (await f.send("/p/p/command", { token, json: writeBody("rbac-v2-warm") }))
+        .status,
+    ).toBe(200);
+    await f.directory.revokeMember("p", ISSUER, subject);
+    expect(
+      (await f.send("/p/p/revoke", { token: ADMIN_TOKEN, json: { approver } }))
+        .status,
+    ).toBe(200);
+    const issued = await f.send("/p/p/devices", {
+      token: ADMIN_TOKEN,
+      json: {
+        device: "dev-reissued",
+        session: "sess-reissued",
+        ttlMs: day,
+        approver,
+      },
+    });
+    expect(issued.status).toBe(200);
+    const reply = await f.send("/p/p/command", {
+      token: String(f.jsonOf(issued.text).value?.token),
+      json: writeBody("rbac-v2-reissued"),
+    });
+    expect(reply.status).toBe(403);
+  } finally {
+    f.close();
+  }
+}, 30_000);
