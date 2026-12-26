@@ -1,8 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { rejects } from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,7 +18,17 @@ import { join } from "node:path";
 import { LocalState } from "../../src/assembly/state.ts";
 import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 
+import {
+  writePrivateFile,
+  securedFileOps,
+} from "../../src/adapters/store-sqlite/file-ops.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+
 setDefaultTimeout(30_000);
+const script = fileURLToPath(
+  new URL("../node-fixtures/state/private-store.mjs", import.meta.url),
+);
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "forge-first-"));
@@ -132,25 +145,10 @@ for (const recovery of [false, true])
 
 test("a killed creator leaves only private staging and the next writer succeeds", async () => {
   using f = fixture();
-  const child = spawnSync(
-    "node",
-    [
-      "--input-type=module",
-      "-e",
-      `
- import {LocalState} from "${new URL("../../src/assembly/state.ts", import.meta.url).href}";
- import {createSqliteStore} from "${new URL("../../src/adapters/store-sqlite/index.ts", import.meta.url).href}";
- const root=process.cwd();
- const store=createSqliteStore(root);
- const state=new LocalState(".forge/state.sqlite",{async open(options){
- const result=await store.open(options);
- if(result.ok)process.kill(process.pid,"SIGKILL");
- return result;
- }},undefined,undefined,root);
- await state.open(true);`,
-    ],
-    { cwd: f.root, encoding: "utf8" },
-  );
+  const child = spawnSync("node", [script, "kill"], {
+    cwd: f.root,
+    encoding: "utf8",
+  });
   expect(child.status, child.stderr).not.toBe(0);
   expect(existsSync(f.path)).toBe(false);
   const leftover = readdirSync(f.folder).find((name) =>
@@ -168,10 +166,82 @@ test("missing reads leave no folder and an empty public store is refused", async
     expect(await state.open(false)).toBeUndefined();
     expect(existsSync(f.folder)).toBe(false);
     mkdirSync(f.folder);
-    writeFileSync(f.path, "");
+    writePrivateFile(
+      f.path,
+      new Uint8Array(),
+      process.platform === "win32"
+        ? securedFileOps(privateFileGuard(windowsPrivateFiles()))
+        : undefined,
+    );
     await rejects(state.open(true), /empty/);
     expect(statSync(f.path).size).toBe(0);
   } finally {
     await state.close();
   }
+});
+
+test("an existing store waits for the publisher to remove its staging link", async () => {
+  using f = fixture();
+  const publisher = spawn("node", [script, "pause"], {
+    cwd: f.root,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const done = once(publisher, "exit");
+  const release = () => writeFileSync(join(f.root, "release"), "");
+  try {
+    await Promise.race([once(publisher.stdout, "data"), done]);
+    expect(statSync(f.path).nlink).toBe(2);
+    const state = new LocalState(
+      f.path,
+      undefined,
+      undefined,
+      undefined,
+      f.root,
+      undefined,
+      undefined,
+      () =>
+        openAuthorityLock(f.root, {
+          step(step) {
+            if (step === "begin") release();
+          },
+        }),
+    );
+    await write(state, "second");
+  } finally {
+    release();
+    expect((await done)[0]).toBe(0);
+  }
+  const reader = f.state();
+  try {
+    expect(
+      (await reader.open(false))!
+        .list("forge/test")
+        .map((row) => row.key)
+        .sort(),
+    ).toEqual(["pause", "second"]);
+  } finally {
+    await reader.close();
+  }
+});
+
+test("a permanent second link is still refused under authority", async () => {
+  using f = fixture();
+  await write(f.state(), "first");
+  linkSync(f.path, join(f.folder, "extra"));
+  await rejects(write(f.state(), "second"), /Hard-linked/);
+});
+
+test("a restore fence appearing during staging prevents publication into a missing path", async () => {
+  using f = fixture();
+  const fence = f.path + ".restore-lock";
+  await rejects(
+    write(
+      f.state(async () => {
+        writeFileSync(fence, "");
+      }),
+      "first",
+    ),
+    /fenced for restore/,
+  );
+  expect(existsSync(f.path)).toBe(false);
 });
