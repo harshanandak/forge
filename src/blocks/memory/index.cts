@@ -35,7 +35,8 @@ declare const fail: (
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
   require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
-const { memoryDiff } = require("./history.ts") as typeof import("./history.ts");
+const { memoryDiff, memoryBlame } =
+  require("./history.ts") as typeof import("./history.ts");
 const {
   SNAPSHOT_REV_INVALID_MESSAGE,
   SNAPSHOT_REV_PATTERN,
@@ -4809,10 +4810,24 @@ module.exports = {
   },
   "memory.diff": (args: Parameters<typeof memoryDiff>[0]) =>
     memoryDiff(args, historyDeps),
+  "memory.blame": (args: Parameters<typeof memoryBlame>[0]) =>
+    memoryBlame(args, historyDeps),
 };
 
 const historyDeps: import("./history.ts").HistoryDeps = {
+  searchWindow: SEARCH_WINDOW,
+  listBytes: LIST_BYTES,
+  notesDefault: NOTES_DEFAULT,
+  deviceSource,
   ownProject: (services) => ownProject(services as Services),
+  requireProject: (services) => requireProject(services as Services),
+  notePage: (source, options) => notePage(source, options),
+  readReplacements: (source, notes) =>
+    readReplacements(source, notes as readonly Note[]),
+  replacers: (index, note, config) =>
+    replacers(index as Replacements, note as Target, config as MemoryConfig),
+  serializedBytes,
+  fail,
   sourceFor: (services, id) => sourceFor(services as Services, id),
   followMoved: (source, record, project) =>
     followMoved(source, record, project),
