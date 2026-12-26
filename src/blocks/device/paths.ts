@@ -43,6 +43,7 @@ export function eligibleFolder(
     filesystem !== "local" ||
     resolvedPath !== path ||
     !absolute(home) ||
+    home.includes("/.") ||
     (home !== "/root" && !home.includes("/", 1)) ||
     !absolute(path) ||
     !path.startsWith(home + "/") ||

@@ -17,6 +17,12 @@ test("login checks supplement Forge caller isolation and allow local desktop ter
     "dropbear",
     "mosh-server",
     "telnetd",
+    "tmux: server",
+    "SCREEN",
+    "xrdp",
+    "Xvnc",
+    "code-server",
+    "wetty",
   ])
     expect(
       localLogin({}, 3, (pid) =>
@@ -53,6 +59,10 @@ test("only the current private folder grant allows its device until expiry or re
     ).toBeUndefined();
     expect(chosen(files, identity, op, 86400001)).toBeUndefined();
   }
+  const saved = data;
+  data = "{";
+  expect(chosen(files, identity, "read", 2)).toBeUndefined();
+  data = saved;
   const previous = chosen(files, identity, "read", 2);
   choose(files, identity, "/home/example/docs", 3);
   expect(chosen(files, identity, "read", 4)?.folderId).not.toBe(

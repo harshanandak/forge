@@ -164,6 +164,8 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
+    if (call.argv.some((arg) => arg === "device" || arg.startsWith("device.")))
+      return { v: 1, kind: "decline", reason: "foreground" };
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
     if (inputStdinIndex(call.argv) !== undefined)

@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import {
   createDeviceFiles,
+  deviceSource,
   nodeDeviceIdentity,
 } from "../adapters/fs/device-identity.ts";
 import {
@@ -10,7 +10,11 @@ import {
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_READ_BYTES,
 } from "../adapters/fs/device-read-files.ts";
-import { chosen, choose, forget, localLogin } from "../blocks/device/folder.ts";
+import { randomUUID } from "node:crypto";
+import { classify } from "../core/classify/classify.ts";
+import { escapeDisplayText } from "../contract/display-text.ts";
+import { localSeat } from "../adapters/fs/device-session.ts";
+import { chosen, choose, forget } from "../blocks/device/folder.ts";
 import { eligibleFolder, plainChildName } from "../blocks/device/paths.ts";
 import { deviceCommands } from "../blocks/device/commands.ts";
 import { digest, type OwnerApproval } from "../core/trust/index.ts";
@@ -18,24 +22,19 @@ import type { InvocationRequest, ResultEnvelope } from "../generated/types.ts";
 import { attendedTerminal, consumeOwnerApproval } from "./approval.ts";
 
 export { deviceCommands };
-function ancestor(pid: number) {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  const fields = /^\d+ \((.+)\) \S (\d+) /s.exec(stat);
-  if (!fields?.[1]) return;
-  return { name: fields[1], parent: Number(fields[2]) };
-}
 function codeDigest() {
   const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
   return digest(
     [
       "./device",
+      "../adapters/fs/device-session",
       "../blocks/device/commands",
       "../blocks/device/folder",
       "../blocks/device/paths",
       "../blocks/device/policy",
       "../adapters/fs/device-read-files",
     ]
-      .map((name) => digest(readFileSync(new URL(name + ext, import.meta.url))))
+      .map((name) => digest(deviceSource(new URL(name + ext, import.meta.url))))
       .join(""),
   ).slice(7);
 }
@@ -49,14 +48,21 @@ export async function deviceCall(
     ask: string,
   ) => Promise<OwnerApproval | undefined>,
   session: { home: string; attended(): boolean } = {
-    home: homedir(),
+    get home() {
+      return userInfo().homedir;
+    },
     attended: () =>
       attendedTerminal(
         process.env,
         process.stdin.isTTY === true,
         process.stderr.isTTY === true,
-      ) && localLogin(process.env, process.pid, ancestor),
+      ) && localSeat(process.env, process.pid, process.getuid!()),
   },
+  files: ReturnType<typeof createDeviceFiles> = createDeviceFiles(
+    deviceRoot,
+    undefined,
+    "device-access",
+  ),
 ): Promise<ResultEnvelope> {
   const { op, input } = request;
   const denied: ResultEnvelope = {
@@ -77,56 +83,100 @@ export async function deviceCall(
     warnings: [],
     result,
   });
+  if (!deviceCommands.some((entry) => entry.op === op)) return denied;
+  const id = randomUUID();
+  let held: ReturnType<typeof files.lock> | undefined;
   try {
-    if (
-      !foreground ||
-      request.caller !== "human" ||
-      !deviceCommands.some((entry) => entry.op === op)
-    )
+    held = files.lock();
+    const counter = "refused.txt";
+    const value = files.read(counter) ?? "0000000000 0000000000000";
+    if (!/^\d{10} \d{13}$/.test(value)) return denied;
+    const count = Number(value.slice(0, 10));
+    if (!foreground || request.caller !== "human") {
+      files.write(
+        counter,
+        String(Math.min(count + 1, 9999999999)).padStart(10, "0") +
+          " " +
+          Date.now(),
+      );
       return denied;
-    const device = nodeDeviceIdentity(deviceRoot).acquire();
-    const files = createDeviceFiles(deviceRoot, undefined, "device-access");
-    const audit = files.lock();
-    try {
-      if (!files.appendAudit) return denied;
-      files.appendAudit(JSON.stringify({ op, at: Date.now() }));
-    } finally {
-      audit.release();
     }
-    if (request.dryRun || process.platform !== "linux" || !session.attended())
-      return denied;
-    if (!input || typeof input !== "object" || Array.isArray(input))
-      return denied;
-    const path = "path" in input ? input.path : undefined;
-    const name = "name" in input ? input.name : undefined;
-    const identity = {
-      person: String(process.getuid!()),
-      device,
-      project: digest(root),
-      blockDigest: codeDigest(),
-    };
-    const operation = op === "device.read" ? "read" : "list";
-    const access = op === "device.read" || op === "device.list";
-    const grant = access
-      ? chosen(files, identity, operation, Date.now())
-      : undefined;
-    if (access && !grant) return denied;
-    if (op === "device.read" && !plainChildName(name)) return denied;
-    const target = grant?.path ?? path;
-    if (op !== "device.forget" && typeof target !== "string") return denied;
-    const binding = {
-      ...input,
-      identity,
-      folderId: grant?.folderId ?? null,
-      target: target ?? null,
-    };
-    const proof = await approve(
-      { ...request, input: binding },
-      JSON.stringify({ op, folder: target, file: name }),
+    if (!files.appendAudit) return denied;
+    files.appendAudit(
+      JSON.stringify({ kind: "attempt", id, op, at: Date.now(), count }),
     );
-    if (!proof || !consumeOwnerApproval(proof, op, binding)) return denied;
-    const lock = files.lock();
-    try {
+    const perform = async (): Promise<ResultEnvelope> => {
+      if (count) files.write(counter, "0000000000 " + value.slice(11));
+      held?.release();
+      held = undefined;
+      const device = nodeDeviceIdentity(deviceRoot).acquire();
+      if (request.dryRun || process.platform !== "linux" || !session.attended())
+        return denied;
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        return denied;
+      const path = "path" in input ? input.path : undefined;
+      const name = "name" in input ? input.name : undefined;
+      const key =
+        op === "device.choose"
+          ? "path"
+          : op === "device.read"
+            ? "name"
+            : undefined;
+      if (
+        Object.keys(input).length !== (key ? 1 : 0) ||
+        (key && !Object.hasOwn(input, key))
+      )
+        return denied;
+      const identity = {
+        person: String(process.getuid!()),
+        device,
+        project: digest(root),
+        blockDigest: codeDigest(),
+      };
+      const operation = op === "device.read" ? "read" : "list";
+      const access = op === "device.read" || op === "device.list";
+      const grant = access
+        ? chosen(files, identity, operation, Date.now())
+        : undefined;
+      if (access && !grant) return denied;
+      if (op === "device.read" && !plainChildName(name)) return denied;
+      const target = grant?.path ?? path;
+      if (op !== "device.forget" && typeof target !== "string") return denied;
+      const home = session.home;
+      const roots = {
+        home,
+        protectedRoots: [
+          deviceRoot,
+          join(home, ".forge"),
+          join(root, ".forge"),
+          process.env.FORGE_HOME ?? join(home, ".forge"),
+        ],
+      };
+      if (
+        typeof target === "string" &&
+        (!eligibleFolder(target, {
+          ...roots,
+          resolvedPath: target,
+          filesystem: "local",
+        }) ||
+          classify(target).hasNonPiiFinding)
+      )
+        return denied;
+      if (typeof name === "string" && classify(name).hasNonPiiFinding)
+        return denied;
+      const binding = {
+        ...input,
+        identity,
+        folderId: grant?.folderId ?? null,
+        target: target ?? null,
+      };
+      const proof = await approve(
+        { ...request, input: binding },
+        "Confirmation proves only that someone or something with a terminal on this account confirmed. " +
+          escapeDisplayText(JSON.stringify({ op, folder: target, file: name })),
+      );
+      if (!proof || !consumeOwnerApproval(proof, op, binding)) return denied;
+      held = files.lock();
       if (op === "device.forget") {
         forget(files);
         return success({ removed: true });
@@ -140,17 +190,8 @@ export async function deviceCall(
       if (access && !valid()) return denied;
       const reader = linuxDeviceFiles();
       if (!reader.supported) return denied;
-      const home = session.home;
       const opened = await reader.openChosenFolder(target, (evidence) =>
-        eligibleFolder(target, {
-          ...evidence,
-          home,
-          protectedRoots: [
-            deviceRoot,
-            join(home, ".forge"),
-            process.env.FORGE_HOME ?? join(home, ".forge"),
-          ],
-        }),
+        eligibleFolder(target, { ...roots, ...evidence }),
       );
       if (!opened.ok) return denied;
       const { folder } = opened;
@@ -163,7 +204,9 @@ export async function deviceCall(
           const result = await folder.list(MAX_DEVICE_LIST_ENTRIES);
           return result.ok && valid()
             ? success({
-                files: result.value.map((entry) => entry.name),
+                files: result.value.map((entry) =>
+                  escapeDisplayText(entry.name),
+                ),
                 truncated: result.truncated,
               })
             : denied;
@@ -172,17 +215,50 @@ export async function deviceCall(
         const result = await folder.read(name, MAX_DEVICE_READ_BYTES);
         return result.ok && valid()
           ? success({
-              text: new TextDecoder().decode(result.value.value),
-              truncated: result.truncated,
+              text: escapeDisplayText(
+                new TextDecoder().decode(result.value.value),
+              ),
             })
           : denied;
       } finally {
         await folder.close();
       }
-    } finally {
-      lock.release();
+    };
+    const result = await perform().catch(() => denied);
+    try {
+      held ??= files.lock();
+      files.appendAudit(
+        JSON.stringify({
+          kind: "result",
+          id,
+          outcome: result.ok ? "allowed" : "refused",
+        }),
+      );
+      return result;
+    } catch {
+      if (result.ok && op === "device.forget")
+        return {
+          ...result,
+          warnings: [{ code: "INTERNAL", message: "Audit result missing." }],
+        };
+      if (result.ok && op === "device.choose") {
+        try {
+          forget(files);
+        } catch {
+          return {
+            ...denied,
+            error: {
+              ...denied.error,
+              message: "A folder may still be chosen. Run forge device forget.",
+            },
+          };
+        }
+      }
+      return denied;
     }
   } catch {
     return denied;
+  } finally {
+    held?.release();
   }
 }

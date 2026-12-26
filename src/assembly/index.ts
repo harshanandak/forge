@@ -5856,7 +5856,7 @@ export function localCall(
       )
         assembly.reportCapture.capture(failure, "cli");
     },
-    captureSilentNouns: [REPORT_OP.split(".")[0]!],
+    captureSilentNouns: ["device", REPORT_OP.split(".")[0]!],
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },

@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     );
   const { runLocalCommand, dispatchLocalCommand, localCommandResult } =
     await import("../src/assembly/command.ts");
-  if (argv[0] === "--mcp") {
+  if (argv[0] === "--mcp" || argv[0] === "--hook") {
     let outputFailureCode: number | undefined;
     const exitCode = await runLocalCommand(argv, (code) => {
       outputFailureCode = code;
@@ -84,11 +84,14 @@ async function main(): Promise<void> {
   const { deviceCommands } = await import("../src/assembly/device.ts");
   const { withLocalCommandAssembly } = await import("../src/assembly/index.ts");
   process.exitCode = await localCommandResult(argv, () =>
-    withLocalCommandAssembly(true, (assembly) =>
-      dispatchLocalCommand(argv, assembly, {
+    withLocalCommandAssembly(true, async (assembly) => {
+      let invokedDevice = false;
+      const status = await dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
         list: (op) => [...deviceCommands, ...assembly.catalog.list(op)],
         invoke(request, signal, invoked) {
+          if (deviceCommands.some((entry) => entry.op === request.op))
+            invokedDevice = true;
           directRequests.add(request);
           guard?.invoking(request.op, () =>
             assembly.catalog
@@ -97,8 +100,30 @@ async function main(): Promise<void> {
           );
           return assembly.catalog.invoke(request, signal, invoked);
         },
-      }),
-    ),
+      });
+      if (status !== 0 && !invokedDevice) {
+        const args = argv.slice(argv.findIndex((arg) => !arg.startsWith("-")));
+        const op = args[0] === "device" ? "device." + args[1] : args[0];
+        if (op && deviceCommands.some((entry) => entry.op === op)) {
+          const { deviceCall } = await import("../src/assembly/device.ts");
+          await deviceCall(
+            {
+              schemaVersion: "forge.invocation/1",
+              requestId: "invalid",
+              op,
+              input: null,
+              context: {},
+              caller: "human",
+            },
+            true,
+            assembly.deviceRoot,
+            process.cwd(),
+            () => Promise.resolve(undefined),
+          );
+        }
+      }
+      return status;
+    }),
   );
 }
 

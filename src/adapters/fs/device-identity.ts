@@ -173,10 +173,9 @@ export function createDeviceFiles(
   },
   folder: DeviceFilesDirectory = "accounts",
 ): DeviceFiles {
-  const parent = join(home, ".forge"),
+  const parent = folder === "device-access" ? home : join(home, ".forge"),
     root = join(parent, folder);
-  // Cloud credentials get the stricter checks; account files keep their existing behaviour.
-  const strict = folder === "cloud";
+  const strict = folder !== "accounts";
   const foreign = (st: { readonly uid: number | bigint }) =>
     strict &&
     typeof process.getuid === "function" &&
@@ -447,7 +446,7 @@ export function createDeviceFiles(
     },
     appendAudit(line) {
       if (
-        strict ||
+        folder === "cloud" ||
         /[\r\n]/.test(line) ||
         Buffer.byteLength(line, "utf8") + 1 > DEVICE_FILE_LIMIT
       )
@@ -525,4 +524,7 @@ export function createDeviceFiles(
       return { path: canonical, size: st.size, mtimeMs: st.mtimeMs };
     },
   };
+}
+export function deviceSource(path: URL | string): Uint8Array {
+  return readFileSync(path);
 }

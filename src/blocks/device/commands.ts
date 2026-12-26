@@ -34,5 +34,5 @@ export const deviceCommands: readonly McpCandidate[] = [
   command("choose", "Choose a Linux folder for 24 hours", "path"),
   command("forget", "Remove the chosen folder grant"),
   command("list", "List direct files in the chosen folder"),
-  command("read", "Read a UTF-8 file up to 64 KiB", "name"),
+  command("read", "Read UTF-8 text. Files over 64 KiB are refused", "name"),
 ];

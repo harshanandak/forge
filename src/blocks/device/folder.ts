@@ -15,16 +15,27 @@ export function localLogin(
   read: (pid: number) => { name: string; parent: number } | undefined,
 ): boolean {
   if (
-    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some(
-      (key) => env[key] !== undefined,
-    )
+    Object.keys(env)
+      .filter((key) =>
+        /^(SSH_|TMUX|STY$|XRDP|VNC|REMOTEHOST|VSCODE|CODESPACES|GITPOD|WETTY|TTYD|WEBTERM)/i.test(
+          key,
+        ),
+      )
+      .some((key) => env[key] !== undefined)
   )
     return false;
   const seen = new Set<number>();
   while (Number.isSafeInteger(pid) && pid > 0 && !seen.has(pid)) {
     seen.add(pid);
     const entry = read(pid);
-    if (!entry || remote.has(entry.name)) return false;
+    if (
+      !entry ||
+      remote.has(entry.name.split(" ")[0] ?? "") ||
+      /tmux|screen|xrdp|vnc|code-server|vscode|wetty|ttyd|webterm|shellinabox|gotty|jetbrains|remote-dev/i.test(
+        entry.name,
+      )
+    )
+      return false;
     if (pid === 1) return entry.parent === 0;
     pid = entry.parent;
   }
@@ -85,7 +96,12 @@ export function chosen(
 ): { path: string; folderId: unknown } | undefined {
   const data = files.read(key);
   if (!data) return;
-  const stored: unknown = JSON.parse(data);
+  let stored: unknown;
+  try {
+    stored = JSON.parse(data);
+  } catch {
+    return;
+  }
   if (
     !stored ||
     typeof stored !== "object" ||

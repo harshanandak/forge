@@ -355,3 +355,9 @@ The Hub, including its Slack, Telegram, and T3 reply work, is paused until after
 - ID `forge.phone-approval`
 - Issue `forge-1901`
 - Target release `R2`
+
+## Local device files on Linux
+
+Access is off until `forge device choose PATH` grants one visible folder under your account home for 24 hours. Use `forge device list`, `forge device read NAME` for direct files, and `forge device forget` to revoke. Every operation requires approval in the same terminal. Confirmation proves only that someone or something with a terminal on this account confirmed. An agent with a terminal on the same account can usually read these files already. This feature does not stop it.
+
+Forge requires an active local logind seat tied to the process. It refuses unknown sessions, including desktop terminals outside a session scope, detected SSH, tmux, screen, remote desktops, editor servers, web terminals and agent sessions. Desktop sharing or remote control of an existing local terminal can look local and pass. Files over 64 KiB are refused because unread bytes cannot be checked for secrets. Display escapes controls and bidirectional marks except line feeds. Lists indicate truncation. An audit attempt without a matching result means the outcome is unknown.

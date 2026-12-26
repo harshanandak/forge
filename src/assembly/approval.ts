@@ -238,7 +238,7 @@ export function ownerApproval(options: {
   });
 }
 
-/** A person is typing: both ends are terminals and no agent session is running. */
+/** Confirmation proves only that someone or something with a terminal on this account confirmed. */
 export function attendedTerminal(
   env: Readonly<Record<string, string | undefined>>,
   stdinTTY: boolean,
