@@ -60,6 +60,29 @@ const OWNER_TAGS = ["rule", "preference", "decision"];
 const refused = (message: string, code = "INPUT_INVALID") =>
   new ForgeFailure({ code, message, retry: "never" });
 
+const projectKey = (identity: string) =>
+  identity.replaceAll("-", "").slice(0, 16);
+
+export async function checkSharedForget(
+  id: unknown,
+  binding: () => Promise<import("./cloud-binding.ts").CloudBindingState>,
+  show: (id: string) => Promise<ResultEnvelope>,
+): Promise<void> {
+  if (typeof id !== "string" || !id.startsWith("project/")) return;
+  const bound = await binding();
+  if (
+    bound.kind !== "bound" ||
+    !id.startsWith(`project/${projectKey(bound.identity)}/`)
+  )
+    return;
+  const shared = await show(id);
+  if (shared.ok)
+    throw refused(
+      `This note is shared. Run forge memory propose-forget ${id} --source shared. Nothing was changed.`,
+    );
+  if (shared.error.code !== "NOT_FOUND") throw new ForgeFailure(shared.error);
+}
+
 export function memoryRoute(
   declared: string,
   input: unknown,
@@ -141,7 +164,7 @@ export function memoryCall(
   answer(value: unknown): Json;
   failed(error: unknown): unknown;
 } {
-  const project = { id: identity.replaceAll("-", "").slice(0, 16), name };
+  const project = { id: projectKey(identity), name };
   const own = `project/${project.id}/`;
   const { level: _level, ...search } = input as Json;
   admitFields(declared, input as Json, config, `${own}note-`);
