@@ -259,10 +259,7 @@ export function evaluatePolicy(
     for (const raw of cooldowns) {
       const parsed = validateCooldown(raw);
       if (!parsed.ok) return denyInvalid(parsed.reason);
-      if (!known.value.has(parsed.value.scope))
-        return denyInvalid(
-          `cooldown references unknown policy rule: ${parsed.value.scope}`,
-        );
+      if (!known.value.has(parsed.value.scope)) continue;
       if (
         parsed.value.scope === scope &&
         isCooldownActive(parsed.value, now) &&
