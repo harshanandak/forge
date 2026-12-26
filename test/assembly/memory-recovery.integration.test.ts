@@ -223,7 +223,7 @@ test("other device reads recover without granting project access", async () => {
   const place = fixture();
   try {
     place.config("blocks: [");
-    for (const verb of ["list", "export", "proposals"]) {
+    for (const verb of ["list", "proposals"]) {
       const args = verb === "proposals" ? [] : ["--level", "device"];
       const result = await place.local(["memory", verb, ...args]);
       expect(result.envelope.warnings).toMatchObject([
