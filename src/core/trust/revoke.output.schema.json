@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "required": ["digest", "changed", "admitted", "effects", "notice"],
+  "properties": {
+    "digest": { "type": "string" },
+    "changed": { "type": "boolean" },
+    "admitted": { "type": "boolean" },
+    "effects": { "type": "array", "items": { "type": "string" } },
+    "notice": { "type": "string" }
+  },
+  "additionalProperties": false
+}

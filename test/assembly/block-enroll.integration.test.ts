@@ -134,6 +134,8 @@ async function open(sandbox: string, name: string, options: Options = {}) {
     done(await relay(call, op, input));
   return {
     root,
+    digest,
+    relayed,
     deviceRoot,
     call,
     configure,
@@ -413,3 +415,84 @@ projectTest(
     });
   },
 );
+
+test("block.revoke removes admission and grants across reloads and requires a human", async () => {
+  await inSandbox(async (sandbox) => {
+    const f = await open(sandbox, "one");
+    const input = { digest: f.digest };
+    try {
+      await f.admit();
+      await f.grant();
+      for (const op of ["block.admit", "block.revoke"])
+        expect(await f.call(op, input, "agent")).toHaveProperty(
+          "error.code",
+          "ADMISSION_REQUIRED",
+        );
+      expect(await f.call("block.revoke", input)).toHaveProperty(
+        "error.code",
+        "APPROVAL_REQUIRED",
+      );
+      expect(
+        (
+          await f.relayed("block.revoke", {
+            digest: `sha256:${"0".repeat(64)}`,
+          })
+        ).result,
+      ).toMatchObject({ changed: false, admitted: false });
+      await f.save("a", "before");
+      expect((await f.relayed("block.revoke", input)).result).toMatchObject({
+        changed: true,
+        admitted: false,
+        effects: [],
+      });
+    } finally {
+      await f.close();
+    }
+    const fresh = await open(sandbox, "one");
+    try {
+      const save = () => fresh.call("notes.save", { key: "b", text: "after" });
+      expect(await save()).toMatchObject({
+        error: {
+          code: "ADMISSION_REQUIRED",
+          repair: `forge block admit ${f.digest}`,
+        },
+      });
+      await fresh.admit();
+      expect(await save()).toMatchObject({
+        error: {
+          code: "GRANT_REQUIRED",
+          repair: `forge config grant ${f.digest} --effects '["notes:write"]'`,
+        },
+      });
+      await fresh.grant();
+      done(await save());
+    } finally {
+      await fresh.close();
+    }
+  });
+}, 30_000);
+
+test("block.revoke removes only named effects and keeps admission", async () => {
+  await inSandbox(async (sandbox) => {
+    const effects = ["notes:write", "notes:read"];
+    const f = await open(sandbox, "one", { effects });
+    try {
+      await f.admit();
+      await f.relayed("config.grant", { digest: f.digest, effects });
+      const input = { digest: f.digest, effects: ["notes:read"] };
+      expect((await f.relayed("block.revoke", input)).result).toMatchObject({
+        changed: true,
+        admitted: true,
+        effects: ["notes:write"],
+      });
+      expect((await f.relayed("block.revoke", input)).result).toMatchObject({
+        changed: false,
+      });
+      expect(
+        await f.call("notes.save", { key: "a", text: "test" }),
+      ).toHaveProperty("error.code", "GRANT_REQUIRED");
+    } finally {
+      await f.close();
+    }
+  });
+}, 30_000);

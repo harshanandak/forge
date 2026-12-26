@@ -67,6 +67,31 @@ export class TrustStore {
     this.#records.delete(capturedDigest);
   }
 
+  withdraw(
+    approval: OwnerApproval,
+    digest: string,
+    effects?: readonly string[],
+  ): boolean {
+    const input = effects === undefined ? { digest } : { digest, effects };
+    if (!this.#approve(approval, "block.revoke", input))
+      refuse(
+        "APPROVAL_REQUIRED",
+        "Withdrawal requires an owner approval proof",
+      );
+    const record = this.#records.get(digest);
+    if (!record) return false;
+    if (effects === undefined) {
+      this.revoke("human", digest);
+      return true;
+    }
+    const remaining = record.effects.filter(
+      (effect) => !effects.includes(effect),
+    );
+    if (remaining.length === record.effects.length) return false;
+    this.#records.set(digest, { ...record, effects: remaining });
+    return true;
+  }
+
   grant(
     approval: OwnerApproval,
     capturedDigest: string,
@@ -89,11 +114,16 @@ export class TrustStore {
   check(capturedDigest: string, effects: readonly string[]): void {
     const record = this.#records.get(capturedDigest);
     if (record?.admitted !== true)
-      refuse("ADMISSION_REQUIRED", "captured bytes need human admission");
+      refuse("ADMISSION_REQUIRED", "captured bytes need human admission", {
+        repair: `forge block admit ${capturedDigest}`,
+      });
     if (effects.some((effect) => !record.effects.includes(effect))) {
       refuse(
         "GRANT_REQUIRED",
         "declared effects need human grants for these captured bytes",
+        {
+          repair: `forge config grant ${capturedDigest} --effects '${JSON.stringify(effects.filter((effect) => !record.effects.includes(effect)))}'`,
+        },
       );
     }
   }

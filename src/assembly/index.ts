@@ -885,8 +885,15 @@ async function assemble(
           expectRevision: owner.get(TRUST_NAMESPACE, digest)?.revision ?? 0,
         });
       },
-      delete() {
-        refuse("UNAVAILABLE", "Trust removal is not assembled");
+      delete(digest) {
+        const owner = trustState.current;
+        if (!owner || !trustActor)
+          refuse("CONTEXT_MISSING", "Human trust writer is not open");
+        const current = owner.get(TRUST_NAMESPACE, digest);
+        if (current)
+          owner.delete(TRUST_NAMESPACE, digest, trustActor, {
+            expectRevision: current.revision,
+          });
       },
     },
     consumeOwnerApproval,
@@ -3572,6 +3579,35 @@ async function assemble(
               `${JSON.stringify({ unattended })}\n`,
             );
             return success(request.op, { unattended });
+          }
+          if (request.op === "block.revoke") {
+            const digest = String(input.digest);
+            const effects = input.effects as string[] | undefined;
+            const ask = (format: (text: string) => string) =>
+              effects === undefined
+                ? `Withdraw admission and all grants for ${format(digest)} on this device?`
+                : `Withdraw effects ${effects.map(format).join(", ")} for ${format(digest)} on this device and keep admission?`;
+            const approval = await approve(
+              request,
+              ask(String),
+              ask(quoteDisplayText),
+            );
+            checkCancellation(signal);
+            trustActor = request.context.actor;
+            try {
+              const changed = trust.withdraw(approval, digest, effects);
+              const remaining = readTrust(digest);
+              return success(request.op, {
+                digest,
+                changed,
+                admitted: remaining?.admitted ?? false,
+                effects: remaining?.effects ?? [],
+                notice:
+                  "Calls already running may continue. Shipped blocks retain built-in trust.",
+              });
+            } finally {
+              trustActor = undefined;
+            }
           }
           if (request.op === "block.admit" || request.op === "config.grant") {
             await ensureTrust(false);
