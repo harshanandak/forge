@@ -68,7 +68,7 @@ const pair = async () =>
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-for (const org of ["personal", "work", "removed"])
+for (const org of ["personal", "work", "removed", "disabled"])
   test(`only a fresh proof reaches the holder in ${org}`, async () => {
     const issuer = await pair(),
       device = await pair();
@@ -79,7 +79,7 @@ for (const org of ["personal", "work", "removed"])
     const f = fixture(undefined, {
       FORGE_CLOUD_PROJECT: "a",
       FORGE_CLOUD_ID_PREFIX: "forge",
-      FORGE_BINDING_PROJECTS: "a",
+      ...(org === "disabled" ? {} : { FORGE_BINDING_PROJECTS: "a" }),
       CLERK_ISSUER: identity.issuer,
       FORGE_OWNER_SUBJECT: org === "removed" ? "user_Other1" : identity.subject,
       CLERK_REDIRECT_URI: "https://fixture.example/callback",
@@ -173,7 +173,7 @@ for (const org of ["personal", "work", "removed"])
         });
         expect(f.snapshot()).toEqual(before);
       };
-      await denied(await proof("invented"));
+
       const credential = rememberEnrollment(
         {
           id: String(token.id),
@@ -190,17 +190,40 @@ for (const org of ["personal", "work", "removed"])
         },
       );
       const origin = "https://fixture.example";
-      const client = createCloudLeaseClient({
-        key: { origin, project: "a", identity: "root" },
-        credentials: { lookup: () => credential },
-        now: Date.now,
-        http: createCloudHttp({
-          origin,
-          project: "a",
-          fetch: (url, init) => f.fetch(new Request(url, init)),
-        }),
-      });
-      expect(await client.holder("state")).toBeNull();
+      const requests: string[] = [];
+      const clientFor = (bound: boolean) =>
+        createCloudLeaseClient({
+          key: { origin, project: "a", identity: "root" },
+          credentials: {
+            lookup: () => (bound ? credential : { ...credential }),
+          },
+          now: Date.now,
+          http: createCloudHttp({
+            origin,
+            project: "a",
+            fetch: (url, init) => {
+              requests.push(new URL(url).pathname);
+              return f.fetch(new Request(url, init));
+            },
+          }),
+        });
+      if (org === "disabled") {
+        for (const bound of [true, false]) {
+          expect(await clientFor(bound).holder("state")).toBeNull();
+          const upgrade = await f.fetch(
+            f.request("sync", undefined, {
+              Authorization: headers({}).Authorization,
+              upgrade: "websocket",
+              ...(bound ? headers({}) : {}),
+            }),
+          );
+          expect(upgrade.status).toBe(101);
+        }
+        expect(requests).toEqual(["/p/a/holder", "/p/a/holder"]);
+        return;
+      }
+      await denied(await proof("invented"));
+      expect(await clientFor(true).holder("state")).toBeNull();
       const valid = await proof(await challenge());
       expect((await holder(valid)).status).toBe(200);
       await denied(valid);
