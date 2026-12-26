@@ -341,6 +341,7 @@ for (const kind of ["version", "reuse", "shortExport"] as const) {
     const [a, b] = duplexPair();
     const serverDone = acceptMeshSession(b, "hub", privateKey, signal, ms);
     const clientOpen = createMeshSession(a, signal, ms);
+    void clientOpen.catch(() => undefined);
     if (side === "server") await assert.rejects(serverDone);
     else {
       await assert.rejects(clientOpen);
