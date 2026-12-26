@@ -51,7 +51,7 @@ export function sealSecret(
   id: string,
   value: Uint8Array,
   devices: readonly Device[],
-) {
+): Promise<SecretEnvelopeV1> {
   return create(id, 1, value, devices);
 }
 async function read<T>(
@@ -106,7 +106,7 @@ export function removeDevice(
   d: Device,
   id: string,
   remaining: readonly Device[],
-) {
+): Promise<SecretEnvelopeV1> {
   return read(e, d, (_, value) => {
     check(
       Object.hasOwn(e.wrappedDeks, id) &&
