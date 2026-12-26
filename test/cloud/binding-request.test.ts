@@ -46,6 +46,8 @@ test("protected project requests refuse before project data or lease activity", 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
+  addOrgMember,
+  revokeOrgMember,
   createOrg,
   bindOrgProject,
   DIRECTORY_SCHEMA,
@@ -66,7 +68,7 @@ const pair = async () =>
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-for (const org of ["personal", "work"])
+for (const org of ["personal", "work", "removed"])
   test(`only a fresh proof reaches the holder in ${org}`, async () => {
     const issuer = await pair(),
       device = await pair();
@@ -79,7 +81,7 @@ for (const org of ["personal", "work"])
       FORGE_CLOUD_ID_PREFIX: "forge",
       FORGE_BINDING_PROJECTS: "a",
       CLERK_ISSUER: identity.issuer,
-      FORGE_OWNER_SUBJECT: identity.subject,
+      FORGE_OWNER_SUBJECT: org === "removed" ? "user_Other1" : identity.subject,
       CLERK_REDIRECT_URI: "https://fixture.example/callback",
       FORGE_BINDING_KID: "key",
       FORGE_BINDING_SIGNING_KEY: Buffer.from(
@@ -97,6 +99,8 @@ for (const org of ["personal", "work"])
       };
       const zone = createOrg(db, org, 1).orgId;
       bindOrgProject(db, zone, "a", 2);
+      if (org === "removed")
+        await addOrgMember(db, zone, identity, "member", 3);
       const principal = await approverOf(identity);
       const token = await issueV3Token(
         db,
@@ -210,6 +214,7 @@ for (const org of ["personal", "work"])
           get: () => ({ fetch: f.fetch }),
         },
       };
+      const afterRemoval: (() => Promise<void>)[] = [];
       for (const path of ["/p/a/mcp", "/mcp"]) {
         const call = (extra: Record<string, string>) =>
           clerkMcpRoute(
@@ -237,6 +242,19 @@ for (const org of ["personal", "work"])
           "X-Forge-Binding": checked["X-Forge-Binding"],
           "X-Forge-Project": "a",
         };
+        if (org === "removed") {
+          const fresh = await proof(await challenge());
+          afterRemoval.push(async () => {
+            const reply = await call({
+              ...h,
+              "X-Forge-Binding": fresh["X-Forge-Binding"],
+            });
+            expect(reply?.status).toBe(403);
+            expect(await reply?.json()).toEqual({
+              error: "Sign in again with forge auth login.",
+            });
+          });
+        }
         const before = f.snapshot();
         for (const invalid of [{}, h]) {
           const reply = await call(invalid);
@@ -265,6 +283,25 @@ for (const org of ["personal", "work"])
       f.project().webSocketMessage(socket, "ping");
       await framesSettled(socket);
       expect(socket.sent).toEqual(["pong"]);
+      if (org === "removed") {
+        const claim = await proof(await challenge());
+        expect(
+          revokeOrgMember(db, zone, identity.issuer, identity.subject, 4),
+        ).toEqual({ approver: principal });
+        const before = f.snapshot();
+        await denied(stale);
+        expect(await f.send("claim", { subject: "state" }, claim)).toEqual({
+          status: 403,
+          body: { error: "Sign in again with forge auth login." },
+        });
+        for (const check of afterRemoval) await check();
+        f.project().webSocketMessage(socket, "ping");
+        await framesSettled(socket);
+        expect(socket.sent).toEqual(["pong"]);
+        expect(socket.readyState).toBe(3);
+        expect(f.snapshot()).toEqual(before);
+        return;
+      }
       bindOrgProject(
         db,
         createOrg(db, org === "work" ? "personal" : "work", 3).orgId,
