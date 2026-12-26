@@ -872,28 +872,29 @@ async function assemble(
   const projectState = createProjectState(deviceState);
   const showReads = createReadTraceStore();
   let trustActor: Actor | undefined;
-  const readTrust = (digest: string) =>
-    trustRecord(trustState.currentReader?.get(TRUST_NAMESPACE, digest)?.value);
+  const readTrust = (digest: string) => {
+    const current = trustState.currentReader?.get(TRUST_NAMESPACE, digest);
+    const record = trustRecord(current?.value);
+    return current && record
+      ? { ...record, revision: current.revision }
+      : undefined;
+  };
   const trust = new TrustStore(
     {
       get: readTrust,
-      set(digest, record) {
+      set(digest, record, expectRevision) {
         const owner = trustState.current;
         if (!owner || !trustActor)
           refuse("CONTEXT_MISSING", "Human trust writer is not open");
         owner.put(TRUST_NAMESPACE, digest, record, trustActor, {
-          expectRevision: owner.get(TRUST_NAMESPACE, digest)?.revision ?? 0,
+          expectRevision,
         });
       },
-      delete(digest) {
+      delete(digest, expectRevision) {
         const owner = trustState.current;
         if (!owner || !trustActor)
           refuse("CONTEXT_MISSING", "Human trust writer is not open");
-        const current = owner.get(TRUST_NAMESPACE, digest);
-        if (current)
-          owner.delete(TRUST_NAMESPACE, digest, trustActor, {
-            expectRevision: current.revision,
-          });
+        owner.delete(TRUST_NAMESPACE, digest, trustActor, { expectRevision });
       },
     },
     consumeOwnerApproval,

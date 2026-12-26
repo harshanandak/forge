@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { TrustStore } from "../../src/core/trust/index.ts";
+import { StateOwner } from "../../src/core/state/index.ts";
 import {
   appendFileSync,
   existsSync,
@@ -516,3 +518,72 @@ test("block.revoke works as the first command after a restart", async () => {
     }
   });
 }, 30_000);
+
+for (const concurrent of ["withdraw", "grant"]) {
+  test(`block.revoke conflicts with a concurrent ${concurrent} after reading grants`, async () => {
+    await inSandbox(async (sandbox) => {
+      const effects = ["notes:write", "notes:read"];
+      const f = await open(sandbox, "one", { effects });
+      try {
+        await f.admit();
+        if (concurrent === "grant") await f.grant();
+        else await f.relayed("config.grant", { digest: f.digest, effects });
+        const input = { digest: f.digest, effects: ["notes:write"] };
+        const other = LocalState.deviceTrust(f.deviceRoot);
+        const lease = await other.acquire(true);
+        const get = Object.getOwnPropertyDescriptor(
+          StateOwner.prototype,
+          "get",
+        )!.value as StateOwner["get"];
+        let pending = false;
+        const withdraw = Object.getOwnPropertyDescriptor(
+          TrustStore.prototype,
+          "withdraw",
+        )!.value as TrustStore["withdraw"];
+        TrustStore.prototype.withdraw = function (...args) {
+          pending = true;
+          return withdraw.apply(this, args);
+        };
+        StateOwner.prototype.get = function (this: StateOwner, namespace, key) {
+          const current = get.call(this, namespace, key);
+          if (
+            pending &&
+            namespace === "forge/core-trust" &&
+            key === f.digest &&
+            current
+          ) {
+            pending = false;
+            lease.value!.put(
+              namespace,
+              key,
+              {
+                admitted: true,
+                effects: concurrent === "grant" ? effects : ["notes:write"],
+              },
+              { kind: "human", id: "other" },
+              { expectRevision: current.revision },
+            );
+          }
+          return current;
+        };
+        try {
+          expect(await relay(f.call, "block.revoke", input)).toHaveProperty(
+            "error.code",
+            "REVISION_CONFLICT",
+          );
+        } finally {
+          StateOwner.prototype.get = get;
+          TrustStore.prototype.withdraw = withdraw;
+          await lease.close();
+          await other.close();
+        }
+        expect((await f.relayed("block.revoke", input)).result).toMatchObject({
+          admitted: true,
+          effects: concurrent === "grant" ? ["notes:read"] : [],
+        });
+      } finally {
+        await f.close();
+      }
+    });
+  }, 30_000);
+}
