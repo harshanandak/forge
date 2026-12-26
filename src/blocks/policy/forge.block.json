@@ -42,6 +42,30 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "policy.team-verify": {
+      "cli": "policy.team-verify",
+      "input": "schemas/team-verify-input.json",
+      "output": "schemas/team-verify-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "policy.audit-verify": {
+      "cli": "policy.audit-verify",
+      "input": "schemas/audit-verify-input.json",
+      "output": "schemas/audit-verify-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

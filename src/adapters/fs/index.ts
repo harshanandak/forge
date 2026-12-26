@@ -8,6 +8,7 @@
 // directory, then rename).
 import {
   closeSync,
+  createReadStream,
   existsSync,
   fstatSync,
   fsyncSync,
@@ -672,3 +673,6 @@ export function pathRecord(path: string, parent = false): PathRecord {
     return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "refused";
   }
 }
+
+export const readFileChunks = (path: string): AsyncIterable<Buffer> =>
+  createReadStream(path);
