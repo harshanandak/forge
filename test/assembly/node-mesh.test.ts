@@ -26,7 +26,7 @@ const answer = (bytes: Uint8Array) =>
     privateKey,
     bytes,
   );
-function fixture(timeoutMs = 100) {
+function fixture() {
   const events: string[] = [];
   const channel: MeshChannel = {
     encrypted: true,
@@ -61,7 +61,7 @@ function fixture(timeoutMs = 100) {
       routes,
       controller.signal,
       () => events.push("credential"),
-      timeoutMs,
+      100,
     );
   return { events, channel, route, run, controller };
 }
@@ -520,11 +520,11 @@ test("cancellation precedes target validation", async () => {
 });
 
 function blockPastDeadline() {
-  const end = performance.now() + 40;
+  const end = performance.now() + 150;
   while (performance.now() < end) continue;
 }
 test("a late proof after blocking the event loop closes without credentials", async () => {
-  const { channel, events, route, run } = fixture(10);
+  const { channel, events, route, run } = fixture();
   channel.prove = (nonce) => {
     blockPastDeadline();
     return Promise.resolve(answer(nonce));
@@ -533,7 +533,7 @@ test("a late proof after blocking the event loop closes without credentials", as
   expect(events).toEqual(["tailscale", "close"]);
 });
 test("a late connect after blocking the event loop closes before fallback", async () => {
-  const { channel, events, route, run } = fixture(10);
+  const { channel, events, route, run } = fixture();
   await run(
     {
       ...route("lan-mdns"),
@@ -558,7 +558,7 @@ test("a late connect after blocking the event loop closes before fallback", asyn
   ]);
 });
 test("a late probe after blocking the event loop is unreachable", async () => {
-  const { events, route, run } = fixture(10);
+  const { events, route, run } = fixture();
   await expect(
     run({
       ...route("tailscale"),
