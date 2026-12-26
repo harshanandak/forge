@@ -107,7 +107,10 @@ export function renewIssue(
       if (
         decideLease(current, { mode: "held", ...held, nowMs: Date.now() }).ok &&
         current !== undefined
-      ){checkReplayExpiry(current.expiresAt,call.expiresAt); if(current.expiresAt === prior.expiresAt)return;}
+      ) {
+        checkReplayExpiry(current.expiresAt, call.expiresAt);
+        if (current.expiresAt === prior.expiresAt) return;
+      }
       throw new ForgeFailure({
         code: "LEASE_STALE",
         message: `Request no longer matches the current lease on ${held.subject}`,

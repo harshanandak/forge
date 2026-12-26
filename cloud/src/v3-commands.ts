@@ -40,7 +40,7 @@ import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
-import {checkReplayExpiry} from "./lease-ttl.ts";
+import { checkReplayExpiry } from "./lease-ttl.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
 import { requireLeaseGeneration } from "./mcp-lease.ts";
 import { readMergePolicyEntry } from "./merge-policy.ts";
@@ -715,7 +715,7 @@ const commands: Readonly<Record<string, Command>> = {
         },
       };
     },
-    replay({ image, call, now, expiresAt:tokenExpiry }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, generation } = result as LeaseGrant;
       const subject = `issue:work-${id.replace(/^.*-/, "")}`;
       const lease = image.load("lease", subject) as store.Frame["lease"];
@@ -732,7 +732,7 @@ const commands: Readonly<Record<string, Command>> = {
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
-      checkReplayExpiry(lease!.expiresAt,tokenExpiry);
+      checkReplayExpiry(lease!.expiresAt, tokenExpiry);
     },
   },
   "issue.renew": {
@@ -785,7 +785,7 @@ const commands: Readonly<Record<string, Command>> = {
         };
       return decided.effect;
     },
-    replay({ image, call, now, expiresAt:tokenExpiry }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, expiresAt } = result as LeaseGrant;
       const stored = `work-${id.replace(/^.*-/, "")}`;
       const held = fence(call.context, stored, "issue.renew");
@@ -798,7 +798,10 @@ const commands: Readonly<Record<string, Command>> = {
         mode: "held",
         nowMs: now,
       });
-      if(decision.ok && lease){checkReplayExpiry(lease.expiresAt,tokenExpiry);if(lease.expiresAt === expiresAt)return;}
+      if (decision.ok && lease) {
+        checkReplayExpiry(lease.expiresAt, tokenExpiry);
+        if (lease.expiresAt === expiresAt) return;
+      }
       throw new ForgeFailure({
         code: "LEASE_STALE",
         message: `Request no longer matches the current lease on ${subject}`,

@@ -8,8 +8,8 @@ import type {
   LeaseRecord,
 } from "../../src/generated/types.ts";
 import type { ReceiptPrincipal, ReceiptScope } from "./issue-request-id.ts";
+import { checkReplayExpiry } from "./lease-ttl.ts";
 
-import {checkReplayExpiry} from "./lease-ttl.ts";
 export const NAMESPACE = "forge/work";
 
 export interface LeaseCommand {
@@ -68,7 +68,7 @@ export function replayLease(
   recorded: unknown,
   read: () => LeaseRecord | undefined,
   now: number,
-  expiresAt?:number,
+  expiresAt?: number,
 ): LeaseRecord {
   const checkSubject = outcome !== "INPUT_INVALID" && !subject.isWellFormed();
   const current = outcome === "ok" || checkSubject ? read() : undefined;
@@ -86,7 +86,10 @@ export function replayLease(
       generation: first.generation,
       nowMs: now,
     }).ok
-  ){checkReplayExpiry(current.expiresAt,expiresAt); return current;}
+  ) {
+    checkReplayExpiry(current.expiresAt, expiresAt);
+    return current;
+  }
   throw new ForgeFailure({
     code: "LEASE_STALE",
     message: `Request ${requestId} no longer matches the current lease on ${subject}`,

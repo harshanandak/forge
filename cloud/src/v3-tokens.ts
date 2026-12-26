@@ -390,12 +390,23 @@ export async function issueV3Token(
   return { id, token: `fct_${id}.${secret}`, ...holder(fields) };
 }
 
-function siblingExpiry(rows:ReturnType<typeof tokenInventory>, token:TokenFields, excluded:ReadonlySet<string>, now:number){
- let until=now;
- for(const {fields} of rows){
- if(fields.device===token.device && fields.session===token.session && fields.revokedAt===null && !excluded.has(fields.id)) until=Math.max(until,fields.expiresAt);
- }
- return until;
+function siblingExpiry(
+  rows: ReturnType<typeof tokenInventory>,
+  token: TokenFields,
+  excluded: ReadonlySet<string>,
+  now: number,
+) {
+  let until = now;
+  for (const { fields } of rows) {
+    if (
+      fields.device === token.device &&
+      fields.session === token.session &&
+      fields.revokedAt === null &&
+      !excluded.has(fields.id)
+    )
+      until = Math.max(until, fields.expiresAt);
+  }
+  return until;
 }
 
 export function revokeV3Token(
@@ -418,13 +429,18 @@ export function revokeV3Token(
       !activationDigest && token.revokedAt === null
         ? tokenInventory(db, seal)
         : [];
-    const coveredUntil = siblingExpiry(peers,token,new Set([id]),now);
+    const coveredUntil = siblingExpiry(peers, token, new Set([id]), now);
     const sibling = coveredUntil > now;
     if (token.revokedAt === null && !sibling) left = [device, session];
-    const released =
-      !activationDigest
-        ? store.revokeV3Leases(db, seal, (image = loadImage()), {...token,coveredUntil}, now)
-        : [];
+    const released = !activationDigest
+      ? store.revokeV3Leases(
+          db,
+          seal,
+          (image = loadImage()),
+          { ...token, coveredUntil },
+          now,
+        )
+      : [];
     if (token.revokedAt === null) {
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
@@ -460,16 +476,16 @@ export function revokeV3TokensByApprover(
     );
     if (targets.length === 0) return [];
     const targetIds = new Set(targets.map(({ fields }) => fields.id));
-    const releasing = new Map<string, TokenFields & {coveredUntil:number}>();
+    const releasing = new Map<string, TokenFields & { coveredUntil: number }>();
     for (const { fields: found } of targets) {
       let token = authenticV3Token(db, seal, found.id);
       if (token === undefined) throw unavailable();
       const { device, session } = token;
-      const coveredUntil = siblingExpiry(rows,token,targetIds,now);
-const sibling = coveredUntil > now;
+      const coveredUntil = siblingExpiry(rows, token, targetIds, now);
+      const sibling = coveredUntil > now;
       const key = JSON.stringify([device, session]);
       if (!sibling) leaving.set(key, [device, session]);
-      if (!activationDigest) releasing.set(key, {...token,coveredUntil});
+      if (!activationDigest) releasing.set(key, { ...token, coveredUntil });
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
         `UPDATE ${V3_TOKENS} SET revoked_at=?, mac=? WHERE id=? AND revoked_at IS NULL`,

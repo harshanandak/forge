@@ -3269,7 +3269,11 @@ export class Project {
               if (
                 db.get(
                   `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>=?`,
-                  [String(token.device), session.id, Date.parse(lease.expiresAt)],
+                  [
+                    String(token.device),
+                    session.id,
+                    Date.parse(lease.expiresAt),
+                  ],
                 ) !== undefined
               )
                 continue;

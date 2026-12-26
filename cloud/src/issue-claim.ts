@@ -183,7 +183,7 @@ export function claimIssue(
     },
     (prior, context) => {
       const subject = `issue:work-${prior.id.replace(/^.*-/, "")}`;
-      const lease = owner.lease(NAMESPACE,subject);
+      const lease = owner.lease(NAMESPACE, subject);
       const decision = decideLease(lease, {
         mode: "held",
         subject,
@@ -197,7 +197,7 @@ export function claimIssue(
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
-      checkReplayExpiry(lease!.expiresAt,call.expiresAt);
+      checkReplayExpiry(lease!.expiresAt, call.expiresAt);
     },
   );
 }
