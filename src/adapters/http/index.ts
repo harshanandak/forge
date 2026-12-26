@@ -108,6 +108,7 @@ export type LeaseResult =
     };
 /** What a typed command sends; the adapter sends exactly these fields. */
 export interface CommandWire {
+  readonly labelOrder?: readonly string[];
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;
@@ -540,6 +541,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     caller: AbortSignal | undefined,
     limit = maxBytes,
     retry: Retry = "never",
+    order?: string,
   ): Promise<Answer> {
     // Commands include the server's GitHub read plus policy, commit and transport work.
     const deadline = AbortSignal.timeout(
@@ -558,6 +560,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         method,
         headers: {
           accept: "application/json",
+          ...(order ? { "x-forge-label-order": order } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
         },
@@ -760,16 +763,28 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
-      const wire = JSON.stringify(body);
-      const answer = await exchange(
-        "POST",
-        "command",
-        wire,
-        token,
-        signal,
-        commandMax,
-        unknownCloudRetry(body.op),
+      const { labelOrder, ...command } = body;
+      const sendCommand = (payload: CommandWire, probe?: string) =>
+        exchange(
+          "POST",
+          "command",
+          JSON.stringify(payload),
+          token,
+          signal,
+          commandMax,
+          unknownCloudRetry(body.op),
+          probe,
+        );
+      const answer = await sendCommand(
+        command,
+        labelOrder ? "negotiate" : undefined,
       );
+      if (
+        labelOrder &&
+        answer.status === 200 &&
+        answer.value.acceptLabelOrder === true
+      )
+        return decodeCommand(await sendCommand(body), body, token);
       return decodeCommand(answer, body, token);
     },
   };

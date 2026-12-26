@@ -408,7 +408,6 @@ type Row = {
   size: number;
   updatedAt: string | undefined;
 };
-const CLOUD_LABEL_ORDER: readonly string[] = [];
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every((name): name is string => typeof name === "string");
@@ -694,6 +693,7 @@ function list(
   mode?: "blocked" | "stale",
   forceReady = false,
   includeLeaseState = false,
+  labelOrder: readonly string[] = [],
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
@@ -765,7 +765,6 @@ function list(
   };
   const onlyOpen =
     onlyReady || wantBlocked || wantStale || by.status === "open";
-  const labelOrder = CLOUD_LABEL_ORDER;
   const eligible =
     listOrder !== undefined && (onlyReady || wantStale)
       ? new Set(openRowsOf(index).filter(matches))
@@ -819,17 +818,19 @@ function list(
       return picked;
     }
     const source = onlyOpen ? openRowsOf(index) : index.rows;
+    const ordered =
+      labelOrder.length === 0
+        ? source
+        : source.toSorted(
+            (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
+          );
     const picked: IndexedRow[] = [];
-    for (const row of source) {
+    for (const row of ordered) {
       if (!accepts(row)) continue;
       picked.push(row);
-      if (labelOrder.length === 0 && picked.length > limit) break;
+      if (picked.length > limit) break;
     }
-    return labelOrder.length === 0
-      ? picked
-      : picked.toSorted(
-          (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
-        );
+    return picked;
   })();
   const page = ranked.slice(0, limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
@@ -893,8 +894,10 @@ export function readyV3Issues(
   input: unknown,
   now: number,
   prefix: string,
+  _project?: string,
+  order?: readonly string[],
 ) {
-  return list(db, image, input, now, prefix, undefined, true);
+  return list(db, image, input, now, prefix, undefined, true, false, order);
 }
 
 export function blockedV3Issues(

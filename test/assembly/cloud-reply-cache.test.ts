@@ -109,6 +109,7 @@ interface Rig {
 
 async function rig(
   options: {
+    labelOrder?: string[];
     steps?: fx.Step[];
     bind?: boolean;
     creds?: boolean;
@@ -152,7 +153,15 @@ async function rig(
       };
       return selectCloud(
         deps,
-        runtime as never,
+        (options.labelOrder
+          ? {
+              ...runtime,
+              preflight: (...args: Parameters<typeof runtime.preflight>) => ({
+                ...runtime.preflight(...args),
+                config: { labelOrder: options.labelOrder },
+              }),
+            }
+          : runtime) as never,
         request,
         undefined,
         undefined,
@@ -1661,3 +1670,24 @@ test("a fresh hit whose stamp write fails carries both warnings and returns the 
     r.close();
   }
 });
+
+test("ready cache separates configured orders and accepts a legacy reply without sending an extra field", async () => {
+  const labelOrder = ["a", "b"];
+  const probe = () => fx.json({ acceptLabelOrder: true });
+  const page = () => answer(PAGE, "issue.ready");
+  const r = await rig({ labelOrder, steps: [probe, page, probe, page, page] });
+  try {
+    await r.select("issue.ready", {});
+    await r.select("issue.ready", {});
+    labelOrder.reverse();
+    await r.select("issue.ready", {});
+    labelOrder.push("c");
+    await r.select("issue.ready", {});
+    expect(
+      r.net.calls.map((c) => (c.body as { labelOrder?: string[] }).labelOrder),
+    ).toEqual([undefined, ["a", "b"], undefined, ["b", "a"], undefined]);
+    expect(r.net.calls[4]?.headers["x-forge-label-order"]).toBe("negotiate");
+  } finally {
+    r.close();
+  }
+}, 30000);

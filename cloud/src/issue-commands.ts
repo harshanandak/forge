@@ -176,6 +176,7 @@ export interface CommandHost {
   readonly session?: string | null;
 }
 export interface PreparedCommand {
+  readonly labelOrder?: unknown;
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;
@@ -193,7 +194,11 @@ export interface PreparedCommand {
  * Checks one command text and binds the context its operation declares. Throws ForgeFailure when
  * refused. Messages are fixed text or name a limit: they never repeat what the caller sent.
  */
-export function parseCommand(text: string, host: CommandHost): PreparedCommand {
+export function parseCommand(
+  text: string,
+  host: CommandHost,
+  allowReadyOrder = false,
+): PreparedCommand {
   const parsed = parseUntrustedJson(text, LIMITS);
   if (!parsed.ok)
     throw fail(
@@ -207,7 +212,11 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     typeof call === "object" &&
     call !== null &&
     !Array.isArray(call) &&
-    Object.keys(call).every((key) => FIELDS.includes(key)) &&
+    Object.keys(call).every(
+      (key) =>
+        FIELDS.includes(key) ||
+        (allowReadyOrder && call.op === "issue.ready" && key === "labelOrder"),
+    ) &&
     "input" in call &&
     validateRequestId(call.requestId).ok &&
     validateOperationName(call.op).ok &&
@@ -304,6 +313,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     op,
     input: call.input,
     context: bound.context,
+    ...(call.labelOrder === undefined ? {} : { labelOrder: call.labelOrder }),
     ...(op === "lane.dispatch" && session !== undefined
       ? { dispatchSession: session.id }
       : {}),

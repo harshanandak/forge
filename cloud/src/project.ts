@@ -4218,6 +4218,8 @@ export class Project {
             head = image.head;
           }
           return commandV3(db, seal, image, body, {
+            labelOrderHeader:
+              request.headers.get("x-forge-label-order") ?? undefined,
             ...host,
             readOnly: currentReadOnly,
             ...(fresh === undefined ? {} : fresh),

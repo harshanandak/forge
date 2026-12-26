@@ -356,7 +356,8 @@ test(
   async () => {
     const b = await open("v3");
     using _db = b.f.db;
-    await seed(b, graph);
+    const rows = [...graph, { n: 7, over: { labels: ["b"] } }, { n: 8 }];
+    await seed(b, rows);
     const globals = globalThis as Record<string, unknown>;
     const hadFail = "fail" in globals;
     const previousFail = globals.fail;
@@ -368,14 +369,16 @@ test(
         resolve(import.meta.dirname, "../../src/blocks/work/entry.cts"),
       ) as Record<
         string,
-        (call: { input: Record<string, unknown>; services: unknown }) => {
-          items: { id: string }[];
-        }
+        (call: {
+          input: Record<string, unknown>;
+          services: unknown;
+          config?: unknown;
+        }) => Listed
       >;
       let localNow = time;
       const leases: Record<string, { expiresAt: string; releasedAt?: string }> =
         {};
-      const records = graph.map((row) => {
+      const records = rows.map((row) => {
         const value = seedValue(row);
         return {
           key: `issue:${value.id}`,
@@ -404,6 +407,21 @@ test(
           now: () => localNow,
         },
       };
+      for (const labelOrder of [undefined, ["b", "a"], ["a", "b"]]) {
+        for (const input of [{ limit: 1 }, { limit: 3 }, {}]) {
+          const local = operations["issue.ready"]!({
+            input,
+            services,
+            config: { labelOrder },
+          });
+          const remote = await b.run({
+            ...read("issue.ready", input),
+            labelOrder,
+          });
+          expect(remote.status).toBe(200);
+          expect(idsOf(resultOf(remote))).toBe(idsOf(local));
+        }
+      }
       const localIds = (input: Record<string, unknown>) =>
         operations["issue.list"]!({ input, services })
           .items.map((item) => item.id.slice(item.id.lastIndexOf("-") + 1))
@@ -574,6 +592,45 @@ test(
     expect(effects()).toEqual(noWrites);
     expect((await b.run(read("issue.stale"), fresh)).status).toBe(200);
     expect(imageReads(seen).length).toBeGreaterThan(0);
+  },
+  timeout,
+);
+
+test(
+  "ready negotiates only on v3 and rejects invalid transport orders",
+  async () => {
+    for (const kind of ["v2", "v3"] as const) {
+      const b = await open(kind);
+      using _db = b.f.db;
+      await seed(b, graph);
+      const body = read("issue.ready", { limit: 1 });
+      const answer = await b.f.send("command", body, {
+        ...bearer(b.token),
+        "x-forge-label-order": "negotiate",
+      });
+      if (kind === "v2") {
+        expect(idsOf(resultOf(answer))).toBe("1+");
+        continue;
+      }
+      expect(answer.body).toEqual({ acceptLabelOrder: true });
+      expect(idsOf(resultOf(await b.run(body)))).toBe("1+");
+      expect(idsOf(resultOf(await b.run({ ...body, labelOrder: ["b"] })))).toBe(
+        "5+",
+      );
+      for (const labelOrder of [
+        null,
+        1,
+        "b",
+        [""],
+        [false],
+        ["x", "x"],
+        ["x".repeat(101)],
+        Array.from({ length: 65 }, (_, i) => String(i)),
+      ])
+        expect(codeOf(await b.run({ ...body, labelOrder }))).toBe(
+          "INPUT_INVALID",
+        );
+    }
   },
   timeout,
 );

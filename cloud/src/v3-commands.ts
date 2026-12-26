@@ -28,6 +28,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -190,6 +191,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -947,6 +949,7 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
@@ -1137,6 +1140,7 @@ export function commandV3(
   const call = api.parseCommand(
     host.fillHeldLease === true ? filledHeldLease(db, image, text, host) : text,
     host,
+    true,
   );
   if (call.context.variant === "leased") {
     const { actor, session } = call.context;
@@ -1171,7 +1175,26 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    const value = read(db, image, input, now, prefix, host.project);
+    if (op === "issue.ready") {
+      const header = host.labelOrderHeader;
+      if (header === "negotiate" && call.labelOrder === undefined)
+        return Response.json({ acceptLabelOrder: true });
+      const order = call.labelOrder;
+      if (
+        order !== undefined &&
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(
+      db,
+      image,
+      input,
+      now,
+      prefix,
+      host.project,
+      call.labelOrder as string[] | undefined,
+    );
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

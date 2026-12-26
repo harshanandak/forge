@@ -62,6 +62,7 @@ export interface ServeCall {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
   readonly accept?: string;
@@ -1060,6 +1061,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return options.handler({
           project: projectId,
           route: routeName,
+          ...(typeof request.headers["x-forge-label-order"] === "string"
+            ? { labelOrderHeader: request.headers["x-forge-label-order"] }
+            : {}),
           state,
           body,
           db: handle.db,

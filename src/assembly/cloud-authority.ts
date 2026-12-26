@@ -438,6 +438,13 @@ export async function selectCloud(
     handles,
   } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
+  const labelOrder =
+    declared === "issue.ready"
+      ? (flight.config as { labelOrder?: readonly string[] } | undefined)
+          ?.labelOrder
+      : undefined;
+  const ranked = !!labelOrder?.length;
+  const cacheInput = ranked ? [request.input, labelOrder] : request.input;
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
@@ -519,7 +526,7 @@ export async function selectCloud(
       const readAt = clockNow();
       const hit = session.hit(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         valid,
         readAt,
       );
@@ -646,6 +653,7 @@ export async function selectCloud(
               : {}),
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
+            ...(ranked ? { labelOrder } : {}),
             input: memory ? memory.input : request.input,
             ...(request.dryRun === true ? { dryRun: true } : {}),
             context: {
@@ -737,7 +745,7 @@ export async function selectCloud(
     if (cacheable && session !== undefined) {
       session.store(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         result,
         startedAt,
         clockNow(),
