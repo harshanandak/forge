@@ -83,7 +83,7 @@ test("open connection refuses reads, snapshots, and transactions when the store 
         "issue:work-1",
         { id: "work-1", title: "Original", status: "open" },
         { kind: "agent", id: "tester" },
-        0,
+        { expectRevision: 0 },
       );
       return { path, db: opened.handle.value, handle: opened.handle };
     };
