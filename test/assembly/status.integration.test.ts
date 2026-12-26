@@ -386,7 +386,12 @@ test("forge status --watch shows an error after the first frame and exits non-ze
       expect(exitCode).not.toBe(0);
       const output = written.join("");
       expect(output).toContain('"mode":"uninitialized"');
-      expect(output).toContain("second tick failed");
+      expect(output).not.toContain("second tick failed");
+      expect(JSON.parse(output.trim().split("\n")[1]!)).toMatchObject({
+        ok: false,
+        status: "FAIL",
+        error: { code: "INTERNAL" },
+      });
     } finally {
       await assembly.close();
     }
