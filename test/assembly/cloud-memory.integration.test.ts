@@ -1961,12 +1961,13 @@ for (const [name, open] of [
         ["decision.propose", { ...proposal, ...projectLevel }],
       ] as const) {
         slow = true;
-        expect(await m.call(op, input)).toMatchObject({
+        const timeout = await m.call(op, input);
+        expect(timeout.error?.repair).toContain("may have been saved");
+        expect(timeout).toMatchObject({
           ok: false,
           error: {
             code: "INVOCATION_TIMEOUT",
             retry: "reconcile_first",
-            repair: expect.stringContaining("may have been saved"),
           },
         });
         slow = false;
