@@ -34,8 +34,12 @@ export function boardStore(
   return async (write, actor, signal, run) => {
     signal.throwIfAborted();
     const options = write || !readers ? writers : { ...writers, ...readers };
+    let register: (() => void) | undefined;
     const scope = openLevels({
       ...options,
+      deferRegistration(publish) {
+        register = publish;
+      },
       namespace,
       servesProject: true,
       write,
@@ -49,6 +53,15 @@ export function boardStore(
       if (state && !isBoardOwner(state))
         throw new Error("Board store cannot remove records in a batch.");
       const result = await run(state);
+      try {
+        register?.();
+      } catch {
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message: "Board operation completed but device registration failed",
+          retry: "never",
+        });
+      }
       const candidates: readonly LocalState[] = [
         options.projectState,
         options.deviceState,
