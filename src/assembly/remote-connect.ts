@@ -1567,6 +1567,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         binding: saved,
         transport: resolved.transport,
         ...(supervisorPid === undefined ? {} : { supervisorPid }),
+        ...(left.length ? { tunnelsLeft: left.length } : {}),
         ...(guidance.length === 0 ? {} : { guidance: guidance.join(" ") }),
         ...(resolved.tailscaleAddress === undefined
           ? {}

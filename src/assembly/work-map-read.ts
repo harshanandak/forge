@@ -65,6 +65,7 @@ type Reason = {
     | "deliveries-truncated"
     | "pull-unavailable"
     | "git-unavailable"
+    | "no-lazy-fetch-unsupported"
     | "policy-unreadable"
     | "tracked-paths-truncated"
     | "process-budget"
@@ -95,6 +96,10 @@ type Snapshot = {
 };
 
 const commitSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const unsupportedLazyFetch = /unknown option:\s*--no-lazy-fetch\b/i;
+const promisorConfigPattern =
+  "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$";
+const lazyFetchSupport = new Map<string, boolean>();
 
 export function advisoryLeaseReader(
   read: (subject: string) => LeaseRecord | undefined,
@@ -213,25 +218,88 @@ export async function readWorkMap(
     }
     return [];
   }
+  let noPromisor: boolean | undefined;
+  async function confirmNoPromisor(
+    git: Extract<ReturnType<Ports["process"]["resolve"]>, { kind: "resolved" }>,
+    source: string,
+  ): Promise<boolean> {
+    if (noPromisor !== undefined) {
+      if (!noPromisor) note("no-lazy-fetch-unsupported", { source });
+      return noPromisor;
+    }
+    checkCancellation();
+    if (!reserveProcesses(ports.gitProcessCost)) {
+      note("process-budget", { source });
+      return false;
+    }
+    const check = await ports.process.run(
+      git,
+      ["--no-replace-objects", "config", "--get-regexp", promisorConfigPattern],
+      gitSpawn,
+    );
+    checkCancellation();
+    const bytes = Buffer.byteLength(check.stdout + check.stderr);
+    if (check.truncated || bytes > limits.outputBytes) {
+      noPromisor = false;
+      note("output-budget", { source });
+      return false;
+    }
+    if (check.exitCode === 1 && !check.timedOut && check.stdout === "") {
+      noPromisor = true;
+      return true;
+    }
+    noPromisor = false;
+    note("no-lazy-fetch-unsupported", { source });
+    return false;
+  }
   async function gitText(
     source: string,
     args: readonly string[],
   ): Promise<string | undefined> {
     checkCancellation();
-    if (!reserveProcesses(ports.gitProcessCost)) {
-      note("process-budget", { source });
-      return undefined;
-    }
     try {
       const git = ports.process.resolve("git", env);
       if (git.kind !== "resolved") throw new Error("Git unavailable");
-      const command = ["--no-replace-objects", "--no-lazy-fetch", ...args];
-      const result = await ports.process.run(git, command, gitSpawn);
+      const known = lazyFetchSupport.get(git.path);
+      if (known === false && !(await confirmNoPromisor(git, source)))
+        return undefined;
+      if (!reserveProcesses(ports.gitProcessCost)) {
+        note("process-budget", { source });
+        return undefined;
+      }
+      const prefix =
+        known === false
+          ? ["--no-replace-objects"]
+          : ["--no-replace-objects", "--no-lazy-fetch"];
+      let result = await ports.process.run(git, [...prefix, ...args], gitSpawn);
       checkCancellation();
-      const bytes = Buffer.byteLength(result.stdout + result.stderr);
+      let bytes = Buffer.byteLength(result.stdout + result.stderr);
       if (result.truncated || bytes > limits.outputBytes) {
         note("output-budget", { source });
         return undefined;
+      }
+      if (known === undefined && !result.timedOut) {
+        if (result.exitCode !== 0 && unsupportedLazyFetch.test(result.stderr)) {
+          lazyFetchSupport.set(git.path, false);
+          if (!(await confirmNoPromisor(git, source))) return undefined;
+          if (!reserveProcesses(ports.gitProcessCost)) {
+            note("process-budget", { source });
+            return undefined;
+          }
+          result = await ports.process.run(
+            git,
+            ["--no-replace-objects", ...args],
+            gitSpawn,
+          );
+          checkCancellation();
+          bytes = Buffer.byteLength(result.stdout + result.stderr);
+          if (result.truncated || bytes > limits.outputBytes) {
+            note("output-budget", { source });
+            return undefined;
+          }
+        } else {
+          lazyFetchSupport.set(git.path, true);
+        }
       }
       if (
         result.exitCode !== 0 ||
