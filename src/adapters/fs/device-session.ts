@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, openSync, readSync, readlinkSync } from "node:fs";
 function bounded(path: string) {
   const fd = openSync(path, "r");
   try {
@@ -21,13 +21,14 @@ export function localSeat(
   uid: number,
   read: (path: string) => string = bounded,
   executable: (path: string) => string = read === bounded
-    ? realpathSync
+    ? readlinkSync
     : () => "terminal",
 ): boolean {
   try {
-    const id = /(?:^|\/)session-([a-z0-9]+)\.scope(?:\/|$)/m.exec(
-      read(`/proc/${pid}/cgroup`),
-    )?.[1];
+    const id = new RegExp(
+      String.raw`^(?:0:|[0-9]+:name=systemd):/user\.slice/user-${uid}\.slice/session-([a-z0-9]+)\.scope(?:/|$)`,
+      "m",
+    ).exec(read(`/proc/${pid}/cgroup`))?.[1];
     if (!id) return false;
     const info = read("/run/systemd/sessions/" + id).split("\n");
     return (
@@ -40,10 +41,14 @@ export function localSeat(
         const stat = read(`/proc/${current}/stat`);
         const fields = /^(\d+) \((.+)\) \S (\d+) /s.exec(stat);
         if (!fields?.[2] || Number(fields[1]) !== current) return;
-        const words = read(`/proc/${current}/cmdline`).split("\0");
-        if (!words[0]) return;
+        const words =
+          current === pid ? [] : read(`/proc/${current}/cmdline`).split("\0");
+        if (current !== pid && !words[0]) return;
         try {
-          const binary = executable(`/proc/${current}/exe`);
+          const binary = executable(`/proc/${current}/exe`).replace(
+            / \(deleted\)$/,
+            "",
+          );
           if (!binary) return;
           words.push(binary.split("/").at(-1)!);
         } catch (error) {
@@ -56,7 +61,7 @@ export function localSeat(
           const owner = /^Uid:\s+(\d+)\b/m.exec(
             read(`/proc/${current}/status`),
           );
-          if (!owner || Number(owner[1]) === uid) return;
+          if (current === pid || !owner || Number(owner[1]) !== 0) return;
         }
         return { name: fields[2], words, parent: Number(fields[3]) };
       })

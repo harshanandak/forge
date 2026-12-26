@@ -1,3 +1,4 @@
+import * as identityFiles from "../../src/adapters/fs/device-identity.ts";
 import { runHook } from "../../src/surface/hook.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { test, expect, spyOn } from "bun:test";
@@ -88,13 +89,15 @@ test.skipIf(process.platform !== "linux")(
     let invalidate = 0;
     let prompt = "";
     let onPrompt = () => {};
+    const originalRoot = process.env.FORGE_DEVICE_ROOT;
+    let override = true;
     const expected = (op: string, file?: string) =>
       "Confirmation proves only that someone or something with a terminal on this account confirmed. " +
       JSON.stringify({
         op: "device." + op,
         folder: path,
         file,
-        storage: process.env.FORGE_DEVICE_ROOT?.trim() ? deviceRoot : undefined,
+        storage: override ? deviceRoot : undefined,
       });
     const storage = createDeviceFiles(deviceRoot, undefined, "device-access");
     let fail = "",
@@ -159,10 +162,12 @@ test.skipIf(process.platform !== "linux")(
       );
     }
     try {
+      process.env.FORGE_DEVICE_ROOT = deviceRoot;
       expect((await run("choose", { path })).ok).toBe(false);
       expect(readdirSync(join(deviceRoot, "device-access"))).toEqual([
         "refused.txt",
       ]);
+      expect(readdirSync(deviceRoot)).not.toContain("device-id");
       attempts--;
       attended = true;
       expect((await run("list")).ok).toBe(false);
@@ -228,6 +233,24 @@ test.skipIf(process.platform !== "linux")(
         result: { files: ["sample"], truncated: false },
       });
       expect(prompt).toBe(expected("list"));
+      override = false;
+      delete process.env.FORGE_DEVICE_ROOT;
+      expect((await run("list")).ok).toBe(true);
+      expect(prompt).toBe(expected("list"));
+      override = true;
+      process.env.FORGE_DEVICE_ROOT = deviceRoot;
+      const source = identityFiles.deviceSource;
+      const changed = spyOn(identityFiles, "deviceSource").mockImplementation(
+        (url) =>
+          String(url).includes("/device-session.")
+            ? Buffer.concat([source(url), Buffer.from(" ")])
+            : source(url),
+      );
+      try {
+        expect((await run("list")).ok).toBe(false);
+      } finally {
+        changed.mockRestore();
+      }
       replay = true;
       expect((await run("list")).ok).toBe(false);
       replay = false;
@@ -384,6 +407,8 @@ test.skipIf(process.platform !== "linux")(
       });
       expect(storage.read("folder.json")).toBeUndefined();
     } finally {
+      if (originalRoot === undefined) delete process.env.FORGE_DEVICE_ROOT;
+      else process.env.FORGE_DEVICE_ROOT = originalRoot;
       rmSync(home, { recursive: true, force: true });
     }
   },
@@ -412,6 +437,16 @@ test("foreground flags and dotted operations decline before daemon assembly", as
       env: {},
     }),
   ).toMatchObject({ reason: "stdin" });
+  for (const argv of [
+    ["--help"],
+    ["help", "device"],
+    ["--help", "--json"],
+    ["help", "device", "--json"],
+  ])
+    expect(await engine.run({ argv, cwd: "/", env: {} })).toMatchObject({
+      kind: "decline",
+      reason: "foreground",
+    });
   const store = mkdtempSync(join(tmpdir(), "engine-"));
   for (const argv of [
     ["--json", "device", "list"],
@@ -420,14 +455,21 @@ test("foreground flags and dotted operations decline before daemon assembly", as
     ["device.list"],
   ])
     expect(
-      await engine.run({ argv, cwd: "/", env: { FORGE_DEVICE_ROOT: store } }),
+      await engine.run({
+        argv,
+        cwd: store,
+        env: { FORGE_DEVICE_ROOT: "./relative" },
+      }),
     ).toMatchObject({
       kind: "decline",
       reason: "foreground",
     });
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(
-    readFileSync(join(store, "device-access/refused.txt"), "utf8").slice(0, 10),
+    readFileSync(
+      join(store, "relative/device-access/refused.txt"),
+      "utf8",
+    ).slice(0, 10),
   ).toBe("0000000004");
   rmSync(store, { recursive: true });
   await engine.close();
@@ -435,7 +477,7 @@ test("foreground flags and dotted operations decline before daemon assembly", as
 test("proc stat and command lines require an active local seat and identifiable ancestry", () => {
   const read = (path: string) =>
     path.endsWith("cgroup")
-      ? "0::/user.slice/session-c2.scope\n"
+      ? "0::/user.slice/user-33.slice/session-c2.scope\n"
       : path.endsWith("/c2")
         ? "ACTIVE=1\nSTATE=active\nREMOTE=0\nSEAT=seat0\nUID=33"
         : path.endsWith("/stat")
@@ -444,6 +486,22 @@ test("proc stat and command lines require an active local seat and identifiable 
             : "1 (init) S 0 1"
           : "terminal";
   expect(localSeat({}, 2, 33, read)).toBe(true);
+  expect(
+    localSeat({}, 2, 33, (p) =>
+      p === "/proc/2/cmdline" ? "forge\0device\0read\0screenplay.txt" : read(p),
+    ),
+  ).toBe(true);
+  expect(localSeat({}, 2, 33, read, () => "/bin/sshd (deleted)")).toBe(false);
+  expect(
+    localSeat({}, 2, 33, (p) => read(p).replace("0::", "1:name=systemd:")),
+  ).toBe(true);
+  for (const prefix of ["0::/other", "1:cpu:", "0::/user.slice/user-1.slice"])
+    expect(localSeat({}, 2, 33, (p) => read(p).replace("0::", prefix))).toBe(
+      false,
+    );
+  expect(
+    localSeat({}, 2, 33, (p) => read(p).replace("user-33", "user-34")),
+  ).toBe(false);
   expect(
     localSeat({}, 2, 33, (p) =>
       p.endsWith("/cgroup")
@@ -484,6 +542,9 @@ test("proc stat and command lines require an active local seat and identifiable 
   const foreign = (p: string) =>
     p.endsWith("/status") ? "Uid:\t0\t0\t0\t0" : read(p);
   expect(localSeat({}, 2, 33, foreign, exe)).toBe(true);
+  expect(
+    localSeat({}, 2, 33, (p) => foreign(p).replace("Uid:\t0", "Uid:\t42"), exe),
+  ).toBe(false);
   expect(
     localSeat({}, 2, 33, (p) => foreign(p).replace("init", "sshd"), exe),
   ).toBe(false);
@@ -869,31 +930,68 @@ test("device confirmation stores a single exact expiring proof in access storage
   }
 }, 10000);
 
-test("device routing keeps native and JS callers foreground and excludes reports", () => {
-  const source = (path: string) =>
-    readFileSync(new URL("../../" + path, import.meta.url), "utf8");
-  expect(source("bin/forge.ts")).toMatch(
-    /!deviceOperation\(argv\) &&[\s\S]*daemonCliCall/,
+import { localCall } from "../../src/assembly/index.ts";
+test("only a CLI-marked request prompts once and stores approval outside changed HOME without contacting the daemon", () => {
+  for (const argv of [
+    ["device.forget"],
+    ["--json", "device", "forget"],
+    ["device", "forget"],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), "foreground-"));
+    try {
+      const home = join(root, "home"),
+        store = join(root, "store");
+      mkdirSync(home);
+      const child = spawnSync(
+        "node",
+        [
+          "--import",
+          new URL("./device-cli-fixture.mjs", import.meta.url).href,
+          fileURLToPath(new URL("../../bin/forge.ts", import.meta.url)),
+          ...argv,
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: home,
+            FORGE_DEVICE_ROOT: join(home, ".forge"),
+            FORGE_DAEMON: "existing",
+          },
+        },
+      );
+      expect(child.stderr.match(/Confirmation: type/g)).toHaveLength(1);
+      expect(child.status).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual([false, true, false]);
+      expect(readdirSync(store)).toContain("trust.sqlite");
+      expect(readdirSync(home, { recursive: true })).not.toContain(
+        ".forge/trust.sqlite",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 30000);
+test("telemetry skips device failures and records ordinary failures", async () => {
+  const root = mkdtempSync(join(tmpdir(), "telemetry-"));
+  const host = await createAssembly({ root, deviceRoot: root, project: false });
+  const capture = spyOn(host.reportCapture, "capture").mockImplementation(
+    () => {},
   );
-  expect(source("native/client/src/main.rs")).toMatch(
-    /word == b"device" \|\| word.starts_with\(b"device\."\) \{\s*return false/,
-  );
-  expect(source("src/assembly/device.ts")).toContain(
-    "blockDigest: codeDigest()",
-  );
-  const assembly = source("src/assembly/index.ts");
-  expect(assembly).toContain("!mcp && consumeDirectRequest(request)");
-  expect(assembly).toContain(
-    "!deviceCommands.some((entry) => entry.op === failure.op)",
-  );
-  expect(assembly).toMatch(
-    /confirmDevice\(bound, ask, storage, root, signal\)/,
-  );
-  expect(source("src/assembly/engine.ts")).toContain(
-    "accessStorage: () => accessRoot(env)",
-  );
+  try {
+    const report = localCall(host).onReportFailure!;
+    for (const op of ["device.read", "issue.create"])
+      report({ op, kind: "bug", code: "INTERNAL", message: "fixture" });
+    expect(capture.mock.calls.map(([failure]) => failure.op)).toEqual([
+      "issue.create",
+    ]);
+  } finally {
+    capture.mockRestore();
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 }, 5000);
-
 test("top level and device help retain the shipped command text", () => {
   for (const [args, hash] of [
     [[], "836b2de0b24c2fc177ab6b4bbeaf6686bcf2cd0d3b4e037375f1af20175b5ba8"],
@@ -915,3 +1013,29 @@ test("top level and device help retain the shipped command text", () => {
     expect(digest(result.stdout)).toBe("sha256:" + hash);
   }
 }, 30000);
+
+test("direct and queued refusals survive a briefly held lock", async () => {
+  const root = mkdtempSync(join(tmpdir(), "locked-"));
+  const files = createDeviceFiles(root, undefined, "device-access");
+  const lock = files.lock();
+  try {
+    deviceAccess.countRefusal(root, "device.read");
+    await deviceCall(
+      request("device.list", {}),
+      true,
+      root,
+      root,
+      () => Promise.resolve(undefined),
+      { home: root, attended: () => false },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    lock.release();
+  }
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(files.read("refused.txt")?.slice(0, 10)).toBe("0000000002");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);

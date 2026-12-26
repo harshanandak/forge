@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "node:path";
 import { deviceRootOverride } from "../adapters/fs/private-location.ts";
 import { accessRoot, countRefusal } from "./device.ts";
 import { deviceOperation } from "./device-command.ts";
@@ -173,9 +174,17 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
+    const words = call.argv.filter(
+      (arg) => arg !== "--json" && arg !== "--text",
+    );
+    if (
+      (words.length === 1 && ["--help", "-h", "help"].includes(words[0]!)) ||
+      (words[0] === "help" && words[1] === "device")
+    )
+      return { v: 1, kind: "decline", reason: "foreground" };
     const op = deviceOperation(call.argv);
     if (op) {
-      countRefusal(accessRoot(call.env), op);
+      countRefusal(resolvePath(call.cwd, accessRoot(call.env)), op);
       return { v: 1, kind: "decline", reason: "foreground" };
     }
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")

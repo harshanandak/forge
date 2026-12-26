@@ -108,20 +108,20 @@ export async function deviceCall(
   if (!command) return denied;
   const id = randomUUID();
   let held: ReturnType<typeof files.lock> | undefined;
+  let unattended = false;
   try {
+    unattended =
+      !foreground ||
+      request.caller !== "human" ||
+      platform !== "linux" ||
+      !session.attended();
     held = files.lock();
     const counter = "refused.txt";
     const value = files.read(counter) ?? "0000000000 0000000000000";
     if (!/^\d{10} \d{13}$/.test(value)) return denied;
     const count = Number(value.slice(0, 10));
-    if (
-      !foreground ||
-      request.caller !== "human" ||
-      platform !== "linux" ||
-      !session.attended()
-    ) {
-      const next = String(Math.min(count + 1, 9999999999)).padStart(10, "0");
-      files.write(counter, next + " " + Date.now());
+    if (unattended) {
+      writeCount(files, count + 1);
       return denied;
     }
     if (!files.appendAudit) return denied;
@@ -282,6 +282,7 @@ export async function deviceCall(
       return denied;
     }
   } catch {
+    if (unattended && !held) countRefusal(deviceRoot, op);
     return denied;
   } finally {
     held?.release();
@@ -294,28 +295,33 @@ export function countRefusal(root: string, op: string): void {
   const count = pending.get(root) ?? 0;
   pending.set(root, count + 1);
   if (count) return;
-  setImmediate(() => {
-    const total = pending.get(root) ?? 0;
-    pending.delete(root);
+  function flush(retries: number) {
     try {
       const files = createDeviceFiles(root, undefined, "device-access");
       const lock = files.lock();
       try {
         const value = files.read("refused.txt") ?? "0000000000 0000000000000";
-        if (!/^\d{10} \d{13}$/.test(value)) return;
-        files.write(
-          "refused.txt",
-          String(
-            Math.min(Number(value.slice(0, 10)) + total, 9999999999),
-          ).padStart(10, "0") +
-            " " +
-            Date.now(),
-        );
+        if (/^\d{10} \d{13}$/.test(value))
+          writeCount(files, Number(value.slice(0, 10)) + pending.get(root)!);
+        pending.delete(root);
       } finally {
         lock.release();
       }
     } catch {
-      return;
+      if (pending.has(root) && retries)
+        setTimeout(() => flush(retries - 1), 10);
+      else pending.delete(root);
     }
-  });
+  }
+  setImmediate(() => flush(5));
+}
+
+function writeCount(
+  files: ReturnType<typeof createDeviceFiles>,
+  count: number,
+) {
+  files.write(
+    "refused.txt",
+    String(Math.min(count, 9999999999)).padStart(10, "0") + " " + Date.now(),
+  );
 }

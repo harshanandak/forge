@@ -82,3 +82,16 @@ fn is_package(directory: &Path) -> bool {
         .is_file()
         && directory.join("package.json").is_file()
 }
+
+#[test]
+fn device_commands_stay_in_foreground() {
+    for args in [
+        vec!["device", "list"],
+        vec!["device.read"],
+        vec!["--json", "device", "forget"],
+        vec!["--input", "{}", "device", "choose"],
+    ] {
+        let arguments: Vec<_> = args.into_iter().map(OsString::from).collect();
+        assert!(!use_daemon(&arguments));
+    }
+}
