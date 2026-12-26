@@ -76,7 +76,6 @@ interface Version {
   readonly approval?: Approval & { readonly at: string };
 }
 interface NoteValue {
-  readonly validTo?: string;
   readonly text: string;
   readonly createdAt?: string;
   readonly createdAtApprox?: true;
