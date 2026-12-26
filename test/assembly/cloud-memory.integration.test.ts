@@ -1652,6 +1652,53 @@ for (const [name, open] of [
     }),
   );
 
+test("decision show distinguishes a local ADR from shared text with the same id", async () => {
+  const host = await cloudHost();
+  const m = await machine(
+    "laptop",
+    host,
+    await host.issue("laptop"),
+    undefined,
+    {
+      idPattern: "ADR-NNN",
+    },
+  );
+  try {
+    const id = "ADR-001";
+    expect(done(await m.call("decision.propose", proposal))).toMatchObject({
+      id,
+    });
+    expect((await m.call("decision.show", { id })).warnings).toEqual([]);
+    await m.bind();
+    const shared = { ...proposal, ...projectLevel, text: "Build separately" };
+    expect(done(await m.call("decision.propose", shared))).toMatchObject({
+      id,
+    });
+    const before = m.calls.length;
+    const local = await m.call("decision.show", { id });
+    expect(done(local)).toMatchObject({ id, text: { text: proposal.text } });
+    expect(m.calls).toHaveLength(before);
+    expect(local.warnings).toMatchObject([{ code: "MEMORY_THIS_DEVICE_ONLY" }]);
+    expect(local.warnings[0]?.message).toContain(
+      "forge decision list --level project",
+    );
+    const { envelope } = await runCli(
+      m.assembly.catalog,
+      ["decision", "list", "--level", "project"],
+      {
+        caller: "human",
+        context: localContext(m.assembly, { kind: "human", id: "h1" }),
+      },
+    );
+    expect(done(envelope)).toMatchObject({
+      decisions: [{ id, text: { text: shared.text } }],
+    });
+  } finally {
+    await m.close();
+    await host.close();
+  }
+});
+
 test("local decisions remain readable offline and only explicit project proposals can leave", async () => {
   const m = await machine(
     "laptop",
