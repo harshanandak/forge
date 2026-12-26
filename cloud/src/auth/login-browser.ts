@@ -145,12 +145,20 @@ const portalHome = (subject: string, projects: readonly PortalProject[]) => {
     main: `<section class="device"><h1 class="h-lg">Your devices</h1><p class="lede">Signed in as <code>${escapeHtml(subject)}</code>.${total === 0 ? " No device is signed in to this account." : ""}</p>${sections}<form method="post" action="/portal/revoke-all"><label class="check"><input type="checkbox" name="confirm" value="yes" required> Revoke every device in every project.</label><button type="submit">Revoke all devices</button></form><form method="post" action="/logout"><button type="submit">Sign out</button></form></section>`,
   });
 };
-const portalRevokeAll = (outcomes: readonly PortalRevokeOutcome[]) =>
-  page({
-    title: "Devices revoked · Forge",
-    description: "Your Forge Cloud devices were revoked.",
-    main: `<section class="device"><h1 class="h-lg">Devices revoked</h1>${outcomes.map((outcome) => `<p class="fact"><code>${escapeHtml(outcome.project)}</code> ${escapeHtml(outcome.status)} (${outcome.count})</p>`).join("")}<p class="fact"><a href="/portal">Back to your devices</a></p></section>`,
+const portalRevokeAll = (outcomes: readonly PortalRevokeOutcome[]) => {
+  const complete = outcomes.every((outcome) => outcome.status === "revoked");
+  const heading = complete ? "Devices revoked" : "Not every device was revoked";
+  const note = complete
+    ? ""
+    : `<p class="lede">Some projects could not be revoked. Check each project below and try again.</p>`;
+  return page({
+    title: `${heading} · Forge`,
+    description: complete
+      ? "Your Forge Cloud devices were revoked."
+      : "Not every Forge Cloud device was revoked.",
+    main: `<section class="device"><h1 class="h-lg">${heading}</h1>${note}${outcomes.map((outcome) => `<p class="fact"><code>${escapeHtml(outcome.project)}</code> ${escapeHtml(outcome.status)} (${outcome.count})</p>`).join("")}<p class="fact"><a href="/portal">Back to your devices</a></p></section>`,
   });
+};
 const noAccess = (method: string) =>
   html(
     method,
@@ -357,11 +365,13 @@ export async function webLoginRoute(
     if (url.pathname === "/portal/revoke-all") {
       const form = new URLSearchParams(body);
       if (form.get("confirm") !== "yes") return refusal(400, "invalid_request");
-      return html(
-        request.method,
-        200,
-        portalRevokeAll(await devices.revokeAll(approver)),
-      );
+      const outcomes = await devices.revokeAll(approver);
+      const status =
+        outcomes.length === 0 ||
+        outcomes.some((outcome) => outcome.status === "revoked")
+          ? 200
+          : 503;
+      return html(request.method, status, portalRevokeAll(outcomes));
     }
     if (revoking) {
       const form = new URLSearchParams(body);
