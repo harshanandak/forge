@@ -31,15 +31,20 @@ export function appendAuditEntry(
   return Object.freeze({ ...body, entryHash: digestValue(body) });
 }
 
-export function verifyAuditChain(entries: readonly unknown[]): {
+type Result = {
   valid: boolean;
   count: number;
   headHash: string;
   firstBrokenSeq?: number;
   reason?: string;
-} {
-  let count = 0;
-  let headHash = GENESIS_AUDIT_HASH;
+};
+export function verifyAuditChain(
+  entries: readonly unknown[],
+  previous?: Result,
+): Result {
+  if (previous && !previous.valid) return previous;
+  let count = previous?.count ?? 0;
+  let headHash = previous?.headHash ?? GENESIS_AUDIT_HASH;
   const broken = (reason: string) => ({
     valid: false,
     count,

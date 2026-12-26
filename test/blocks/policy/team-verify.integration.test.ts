@@ -35,6 +35,7 @@ function fixture() {
       [resolve("dist/bin/forge.js"), ...args, "--json"],
       {
         cwd: root,
+        windowsHide: true,
         encoding: "utf8",
         env: {
           ...process.env,
@@ -103,6 +104,7 @@ function fixture() {
     cli,
     [Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }),
     file,
+    anchor,
     policy,
     args: ["policy", "team-verify", "--file", file, "--anchor", anchor],
   };
@@ -149,17 +151,28 @@ test("policy.team-verify validates a quorum-signed team.policy.json and dry-runs
 test("policy.team-verify refuses a single-signature or tampered team.policy.json", () => {
   using f = fixture();
   const { cli } = f;
-  expect(cli(f.args.slice(0, 4)).envelope).toMatchObject({ ok: false });
-  for (const change of [
-    { signatures: f.policy.signatures.slice(1) },
-    { epoch: 2 },
-  ]) {
-    writeFileSync(f.file, JSON.stringify({ ...f.policy, ...change }));
-    expect(cli(f.args).envelope).toMatchObject({ ok: false });
-  }
+  expect(cli(f.args.slice(0, 4))).toMatchObject({
+    ...failure("INPUT_INVALID"),
+    exitCode: 6,
+  });
+  writeFileSync(
+    f.file,
+    JSON.stringify({ ...f.policy, signatures: f.policy.signatures.slice(1) }),
+  );
+  expect(cli(f.args)).toMatchObject(failure("POLICY_QUORUM_UNMET"));
+  writeFileSync(f.file, JSON.stringify({ ...f.policy, epoch: 2 }));
+  expect(cli(f.args)).toMatchObject(failure("POLICY_SIGNATURE_INVALID"));
 });
-test("policy.audit-verify returns ok for a valid NDJSON chain and fails on a tampered middle entry", () => {
+function failure(code = "VERIFY_FAILED") {
+  return { exitCode: 1, envelope: { ok: false, error: { code } } };
+}
+test("policy accepts UTF-8 BOM on both files", () => {
   using f = fixture();
+  writeFileSync(f.file, "\uFEFF" + JSON.stringify(f.policy));
+  writeFileSync(f.anchor, "\uFEFF" + JSON.stringify(f.policy.quorum));
+  expect(f.cli(f.args)).toMatchObject({ exitCode: 0, envelope: { ok: true } });
+});
+function chain() {
   const event = {
     at: "2026-12-26",
     actor: "A",
@@ -174,23 +187,107 @@ test("policy.audit-verify returns ok for a valid NDJSON chain and fails on a tam
   const a = appendAuditEntry(undefined, event),
     b = appendAuditEntry(a, event),
     c = appendAuditEntry(b, event);
-  const rows = [a, b, c];
+  return [a, b, c] as const;
+}
+function audit(f: ReturnType<typeof fixture>, data: string, head?: string) {
+  writeFileSync(f.file, data);
+  return f.cli([
+    "policy",
+    "audit-verify",
+    "--file",
+    f.file,
+    ...(head ? ["--expected-head", head] : []),
+  ]);
+}
+test("audit accepts both formats and reports the exact count and head", () => {
+  using f = fixture();
+  const rows = chain(),
+    [a, b, c] = rows;
   const lines = rows.map((row) => JSON.stringify(row)).join("\n");
-  const { cli } = f;
-  const run = (data: string) => {
-    writeFileSync(f.file, data);
-    return cli(["policy", "audit-verify", "--file", f.file]);
-  };
-  for (const data of [lines, JSON.stringify(rows), ""])
-    expect(run(data).exitCode).toBe(0);
+  for (const data of [lines, JSON.stringify(rows)])
+    expect(audit(f, data)).toMatchObject({
+      exitCode: 0,
+      envelope: {
+        ok: true,
+        result: { valid: true, count: 3, headHash: c.entryHash },
+      },
+    });
+  expect(audit(f, "").exitCode).toBe(0);
   for (const data of [
     lines.replace(b.entryHash, GENESIS_AUDIT_HASH),
     lines + "\n{",
     lines + "\ngarbage",
     JSON.stringify([a, c]),
   ])
-    expect(run(data).exitCode).toBe(1);
+    expect(audit(f, data)).toMatchObject(failure());
   expect(existsSync(join(f.root, "home"))).toBe(false);
   expect(existsSync(f.device)).toBe(false);
   expect(readdirSync(join(f.root, ".forge"))).toEqual(["config.yaml"]);
+});
+for (const kind of ["edited", "missing middle", "swapped"]) {
+  test("audit rejects " + kind + " entries", () => {
+    using f = fixture();
+    const [a, b, c] = chain();
+    const rows =
+      kind === "edited"
+        ? [a, { ...b, reason: "changed" }, c]
+        : kind === "swapped"
+          ? [a, c, b]
+          : [a, c];
+    expect(
+      audit(f, rows.map((row) => JSON.stringify(row)).join("\n")),
+    ).toMatchObject(failure());
+  });
+}
+test("audit detects a cut tail only against a saved head", () => {
+  using f = fixture();
+  const [a, b, c] = chain();
+  const prefix = JSON.stringify([a, b]);
+  expect(audit(f, prefix)).toMatchObject({
+    exitCode: 0,
+    envelope: { ok: true, result: { headHash: b.entryHash } },
+  });
+  expect(audit(f, JSON.stringify([a, b, c]), c.entryHash)).toMatchObject({
+    exitCode: 0,
+    envelope: { ok: true },
+  });
+  expect(audit(f, prefix, c.entryHash)).toMatchObject(failure());
+});
+test("audit checks the first record before parsing later records", () => {
+  using f = fixture();
+  expect(audit(f, "{}\n{")).toMatchObject({
+    envelope: { error: { message: expect.stringContaining("Entry 1") } },
+  });
+});
+for (const kind of ["policy", "anchor", "array", "line"]) {
+  test("verification bounds bytes for " + kind, () => {
+    using f = fixture();
+    const spaces = " ".repeat(1024 * 1024);
+    if (kind === "policy")
+      writeFileSync(f.file, spaces + JSON.stringify(f.policy));
+    if (kind === "anchor")
+      writeFileSync(f.anchor, spaces + JSON.stringify(f.policy.quorum));
+    const result =
+      kind === "array"
+        ? audit(f, "[" + spaces + "]")
+        : kind === "line"
+          ? audit(f, JSON.stringify(chain()[0]) + spaces)
+          : f.cli(f.args);
+    expect(result).toMatchObject(failure());
+    expect(result.envelope).toMatchObject({
+      error: { message: expect.stringContaining("bytes") },
+    });
+  });
+}
+
+test("NDJSON can exceed the array limit across records", () => {
+  using f = fixture();
+  const rows = chain();
+  const data = rows
+    .map((row) => JSON.stringify(row) + " ".repeat(400000))
+    .join("\r\n");
+  expect(audit(f, data)).toMatchObject({
+    exitCode: 0,
+    envelope: { ok: true, result: { count: 3, headHash: rows[2].entryHash } },
+  });
 });

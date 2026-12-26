@@ -18,7 +18,7 @@
     },
     "policy.audit-verify": {
       "title": "Verify an audit log",
-      "summary": "Check a JSON array or NDJSON log. Compare the head hash with a saved value to detect tail removal."
+      "summary": "Check a JSON array or NDJSON log. A valid prefix passes unless you supply --expected-head from a separately saved head hash to detect tail removal. Limit 1 MiB per array or NDJSON record."
     }
   }
 }

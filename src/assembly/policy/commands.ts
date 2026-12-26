@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { verifyAuditChain } from "../../blocks/policy/audit-chain.ts";
 import {
   verifyTeamPolicy,
@@ -112,16 +112,73 @@ const handler =
     };
   };
 
-function audit(text: string) {
-  const rows: unknown = text.startsWith("[")
-    ? JSON.parse(text)
-    : text
-      ? text.split("\n").map((line): unknown => JSON.parse(line))
-      : [];
-  if (!Array.isArray(rows)) refuse("VERIFY_FAILED", "Expected an audit array.");
-  const result = verifyAuditChain(rows);
-  if (!result.valid)
-    refuse("VERIFY_FAILED", `Entry ${result.firstBrokenSeq}: ${result.reason}`);
+const limit = 1024 * 1024;
+function bounded(size: number) {
+  if (size > limit)
+    refuse(
+      "VERIFY_FAILED",
+      `JSON input or NDJSON record exceeds ${limit} bytes.`,
+    );
+}
+function decode(bytes: Buffer) {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+async function jsonFile(file: string) {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    bounded(size);
+    parts.push(chunk);
+  }
+  return decode(Buffer.concat(parts));
+}
+async function audit(file: string, expectedHead: unknown) {
+  let result = verifyAuditChain([]);
+  function check(rows: unknown[]) {
+    result = verifyAuditChain(rows, result);
+    if (!result.valid)
+      refuse(
+        "VERIFY_FAILED",
+        `Entry ${result.firstBrokenSeq}: ${result.reason}`,
+      );
+  }
+  let pending = Buffer.alloc(0);
+  let leading = 0;
+  let array = false,
+    started = false,
+    blank = false;
+  for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+    pending = Buffer.concat([pending, chunk]);
+    while (!array) {
+      const end = pending.indexOf(10);
+      if (end < 0) break;
+      bounded(end);
+      const line = decode(pending.subarray(0, end)).trim();
+      if (!started && line.startsWith("[")) {
+        array = true;
+        break;
+      }
+      if (line) {
+        if (blank) refuse("VERIFY_FAILED", "Blank audit record.");
+        check([JSON.parse(line)]);
+        started = true;
+      } else if (started) blank = true;
+      else leading += end + 1;
+      pending = pending.subarray(end + 1);
+    }
+    bounded(pending.length + (array ? leading : 0));
+  }
+  const tail = decode(pending).trim();
+  if (tail) {
+    if (blank) refuse("VERIFY_FAILED", "Blank audit record.");
+    if (!started && tail.startsWith("[")) {
+      bounded(leading + pending.length);
+      check(JSON.parse(tail));
+    } else check([JSON.parse(tail)]);
+  }
+  if (expectedHead !== undefined && result.headHash !== expectedHead)
+    refuse("VERIFY_FAILED", "Audit head does not match the expected head.");
   return result;
 }
 
@@ -136,7 +193,7 @@ async function team(text: string, args: Record<string, unknown>) {
     ...usage
   } = args;
   const pinnedAnchor = JSON.parse(
-    await readFile(anchor as string, "utf8"),
+    await jsonFile(anchor as string),
   ) as TeamPolicyAnchor;
   const policy = verifyTeamPolicy(JSON.parse(text), { pinnedAnchor });
   if (policy.epoch < Number(previousEpoch))
@@ -171,13 +228,11 @@ const verify: ForegroundHandler = async ({ op, input, context }, target) => {
     refuse("INPUT_INVALID", "Invalid verification arguments.");
   const args = input as Record<string, unknown>;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true })
-      .decode(await readFile(args.file as string))
-      .trim();
+    const file = args.file as string;
     const result =
       target.declaredOp === "policy.audit-verify"
-        ? audit(text)
-        : await team(text, args);
+        ? await audit(file, args.expectedHead)
+        : await team(await jsonFile(file), args);
     return { ok: true, op, status: "OK", result, warnings: [] };
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
