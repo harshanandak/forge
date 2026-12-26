@@ -551,6 +551,9 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
       `forge setup migrate --input '{"dryRun":true}' --json`,
     );
     expect(start).toContain("Memory migration import is not available yet");
+    expect(start).toContain(
+      "With no trust, applied state or pin, exit 0 unless unreadable",
+    );
     expect(text["forge-cut"]).toContain(
       "Route open decisions to `forge-intake`",
     );

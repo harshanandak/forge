@@ -184,33 +184,40 @@ async function requireApproval(
 
 function check(root: string, deviceRoot: string) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const trust = readDeviceTrust(deviceRoot);
+  const applied = readAppliedState(deviceRoot);
+  const pinBytes = files.get(PIN_PATH);
   const state = verifyBundleTrust({
-    trust: readDeviceTrust(deviceRoot),
+    trust,
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
-    pinBytes: files.get(PIN_PATH),
-    appliedRevision: readAppliedState(deviceRoot)?.revision,
+    pinBytes,
+    appliedRevision: applied?.revision,
   });
   return {
-    profile: bundle.manifest.profile.name,
-    digest: bundle.bundleDigest,
-    files: instructions.files.map((file) => ({
-      agent: file.harness,
-      path: file.path,
-      owns: file.owns,
-      state: installedState(file),
-    })),
-    servers: mcp.rendered.map(({ harness, path, servers }) => ({
-      agent: harness,
-      path,
-      names: Object.keys(servers),
-    })),
-    skills: bundle.skills.map(({ name }) => name),
-    variables: mcp.variables,
-    unsupported: mcp.unsupported,
-    trust: state.ok
-      ? { state: "trusted", source: state.source, revision: state.revision }
-      : { state: state.code.toLowerCase(), message: state.message },
+    report: {
+      profile: bundle.manifest.profile.name,
+      digest: bundle.bundleDigest,
+      files: instructions.files.map((file) => ({
+        agent: file.harness,
+        path: file.path,
+        owns: file.owns,
+        state: installedState(file),
+      })),
+      servers: mcp.rendered.map(({ harness, path, servers }) => ({
+        agent: harness,
+        path,
+        names: Object.keys(servers),
+      })),
+      skills: bundle.skills.map(({ name }) => name),
+      variables: mcp.variables,
+      unsupported: mcp.unsupported,
+      trust: state.ok
+        ? { state: "trusted", source: state.source, revision: state.revision }
+        : { state: state.code.toLowerCase(), message: state.message },
+    },
+    configured:
+      trust !== undefined || applied !== undefined || pinBytes !== undefined,
   };
 }
 
@@ -1186,6 +1193,7 @@ const handler =
           message: string;
         }
       | undefined,
+    unwrap?: (value: T) => object,
   ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
@@ -1202,14 +1210,15 @@ const handler =
     signal?.throwIfAborted();
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
-    const result = await execute(
+    const value = await execute(
       paths.root,
       paths.deviceRoot,
       input as Record<string, unknown>,
       approve,
       signal,
     );
-    const problem = outcome?.(result);
+    const result = unwrap ? unwrap(value) : value;
+    const problem = outcome?.(value);
     if (problem)
       return {
         ok: false,
@@ -1232,18 +1241,21 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "setup.check",
-    handler(check, (report) =>
-      report.trust.state !== "trusted" ||
-      report.files.some(
-        (file) => file.state === "missing" || file.state === "unreadable",
-      )
-        ? {
-            status: "FAIL",
-            code: "SETUP_CHECK_FAILED",
-            message:
-              "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
-          }
-        : undefined,
+    handler(
+      check,
+      ({ report, configured }) =>
+        report.files.some((file) => file.state === "unreadable") ||
+        (configured &&
+          (report.trust.state !== "trusted" ||
+            report.files.some((file) => file.state === "missing")))
+          ? {
+              status: "FAIL",
+              code: "SETUP_CHECK_FAILED",
+              message:
+                "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
+            }
+          : undefined,
+      ({ report }) => report,
     ),
   ],
   ["setup.route", handler(route)],

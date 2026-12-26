@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,6 +12,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { writeAppliedState } from "../../../src/assembly/agent-config/trust-store.ts";
+import {
+  APPLIED_SCHEMA_VERSION,
+  CHANGE_SECTIONS,
+} from "../../../src/blocks/agent-config/plan.ts";
+import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
@@ -38,6 +45,7 @@ function fixture() {
   );
   const root = join(work, "config");
   const home = join(work, "home");
+  const deviceRoot = join(work, "device");
   mkdirSync(home);
   const write = (path: string, text: string) => {
     mkdirSync(dirname(path), { recursive: true });
@@ -67,6 +75,7 @@ function fixture() {
   return {
     root,
     home,
+    deviceRoot,
     config,
     write,
     check() {
@@ -80,7 +89,7 @@ function fixture() {
             ...process.env,
             HOME: home,
             USERPROFILE: home,
-            FORGE_DEVICE_ROOT: join(work, "device"),
+            FORGE_DEVICE_ROOT: deviceRoot,
           },
           windowsHide: true,
         },
@@ -106,10 +115,10 @@ const states = (envelope: ResultEnvelope) => {
 test("setup check reports what each agent would get and writes nothing", () => {
   using f = fixture();
   const { exitCode, envelope } = f.check();
-  expect(exitCode).toBe(1);
+  expect(exitCode).toBe(0);
   expect(envelope).toMatchObject({
-    ok: false,
-    status: "FAIL",
+    ok: true,
+    status: "OK",
     result: {
       profile: "personal",
       digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
@@ -210,6 +219,86 @@ test("setup check refuses a link inside the configuration folder", () => {
     error: {
       code: "INPUT_INVALID",
       message: expect.stringContaining("under skills") as string,
+    },
+  });
+}, 60_000);
+
+test("setup check fails when pin exists without device trust", () => {
+  using f = fixture();
+  f.config(PIN_PATH, "{not-json");
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: { trust: { state: "uninitialized" } },
+    },
+  });
+}, 60_000);
+
+test("setup check fails when applied state exists without device trust", () => {
+  using f = fixture();
+  const digest = `sha256:${"a".repeat(64)}`;
+  const sections = Object.fromEntries(
+    CHANGE_SECTIONS.map((name) => [name, digest]),
+  ) as Record<(typeof CHANGE_SECTIONS)[number], string>;
+  writeAppliedState(f.deviceRoot, {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: digest,
+    sections,
+    files: {},
+    updatedAt: "2026-12-26T00:00:00.000Z",
+  });
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: { trust: { state: "uninitialized" } },
+    },
+  });
+}, 60_000);
+
+test("setup check fails when device trust or applied state is corrupt", () => {
+  for (const fileName of [
+    "agent-config-trust.json",
+    "agent-config-applied.json",
+  ]) {
+    using f = fixture();
+    mkdirSync(f.deviceRoot, { recursive: true, mode: 0o700 });
+    chmodSync(f.deviceRoot, 0o700);
+    writeFileSync(join(f.deviceRoot, fileName), "{corrupt", { mode: 0o600 });
+    const res = f.check();
+    expect(res.exitCode).toBe(1);
+    expect(res.envelope).toMatchObject({
+      ok: false,
+      error: { code: "ACCOUNT_INTEGRITY" },
+    });
+  }
+}, 60_000);
+
+test("setup check fails when an instruction file is unreadable even with no device configuration", () => {
+  using f = fixture();
+  mkdirSync(join(f.home, ".claude/AGENTS.md"), { recursive: true });
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: {
+        trust: { state: "uninitialized" },
+        files: expect.arrayContaining([
+          expect.objectContaining({
+            path: ".claude/AGENTS.md",
+            state: "unreadable",
+          }),
+        ]) as unknown[],
+      },
     },
   });
 }, 60_000);

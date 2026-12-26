@@ -201,9 +201,12 @@ test("setup init pins profile and Ed25519 key, refuses cross-profile rebind, and
     .export({ type: "pkcs8", format: "pem" })
     .toString();
 
-  expect(f.cli(["setup", "check", "--json"]).envelope).toMatchObject({
-    ok: false,
-    result: { trust: { state: "uninitialized" } },
+  expect(f.cli(["setup", "check", "--json"])).toMatchObject({
+    exitCode: 0,
+    envelope: {
+      ok: true,
+      result: { trust: { state: "uninitialized" } },
+    },
   });
 
   const declined = await f.runHandler("setup.init", { publicKey: pubPem });
