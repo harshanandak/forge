@@ -42,12 +42,15 @@ export function syncProxy(origin: string) {
         current = ws;
         const { upstream } = ws.data;
         upstream.onmessage = ({ data }) => {
-          const frame = JSON.parse(String(data)) as Change;
-          if (frame.type === "changed") {
-            changes.push(frame);
-            events.push(frame.reply === "hello" ? "replay" : "push");
-          } else events.push(frame.type);
-          ws.send(String(data));
+          const text = String(data);
+          if (text !== "pong") {
+            const frame = JSON.parse(text) as Change;
+            if (frame.type === "changed") {
+              changes.push(frame);
+              events.push(frame.reply === "hello" ? "replay" : "push");
+            } else events.push(frame.type);
+          }
+          ws.send(text);
         };
         upstream.onclose = ({ code }) => ws.close(code === 1006 ? 1011 : code);
       },
