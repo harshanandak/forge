@@ -3576,6 +3576,33 @@ async function assemble(
                   },
             );
           }
+          if (request.op === "block.withdraw") {
+            const storage = await loadBlockEnroll();
+            const id = String(input.id);
+            const { id: project } =
+              await readProjectRecords("forge/core-project");
+            const reader = await ensureTrust(false);
+            const changed = await storage.withdrawEnrollment(
+              reader,
+              project,
+              id,
+              request.context.actor!,
+              async () => {
+                const owner = (await ensureTrust(true))!;
+                checkCancellation(signal);
+                return owner;
+              },
+            );
+            const outcome = changed
+              ? "Storage approval withdrawn."
+              : "No storage approval found. Nothing changed.";
+            return success(request.op, {
+              id,
+              changed,
+              message:
+                outcome + " Block state, admission and grants are unchanged.",
+            });
+          }
           if (request.op === "block.enroll") {
             await ensureTrust(false);
             const current = snapshot(call);

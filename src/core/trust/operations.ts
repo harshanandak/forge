@@ -22,6 +22,16 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "trust/enroll.input.schema.json",
     callers: ["human"],
   },
+  "block.withdraw": {
+    args: ["id"],
+    output: "trust/withdraw.output.schema.json",
+    context: "device",
+    idempotent: true,
+    stability: "experimental",
+    effects: ["block:write"],
+    input: "trust/withdraw.input.schema.json",
+    callers: ["human"],
+  },
   "owner.policy": {
     output: "trust/policy.output.schema.json",
     context: "device",
