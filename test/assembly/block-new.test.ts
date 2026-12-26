@@ -52,10 +52,7 @@ test("block.new scaffolds a valid five-file block that passes block.check", () =
       "input.schema.json",
       "output.schema.json",
     ]);
-    expect(result.next).toEqual([
-      "forge block dev ./my-greeter",
-      "forge block check ./my-greeter",
-    ]);
+    expect(result.next).toEqual(["forge block check ./my-greeter"]);
     const checked = captureBlock(join(root, "my-greeter"), blockCapture);
     expect(checked.digest).toBe(result.digest);
     expect(checked.manifest.id).toBe("local/my-greeter");
