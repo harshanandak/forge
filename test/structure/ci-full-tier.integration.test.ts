@@ -30,7 +30,11 @@ test("the nightly run calls the reusable CI workflow for macOS only at 20:30 UTC
     on: { schedule: [{ cron: "30 20 * * *" }] },
     permissions: { contents: "read" },
     jobs: {
-      mac: { uses: "./.github/workflows/ci.yml", with: { run: "mac" } },
+      mac: {
+        permissions: { contents: "read", actions: "read" },
+        uses: "./.github/workflows/ci.yml",
+        with: { run: "mac" },
+      },
     },
   });
 }, 1_000);
@@ -59,6 +63,13 @@ test("full CI check names match the release proof contract", () => {
     if (id === "pr-title" || id === "verify-pr") {
       assert.match(job.if ?? "", /^github\.event_name == 'pull_request' && /);
       return [];
+    }
+    if (id === "ci-gate") {
+      assert.equal(
+        job.name,
+        "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}",
+      );
+      return ["CI Gate"];
     }
     const matrix = job.strategy?.matrix;
     const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
