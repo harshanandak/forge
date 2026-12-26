@@ -33,7 +33,8 @@ async function locked<T>(
         error.error.code !== "INPUT_CONFLICT"
       )
         throw error;
-      if (attempt >= 100) throw new Error("Device lock unavailable");
+      if (attempt >= 100)
+        throw new Error("Device lock unavailable", { cause: error });
       await wait(25, undefined, { signal });
       continue;
     }
