@@ -485,36 +485,15 @@ async function mutate(
   signal: AbortSignal,
   run: (owner: ExtendedStateClient) => BoardHttpResponse,
 ): Promise<BoardHttpResponse> {
-  return settle(store, caller, signal, revisionConflict, run);
+  return settle(store, caller, signal, 1, revisionConflict, run);
 }
 
 async function settle(
   store: BoardStore,
   caller: BoardCaller,
   signal: AbortSignal,
-  terminal: BoardHttpResponse,
-  run: (owner: ExtendedStateClient) => BoardHttpResponse,
-): Promise<BoardHttpResponse> {
-  for (let retried = false; ; retried = true) {
-    try {
-      return await store(true, caller.actor, signal, (owner) =>
-        owner ? run(owner) : unavailable,
-      );
-    } catch (error) {
-      if (
-        !(error instanceof ForgeFailure) ||
-        error.error.code !== "REVISION_CONFLICT"
-      )
-        throw error;
-      if (retried) return terminal;
-    }
-  }
-}
-
-async function settleReaction(
-  store: BoardStore,
-  caller: BoardCaller,
-  signal: AbortSignal,
+  retries: number,
+  terminal: BoardHttpResponse | undefined,
   run: (owner: ExtendedStateClient) => BoardHttpResponse,
 ): Promise<BoardHttpResponse> {
   for (let attempt = 0; ; attempt++) {
@@ -525,10 +504,13 @@ async function settleReaction(
     } catch (error) {
       if (
         !(error instanceof ForgeFailure) ||
-        error.error.code !== "REVISION_CONFLICT" ||
-        attempt >= 3
+        error.error.code !== "REVISION_CONFLICT"
       )
         throw error;
+      if (attempt >= retries) {
+        if (terminal) return terminal;
+        throw error;
+      }
     }
   }
 }
@@ -859,7 +841,7 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
         const id = mutationId(path, "/reactions");
         const input = id === undefined ? undefined : parseReaction(body);
         if (id === undefined || !input) return invalid;
-        return settleReaction(store, caller, signal, (owner) =>
+        return settle(store, caller, signal, 3, undefined, (owner) =>
           applyReaction(owner, id, input, caller),
         ).catch(storeFailure);
       },
@@ -877,8 +859,17 @@ export function messageRoutes(store: BoardStore): readonly BoardRoute[] {
           )
         )
           return reservedLabel;
-        return settleReaction(store, caller, signal, (owner) =>
-          applyLabels(owner, id, input, caller),
+        return settle(
+          store,
+          caller,
+          signal,
+          3,
+          boardError(
+            409,
+            "label_conflict",
+            "Labels changed during the update.",
+          ),
+          (owner) => applyLabels(owner, id, input, caller),
         ).catch(storeFailure);
       },
     },
