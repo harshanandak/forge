@@ -633,8 +633,8 @@ test("search refuses an offset after expiry changes its window", async () => {
   const entry = loadEntry("memory", undefined, { Date: clock });
   const state = memoryState();
   const services = { state, levels: { ...state, inProject: false } };
-  const call = async (op: string, input: object) =>
-    entry[op]!({ input, config: {}, services });
+  const call = (op: string, input: object) =>
+    Promise.resolve(entry[op]!({ input, config: {}, services }));
   await call("memory.add", {
     level: "device",
     text: "quartz distant mountain",
