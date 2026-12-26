@@ -93,11 +93,67 @@ export function statementColumnCount(statement: {
   return statement.columns?.().length ?? statement.columnNames?.length ?? 0;
 }
 
+const MAX_CACHED_STATEMENTS = 64;
+
+type Prepared = ReturnType<Binding["prepare"]>;
+
+interface StatementCache {
+  borrow(sql: string): Prepared;
+  evict(sql: string): void;
+  clear(): void;
+}
+
+function createStatementCache(getDb: () => Binding): StatementCache {
+  const entries = new Map<string, Prepared>();
+  return {
+    borrow(sql: string): Prepared {
+      const hit = entries.get(sql);
+      if (hit !== undefined) {
+        entries.delete(sql);
+        entries.set(sql, hit);
+        return hit;
+      }
+      const statement = getDb().prepare(sql);
+      statement.setReadBigInts?.(true);
+      if (entries.size >= MAX_CACHED_STATEMENTS) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) {
+          const evicted = entries.get(oldest);
+          entries.delete(oldest);
+          evicted?.finalize?.();
+        }
+      }
+      entries.set(sql, statement);
+      return statement;
+    },
+    evict(sql: string): void {
+      const existing = entries.get(sql);
+      if (existing === undefined) return;
+      entries.delete(sql);
+      existing.finalize?.();
+    },
+    clear(): void {
+      for (const statement of entries.values()) statement.finalize?.();
+      entries.clear();
+    },
+  };
+}
+
 function readOne(
   raw: Binding,
   sql: string,
   params: readonly SqlValue[] = [],
+  cache?: StatementCache,
 ): SqlRow | undefined {
+  if (cache !== undefined) {
+    try {
+      return (cache.borrow(sql).get(...params) ?? undefined) as
+        SqlRow | undefined;
+    } catch (error) {
+      cache.evict(sql);
+      throw error;
+    }
+  }
   const statement = raw.prepare(sql);
   statement.setReadBigInts?.(true);
   try {
@@ -114,21 +170,39 @@ function integer(value: SqlValue | undefined): bigint {
   throw new Error("SQLite integer read failed");
 }
 
-function transactionState(raw: Binding) {
-  const row = readOne(
-    raw,
-    `SELECT total_changes() AS total, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='${STORE_GENERATION_TABLE}') AS generation`,
-  );
+const TRANSACTION_STATE_SQL = `SELECT total_changes() AS total, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='${STORE_GENERATION_TABLE}') AS generation`;
+const TOTAL_CHANGES_SQL = "SELECT total_changes() AS total";
+const ADVANCE_GENERATION_SQL = `UPDATE ${STORE_GENERATION_TABLE} SET generation=generation+1 WHERE id=1 AND generation<?`;
+
+function transactionState(raw: Binding, cache?: StatementCache) {
+  const row = readOne(raw, TRANSACTION_STATE_SQL, [], cache);
   return {
     total: integer(row?.total),
     generation: integer(row?.generation) !== 0n,
   };
 }
 
-function advanceStoreGeneration(raw: Binding): void {
-  const statement = raw.prepare(
-    `UPDATE ${STORE_GENERATION_TABLE} SET generation=generation+1 WHERE id=1 AND generation<?`,
-  );
+function totalChanges(raw: Binding, cache?: StatementCache): bigint {
+  return integer(readOne(raw, TOTAL_CHANGES_SQL, [], cache)?.total);
+}
+
+function advanceStoreGeneration(raw: Binding, cache?: StatementCache): void {
+  if (cache !== undefined) {
+    try {
+      if (
+        Number(
+          cache.borrow(ADVANCE_GENERATION_SQL).run(STORE_GENERATION_MAX)
+            .changes,
+        ) !== 1
+      )
+        throw new Error("Store generation metadata requires repair");
+      return;
+    } catch (error) {
+      cache.evict(ADVANCE_GENERATION_SQL);
+      throw error;
+    }
+  }
+  const statement = raw.prepare(ADVANCE_GENERATION_SQL);
   try {
     if (Number(statement.run(STORE_GENERATION_MAX).changes) !== 1)
       throw new Error("Store generation metadata requires repair");
@@ -142,14 +216,15 @@ function transactionWithGeneration<T>(
   body: () => T,
   locked?: () => void,
   beforeCommit?: () => void,
+  cache?: StatementCache,
 ): T {
   raw.exec("BEGIN IMMEDIATE");
   try {
     locked?.();
-    const before = transactionState(raw);
+    const before = transactionState(raw, cache);
     const result = body();
-    if (before.generation && transactionState(raw).total > before.total)
-      advanceStoreGeneration(raw);
+    if (before.generation && totalChanges(raw, cache) > before.total)
+      advanceStoreGeneration(raw, cache);
     beforeCommit?.();
     raw.exec("COMMIT");
     return result;
@@ -1299,6 +1374,7 @@ export function createSqliteStore(
           statement.setReadBigInts?.(true);
           return statement;
         };
+        const statements = createStatementCache(() => db);
         let closed = false;
         let active = false;
         let snapshotActive = false;
@@ -1374,6 +1450,7 @@ export function createSqliteStore(
                 assertOpen();
                 exit?.verify?.();
               },
+              statements,
             );
           } finally {
             active = false;
@@ -1381,8 +1458,11 @@ export function createSqliteStore(
         };
         const execute = <T>(body: () => T): T =>
           storeCall(() => {
+            if (active || snapshotActive) {
+              if (closed) throw new Error("Store is closed");
+              return body();
+            }
             assertOpen();
-            if (active || snapshotActive) return body();
             if (!options.readOnly) return transact(body);
             const exit = options.guard?.();
             try {
@@ -1557,6 +1637,7 @@ export function createSqliteStore(
               }
               db.exec("COMMIT");
               restoring = true;
+              statements.clear();
               if (memory) {
                 candidate = connect(candidatePath, false);
                 liveClosed = true;
@@ -1624,6 +1705,7 @@ export function createSqliteStore(
               candidate?.close();
               candidate = undefined;
               try {
+                statements.clear();
                 if (liveClosed && memory) {
                   db.close();
                   db = priorDb;
@@ -1695,6 +1777,8 @@ export function createSqliteStore(
                   readOne(
                     db,
                     `SELECT identity,generation FROM ${STORE_GENERATION_TABLE} WHERE id=1`,
+                    [],
+                    statements,
                   ),
                 );
                 const value = read();
@@ -1704,6 +1788,7 @@ export function createSqliteStore(
                   "then" in value
                 )
                   throw new Error("Snapshot read must be synchronous");
+                assertOpen();
                 exit?.verify?.();
                 db.exec("COMMIT");
                 began = false;
@@ -1727,40 +1812,43 @@ export function createSqliteStore(
             });
           },
           exec(sql) {
-            execute(() => db.exec(sql));
+            execute(() => {
+              statements.clear();
+              db.exec(sql);
+            });
           },
           run(sql, params = []) {
             return execute(() => {
-              const statement = prepare(sql);
               try {
-                const result = statement.run(...params);
+                const result = statements.borrow(sql).run(...params);
                 return {
                   changes: Number(result.changes),
                   lastInsertRowid: result.lastInsertRowid,
                 };
-              } finally {
-                statement.finalize?.();
+              } catch (error) {
+                statements.evict(sql);
+                throw error;
               }
             });
           },
           get(sql, params = []) {
             return execute(() => {
-              const statement = prepare(sql);
               try {
-                return (statement.get(...params) ?? undefined) as
+                return (statements.borrow(sql).get(...params) ?? undefined) as
                   SqlRow | undefined;
-              } finally {
-                statement.finalize?.();
+              } catch (error) {
+                statements.evict(sql);
+                throw error;
               }
             });
           },
           all(sql, params = []) {
             return execute(() => {
-              const statement = prepare(sql);
               try {
-                return statement.all(...params) as SqlRow[];
-              } finally {
-                statement.finalize?.();
+                return statements.borrow(sql).all(...params) as SqlRow[];
+              } catch (error) {
+                statements.evict(sql);
+                throw error;
               }
             });
           },
@@ -1831,6 +1919,7 @@ export function createSqliteStore(
             value,
             close() {
               if (!closed) {
+                statements.clear();
                 db.close();
                 closed = true;
                 if (memoryDirectory)
