@@ -149,7 +149,14 @@ function expectedPayload(size?: "small") {
 }
 
 test("route.get passes the fixture catalog JSON through with byte-compatible key order", async () => {
-  const expected = expectedPayload("small");
+  const expected = {
+    ...expectedPayload("small"),
+    chosenWithoutUsage: true,
+    unknownCandidates: [
+      { providerInstanceId: "fixture-provider", model: "fixture-model" },
+      { providerInstanceId: "fallback-provider", model: "fallback-model" },
+    ],
+  };
   const result = await route("alpha", fixture, "small");
   expect(result).toEqual(expected);
   expect(Object.keys(result)).toEqual(Object.keys(expected));
@@ -287,7 +294,11 @@ test("route.get forwards each explicit id and relays the catalog quota block", a
   const quota = {
     snapshotAt: "2030-01-01T00:00:00Z",
     size: "normal",
-    candidates: [{ model: "fable-2", state: "surplus", action: "promoted" }],
+    candidates: [
+      { model: "fable-2", state: "surplus", action: "promoted" },
+      { model: "fallback-model", state: "unknown", action: "kept" },
+      { model: "fixture-model", state: "normal", action: "kept" },
+    ],
   };
   const result = await operations["route.get"]!({
     ...request,
@@ -322,7 +333,14 @@ test("route.get forwards each explicit id and relays the catalog quota block", a
       "--json",
     ],
   ]);
-  expect(result).toEqual({ ...expectedPayload(), quota });
+  expect(result).toEqual({
+    ...expectedPayload(),
+    quota,
+    chosenWithoutUsage: false,
+    unknownCandidates: [
+      { providerInstanceId: "fallback-provider", model: "fallback-model" },
+    ],
+  });
 });
 
 test("route.get uses the host executable even when PATH offers a shim", async () => {

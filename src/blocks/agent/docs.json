@@ -2,7 +2,7 @@
   "operations": {
     "route.get": {
       "title": "Get a role's live model route",
-      "summary": "Return the exact target printed by the configured models.mjs routing catalog. Forge starts no shell and keeps no fallback route: a missing catalog, nonzero exit, timeout, truncation or invalid JSON is a structured failure.",
+      "summary": "Return the configured models.mjs target with unknownCandidates and chosenWithoutUsage for missing usage data. Forge starts no shell and keeps no fallback route: a missing catalog, nonzero exit, timeout, truncation or invalid JSON is a structured failure.",
       "examples": [
         { "command": "forge route get build --project my-project --json" },
         {

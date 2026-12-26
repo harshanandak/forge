@@ -187,7 +187,44 @@ async function routeGet({ input, services, signal }: RouteCall) {
       ...observed,
       stdout: ran.stdout,
     });
-  return parsed as RouteResult;
+  const result = parsed as RouteResult;
+  const quota = result.quota as RouteResult | undefined;
+  const rows = (value: unknown): RouteResult[] =>
+    Array.isArray(value)
+      ? value.filter(
+          (row: unknown): row is RouteResult =>
+            row !== null && typeof row === "object" && !Array.isArray(row),
+        )
+      : [];
+  const candidates = rows(quota?.candidates);
+  const targets = [result, ...rows(result.fallbacks)];
+  const missing = targets.filter((target) => {
+    if (typeof target?.model !== "string") return false;
+    const matches = candidates.filter(
+      (row) =>
+        row.model === target.model &&
+        (row.providerInstanceId !== undefined
+          ? row.providerInstanceId === target.providerInstanceId
+          : row.provider !== undefined && target.provider !== undefined
+            ? row.provider === target.provider
+            : targets.filter((item) => item?.model === target.model).length ===
+              1),
+    );
+    return (
+      matches.length !== 1 ||
+      !["normal", "hot", "surplus", "exhausted"].some(
+        (state) => state === matches[0]?.state,
+      )
+    );
+  });
+  return {
+    ...result,
+    chosenWithoutUsage: missing.includes(result),
+    unknownCandidates: missing.map(({ providerInstanceId, model }) => ({
+      providerInstanceId,
+      model,
+    })),
+  };
 }
 
 type AgentCall = DetectCall & {
