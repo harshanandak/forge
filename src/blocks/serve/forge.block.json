@@ -115,6 +115,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.binding-enable": {
+      "cli": "serve.binding.enable",
+      "input": "schemas/register-input.json",
+      "output": "schemas/register-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.binding-disable": {
       "cli": "serve.binding.disable",
       "input": "schemas/register-input.json",

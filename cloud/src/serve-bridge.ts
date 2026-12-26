@@ -1643,6 +1643,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         approval = refusal;
       }
       if (!approval) ensureRoot(db, seal, state);
+      let createdRoot = false;
       try {
         const value = await issueV3Token(
           db,
@@ -1653,12 +1654,17 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           approval
             ? (id) => {
                 approval(id);
+                createdRoot = !hasV3Root(db);
                 ensureRoot(db, seal, state);
               }
             : undefined,
         );
         return { status: 200, body: { ok: true, value } };
       } catch (error) {
+        if (createdRoot) {
+          state.image = undefined;
+          state.historyFloor = undefined;
+        }
         if (error instanceof InvalidDeviceCode)
           return {
             status: 403,

@@ -1218,6 +1218,7 @@ test("a replacement socket stays registered when the old socket closes inline", 
   const projects = new ProjectStore(registry, "/data", opener.open);
   type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
   type PushListener = Parameters<FakeSync["onPush"]>[0];
+  let approved = true;
   let pushListener: PushListener | undefined;
   const sync: FakeSync = {
     info: () => ({ epoch: `sha256:${"a".repeat(64)}`, head: 0 }),
@@ -1226,7 +1227,7 @@ test("a replacement socket stays registered when the old socket closes inline", 
       epoch: `sha256:${"a".repeat(64)}`,
       head: 0,
     }),
-    tokenState: () => "live",
+    tokenState: () => (approved ? "live" : "approval-required"),
     touch: () => undefined,
     sweep: () => 0,
     rotateEpoch: () => undefined,
@@ -1249,6 +1250,7 @@ test("a replacement socket stays registered when the old socket closes inline", 
       }),
   };
   interface FakePeer {
+    code?: number;
     readonly sent: string[];
     closeListener?: (code: number, reason: string) => void;
   }
@@ -1264,6 +1266,7 @@ test("a replacement socket stays registered when the old socket closes inline", 
           peer.sent.push(String(data));
         },
         close: (code, reason) => {
+          peer.code = code ?? 1000;
           peer.closeListener?.(code ?? 1000, reason ?? "");
         },
         terminate: () => {
@@ -1339,6 +1342,15 @@ test("a replacement socket stays registered when the old socket closes inline", 
     expect(
       peers[1]?.sent.some((text) => text.includes('"changed"')),
     ).toBeTrue();
+    approved = false;
+    pushListener?.({
+      project: "proj",
+      db: handle.db,
+      epoch: `sha256:${"a".repeat(64)}`,
+      head: 2,
+      issues: [],
+    });
+    expect(peers[1]?.code).toBe(4401);
   } finally {
     for (const probe of probes) probe.destroy();
     await server.close().catch(() => undefined);

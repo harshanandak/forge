@@ -35,6 +35,7 @@ const { ForgeFailure } = (await import(
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
   "serve.register": registerInput,
+  "serve.binding-enable": registerInput,
   "serve.binding-disable": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
@@ -549,6 +550,8 @@ test("local commands approve the first device, list and revoke it and block mint
             break;
           await Bun.sleep(100);
         }
+        for (const op of ["serve.binding-enable", "serve.binding-disable"])
+          await expect(invoke(op, args)).rejects.toThrow("in use");
         const pair = generateKeyPairSync("ed25519");
         const fields = {
           device: "dev",
@@ -725,6 +728,13 @@ test("explicit local disable overrides the mint environment", async () => {
       await invoke("serve.register", args);
       process.env.FORGE_BINDING_PROJECTS = "proj";
       await invoke("serve.binding-disable", args);
+      await expect(
+        invoke(
+          "serve.start",
+          { dataDir, port: await freePort() },
+          { signal: AbortSignal.timeout(500) },
+        ),
+      ).rejects.toThrow("binding enable");
       expect(
         resultOf(
           await invoke("serve.device-mint", {
@@ -735,6 +745,15 @@ test("explicit local disable overrides the mint environment", async () => {
           }),
         ).id,
       ).toBeString();
+      await invoke("serve.binding-enable", args);
+      await expect(
+        invoke("serve.device-mint", {
+          ...args,
+          device: "d",
+          session: "s",
+          ttlMs: 60000,
+        }),
+      ).rejects.toThrow("approve");
     });
   } finally {
     if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
@@ -833,3 +852,51 @@ test("MCP and command identify the server owner for pre-binding tokens across re
     else process.env.FORGE_BINDING_PROJECTS = previous;
   }
 }, 30000);
+
+test("two unbound servers share a folder and prevent first-start enablement", async () => {
+  const before = process.env.FORGE_BINDING_PROJECTS;
+  delete process.env.FORGE_BINDING_PROJECTS;
+  try {
+    await withTempDir(async (dataDir) => {
+      const args = { dataDir, project: "proj" };
+      await invoke("serve.init", { dataDir });
+      await invoke("serve.register", args);
+      const controller = new AbortController();
+      const runs: Promise<ResultEnvelope>[] = [];
+      try {
+        for (let i = 0; i < 2; i++) {
+          const port = await freePort();
+          runs.push(
+            invoke(
+              "serve.start",
+              { dataDir, port },
+              { signal: controller.signal },
+            ),
+          );
+          let healthy = false;
+          for (let n = 0; n < 60 && !healthy; n++) {
+            await Bun.sleep(50);
+            healthy = await fetch("http://127.0.0.1:" + port + "/healthz")
+              .then((r) => r.ok)
+              .catch(() => false);
+          }
+          expect(healthy).toBeTrue();
+        }
+        process.env.FORGE_BINDING_PROJECTS = "proj";
+        await expect(
+          invoke(
+            "serve.start",
+            { dataDir, port: await freePort() },
+            { signal: AbortSignal.timeout(1000) },
+          ),
+        ).rejects.toThrow("in use");
+      } finally {
+        controller.abort();
+        await Promise.all(runs);
+      }
+    });
+  } finally {
+    if (before === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = before;
+  }
+});

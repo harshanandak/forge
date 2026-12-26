@@ -106,9 +106,16 @@ test("exact local approval binds device and key once and displays safe details",
     { device: "other" },
     { publicKey: key() },
     { signature: "x" },
+    { signature: "A".repeat(86) },
+    { session: "other" },
+    { agent: "other" },
+    { harness: "other" },
+    { name: "other" },
+    { requester: "other" },
+    { ttlMs: 120000 },
   ])
     expect((await f.post({ ...claim, ...change })).status).toBe(403);
-  expect((await f.post(claim)).status).toBe(200);
+  expect((await f.post({ ...claim, approver: "forged" })).status).toBe(200);
   expect((await f.post(claim)).status).toBe(403);
 });
 test("pending capacity and expiry apply before and after approval", async () => {
@@ -116,6 +123,11 @@ test("pending capacity and expiry apply before and after approval", async () => 
   const claim = await f.start();
   for (let i = 1; i < 16; i++) await f.start();
   expect((await f.post(fields)).status).toBe(429);
+  f.db.exec(
+    "CREATE TRIGGER no_write BEFORE INSERT ON serve_device_requests BEGIN SELECT RAISE(ABORT,'unexpected write'); END",
+  );
+  expect((await f.post(fields, 62000)).status).toBe(429);
+  f.db.exec("DROP TRIGGER no_write");
   const rows = local.pending(f.db, seal, 1000);
   local.approve(f.db, seal, rows[0]!.id, 1000);
   expect(() => local.approve(f.db, seal, rows[1]!.id, 901000)).toThrow();
@@ -294,4 +306,20 @@ test("serve guides and help explain stored policy, old tokens and copied bearer 
     ])
       expect(text).toContain(phrase);
   }
+});
+
+test("failure inserting the first token after root creation permits retry", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  local.approve(f.db, seal, local.pending(f.db, seal, 1000)[0]!.id, 1000);
+  const run = f.db.run.bind(f.db);
+  f.db.run = (sql, args) => {
+    if (sql.includes("INSERT INTO cloud_v3_tokens"))
+      throw new Error("token insert failed");
+    return run(sql, args);
+  };
+  await expect(f.post(claim)).rejects.toThrow("token insert failed");
+  f.db.run = run;
+  expect(f.host.sync.info(f.db, seal)).toBeUndefined();
+  expect((await f.post(claim)).status).toBe(200);
 });

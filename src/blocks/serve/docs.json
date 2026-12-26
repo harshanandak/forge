@@ -112,9 +112,21 @@
         }
       ]
     },
+    "serve.binding-enable": {
+      "title": "Enable device approval",
+      "summary": "Enable local approval for a registered project while the server is stopped.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
+    },
     "serve.binding-disable": {
       "title": "Disable device approval",
-      "summary": "Disable local approval for this project. Restart the server to apply the change. The stored setting overrides FORGE_BINDING_PROJECTS.",
+      "summary": "Stop the server and disable local approval. Remove the project from FORGE_BINDING_PROJECTS before restarting.",
       "examples": [
         {
           "input": {

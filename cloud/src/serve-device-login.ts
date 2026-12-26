@@ -288,6 +288,8 @@ export async function requireLocalApproval(
           if (starts.length >= 16)
             throw new DeviceLoginFailure("capacity_exceeded");
           const result = fn(state);
+          if (result === "capacity_exceeded")
+            throw new DeviceLoginFailure("capacity_exceeded");
           if (result === true) state.starts = [...starts, now];
           return result;
         }),

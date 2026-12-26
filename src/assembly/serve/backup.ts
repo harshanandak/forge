@@ -103,7 +103,7 @@ async function acquireServeLock(
     throw fail(
       "INPUT_CONFLICT",
       mode === "exclusive"
-        ? "Serve data directory is in use by a running server or another Serve command; stop it before backup or restore"
+        ? "Serve data directory is in use by a running server or another Serve command; stop it before backup or restore or changing device approval"
         : "Serve data directory is in use by a backup or restore; try again after it finishes",
     );
   }

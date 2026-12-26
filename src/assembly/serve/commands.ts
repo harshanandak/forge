@@ -24,6 +24,7 @@ import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
+  acquireServeExclusiveLock,
   acquireServeListingLock,
   backupServeData,
   restoreServeData,
@@ -147,7 +148,11 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
         binding.exec("COMMIT");
         return result;
       } catch (error) {
-        binding.exec("ROLLBACK");
+        try {
+          binding.exec("ROLLBACK");
+        } catch {
+          throw error;
+        }
         throw error;
       } finally {
         depth = 0;
@@ -285,6 +290,105 @@ async function listingDatabase(path: string) {
   return wrapBinding((await loadBinding(!live))(path, true));
 }
 
+function bindingProjects(meta: OpenMeta) {
+  const requested = new Set(
+    (process.env.FORGE_BINDING_PROJECTS ?? "")
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean),
+  );
+  for (const name of requested)
+    if (!meta.registry.project(name))
+      refuse(
+        "INPUT_INVALID",
+        "FORGE_BINDING_PROJECTS names an unregistered project: " + name,
+      );
+
+  for (const name of requested)
+    if (meta.registry.binding(name) === false)
+      refuse(
+        "INPUT_INVALID",
+        "FORGE_BINDING_PROJECTS names disabled project " +
+          name +
+          ". Run forge serve binding enable locally or remove it from the variable.",
+      );
+  return meta.registry
+    .projects()
+    .filter(
+      ({ projectId }) =>
+        meta.registry.binding(projectId) ?? requested.has(projectId),
+    );
+}
+async function prepareApproval(
+  stores: ProjectStore,
+  selected: ReturnType<typeof bindingProjects>,
+) {
+  if (selected.length) {
+    const bridge = await import("#serve-bridge");
+    const connect = await loadBinding();
+    for (const row of selected) {
+      if (!existsSync(row.path)) continue;
+      const db = wrapBinding(connect(row.path, true));
+      try {
+        bridge.serveTrackingReady(db);
+      } finally {
+        db.close();
+      }
+    }
+    for (const row of selected) {
+      const { db } = await stores.open(row.projectId);
+      bridge.initializeServeDirectory(db, true);
+    }
+  }
+}
+async function enableApproval(
+  meta: OpenMeta,
+  selected: ReturnType<typeof bindingProjects>,
+) {
+  const stores = await projectStores(meta);
+  try {
+    await prepareApproval(stores, selected);
+    for (const row of selected) meta.registry.setBinding(row.projectId, true);
+  } finally {
+    await stores.closeAll();
+  }
+}
+async function startLock(dataDir: string) {
+  const shared = await acquireServeSharedLock(dataDir);
+  if (!process.env.FORGE_BINDING_PROJECTS) return shared;
+  try {
+    const meta = await openMeta(dataDir);
+    try {
+      requireInitialized(meta);
+      if (
+        bindingProjects(meta).every((row) =>
+          meta.registry.binding(row.projectId),
+        )
+      )
+        return shared;
+    } finally {
+      meta.close();
+    }
+  } catch (error) {
+    shared.release();
+    throw error;
+  }
+  shared.release();
+  const exclusive = await acquireServeExclusiveLock(dataDir);
+  try {
+    const meta = await openMeta(dataDir);
+    try {
+      requireInitialized(meta);
+      await enableApproval(meta, bindingProjects(meta));
+    } finally {
+      meta.close();
+    }
+  } finally {
+    exclusive.release();
+  }
+  return acquireServeSharedLock(dataDir);
+}
+
 const handler =
   (execute: Execute): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -308,7 +412,13 @@ const handler =
     )
       refuse("INPUT_INVALID", "Run forge serve init first");
     const lock = await (
-      listing ? acquireServeListingLock : acquireServeSharedLock
+      listing
+        ? acquireServeListingLock
+        : op === "serve.start"
+          ? startLock
+          : op === "serve.binding-enable" || op === "serve.binding-disable"
+            ? acquireServeExclusiveLock
+            : acquireServeSharedLock
     )(dataDir);
     let meta: OpenMeta;
     try {
@@ -439,6 +549,17 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     }),
   ],
   [
+    "serve.binding-enable",
+    handler(async (meta, args) => {
+      requireInitialized(meta);
+      const project = requireProjectName(stringArg(args, "project"));
+      const record = meta.registry.project(project);
+      if (!record) return refuse("INPUT_INVALID", "Project is not registered");
+      await enableApproval(meta, [record]);
+      return { project, path: record.path };
+    }),
+  ],
+  [
     "serve.binding-disable",
     handler((meta, args) => {
       requireInitialized(meta);
@@ -552,43 +673,13 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let host: V3Host;
       let server: ReturnType<typeof createServeServer>;
       try {
-        const requested = new Set(
-          (process.env.FORGE_BINDING_PROJECTS ?? "")
-            .split(",")
-            .map((name) => name.trim())
-            .filter(Boolean),
-        );
-        for (const name of requested)
-          if (!meta.registry.project(name))
-            refuse(
-              "INPUT_INVALID",
-              "FORGE_BINDING_PROJECTS names an unregistered project: " + name,
-            );
-        const selected = meta.registry
-          .projects()
-          .filter(
-            ({ projectId }) =>
-              meta.registry.binding(projectId) ?? requested.has(projectId),
+        const selected = bindingProjects(meta);
+        if (selected.some((row) => !meta.registry.binding(row.projectId)))
+          refuse(
+            "INPUT_CONFLICT",
+            "Approval settings changed during startup. Retry serve start.",
           );
-        if (selected.length) {
-          const bridge = await import("#serve-bridge");
-          const connect = await loadBinding();
-          for (const row of selected) {
-            if (!existsSync(row.path)) continue;
-            const db = wrapBinding(connect(row.path, true));
-            try {
-              bridge.serveTrackingReady(db);
-            } finally {
-              db.close();
-            }
-          }
-          for (const row of selected) {
-            const { db } = await stores.open(row.projectId);
-            bridge.initializeServeDirectory(db, true);
-          }
-        }
-        for (const row of selected)
-          meta.registry.setBinding(row.projectId, true);
+        await prepareApproval(stores, selected);
         host = await createServeV3Host({
           env: {
             ...process.env,

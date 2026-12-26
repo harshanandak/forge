@@ -422,6 +422,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
     );
   };
 
+  const stillAuthorized = (record: SyncRecord, now: number): boolean => {
+    let state: string;
+    try {
+      state = tokenStateOf(record, now);
+    } catch {
+      state = "revoked";
+    }
+    if (state === "approval-required") {
+      closeSyncSocket(record.socket, "approvalRequired");
+      return false;
+    }
+    if (state === "revoked" || state === "missing") {
+      closeSyncSocket(record.socket, "revoked");
+      return false;
+    }
+    if (state === "expired") {
+      closeSyncSocket(record.socket, "expired");
+      return false;
+    }
+    return true;
+  };
   const tick = (): void => {
     let now: number;
     try {
@@ -452,24 +473,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     for (const record of allSyncRecords()) {
       if (record.closed) continue;
       try {
-        let state: string;
-        try {
-          state = tokenStateOf(record, now);
-        } catch {
-          state = "revoked";
-        }
-        if (state === "approval-required") {
-          closeSyncSocket(record.socket, "approvalRequired");
-          continue;
-        }
-        if (state === "revoked" || state === "missing") {
-          closeSyncSocket(record.socket, "revoked");
-          continue;
-        }
-        if (state === "expired") {
-          closeSyncSocket(record.socket, "expired");
-          continue;
-        }
+        if (!stillAuthorized(record, now)) continue;
         if (record.socket.readyState !== 1) continue;
         if (!record.alive) {
           try {
@@ -509,10 +513,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       for (const record of [...records]) {
         if (record.closed || record.socket.readyState !== 1) continue;
         if (push.db !== record.db) continue;
-        if (record.expiresAt <= now) {
-          closeSyncSocket(record.socket, "expired");
-          continue;
-        }
+        if (!stillAuthorized(record, now)) continue;
         sendChanged(record, push.epoch, push.head, push.issues);
       }
     });
