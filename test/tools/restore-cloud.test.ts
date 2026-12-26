@@ -3,11 +3,12 @@ import {
   copyFileSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { TABLES } from "../../cloud/conformance/digest.ts";
 import { stopOverlay, stopPlan } from "../../cloud/conformance/restored.ts";
 import type { Tables } from "../../cloud/conformance/max-source.ts";
@@ -21,6 +22,16 @@ import {
 } from "../../tools/restore-cloud.ts";
 
 setDefaultTimeout(30_000);
+const roots: string[] = [];
+const tempDir = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
 type Page = { page: number; last: boolean; tables: Tables };
 const empty = (): Tables =>
   Object.fromEntries(TABLES.map((table) => [table, []]));
@@ -37,7 +48,7 @@ const event = (n: number) => ({
   body: JSON.stringify({ type: "forge/work:record.created@1", n }),
 });
 function bundle(count = 2) {
-  const dir = mkdtempSync(join(tmpdir(), "restore-cloud-"));
+  const dir = tempDir("restore-cloud-");
   const pages = Array.from({ length: count }, (_, page) => {
     const tables = empty();
     if (page < 2) tables.state_records!.push(record(page + 1));
@@ -141,7 +152,7 @@ function worker(options: { refuse?: number; held?: Tables; skew?: number }) {
 const run = (
   dir: string,
   fake: Fetch,
-  report = join(mkdtempSync(join(tmpdir(), "restore-report-")), "r.json"),
+  report = join(tempDir("restore-report-"), "r.json"),
 ) =>
   transfer({
     pages: dir,
@@ -333,7 +344,7 @@ test("a project that already matches is a no-op and a different one is refused",
 });
 
 test("the token comes from a curl config or a named variable and is never invented", () => {
-  const dir = mkdtempSync(join(tmpdir(), "restore-token-"));
+  const dir = tempDir("restore-token-");
   const file = join(dir, "curl.conf");
   writeFileSync(file, 'header = "Authorization: Bearer abc_def-1"\n');
   expect(tokenFrom({ file })).toBe("abc_def-1");
@@ -350,7 +361,7 @@ test("a Worker clock skewed past the round trip still restores and matches", asy
 
 test("a failed restore never prints the token on stdout or stderr", async () => {
   const { dir } = bundle();
-  const out = join(mkdtempSync(join(tmpdir(), "restore-leak-")), "r.json");
+  const out = join(tempDir("restore-leak-"), "r.json");
   process.env.RESTORE_LEAK_TOKEN = "secret-token";
   const printed: string[] = [];
   const capture = (chunk: unknown) => !!printed.push(String(chunk));
@@ -386,7 +397,7 @@ test("a failed restore never prints the token on stdout or stderr", async () => 
 
 test("an existing report file is refused before any request", async () => {
   const { dir } = bundle();
-  const report = join(mkdtempSync(join(tmpdir(), "restore-exists-")), "r.json");
+  const report = join(tempDir("restore-exists-"), "r.json");
   writeFileSync(report, "{}");
   const failure = (await run(dir, worker({}).fake, report).catch(
     (error: unknown) => error,
