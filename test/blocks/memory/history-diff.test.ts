@@ -283,3 +283,28 @@ test("diff keeps the current record revision after compaction and flags missing 
     blockSchema("memory", "diff.output.json")(structuredClone(out)),
   ).toEqual([]);
 });
+
+test("diff uses destination revisions after editing a moved note", async () => {
+  const { call } = setupHistory({ withProject: true });
+  const { id } = await call("memory.add", {
+    level: "device",
+    scope: "alpha",
+    text: "first",
+    tags: ["fact"],
+  });
+  await call("memory.add", { id, text: "second", expectRevision: 1 });
+  const { to } = await call("memory.move", {
+    id,
+    to: "project",
+    expectRevision: 2,
+  });
+  await call("memory.add", { id: to, text: "third", expectRevision: 1 });
+  for (const ref of [id, to])
+    expect(await call("memory.diff", { id: ref })).toMatchObject({
+      fromVersion: { revision: 1, source: "event" },
+      toVersion: { revision: 2, source: "event" },
+      fields: {
+        text: { before: { text: "second" }, after: { text: "third" } },
+      },
+    });
+});

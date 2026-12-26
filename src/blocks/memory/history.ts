@@ -190,6 +190,10 @@ export async function memoryDiff(
       at: value.textAt ?? record.updatedAt,
     },
   ];
+  const retained =
+    events.length < 2 &&
+    stored.length > 1 &&
+    stored.at(-1)!.revision >= record.revision;
   const byRev = new Map(events.map((event) => [event.revision, event]));
   const load = (rev: number): Snapshot | undefined => {
     let event = byRev.get(rev);
@@ -203,6 +207,7 @@ export async function memoryDiff(
     }
     const version = stored.find((entry) => entry.revision === rev);
     if (
+      retained &&
       version &&
       event &&
       eventValue(event)?.text !== version.text &&
@@ -240,10 +245,6 @@ export async function memoryDiff(
     };
   };
 
-  const retained =
-    events.length < 2 &&
-    stored.length > 1 &&
-    stored.at(-1)!.revision >= record.revision;
   const toRev =
     input.to ?? (retained ? stored.at(-1)!.revision : record.revision);
   const fromRev =
