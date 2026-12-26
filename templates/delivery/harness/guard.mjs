@@ -171,7 +171,9 @@ const name = (word) => basename(word).replace(/\.exe$/, "");
 const assignment = (word) => /^[A-Za-z_][\w]*=/.test(word ?? "");
 const secret = (word) =>
   /^[A-Z_][A-Z0-9_]*$/.test(word) &&
-  /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED/.test(word);
+  /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|(?:^|_)(?:SESSION_COOKIE|DATABASE_URL|CONNECTION_STRING)$/.test(
+    word,
+  );
 const secretExpansion = (text) =>
   [
     ...text
@@ -290,6 +292,11 @@ function check(tokens, depth) {
       /^(?:!|\{|\}|if|then|else|elif|do|while|until)$/.test(cmd)
     ) {
       i++;
+      continue;
+    }
+    if (cmd === "xargs") {
+      i++;
+      flags(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]);
       continue;
     }
     if (cmd === "env") {
