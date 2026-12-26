@@ -24,6 +24,7 @@ export type HistoryNoteValue = {
   readonly scope?: string;
   readonly kind?: string;
   readonly date?: string;
+  readonly validTo?: string;
   readonly rawTrail?: readonly string[];
   readonly tags: readonly string[];
   readonly links: readonly string[];
@@ -117,6 +118,7 @@ const COMPARE = [
   "links",
   "kind",
   "date",
+  "validTo",
   "rawTrail",
   "status",
   "proposedForget",

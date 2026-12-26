@@ -431,3 +431,23 @@ test("diff counts a moved note's tag-only edits as its new revisions", async () 
     missing: [1],
   });
 });
+
+test("diff shows an edit that only changes the expiry date", async () => {
+  const { call } = setupHistory();
+  const added = (await call("memory.add", {
+    level: "device",
+    text: "staging is down",
+  })) as { id: string };
+  await call("memory.add", {
+    id: added.id,
+    text: "staging is down",
+    validTo: "2099-01-01T00:00:00.000Z",
+    expectRevision: 1,
+  });
+  expect(await call("memory.diff", { id: added.id })).toMatchObject({
+    changed: true,
+    fields: {
+      validTo: { before: null, after: "2099-01-01T00:00:00.000Z" },
+    },
+  });
+});
