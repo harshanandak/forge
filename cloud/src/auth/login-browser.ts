@@ -13,6 +13,7 @@ import {
   inviteConfigGap,
 } from "./invite-browser.ts";
 import {
+  LOGIN,
   loginStore,
   spend,
   type LoginEnv,
@@ -50,6 +51,13 @@ const MAX_PENDING_STATES = 256;
 const MAX_SESSIONS = 512;
 const SESSIONS_PER_PERSON = 5;
 const SESSION_COOKIE = "__Host-forge_session";
+const SESSION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const RECOVERY_PATHS = new Set([
+  "/logout",
+  "/portal/revoke",
+  "/portal/revoke-all",
+]);
+export const LOGIN_SELECT = `SELECT state FROM ${LOGIN} WHERE id=1`;
 const TOKEN_ID = /^[0-9a-f]{16}$/;
 const COOKIE_FLAGS = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const bindName = (stateHash: string) =>
@@ -186,6 +194,33 @@ const sameOrigin = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
   return site === null ? origin === url.origin : site === "same-origin";
 };
+export const isRecoveryPath = (pathname: string): boolean =>
+  RECOVERY_PATHS.has(pathname);
+export const isRecoveryRoute = (request: Request): boolean => {
+  const url = new URL(request.url);
+  return (
+    request.method === "POST" &&
+    RECOVERY_PATHS.has(url.pathname) &&
+    sameOrigin(request, url) &&
+    SESSION_TOKEN.test(cookieOf(request, SESSION_COOKIE) ?? "")
+  );
+};
+export async function hasLiveWebSession(
+  db: SqlDatabase | undefined,
+  request: Request,
+): Promise<boolean> {
+  if (db === undefined) return false;
+  const presented = cookieOf(request, SESSION_COOKIE);
+  if (presented === undefined || !SESSION_TOKEN.test(presented)) return false;
+  const hash = await sha256(presented);
+  const row = db.get(LOGIN_SELECT);
+  if (row === undefined) return false;
+  const held = JSON.parse(String(row.state)) as Held;
+  const now = Date.now();
+  return (held.webSessions ?? []).some(
+    (entry) => now < entry.expiresAt && same(entry.hash, hash),
+  );
+}
 export async function webLoginRoute(
   db: SqlDatabase,
   env: LoginEnv,

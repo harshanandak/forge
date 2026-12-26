@@ -290,7 +290,8 @@ async function webPages(
           : "Invite configuration unavailable",
       );
     }
-    if (!isAdmitted(env, project)) return refuseUnadmitted(request);
+    if (!isAdmitted(env, project) && !webLogin.isRecoveryRoute(request))
+      return refuseUnadmitted(request);
     try {
       return await env.PROJECTS.get(
         env.PROJECTS.idFromName(String(project)),
