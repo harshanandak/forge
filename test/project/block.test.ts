@@ -388,3 +388,27 @@ test("a decision log that numbers its headings without a prefix keeps its ids", 
     highest: 12,
   });
 }, 30_000);
+
+test("Lefthook ignores comments without ending pre-commit or inventing a test gate", () => {
+  const tree = {
+    "lefthook.yml": [
+      "pre-commit:",
+      "  jobs:",
+      "    - run: lint # check-tests",
+      "# a note between jobs",
+      "    # - run: require-tests",
+      "    - name: # check-tests",
+      '    - run: "echo # kept"',
+      "pre-push:",
+      "  run: check-tests",
+    ].join("\n"),
+  };
+  expect(
+    valueOf(tree, "/blocks/project/detected/hooks/preCommit/lefthook"),
+  ).toEqual({
+    commands: ["lint", "echo # kept"],
+  });
+  expect(keys(tree)).not.toContain(
+    "/blocks/project/detected/hooks/existingTestGate",
+  );
+}, 30_000);
