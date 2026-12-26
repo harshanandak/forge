@@ -211,6 +211,9 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
+    console.log("help-digests", [
+      ...new Set(cli(["--help", "--json"]).match(/[a-f0-9]{64}/g)),
+    ]);
     expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
       "a72a9f650131a0d4c1f4aca6f125896b40dbf048364768656eaa3a1c45a94f37",
     );
@@ -883,3 +886,42 @@ test("forge why reads decisions when the memory block renames its nouns", () => 
     removeQuietly(device);
   }
 }, 60_000);
+
+test("unfinished scope moves suggest the configured memory noun", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes",
+    ),
+  );
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    for (const text of ["first", "second"])
+      cli([
+        "notes",
+        "add",
+        "--input",
+        JSON.stringify({ text, scope: "alpha", level: "device" }),
+      ]);
+    expect(
+      JSON.parse(
+        cli([
+          "notes",
+          "move",
+          "--input",
+          '{"scope":"alpha","to":"project","limit":1}',
+        ]),
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: {
+        complete: false,
+        next: "forge notes move --scope alpha --to project --limit 1",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 30_000);
