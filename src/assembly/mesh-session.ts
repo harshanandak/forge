@@ -53,7 +53,8 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
   function finish() {
     cleanup();
     ready.reject(error);
-    proof.reject(error);
+    if (answered && !failed && !id) proof.resolve(frame.subarray(1));
+    else proof.reject(error);
     if (id && (!answered || failed)) closed.reject(error);
     else closed.resolve();
     closing = true;
