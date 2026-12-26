@@ -654,3 +654,63 @@ test("search refuses an offset after expiry changes its window", async () => {
     call("memory.search", { ...query, cursor: page.next }),
   );
 });
+test("deleting the first hit invalidates the next offset", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const services = {
+    state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
+    levels: state,
+  };
+  const query = { query: "marble", level: "device", limit: 1 };
+  const search = async (cursor?: string) =>
+    (await entry["memory.search"]!({
+      input: { ...query, cursor },
+      config: {},
+      services,
+    })) as { hits: { id: string }[]; next: string };
+  for (let i = 1; i <= 3; i++)
+    state.put(
+      "note/00000000" + i,
+      { text: "marble", tags: ["fact"], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  const first = await search();
+  expect(first.next).toBeDefined();
+  const number = first.hits[0]!.id.split("-").at(-1);
+  state.put(
+    "note/00000000" + number,
+    { text: "", tags: [], links: [], previous: [], deleted: true },
+    { expectRevision: 1 },
+  );
+  await expect(search(first.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+}, 30000);
+test("restored pending text inherits expiry unless explicitly cleared", async () => {
+  const { state, call } = makeHarness(NOW_ISO);
+  const value = {
+    text: "old",
+    tags: ["rule"],
+    links: [],
+    previous: [],
+    validTo: PAST,
+  };
+  const proposal = {
+    text: "pending zircon",
+    tags: ["rule"],
+    links: [],
+    at: NOW_ISO,
+  };
+  state.put("note/000000001", { ...value, proposal }, { expectRevision: 0 });
+  expect(await call("memory.search", { query: "zircon" })).toMatchObject({
+    hits: [],
+  });
+  state.put(
+    "note/000000001",
+    { ...value, proposal: { ...proposal, validTo: null } },
+    { expectRevision: 1 },
+  );
+  expect(await call("memory.search", { query: "zircon" })).toMatchObject({
+    matched: 1,
+  });
+}, 30000);

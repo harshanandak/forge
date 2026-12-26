@@ -2659,26 +2659,29 @@ module.exports = {
     });
   },
 
-  "memory.search": async ({
-    input,
-    config = {},
-    services,
-  }: {
-    input: {
-      source?: "all";
-      query: string;
-      level?: Level;
-      projects?: readonly string[];
-      scope?: string;
-      tag?: string;
-      trust?: Trust;
-      includeExpired?: boolean;
-      limit?: number;
-      cursor?: string;
-    };
-    config?: MemoryConfig;
-    services: Services;
-  }) => {
+  "memory.search": async function search(
+    {
+      input,
+      config = {},
+      services,
+    }: {
+      input: {
+        source?: "all";
+        query: string;
+        level?: Level;
+        projects?: readonly string[];
+        scope?: string;
+        tag?: string;
+        trust?: Trust;
+        includeExpired?: boolean;
+        limit?: number;
+        cursor?: string;
+      };
+      config?: MemoryConfig;
+      services: Services;
+    },
+    attempt = 0,
+  ): Promise<unknown> {
     if (input.source !== undefined)
       fail("UNAVAILABLE", "Connect this project before using source=all.");
     // Inside a project a search covers that project and the device. Another project is searched
@@ -2714,7 +2717,11 @@ module.exports = {
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
-            ...covered.map((source) => source.prefix),
+            ...covered.map(({ prefix, state }) =>
+              state.namespaceRevision === undefined
+                ? prefix
+                : [prefix, state.namespaceRevision()],
+            ),
             ...(ownEmpty
               ? [{ emptyProject: services.levels.projectKey ?? null }]
               : []),
@@ -2724,7 +2731,8 @@ module.exports = {
           ]),
         )
         .slice(0, 16);
-    let cursorDigest = digestOf(sources, wantsOwn && !own);
+    let ownEmpty = wantsOwn && !own;
+    let cursorDigest = digestOf(sources, ownEmpty);
     const cursorMismatch =
       "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
@@ -2733,6 +2741,7 @@ module.exports = {
       const emptyAtStart = digestOf(withoutOwn, true);
       if (parts[0] === emptyAtStart) {
         sources = withoutOwn;
+        ownEmpty = true;
         cursorDigest = emptyAtStart;
       }
     }
@@ -2790,7 +2799,13 @@ module.exports = {
     for (const page of pages) {
       for (const original of page.records) {
         if (original.value.deleted === true) continue;
-        const { proposal, ...accepted } = original.value;
+        const { proposal: revision, ...accepted } = original.value;
+        const proposal =
+          revision !== undefined &&
+          revision.validTo === undefined &&
+          accepted.validTo !== undefined
+            ? { ...revision, validTo: accepted.validTo }
+            : revision;
         const eligible = (version: NoteValue | Proposal) =>
           (input.scope === undefined || version.scope === input.scope) &&
           (input.tag === undefined || version.tags.includes(input.tag)) &&
@@ -2913,7 +2928,7 @@ module.exports = {
     const visible = (entry: (typeof scored)[number]) =>
       !hidden.has(entry.document.note);
     const hits = scored.slice(skip, skip + limit).filter(visible);
-    return {
+    const result = {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
         const served = document.served ?? searchText(note, wanted);
@@ -2934,6 +2949,11 @@ module.exports = {
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
     };
+    if (cursorDigest === digestOf(sources, ownEmpty) && Date.now() < expires)
+      return result;
+    if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
+    if (attempt === 0) return search({ input, config, services }, 1);
+    fail("UNAVAILABLE", "Notes changed during search. Search again.");
   },
 
   "memory.list": async ({
