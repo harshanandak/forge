@@ -37,6 +37,9 @@ test("refuses linked folders and leaves the target intact", async () => {
     await expect(
       folderArtifactStore(link).get(randomUUID(), { maxBytes: 1 }),
     ).rejects.toThrow("BLOB_UNAVAILABLE");
+    await expect(
+      folderArtifactStore(join(link, "child")).stat(randomUUID()),
+    ).rejects.toThrow("BLOB_UNAVAILABLE");
     expect(f.names()).toEqual(["redirect"]);
   } finally {
     f.close();
