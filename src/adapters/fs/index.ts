@@ -193,22 +193,19 @@ function checkedListing<T>(
 ): T {
   const target = resolveIn(root, path, links);
   const before = lstatSync(target, { bigint: true });
-  const changed = () => escape(path, "directory changed during listing");
-  if (!before.isDirectory()) throw changed();
+  if (!before.isDirectory())
+    throw Object.assign(new Error(`ENOTDIR: not a directory, "${path}"`), {
+      code: "ENOTDIR",
+    });
   function verify() {
-    try {
-      const current = resolveIn(root, path, links);
-      const after = lstatSync(current, { bigint: true });
-      if (
-        current !== target ||
-        !after.isDirectory() ||
-        before.dev !== after.dev ||
-        (before.ino !== 0n && after.ino !== 0n && !sameFile(before, after))
-      )
-        throw changed();
-    } catch {
-      throw changed();
-    }
+    const current = resolveIn(root, path, links);
+    const after = lstatSync(current, { bigint: true });
+    if (
+      current !== target ||
+      !after.isDirectory() ||
+      (before.ino !== 0n && after.ino !== 0n && !sameFile(before, after))
+    )
+      throw escape(path, "directory changed during listing");
   }
   try {
     return read(target);
@@ -247,11 +244,17 @@ export function listBoundedEntries(
       opened.closeSync();
     }
   }
+  const code = (cause: unknown) => errorCode(cause) ?? "REFUSED";
   try {
-    checkedListing(root, path, "refuse-all", read);
+    checkedListing(root, path, "refuse-all", (target) => {
+      try {
+        read(target);
+      } catch (cause) {
+        error = code(cause);
+      }
+    });
   } catch (cause) {
-    error = errorCode(cause) ?? "REFUSED";
-    if (error === "REFUSED") return { names: [], truncated: false, error };
+    return { names: [], truncated: false, error: code(cause) };
   }
   return {
     names: names.sort(),
