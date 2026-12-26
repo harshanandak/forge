@@ -62,7 +62,6 @@ export interface UpHost extends Pick<
   checkLocalStore(): Promise<void>;
   checkCancelled(): void;
 }
-
 const rec = (v: unknown) =>
   typeof v === "object" && v !== null && !Array.isArray(v)
     ? (v as Record<string, unknown>)
@@ -147,13 +146,11 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
 
 export function buildUpDeps(host: UpHost): UpDeps {
   const { manifestRoot, stateRoot } = host;
-  const runOp = (op: string, input: Record<string, unknown>) =>
-    host.runOp(op, input);
   const ask = (p: string) =>
     `Create ${PROJECT_MANIFEST} with a new random project id for ${p}.`;
   return {
     showConfig: async () => {
-      const res = await runOp("config.show", {});
+      const res = await host.runOp("config.show", {});
       const v = rec(res.result);
       if (!res.ok && v?.configured !== true) throw new ForgeFailure(res.error);
       const p = strs(v?.problems);
@@ -164,7 +161,7 @@ export function buildUpDeps(host: UpHost): UpDeps {
       };
     },
     importTemplate: async (template) => {
-      const res = await runOp("template.import", { template });
+      const res = await host.runOp("template.import", { template });
       if (!res.ok) throw new ForgeFailure(res.error);
     },
     manifestExists: () => projectManifestExists(manifestRoot),
@@ -191,11 +188,11 @@ export function buildUpDeps(host: UpHost): UpDeps {
     },
     hasSkillsTargets: host.hasSkillsTargets,
     syncSkills: async () => {
-      const res = await runOp("skills.sync", {});
+      const res = await host.runOp("skills.sync", {});
       return { ok: res.ok, detail: res.ok ? "synced" : res.error.message };
     },
     reconcile: async () => {
-      const res = await runOp("block.reconcile", {});
+      const res = await host.runOp("block.reconcile", {});
       if (!res.ok)
         return { ready: false, error: res.error.message, blocks: [] };
       const v = rec(res.result);
@@ -213,7 +210,6 @@ export function buildUpDeps(host: UpHost): UpDeps {
     },
   };
 }
-
 export const executeUp = (
   host: UpHost,
   input: Record<string, unknown>,
