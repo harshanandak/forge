@@ -553,6 +553,7 @@ test("fts5 sidecar creates no cache file for an empty or pre-013 store", async (
   expect(emptyRes).toEqual({
     status: "ok",
     hits: [],
+    scanned: 0,
     maxNumber: 0,
     hasMore: false,
   });
@@ -679,4 +680,33 @@ test("unrelated namespace events keep the index current", async () => {
   expect((await index.query("device", { terms: ["marble"] })).status).toBe(
     "ok",
   );
+}, 30000);
+
+test("a second reader never sweeps an active rebuild", async () => {
+  const dir = makeTempDir();
+  const docs = [{ number: 1, text: "marble", tags: ["fact"] }];
+  const options = {
+    deviceRoot: dir,
+    storePaths: new Map([["device", seedStore(dir, { notes: docs })]]),
+  };
+  const writer = createMemorySearchIndex(options);
+  const reader = createMemorySearchIndex(options);
+  let status: string | undefined;
+  const synced = await writer.sync("device", async (after, limit) => {
+    status = (await reader.query("device", { terms: ["marble"] })).status;
+    return pageOf(docs)(after, limit);
+  });
+  expect(status).toBe("unavailable");
+  expect(synced).toBe(true);
+  expect(await reader.query("device", { terms: ["marble"] })).toMatchObject({
+    hits: [{ number: 1 }],
+  });
+}, 30000);
+test("hash prefixes split like query tokens and keep C# intact", async () => {
+  const dir = makeTempDir();
+  const path = seedStore(dir, {
+    notes: [{ number: 1, text: "#marble C#", tags: ["#granite"] }],
+  });
+  for (const query of ["marble", "granite", "C#"])
+    expect(await searchStore(path, query)).toMatchObject({ matched: 1 });
 }, 30000);

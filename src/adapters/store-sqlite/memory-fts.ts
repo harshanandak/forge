@@ -14,13 +14,16 @@ import {
 } from "./file-ops.ts";
 import { sanitizeFtsTerms } from "./fts-query.ts";
 import { privateEntry, type PrivateFileGuard } from "./private-files.ts";
-import { loadBinding } from "./index.ts";
+import { acquireSqliteLock, loadBinding } from "./index.ts";
 export const MEMORY_FTS_SCHEMA_VERSION = 1;
 const normalize = (text: string) =>
-  text
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/(?<=\p{L})['\u2019][a-z](?![\p{L}\p{N}])/gu, "");
+  (
+    text
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/(?<=\p{L})['\u2019][a-z](?![\p{L}\p{N}])/gu, "")
+      .match(/[\p{L}\p{N}][\p{L}\p{N}+#]*/gu) ?? []
+  ).join(" ");
 const SYNC_PAGE_SIZE = 200;
 const SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const REBUILD_CODES = new Set(["SQLITE_CORRUPT", "SQLITE_NOTADB"]);
@@ -76,7 +79,7 @@ async function readStamp(sourcePath: string | undefined) {
     if (!row) return undefined;
     return {
       hasNotes: Boolean(row.has_notes),
-      value: JSON.stringify(Object.values(row).map(String)),
+      value: JSON.stringify(["tokens-v2", ...Object.values(row).map(String)]),
     };
   } catch {
     return undefined;
@@ -148,7 +151,7 @@ export function createMemorySearchIndex(
     )?.value;
     return typeof v === "string" ? v : undefined;
   };
-  return {
+  const unlocked: MemorySearchIndex = {
     async query(storeKey, req) {
       options.checkActive?.();
       if (unavailable) return { status: "unavailable" };
@@ -161,7 +164,13 @@ export function createMemorySearchIndex(
       if (!stamp) return { status: "unavailable" };
       if (!stamp.hasNotes) {
         if (!purgeFiles(path, storeKey).ok) return { status: "unavailable" };
-        return { status: "ok", hits: [], maxNumber: 0, hasMore: false };
+        return {
+          status: "ok",
+          hits: [],
+          scanned: 0,
+          maxNumber: 0,
+          hasMore: false,
+        };
       }
       try {
         if (!privateEntry(path, false)) return { status: "stale" };
@@ -218,6 +227,7 @@ export function createMemorySearchIndex(
               current: Boolean(r.current_match),
               pending: Boolean(r.pending_match),
             })),
+            scanned: Number(meta(db, "live_count")),
             maxNumber,
             hasMore,
           };
@@ -300,6 +310,7 @@ export function createMemorySearchIndex(
             try {
               put.run("store_stamp", stamp.value);
               put.run("max_number", String(maxNumber));
+              put.run("live_count", String(live));
             } finally {
               put.finalize?.();
             }
@@ -347,6 +358,65 @@ export function createMemorySearchIndex(
       return Promise.resolve(
         purgeFiles(memoryFtsPath(options.deviceRoot, storeKey), storeKey),
       );
+    },
+  };
+
+  const lock = async (key: string) => {
+    try {
+      const path = memoryFtsPath(options.deviceRoot, key);
+      ensurePrivateDirectory(dirname(path));
+      options.security?.directory(dirname(dirname(path)));
+      options.security?.directory(dirname(path));
+      return await acquireSqliteLock(path + ".lock", "exclusive");
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    async query(key, req) {
+      options.checkActive?.();
+      if (!pathExists(cacheDir(options.deviceRoot))) {
+        const stamp = await readStamp(options.storePaths.get(key));
+        if (!stamp) return { status: "unavailable" };
+        return stamp.hasNotes
+          ? { status: "stale" }
+          : {
+              status: "ok",
+              hits: [],
+              scanned: 0,
+              maxNumber: 0,
+              hasMore: false,
+            };
+      }
+      const hold = await lock(key);
+      if (!hold) return { status: "unavailable" };
+      try {
+        return await unlocked.query(key, req);
+      } finally {
+        hold.release();
+      }
+    },
+    async sync(key, read) {
+      const hold = await lock(key);
+      if (!hold) return false;
+      try {
+        return await unlocked.sync(key, read);
+      } finally {
+        hold.release();
+      }
+    },
+    async purge(key) {
+      if (!pathExists(cacheDir(options.deviceRoot))) return { ok: true };
+      const hold = await lock(key);
+      if (!hold) {
+        pending.add(key);
+        return { ok: false, warning: warnPurge(key) };
+      }
+      try {
+        return await unlocked.purge(key);
+      } finally {
+        hold.release();
+      }
     },
   };
 }

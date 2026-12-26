@@ -633,3 +633,119 @@ test("memory.search orders equal scores across stores by creation time, source p
   expect(page1.hits.map((hit) => hit.id)).toEqual(expected.slice(0, 1));
   expect(page2.hits.map((hit) => hit.id)).toEqual(expected.slice(1, 2));
 }, 30_000);
+test("deleting the first hit invalidates the next offset", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const services = {
+    state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
+    levels: state,
+  };
+  const query = { query: "marble", level: "device", limit: 1 };
+  const search = async (cursor?: string) =>
+    (await entry["memory.search"]!({
+      input: { ...query, cursor },
+      config: {},
+      services,
+    })) as { hits: { id: string }[]; next: string };
+  for (let i = 1; i <= 3; i++)
+    state.put(
+      "note/00000000" + i,
+      { text: "marble", tags: ["fact"], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  const first = await search();
+  expect(first.next).toBeDefined();
+  const number = first.hits[0]!.id.split("-").at(-1);
+  state.put(
+    "note/00000000" + number,
+    { text: "", tags: [], links: [], previous: [], deleted: true },
+    { expectRevision: 1 },
+  );
+  await expect(search(first.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+}, 30000);
+
+test("an edit between FTS lookup and rehydration retries the search", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const write = (text: string, expectRevision: number) =>
+    state.put(
+      "note/000000001",
+      { text, tags: ["fact"], links: [], previous: [] },
+      { expectRevision },
+    );
+  write("marble", 0);
+  let reads = 0;
+  const searchIndex = {
+    query() {
+      reads++;
+      if (reads === 1) write("granite", 1);
+      return Promise.resolve({
+        status: "ok",
+        hits:
+          reads === 1
+            ? [{ number: 1, score: 1, current: true, pending: false }]
+            : [],
+        maxNumber: 1,
+        hasMore: false,
+      });
+    },
+  };
+  const result = await entry["memory.search"]!({
+    input: { level: "device", query: "marble" },
+    config: {},
+    services: {
+      state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
+      levels: state,
+      searchIndex,
+    },
+  });
+  expect(result).toMatchObject({ hits: [] });
+  expect(reads).toBe(2);
+}, 30000);
+test("an FTS offset expires with the earliest matching note", async () => {
+  const state = memoryState();
+  let now = 100;
+  const entry = loadEntry("memory", undefined, {
+    Date: class extends Date {
+      static override now() {
+        return now;
+      }
+    },
+  });
+  const hits = [3, 2, 1].map((number) => ({
+    number,
+    score: 1,
+    current: true,
+    pending: false,
+  }));
+  for (const { number } of hits)
+    state.put(
+      "note/00000000" + number,
+      {
+        text: "marble",
+        tags: ["fact"],
+        links: [],
+        previous: [],
+        ...(number === 3 ? { validTo: new Date(200).toISOString() } : {}),
+      },
+      { expectRevision: 0 },
+    );
+  const searchIndex = {
+    query: () =>
+      Promise.resolve({ status: "ok", hits, maxNumber: 3, hasMore: false }),
+  };
+  const search = async (cursor?: string) =>
+    (await entry["memory.search"]!({
+      input: { query: "marble", level: "device", limit: 1, cursor },
+      services: { state, levels: state, searchIndex },
+      config: {},
+    })) as { next: string };
+  const page = await search();
+  expect(page.next).toBeDefined();
+  now = 200;
+  await expect(search(page.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+}, 30000);

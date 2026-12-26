@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, spyOn } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +12,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
 import { memoryFtsPath } from "../../../src/adapters/store-sqlite/memory-fts.ts";
-import { done, openHarness, ownerApproval, type Harness } from "./lib.ts";
+import { fileURLToPath } from "node:url";
+import { blockCapture } from "../../../src/assembly/capture.ts";
+import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
+import {
+  stageBlock,
+  done,
+  openHarness,
+  ownerApproval,
+  type Harness,
+} from "./lib.ts";
 
 const open: Harness[] = [];
 const temps: string[] = [];
@@ -58,7 +67,7 @@ test("integration: device memory search uses the device store key matching sourc
   const sidecar = memoryFtsPath(h.deviceRoot, "device");
   expect(existsSync(sidecar)).toBe(true);
   const db = new Database(sidecar, { readonly: true });
-  const count = db.prepare("SELECT COUNT(*) AS c FROM notes_fts").get() as {
+  const count = db.query("SELECT COUNT(*) AS c FROM notes_fts").get() as {
     c: number;
   };
   db.close();
@@ -241,10 +250,10 @@ test("integration: search after out-of-band forget detects stale generation, ret
 
   const db = new Database(join(h.deviceRoot, "records.sqlite"));
   const maxSeq = db
-    .prepare("SELECT COALESCE(MAX(sequence), 0) AS s FROM state_events")
+    .query("SELECT COALESCE(MAX(sequence), 0) AS s FROM state_events")
     .get() as { s: number };
-  db.prepare(
-    "UPDATE state_records SET revision = revision + 1, body = ? WHERE namespace='forge/memory' AND key='note/000000002'",
+  db.query(
+    "UPDATE state_records SET revision = revision + 1, body = json_set(body,'$.revision',revision+1,'$.value',json_extract(?,'$.value')) WHERE namespace='forge/memory' AND key='note/000000002'",
   ).run(
     JSON.stringify({
       value: {
@@ -263,7 +272,7 @@ test("integration: search after out-of-band forget detects stale generation, ret
       updatedAt: "2026-10-02T00:00:00Z",
     }),
   );
-  db.prepare(
+  db.query(
     "INSERT INTO state_events (sequence, namespace, key, body) VALUES (?, 'forge/memory', 'note/000000002', '{}')",
   ).run(Number(maxSeq.s) + 1);
   db.close();
@@ -287,6 +296,12 @@ test("integration: search on an empty non-existent project creates no store and 
   const root = join(work, "project");
   const deviceRoot = join(work, "device");
   mkdirSync(root);
+  const staged = stageBlock("memory", join(work, "builtins"));
+  const source = fileURLToPath(firstPartyBlocks["forge/memory"]!);
+  const openBlock = blockCapture.open.bind(blockCapture);
+  const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
+    openBlock(path === source ? staged : path),
+  );
   const assembly = await createAssembly({ root, deviceRoot });
   try {
     const res = await assembly.catalog.invoke({
@@ -301,11 +316,13 @@ test("integration: search on an empty non-existent project creates no store and 
         device: { id: deviceRoot },
       },
     });
+    expect(res.ok ? undefined : res.error).toBeUndefined();
     expect(res.ok).toBe(true);
     expect(existsSync(join(root, ".forge", "state.sqlite"))).toBe(false);
     expect(existsSync(join(deviceRoot, "records.sqlite"))).toBe(false);
     expect(existsSync(join(deviceRoot, "cache", "memory-fts"))).toBe(false);
   } finally {
+    capture.mockRestore();
     await assembly.close();
   }
 }, 60_000);

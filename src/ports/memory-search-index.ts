@@ -26,6 +26,7 @@ export type FtsSearchOutcome =
   | {
       readonly status: "ok";
       readonly hits: readonly FtsHit[];
+      readonly scanned: number;
       readonly maxNumber: number;
       readonly hasMore: boolean;
     }

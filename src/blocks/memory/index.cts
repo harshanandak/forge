@@ -1291,6 +1291,7 @@ async function ftsQuerySources(
   };
   const pinned: number[] = [];
   const records: Note[][] = [];
+  let scanned = 0;
   const matches = new Map<string, FtsHit>();
   let hasMore = false;
   for (let index = 0; index < sources.length; index += 1) {
@@ -1317,6 +1318,7 @@ async function ftsQuerySources(
     }
     if (outcome.status !== "ok") return undefined;
     if (outcome.hasMore && sources.length > 1) return undefined;
+    scanned += outcome.scanned;
     hasMore ||= outcome.hasMore;
     pinned.push(
       bound !== 0 ? bound : outcome.maxNumber > 0 ? outcome.maxNumber + 1 : -1,
@@ -1339,7 +1341,7 @@ async function ftsQuerySources(
     }
     records.push(live);
   }
-  return { records, matches, pinned, hasMore, offset };
+  return { records, scanned, matches, pinned, hasMore, offset };
 }
 
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
@@ -2637,25 +2639,28 @@ module.exports = {
     });
   },
 
-  "memory.search": async ({
-    input,
-    config = {},
-    services,
-  }: {
-    input: {
-      source?: "all";
-      query: string;
-      level?: Level;
-      projects?: readonly string[];
-      scope?: string;
-      tag?: string;
-      trust?: Trust;
-      limit?: number;
-      cursor?: string;
-    };
-    config?: MemoryConfig;
-    services: Services;
-  }) => {
+  "memory.search": async function search(
+    {
+      input,
+      config = {},
+      services,
+    }: {
+      input: {
+        source?: "all";
+        query: string;
+        level?: Level;
+        projects?: readonly string[];
+        scope?: string;
+        tag?: string;
+        trust?: Trust;
+        limit?: number;
+        cursor?: string;
+      };
+      config?: MemoryConfig;
+      services: Services;
+    },
+    attempt = 0,
+  ): Promise<unknown> {
     if (input.source !== undefined)
       fail("UNAVAILABLE", "Connect this project before using source=all.");
     // Inside a project a search covers that project and the device. Another project is searched
@@ -2692,14 +2697,19 @@ module.exports = {
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
-            ...covered.map((source) => source.prefix),
+            ...covered.map(({ prefix, state }) =>
+              state.namespaceRevision === undefined
+                ? prefix
+                : [prefix, state.namespaceRevision()],
+            ),
             ...(ownEmpty
               ? [{ emptyProject: services.levels.projectKey ?? null }]
               : []),
           ]),
         )
         .slice(0, 16);
-    let cursorDigest = digestOf(sources, wantsOwn && !own);
+    let ownEmpty = wantsOwn && !own;
+    let cursorDigest = digestOf(sources, ownEmpty);
     const cursorMismatch =
       "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
@@ -2708,6 +2718,7 @@ module.exports = {
       const emptyAtStart = digestOf(withoutOwn, true);
       if (parts[0] === emptyAtStart) {
         sources = withoutOwn;
+        ownEmpty = true;
         cursorDigest = emptyAtStart;
       }
     }
@@ -2717,7 +2728,9 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const skipText = parts[2] ?? "0";
+    const [skipText, deadline] = (parts[2] ?? "0").split("~");
+    let expires = deadline === undefined ? Infinity : Number(deadline);
+    if (Date.now() >= expires) fail("INPUT_INVALID", cursorMismatch);
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
@@ -2771,12 +2784,22 @@ module.exports = {
     for (const page of pages) {
       for (const original of page.records) {
         if (original.value.deleted === true) continue;
-        const { proposal, ...accepted } = original.value;
+        const { proposal: revision, ...accepted } = original.value;
+        const proposal =
+          revision !== undefined &&
+          revision.validTo === undefined &&
+          accepted.validTo !== undefined
+            ? { ...revision, validTo: accepted.validTo }
+            : revision;
         const eligible = (version: NoteValue | Proposal) =>
           (input.scope === undefined || version.scope === input.scope) &&
           (input.tag === undefined || version.tags.includes(input.tag)) &&
           (typeof version.validTo !== "string" ||
             Date.parse(version.validTo) > nowMs);
+        for (const end of [accepted.validTo, proposal?.validTo]) {
+          if (end && Date.parse(end) > nowMs)
+            expires = Math.min(expires, Date.parse(end));
+        }
         const hit = fts?.matches.get(original.id);
         const live =
           eligible(accepted) &&
@@ -2891,7 +2914,7 @@ module.exports = {
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${Number.isFinite(expires) ? `~${expires}` : ""}`;
     const olderBounds = pages.map((page) => {
       if (fts) return -1;
       const oldest = page.records[page.records.length - 1];
@@ -2909,7 +2932,7 @@ module.exports = {
     const visible = (entry: (typeof scored)[number]) =>
       !hidden.has(entry.document.note);
     const hits = scored.slice(localSkip, localSkip + limit).filter(visible);
-    return {
+    const result = {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
         const served = document.served ?? searchText(note, wanted);
@@ -2925,11 +2948,20 @@ module.exports = {
         };
       }),
       matched: scored.filter(visible).length,
-      scanned: candidates.length,
+      scanned: fts?.scanned ?? candidates.length,
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
     };
+    if (cursorDigest === digestOf(sources, ownEmpty) && Date.now() < expires)
+      return result;
+    if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
+    if (attempt === 0) return search({ input, config, services }, 1);
+    if (attempt === 1 && services.searchIndex) {
+      const { searchIndex: _index, ...plain } = services;
+      return search({ input, config, services: plain }, 2);
+    }
+    fail("UNAVAILABLE", "Notes changed during search. Search again.");
   },
 
   "memory.list": async ({
