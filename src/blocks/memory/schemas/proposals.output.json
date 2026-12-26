@@ -55,6 +55,13 @@
                   "items": { "type": "string", "maxLength": 64 },
                   "description": "The owner tags this proposal removes from the accepted note. Omitted when none are removed."
                 },
+                "changedValidTo": {
+                  "anyOf": [
+                    { "$ref": "defs.json#/$defs/ValidTo" },
+                    { "type": "null" }
+                  ],
+                  "description": "New expiry, or null to clear it. Required only for a change."
+                },
                 "changedScope": {
                   "anyOf": [
                     { "$ref": "defs.json#/$defs/Scope" },

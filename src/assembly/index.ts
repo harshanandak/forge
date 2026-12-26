@@ -3,6 +3,7 @@ import {
   privateLocation,
 } from "../adapters/fs/private-location.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import { createMemorySearchIndex } from "../adapters/store-sqlite/memory-fts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
@@ -181,7 +182,7 @@ import {
 } from "./declarations.ts";
 import type * as CloudAuthority from "./cloud-authority.ts";
 import type * as CloudBinding from "./cloud-binding.ts";
-import { LocalState, StateUnavailable } from "./state.ts";
+import { LocalState, StateUnavailable, storeSecurity } from "./state.ts";
 import {
   ApprovalRequired,
   ATTENDED_CODE_LIFETIME_MS,
@@ -360,6 +361,8 @@ const DEVICE_MEMORY_OPS = new Set([
   "memory.search",
   "memory.list",
   "memory.show",
+  "memory.diff",
+  "memory.blame",
   "memory.proposals",
   "memory.add",
 ]);
@@ -4532,6 +4535,9 @@ async function assemble(
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
             const traceSessions: { finish(): void }[] = [];
+            const storePaths = new Map<string, string>([
+              ["device", join(deviceRoot, "records.sqlite")],
+            ]);
             try {
               for (const binding of current.catalog.bindings(instance)) {
                 if (
@@ -4590,6 +4596,36 @@ async function assemble(
                 );
                 if (provided) {
                   clients[binding.slot] = provided[1](scope);
+                  continue;
+                }
+                if (
+                  interfaceSatisfies(
+                    "forge.memory-search@1.0.0",
+                    binding.interface,
+                  )
+                ) {
+                  const block = current.blocks.get(instance);
+                  if (!block?.shipped || block.manifest.id !== "forge/memory")
+                    continue;
+                  const security = storeSecurity();
+                  clients[binding.slot] = createMemorySearchIndex({
+                    deviceRoot,
+                    storePaths,
+                    ...(security ? { security } : {}),
+                    warn: noteUpgrade,
+                    checkActive: () => {
+                      if (scope.signal.aborted)
+                        refuse("SERVICE_EXPIRED", "Invocation was cancelled");
+                      if (
+                        scope.deadline - (scope.deadlineNow ?? Date.now)() <=
+                        0
+                      )
+                        refuse(
+                          "INVOCATION_TIMEOUT",
+                          "Invocation deadline exceeded",
+                        );
+                    },
+                  });
                   continue;
                 }
                 if (
@@ -4700,6 +4736,9 @@ async function assemble(
                     ...retryInput,
                     onCommitted: () => {
                       call.didCommit = true;
+                    },
+                    onStorePath: (storeKey, dbPath) => {
+                      storePaths.set(storeKey, dbPath);
                     },
                     ...(tracker && { verifyOwner: tracker }),
                   });
