@@ -202,10 +202,11 @@ function canonicalRoot(root: string): string {
 }
 
 /** Saved roots are canonical observations, never paths to resolve again. */
-function wasRegisteredAt(
+function registrationsAt(
   device: StateOwner | undefined,
   root: string,
-): boolean {
+): Set<string> {
+  const ids = new Set<string>();
   root = canonicalRoot(root);
   let from = REGISTRY_PREFIX;
   while (device) {
@@ -216,12 +217,37 @@ function wasRegisteredAt(
     });
     for (const record of page) {
       const entry = registered(record.value);
-      if (entry && relative(entry.root, root) === "") return true;
+      if (entry && relative(entry.root, root) === "")
+        ids.add(record.key.slice(REGISTRY_PREFIX.length));
     }
     if (page.length < REGISTRY_PAGE) break;
     from = `${page.at(-1)!.key}\0`;
   }
-  return false;
+  return ids;
+}
+
+export async function registeredStoreCheck(
+  device: LocalState,
+  root: string,
+  signal?: AbortSignal,
+): Promise<(owner: StateOwner) => void> {
+  const lease = await device.acquire(false, signal);
+  try {
+    const ids = registrationsAt(lease.value, root);
+    return (owner) => {
+      if (ids.size && !ids.has(identityOf(owner) ?? ""))
+        throw new ForgeFailure({
+          code: "PROJECT_ID_CONFLICT",
+          message:
+            "The project store has moved or been replaced. Its identity differs from the store registered here.",
+          retry: "reconcile_first",
+          repair:
+            "Restore the registered store from backup, then run forge issue list.",
+        });
+    };
+  } finally {
+    await lease.close();
+  }
 }
 
 export async function requireRegisteredStore(
@@ -232,7 +258,7 @@ export async function requireRegisteredStore(
 ): Promise<void> {
   const lease = await deviceState.acquire(false, signal);
   try {
-    if (wasRegisteredAt(lease.value, root))
+    if (registrationsAt(lease.value, root).size)
       refuse(
         "UNAVAILABLE",
         remedy?.(join(root, ".forge", "state.sqlite")) ??

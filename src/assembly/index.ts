@@ -221,6 +221,7 @@ import {
   openLevels,
   PROJECT_STATE,
   projectName,
+  registeredStoreCheck,
   requireRegisteredStore,
   verifyProjectOwner,
 } from "./levels.ts";
@@ -868,6 +869,7 @@ async function assemble(
       openProjectAuthority,
       note,
       keepStoreOutOfGit(note),
+      (signal) => registeredStoreCheck(device, stateRoot, signal),
     );
   const projectState = createProjectState(deviceState);
   const showReads = createReadTraceStore();

@@ -88,3 +88,37 @@ test("writable promotion refuses a replacement project store before changing its
     }
   });
 }, 30_000);
+
+test("a different store id under the same manifest leaves the database, WAL and SHM byte-identical", async () => {
+  await using({}, async ({ call, s }) => {
+    done(await call("issue.create", { title: "Registered" }));
+    await using({}, async (other) => {
+      done(await other.call("issue.create", { title: "Replacement" }));
+      const source = STORE(other.s);
+      const target = STORE(s);
+      const files = ["", "-wal", "-shm"];
+      const db = new Database(source);
+      try {
+        db.exec(
+          "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=0",
+        );
+        for (const suffix of files) cpSync(source + suffix, target + suffix);
+      } finally {
+        db.close();
+      }
+      const snapshot = () =>
+        files.map((suffix) => readFileSync(target + suffix));
+      const before = snapshot();
+      expect(await call("issue.create", { title: "Refuse" })).toMatchObject({
+        ok: false,
+        error: {
+          code: "PROJECT_ID_CONFLICT",
+          retry: "reconcile_first",
+          repair:
+            "Restore the registered store from backup, then run forge issue list.",
+        },
+      });
+      expect(snapshot()).toEqual(before);
+    });
+  });
+}, 30_000);
