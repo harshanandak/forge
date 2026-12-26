@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { addMissingLine } from "../adapters/fs/clone-files.ts";
 import { realpath } from "../adapters/fs/index.ts";
-import { addMissingLine } from "../adapters/fs/missing-line.ts";
 import { nearestCheckoutRoot } from "../adapters/vcs-git/index.ts";
 import type { Warning } from "../generated/types.ts";
 import type { ProcessPort } from "../ports/process.ts";
