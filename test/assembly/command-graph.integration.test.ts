@@ -462,6 +462,61 @@ test("the shipped orient prompt body stays inside its recorded budget", () => {
   }
 }, 30_000);
 
+function expandedSchema(schema: Record<string, unknown>) {
+  const { $defs, ...root } = schema;
+  const definitions = new Map(Object.entries($defs ?? {}));
+  function expand(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(expand);
+    if (!value || typeof value !== "object") return value;
+    if ("$ref" in value && typeof value.$ref === "string") {
+      const name = value.$ref.slice("#/$defs/".length);
+      expect(definitions.has(name)).toBe(true);
+      const target = expand(definitions.get(name));
+      return Object.keys(value).length === 1
+        ? target
+        : { ...value, $ref: target };
+    }
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, expand(child)]),
+    );
+  }
+  return expand(root);
+}
+
+test.each([
+  [
+    "legacy",
+    "0534e6faa7fbcbe853ddf8ad8c79712093b0e3940e898add0930921f1e7a2e97",
+  ],
+  [
+    "compact",
+    "25d39c88b56b6c4321ed9dbe9d8c107849d428b36dab1f9b21970ab63ab56d7b",
+  ],
+] as const)(
+  "inlining preserves every %s tool, field, required list, enum and limit",
+  async (profile, baseline) => {
+    const { root, env } = project(
+      profile === "legacy" ? config : `${config}mcp:\n  profile: compact\n`,
+    );
+    try {
+      const { result } = JSON.parse(await mcpTools(root, env)) as {
+        result: { tools: Record<string, unknown>[] };
+      };
+      for (const tool of result.tools) {
+        for (const key of ["inputSchema", "outputSchema"]) {
+          const schema = tool[key];
+          if (schema)
+            tool[key] = expandedSchema(schema as Record<string, unknown>);
+        }
+      }
+      expect(sha(JSON.stringify(result))).toBe(baseline);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  30_000,
+);
+
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
   "block_check",
@@ -492,7 +547,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "report_create",
   "skills_sync",
 ];
-const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_899;
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_000;
 
 test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
   const { root, env } = project();
@@ -597,7 +652,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "bb6377acb24b986661cb48a40ce8ac03bfd5b2adfffb20f7040ab01b381e996a",
+      "987614bcf08f941d74676d05e0645f5cc14c1834b4d88de8026057a2e7935e8c",
     );
 
     const listed = (json: string) =>
