@@ -184,6 +184,7 @@ test("deep sync", async () => {
     }
     if (area === "skew") {
       let revision = 1;
+      const expected: string[] = [];
       for (const minutes of [-5, 5, -1440, 1440]) {
         const hook = join(dir, "clock.cjs");
         writeFileSync(
@@ -211,9 +212,12 @@ test("deep sync", async () => {
           title,
           revision,
         });
-        expect((await b.issue("comments", { id }))["records"]).toEqual(
-          (await a.issue("comments", { id }))["records"],
-        );
+        expected.push(title);
+        const records = (await b.issue("comments", { id }))["records"] as {
+          value: { body: string };
+        }[];
+        expect(records.map((r) => r.value.body)).toEqual(expected);
+        expect(records).toEqual((await a.issue("comments", { id }))["records"]);
         delete env.NODE_OPTIONS;
       }
       expect(revision).toBe(5);
@@ -382,6 +386,35 @@ require("node:module").syncBuiltinESMExports()`,
         (await a.call(search))["hits"],
       );
       expect((await b.issue("list"))["items"]).toHaveLength(9);
+    }
+    if (area === "snapshot") {
+      await a.issue("claim", { id });
+      await a.issue("update", { id, title: "saved", expectRevision: 1 });
+      expect(await b.issue("show", { id })).toMatchObject({
+        title: "saved",
+        revision: 2,
+      });
+      cached("saved", 2);
+      await stop();
+      const out = join(dir, "snapshot");
+      await admin("backup", "--out", out);
+      data[1] = join(dir, "copy");
+      await admin("restore", "--from", out);
+      await start();
+      const rival = await b.run(["issue", "claim", "--id", id]);
+      console.log("competing claim", rival.ok ? "accepted" : rival.error.code);
+      expect(rival.ok).toBe(false);
+      await a.issue("renew", { id });
+      await a.issue("update", { id, title: "resumed", expectRevision: 2 });
+      await a.issue("release", { id });
+      const next = await create(b, "another");
+      expect(next).not.toBe(id);
+      expect(await b.issue("show", { id })).toMatchObject({
+        title: "resumed",
+        revision: 3,
+      });
+      cached("resumed", 3);
+      expect(await a.issue("list")).toEqual(await b.issue("list"));
     }
     if (area === "restore") {
       await stop();
