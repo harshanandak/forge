@@ -3768,6 +3768,7 @@ export class Project {
       const reconcile =
         request.method !== "GET" ||
         isDeviceCallback(request) ||
+        isPromoteCallback(request) ||
         isInviteCallback(request) ||
         webLogin.isWebLoginCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;
