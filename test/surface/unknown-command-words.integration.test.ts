@@ -1,11 +1,13 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { validateResultEnvelope } from "../../src/generated/validators.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import {
   reportFixture,
+  stageFeedback,
   withDeviceReportState,
 } from "../blocks/report/fixtures.ts";
 import { namespace } from "../blocks/report/probes.ts";
@@ -191,4 +193,47 @@ test("a registered operation of a broken block keeps its name in the refusal", a
       expect(unknown.stdout).not.toContain(WORD);
     });
   }
+});
+
+async function expectDeclaredNameOnly(
+  f: ReturnType<typeof reportFixture>,
+  noun: string,
+  verb: string,
+) {
+  await f.withAssembly(async ({ cli }) => {
+    const refused = await cli([noun, verb]);
+    expect(refused.exitCode).not.toBe(3);
+    expect(refused.envelope).toMatchObject({
+      ok: false,
+      op: `${noun}.${verb}`,
+    });
+    for (const args of [
+      [noun, WORD],
+      [WORD, verb],
+    ]) {
+      const unknown = await cli(args);
+      refusal(unknown.envelope);
+      expect(unknown.envelope).not.toHaveProperty("op");
+      expect(unknown.stdout).not.toContain(WORD);
+    }
+  });
+}
+
+test("a custom block with a readable manifest and missing docs keeps its declared name", async () => {
+  using f = reportFixture();
+  rmSync(join(stageFeedback(f.root), "docs.json"));
+  f.configure({ feedback: { source: { path: "./feedback" } } });
+  await expectDeclaredNameOnly(f, "feedback", "create");
+});
+
+test("a misspelled built-in source keeps its renamed declared name", async () => {
+  using f = reportFixture();
+  f.configure({
+    verify: {
+      source: { builtin: "forge/chekc" },
+      rename: { check: "verify" },
+      config: { commands: {} },
+    },
+  });
+  await expectDeclaredNameOnly(f, "verify", "run");
 });
