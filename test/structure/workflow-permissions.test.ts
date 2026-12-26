@@ -25,12 +25,18 @@ test("local reusable workflows cannot elevate caller permissions", () => {
       for (const [id, target] of Object.entries(called.jobs)) {
         const required = target.permissions ?? called.permissions ?? {};
         const scopes =
-          typeof required === "string" ? { "*": required.split("-")[0] } : required;
+          typeof required === "string"
+            ? { "*": required.split("-")[0] }
+            : required;
         for (const [scope, need] of Object.entries(scopes)) {
           const have =
-            typeof granted === "string" ? granted.split("-")[0] : granted[scope];
+            typeof granted === "string"
+              ? granted.split("-")[0]
+              : granted[scope];
           if (level(have) < level(need))
-            missing.push(`${file}/${name} -> ${job.uses}/${id}: ${scope}: ${need}`);
+            missing.push(
+              `${file}/${name} -> ${job.uses}/${id}: ${scope}: ${need}`,
+            );
         }
       }
     }
