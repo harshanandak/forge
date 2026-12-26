@@ -17,7 +17,6 @@ import {
   PROJECT_MANIFEST,
   initProjectManifest,
 } from "../../src/assembly/project-manifest.ts";
-import { isStatusWatchCommand } from "../../src/assembly/status-command.ts";
 import {
   readStatusSnapshot,
   watchStatus,
@@ -432,21 +431,9 @@ test("forge status --watch refuses non-foreground or MCP callers", async () => {
   }
 });
 
-test("isStatusWatchCommand detects watch mode without matching other commands", () => {
-  expect(isStatusWatchCommand(["status", "--watch"])).toBe(true);
-  expect(isStatusWatchCommand(["--watch", "status"])).toBe(true);
-  expect(isStatusWatchCommand(["project.status", "--watch=true"])).toBe(true);
-  expect(isStatusWatchCommand(["status", "--watch=false"])).toBe(false);
-  expect(isStatusWatchCommand(["status"])).toBe(false);
-  expect(isStatusWatchCommand(["status", "--input", '{"watch":true}'])).toBe(
-    true,
-  );
-  expect(isStatusWatchCommand(['--input={"watch":true}', "status"])).toBe(true);
-  expect(isStatusWatchCommand(["status", "--input", '{"watch":false}'])).toBe(
-    false,
-  );
-  expect(isStatusWatchCommand(["--", "status", "--watch"])).toBe(false);
-  expect(isStatusWatchCommand(["issue", "create", "status", "--watch"])).toBe(
-    false,
-  );
-});
+test("status stays in the foreground with global options", async () => {
+  const { isStatusCommand } = await import("../../src/assembly/up-command.ts");
+  expect(isStatusCommand(["--project", "dir", "status"])).toBe(true);
+  expect(isStatusCommand(["project.status", "--watch"])).toBe(true);
+  expect(isStatusCommand(["--input", "status", "other"])).toBe(false);
+}, 5000);

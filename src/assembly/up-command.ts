@@ -1,17 +1,26 @@
-export function isUpCommand(argv: readonly string[]): boolean {
+function command(argv: readonly string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === undefined) continue;
     if (token === "--") {
-      const next = argv[i + 1];
-      return next === "up" || next === "project.up";
+      return argv[i + 1];
     }
-    if (token === "--input") {
+    if (["--input", "--project", "--format", "--request-id"].includes(token)) {
       i += 1;
       continue;
     }
     if (token.startsWith("-")) continue;
-    return token === "up" || token === "project.up";
+    return token;
   }
-  return false;
+  return undefined;
+}
+
+export function isUpCommand(argv: readonly string[]): boolean {
+  const word = command(argv);
+  return word === "up" || word === "project.up";
+}
+
+export function isStatusCommand(argv: readonly string[]): boolean {
+  const word = command(argv);
+  return word === "status" || word === "project.status";
 }

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { entryKind } from "../adapters/fs/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import {
@@ -28,7 +27,6 @@ export interface StatusSnapshot {
       status: string;
       origin?: string;
       project?: string;
-      transport?: string;
       error?: string;
     };
   };
@@ -83,7 +81,7 @@ export async function readStatusSnapshot(
     manifestError = errorMessage(err);
   }
   const show = host.readConfig();
-  const hasStore = existsSync(join(host.stateRoot, ".forge", "state.sqlite"));
+  const hasStore = entryKind(host.stateRoot, ".forge/state.sqlite") === "file";
   let storage: StatusSnapshot["storage"] = {
     mode: hasStore ? "local" : "uninitialized",
   };

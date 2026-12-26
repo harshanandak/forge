@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { isStatusWatchCommand } from "../src/assembly/status-command.ts";
-import { isUpCommand } from "../src/assembly/up-command.ts";
+import { isStatusCommand, isUpCommand } from "../src/assembly/up-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -46,7 +45,7 @@ async function main(): Promise<void> {
   let launch = false;
   if (
     !isUpCommand(argv) &&
-    !isStatusWatchCommand(argv) &&
+    !isStatusCommand(argv) &&
     daemonMode !== "0" &&
     argv[0] !== "--mcp" &&
     argv[0] !== "--hook"
