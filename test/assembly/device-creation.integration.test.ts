@@ -8,8 +8,8 @@ import { StateOwner } from "../../src/core/state/index.ts";
 setDefaultTimeout(30_000);
 
 for (const [file, create] of [
-  ["records.sqlite", LocalState.deviceRecords],
-  ["trust.sqlite", LocalState.deviceTrust],
+  ["records.sqlite", (root: string) => LocalState.deviceRecords(root)],
+  ["trust.sqlite", (root: string) => LocalState.deviceTrust(root)],
 ] as const) {
   test(`${file} keeps failed initialization private and admits competing first writes`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-device-first-"));
