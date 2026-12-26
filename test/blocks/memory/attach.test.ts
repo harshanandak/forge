@@ -574,6 +574,28 @@ integrationTest(
 );
 
 integrationTest(
+  "integration: other device reads recover without granting project access",
+  async () => {
+    const h = await openHarness(["memory"]);
+    try {
+      writeFileSync(join(h.root, ".forge/config.yaml"), "blocks: [");
+      for (const op of ["memory.list", "memory.export", "memory.proposals"]) {
+        const input = op === "memory.proposals" ? {} : { level: "device" };
+        expect(await h.call(op, input)).toMatchObject({
+          ok: true,
+          warnings: [{ code: "PROJECT_CONFIG_UNAVAILABLE" }],
+        });
+        if (op !== "memory.proposals")
+          expect((await h.call(op, { level: "project" })).ok).toBe(false);
+      }
+    } finally {
+      await h.close();
+    }
+  },
+  30_000,
+);
+
+integrationTest(
   "integration: first maximum-size add note survives JSON escaping and later asked overflow",
   async () => {
     const h = await openHarness(["memory"]);
