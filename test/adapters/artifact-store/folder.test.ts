@@ -1,6 +1,8 @@
 import { test, expect, setDefaultTimeout } from "bun:test";
 import {
-  mkdirSync,renameSync,mkdtempSync,
+  mkdirSync,
+  renameSync,
+  mkdtempSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -30,9 +32,9 @@ test("refuses linked folders and leaves the target intact", async () => {
   try {
     const link = join(f.root, "redirect");
     symlinkSync(f.root, link, "junction");
-    await expect(folderArtifactStore(link).get(randomUUID(),{maxBytes:1})).rejects.toThrow(
-      "BLOB_UNAVAILABLE",
-    );
+    await expect(
+      folderArtifactStore(link).get(randomUUID(), { maxBytes: 1 }),
+    ).rejects.toThrow("BLOB_UNAVAILABLE");
     expect(f.names()).toEqual(["redirect"]);
   } finally {
     f.close();
@@ -43,33 +45,48 @@ test("operations leave abandoned and active stages alone", async () => {
   try {
     const active = `.stage-${process.pid}-${randomUUID()}`;
     writeFileSync(join(f.root, active), "active");
-    const dead=`.stage-2147483647-${randomUUID()}`;writeFileSync(join(f.root,dead),"dead");
+    const dead = `.stage-2147483647-${randomUUID()}`;
+    writeFileSync(join(f.root, dead), "dead");
     expect(await f.store.delete(randomUUID())).toBe(false);
-    expect(f.names().sort()).toEqual([active,dead].sort());
+    expect(f.names().sort()).toEqual([active, dead].sort());
     if (process.platform !== "win32")
       expect(statSync(f.root).mode & 0o077).toBe(0);
   } finally {
     f.close();
   }
 });
-test("damaged entries fail stat, batch and reads", async()=>{
-const f=fixture();
-try{
-const key=randomUUID();
-mkdirSync(join(f.root,key));
-await expect(f.store.stat(key)).rejects.toThrow("BLOB_UNAVAILABLE");
-await expect(f.store.batchStat([randomUUID(),key])).rejects.toThrow("BLOB_UNAVAILABLE");
-await expect(f.store.get(key,{maxBytes:1})).rejects.toThrow("BLOB_UNAVAILABLE");
-}finally{f.close();}
+test("damaged entries fail stat, batch and reads", async () => {
+  const f = fixture();
+  try {
+    const key = randomUUID();
+    mkdirSync(join(f.root, key));
+    await expect(f.store.stat(key)).rejects.toThrow("BLOB_UNAVAILABLE");
+    await expect(f.store.batchStat([randomUUID(), key])).rejects.toThrow(
+      "BLOB_UNAVAILABLE",
+    );
+    await expect(f.store.get(key, { maxBytes: 1 })).rejects.toThrow(
+      "BLOB_UNAVAILABLE",
+    );
+  } finally {
+    f.close();
+  }
 });
-test("cleanup failure preserves first upload error",async()=>{
-const f=fixture();
-try{
-async function* parts(){
-for(const name of f.names())renameSync(join(f.root,name),join(f.root,"moved"));
-yield Promise.resolve(new Uint8Array([1]));
-}
-await expect(f.store.put(randomUUID(),parts(),{maxBytes:0,expectedDigest:"wrong"})).rejects.toThrow("BLOB_TOO_LARGE");
-expect(f.names()).toEqual(["moved"]);
-}finally{f.close();}
+test("cleanup failure preserves first upload error", async () => {
+  const f = fixture();
+  try {
+    async function* parts() {
+      for (const name of f.names())
+        renameSync(join(f.root, name), join(f.root, "moved"));
+      yield Promise.resolve(new Uint8Array([1]));
+    }
+    await expect(
+      f.store.put(randomUUID(), parts(), {
+        maxBytes: 0,
+        expectedDigest: "wrong",
+      }),
+    ).rejects.toThrow("BLOB_TOO_LARGE");
+    expect(f.names()).toEqual(["moved"]);
+  } finally {
+    f.close();
+  }
 });

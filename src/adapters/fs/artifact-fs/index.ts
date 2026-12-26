@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import {
   BlobError,
-  checkedBody,checkRead,batchStat,type ReadOptions,
+  checkedBody,
+  checkRead,
+  batchStat,
+  type ReadOptions,
   checkKey,
   receiveBlob,
   type ArtifactStore,
@@ -86,9 +89,10 @@ function trusted(path: string) {
   return info;
 }
 
-function read(path: string, options:ReadOptions) {
+function read(path: string, options: ReadOptions) {
   const info = trusted(path);
-  checkRead(Number(info.size),options);return readSameBytes(path, info);
+  checkRead(Number(info.size), options);
+  return readSameBytes(path, info);
 }
 
 export function folderArtifactStore(folder: string): ArtifactStore {
@@ -110,11 +114,21 @@ export function folderArtifactStore(folder: string): ArtifactStore {
       unavailable();
     }
   }
-  const stat:ArtifactStore["stat"]=(key)=>access(key,(path)=>{
-try{return {key,size:Number(trusted(path).size)};}catch(error){if(error instanceof BlobError && error.code==="BLOB_MISSING")return undefined;throw error;}
-});
+  const stat: ArtifactStore["stat"] = (key) =>
+    access(key, (path) => {
+      try {
+        return { key, size: Number(trusted(path).size) };
+      } catch (error) {
+        if (error instanceof BlobError && error.code === "BLOB_MISSING")
+          return undefined;
+        throw error;
+      }
+    });
   return {
-    stat,batchStat(keys){return batchStat(keys,stat);},
+    stat,
+    batchStat(keys) {
+      return batchStat(keys, stat);
+    },
     put(key, input, options) {
       return access(key, async (path, verify) => {
         const stage = join(root, `.stage-${process.pid}-${randomUUID()}`);
@@ -124,7 +138,8 @@ try{return {key,size:Number(trusted(path).size)};}catch(error){if(error instance
           const current = entryIdentity(stage);
           if (!held || !current || !sameFile(current, held)) unavailable();
         }
-        let failed=false;try {
+        let failed = false;
+        try {
           const result = await stagePrivateBytes(stage, (fd, identity) => {
             held = identity;
             return receiveBlob(input, options, (chunk) => {
@@ -143,19 +158,28 @@ try{return {key,size:Number(trusted(path).size)};}catch(error){if(error instance
             return { ...result, created: true };
           } catch (error) {
             if (errorCode(error) !== "EEXIST") throw error;
-            if(trusted(path).size!==BigInt(result.size))throw new BlobError("BLOB_DIGEST_MISMATCH");
-            checkedBody(read(path,options), options);
+            if (trusted(path).size !== BigInt(result.size))
+              throw new BlobError("BLOB_DIGEST_MISMATCH");
+            checkedBody(read(path, options), options);
             return { ...result, created: false };
           }
-        } catch(error){failed=true;throw error;}finally {
+        } catch (error) {
+          failed = true;
+          throw error;
+        } finally {
           if (held) {
-            try{verifyStage();removeDurable(stage);}catch(error){if(!failed)throw error;}
+            try {
+              verifyStage();
+              removeDurable(stage);
+            } catch (error) {
+              if (!failed) throw error;
+            }
           }
         }
       });
     },
     get(key, options) {
-      return access(key, (path) => checkedBody(read(path,options), options));
+      return access(key, (path) => checkedBody(read(path, options), options));
     },
     delete(key) {
       return access(key, (path) => {
