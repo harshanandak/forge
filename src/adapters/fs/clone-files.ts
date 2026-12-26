@@ -80,6 +80,7 @@ export interface CloneFileWriteOptions extends CloneFileCondition {
 }
 export type CloneLaneState = "missing" | "worktree" | "empty" | "leftover";
 export interface CloneFilesService {
+  canonicalDirectory(path: string): string;
   readonly root: string;
   readonly roots: Readonly<Record<CloneFileArea, string>>;
   read(
@@ -1261,6 +1262,15 @@ function createCloneFilesAccess(
     }
   }
   const service: CloneFilesService = Object.freeze({
+    canonicalDirectory(path: string): string {
+      checkActive();
+      if (!options.read)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Directory resolution requires files:read",
+        );
+      return dirname(canonicalLockPath(join(path, ".forge-probe")));
+    },
     get root(): string {
       checkActive();
       return roots.project;

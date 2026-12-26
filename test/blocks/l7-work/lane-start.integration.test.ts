@@ -19,6 +19,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  symlinkSync,
+  unlinkSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -77,6 +79,38 @@ test("lane CLI starts and shows a recorded worktree and deduplicates the issue",
     ]).verdict,
   ).toBe("refused");
   expect(helper(["list"]).lanes.map((lane) => lane.issue)).toEqual([id]);
+}, 30000);
+
+test("legacy start rejects aliases of another lane even before creation", async () => {
+  const id = await issue();
+  const registry = join(repo, ".git/forge-lanes.json");
+  const saved = existsSync(registry) ? readFileSync(registry, "utf8") : "[]";
+  const lane = { issue: "work-99999", branch: "feat/other", brief };
+  const link = join(repo, "alias");
+  const root = join(repo, ".worktrees");
+  symlinkSync(root, link, process.platform === "win32" ? "junction" : "dir");
+  try {
+    const aliases = [join(link, id), root + "/briefs/../" + id];
+    if (process.platform === "win32")
+      aliases.push(join(root, id).toUpperCase());
+    for (const worktree of aliases) {
+      writeFileSync(registry, JSON.stringify([{ ...lane, worktree }]));
+      expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
+    }
+    writeFileSync(
+      registry,
+      JSON.stringify([{ ...lane, worktree: join(link, "other") }]),
+    );
+    expect((await start(id)).ok).toBe(true);
+    writeFileSync(
+      registry,
+      JSON.stringify([{ ...lane, worktree: join(link, id) }]),
+    );
+    expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
+  } finally {
+    unlinkSync(link);
+    writeFileSync(registry, saved);
+  }
 }, 30000);
 
 test("lane CLI enforces the active lane cap", async () => {

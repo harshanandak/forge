@@ -5424,8 +5424,9 @@ const operations: Operations<WorkOperations> = {
       if (
         saved.lanes.some(
           (lane) =>
-            pathKey(lane.worktree) === pathKey(worktree) &&
-            laneIdentity(lane) !== laneId,
+            laneIdentity(lane) !== laneId &&
+            pathKey(files.canonicalDirectory(lane.worktree)) ===
+              pathKey(files.canonicalDirectory(worktree)),
         )
       )
         fail("INPUT_CONFLICT", "Worktree path is recorded for another lane");

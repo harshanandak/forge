@@ -187,6 +187,7 @@ async function fixture(
     },
   };
   const cloneFiles: providers.FilesService = {
+    canonicalDirectory: (path) => path,
     root,
     roots: { project: projectRoot, git: root, common: root },
     read: (path) => files.get(path),
