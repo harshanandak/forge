@@ -1488,6 +1488,14 @@ export class Project {
     throw this.#membershipExpired();
   }
 
+  #requireCurrentWriter(
+    project: string,
+    approver: string | null | undefined,
+  ): void {
+    if (this.#currentReadOnly(project, approver))
+      throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+  }
+
   #requireRole(
     role: MemberRole | undefined,
     action: "write" | "owner_admin" | "manage_members",
@@ -3574,8 +3582,9 @@ export class Project {
         const sealV3 = this.#seal();
         const dbV3 = writableStore(this.#storage);
         const checkedV3 = authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
+        const project = url.pathname.split("/")[2]!;
         const roleV3 = await this.#assertApproverCurrent(
-          url.pathname.split("/")[2]!,
+          project,
           checkedV3.approver,
         );
         if (!reads)
@@ -3596,6 +3605,8 @@ export class Project {
           return Response.json({ ok: true, value: lease ?? null });
         }
         const bodyV3 = await bounded(request);
+        await this.#assertApproverCurrent(project, checkedV3.approver);
+        this.#requireCurrentWriter(project, checkedV3.approver);
         const nowV3 = Date.now();
         const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
         this.#presence.touch(tokenV3.device, tokenV3.session, nowV3);
@@ -3822,6 +3833,7 @@ export class Project {
         );
       }
       const epoch = await this.#storage.get(STATE_EPOCH);
+      await this.#assertApproverCurrent(route.project, checked.approver);
       return commitState(input, {
         ...token,
         project: route.project,
@@ -3831,6 +3843,7 @@ export class Project {
           (this.#env as { FORGE_STATE_NAMESPACES?: unknown })
             .FORGE_STATE_NAMESPACES,
         recheck: () => {
+          this.#requireCurrentWriter(route.project, checked.approver);
           authorizeToken(db, parts, Date.now(), this.#auditKey());
         },
         open: () => this.#openWrite(),
@@ -3985,11 +3998,13 @@ export class Project {
       const subject = input.subject;
       if (typeof subject !== "string" || subject === "" || subject.length > 256)
         throw fail("INPUT_INVALID", "subject must be a bounded string");
-      const now = this.#clock();
-      tokenLive(expiresAt, now);
       const approver = owner.startsWith("oauth-owner:")
         ? owner.slice("oauth-owner:".length)
         : owner;
+      await this.#assertApproverCurrent(project, approver);
+      this.#requireCurrentWriter(project, approver);
+      const now = this.#clock();
+      tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(
         mcpRateLimitKey(approver),
         now,
