@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "scope": { "$ref": "defs.json#/$defs/Scope" },
+    "level": { "$ref": "defs.json#/$defs/Level" },
+    "after": { "type": "string", "pattern": "^[dp]:[1-9][0-9]{0,8}$" },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+  },
+  "required": ["scope"],
+  "additionalProperties": false
+}

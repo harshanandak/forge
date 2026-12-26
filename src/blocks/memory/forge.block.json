@@ -93,6 +93,17 @@
       "stability": "stable",
       "timeoutMs": 5000
     },
+    "memory.blame": {
+      "input": "schemas/blame.input.json",
+      "output": "schemas/blame.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["scope"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.propose-forget": {
       "input": "schemas/propose-forget.input.json",
       "output": "schemas/propose-forget.output.json",

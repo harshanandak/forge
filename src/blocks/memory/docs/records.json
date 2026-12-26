@@ -57,6 +57,12 @@
       "examples": [{ "input": { "id": "device/note-1" } }],
       "description": "Reads only. Defaults to the last two revisions; pass from and to to compare specific revisions. Follows the same moved-note and forgotten-note rules as memory show: forgotten notes return only forgotten status and approval, and moved ids follow one hop into this host's own project or return a moved pointer. Text is returned fenced as untrusted before and after values alongside changed fields. When history is compacted, reports compacted:true and falls back to retained record versions (source record, actor omitted when unknown) or version_unavailable with missing revisions."
     },
+    "memory.blame": {
+      "title": "Find who set each note's current text",
+      "summary": "For each live note in a scope, report the revision, actor and time that set its current text.",
+      "examples": [{ "input": { "scope": "general" } }],
+      "description": "Reads only across the device store and this project's store (or the selected level). Filters strictly to the requested scope and skips forgotten and replaced notes. Uses textRevision so metadata writes do not overwrite text attribution, and walks destination history for moved notes with movedFrom. Reports compacted:true and omits unknown actors/times when history is compacted. Pages with limit and after (next)."
+    },
     "memory.propose-forget": {
       "title": "Propose forgetting a note",
       "summary": "Mark a note for the owner to forget while keeping it readable.",
