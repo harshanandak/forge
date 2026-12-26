@@ -530,6 +530,8 @@ A device token acts only as its own device. The admin token is the Worker secret
 
 ## Deploy
 
+V3 snapshots default to 4 MiB (32 buckets). To allow larger snapshots and directories, raise `FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX` to a power of two up to 512. `FORGE_CLOUD_V3_BUCKET_FILL_BYTES` controls snapshot space per bucket and `FORGE_CLOUD_V3_TRANSCRIPT_PAGES` controls live history. Directories have a fixed 32 MiB ceiling.
+
 The pilot uses a separate Worker and only admits its configured projects (the non-empty `FORGE_V3_PROJECTS` list, otherwise `FORGE_CLOUD_PROJECT`), including for admin requests. The checked-in example uses `src/adapters/workers-oauth/compose.ts` for its Clerk-capable Project class and the same project-scoped handler as `src/worker.ts`. It serves device login and v2 routes and the web pages. The Worker answers the landing page at `/`, the `/site/*` assets, `/uninvited`, and the `/invite` and `/login` pages itself. It forwards the invite and sign-in POSTs and callbacks, `/portal`, `/portal/revoke` and `/logout` to the configured project. OAuth protocol and phone report routes stay closed. For the pilot, expect 503 from OAuth metadata and omit the rehearsal's OAuth-specific smoke checks.
 
 The steps below document the existing rehearsal deployment. Adapt them for the isolated pilot and record the prior Worker version before deploying. Replace angle-bracket placeholders; `<worker-origin>` is an HTTPS origin without a trailing slash. Use an existing Cloudflare login with Workers/KV write access. Run every command from `cloud/` with the git-ignored `wrangler.local.jsonc` (copied from `wrangler.example.jsonc`) as `--config`; a bare `wrangler deploy` finds no `wrangler.jsonc` and stops. Commit no real value.
