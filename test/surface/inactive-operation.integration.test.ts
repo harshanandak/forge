@@ -182,7 +182,16 @@ test("hidden operations stay unknown and typos retain their exact suggestions", 
   expect(
     await dispatch(catalog, "issue.lsit", {}, { caller: "agent" }),
   ).toEqual(
-    failure("UNKNOWN_COMMAND", "Unknown issue command", ["issue.list"]),
+    {
+      ...failure("UNKNOWN_COMMAND", "Unknown issue command", ["issue.list"]),
+      error: {
+        code: "UNKNOWN_COMMAND",
+        message: "Unknown issue command",
+        retry: "never",
+        suggest: ["issue.list"],
+        hint: "Run forge --help to list commands.",
+      },
+    },
   );
   expect(catalog.calls).toHaveLength(0);
 }, 30_000);

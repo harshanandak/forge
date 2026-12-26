@@ -390,7 +390,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     writeFileSync(
       join(root, ".forge/config.yaml"),
       "blocks:\n  check:\n    enabled: false\n",
@@ -417,7 +417,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     for (const evidence of [
       futureSkill("check.future", "custom/check"),
       futureSkill("check.future", "forge/check", version),
@@ -430,7 +430,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
             error: unknown;
           }
         ).error,
-      ).not.toHaveProperty("hint");
+      ).toHaveProperty("hint", "Run forge --help to list commands.");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -480,7 +480,7 @@ test("a retained newer skill cannot suggest rebuilding an operation exposed unde
         retry: "never",
       },
     });
-    expect(envelope.error).not.toHaveProperty("hint");
+    expect(envelope.error).toHaveProperty("hint", "Run forge --help to list commands.");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
