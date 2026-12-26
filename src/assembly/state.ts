@@ -308,14 +308,14 @@ export class LocalState {
       );
   }
   #stage() {
-    const security = this.#deviceRecords
-      ? deviceStoreSecurity(false)
-      : storeSecurity();
+    const device = this.#deviceRecords || this.#readAuthority !== undefined;
+    const security = device ? deviceStoreSecurity(false) : storeSecurity();
     const files = security
       ? securedFileOps(security, this.#directories)
       : this.#directories;
     ensurePrivateDirectory(dirname(this.#path), this.#directories);
     if (existsSync(this.#path)) return undefined;
+    if (device) security?.directory(dirname(this.#path));
     const directory = makePrivateTempDirectory(`${this.#path}.reinit-`, files);
     const path = join(directory, "state.sqlite");
     try {

@@ -152,3 +152,44 @@ for (const [file, create] of [
     }
   });
 }
+
+test("device folder is private before publication completes", async () => {
+  const failures: string[] = [];
+  for (const [file, create] of [
+    ["records.sqlite", (root: string) => LocalState.deviceRecords(root)],
+    ["trust.sqlite", (root: string) => LocalState.deviceTrust(root)],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), "forge-device-private-"));
+    const path = join(root, file);
+    const creator = create(root);
+    const cleanup = spyOn(ops, "removeDurable");
+    try {
+      cleanup.mockImplementationOnce(() => {
+        expect(statSync(path).nlink).toBe(2);
+        throw new Error("interrupted publication");
+      });
+      await expect(creator.open(true)).rejects.toThrow();
+      cleanup.mockRestore();
+      await creator.close();
+      expect(statSync(path).nlink).toBe(2);
+      if (process.platform === "win32") {
+        try {
+          privateFileGuard(windowsPrivateFiles(), {
+            requireOwner: "device",
+            verifyOnly: true,
+          }).directory(root);
+        } catch (error) {
+          const err = error as Error;
+          failures.push(`${file}: ${err.name}: ${err.message}`);
+        }
+      } else {
+        expect(statSync(root).mode & 0o777).toBe(0o700);
+      }
+    } finally {
+      cleanup.mockRestore();
+      await creator.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  expect(failures).toEqual([]);
+}, 30_000);
