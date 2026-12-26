@@ -65,6 +65,7 @@
           },
           "replaces": { "$ref": "defs.json#/$defs/Replaces" },
           "replacedBy": { "$ref": "defs.json#/$defs/ReplacedBy" },
+          "from": { "$ref": "defs.json#/$defs/Note/properties/from" },
           "status": {
             "$ref": "defs.json#/$defs/NoteStatus"
           },
