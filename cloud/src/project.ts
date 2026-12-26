@@ -929,6 +929,8 @@ export class Project {
     string,
     { until: number; role: MemberRole | undefined }
   >();
+  #membershipEpoch = 0;
+  #configuredOwner: string | undefined;
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
   #probe:
@@ -1357,7 +1359,28 @@ export class Project {
     )
       return false;
     this.#ownerApprover ??= approverOf({ issuer, subject });
-    return same(approver, await this.#ownerApprover);
+    this.#configuredOwner = await this.#ownerApprover;
+    return same(approver, this.#configuredOwner);
+  }
+
+  #invalidateMember(project: string, approver: string): void {
+    this.#membershipEpoch++;
+    this.#memberCache.delete(`${project}\0${approver}`);
+  }
+
+  #cachedReadOnly(
+    project: string,
+    approver: string | null | undefined,
+  ): boolean | undefined {
+    if (approver == null || approver === this.#configuredOwner) return false;
+    const entry = this.#memberCache.get(`${project}\0${approver}`);
+    if (!entry || Date.now() >= entry.until) return undefined;
+    if (entry.role === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    return !roleAllows(entry.role, "write");
   }
 
   async #assertApproverCurrent(
@@ -1392,6 +1415,7 @@ export class Project {
         message: "The member directory is unavailable",
         retry: "safe",
       });
+    const epoch = this.#membershipEpoch;
     let role: MemberRole | undefined;
     try {
       role =
@@ -1407,6 +1431,8 @@ export class Project {
         retry: "safe",
       });
     }
+    if (epoch !== this.#membershipEpoch)
+      return this.#assertApproverCurrent(project, approver, fresh);
     this.#memberCache.set(cacheKey, {
       until: Date.now() + MEMBER_RECHECK_MS,
       role,
@@ -3158,6 +3184,7 @@ export class Project {
           request,
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
+          (project, approver) => this.#invalidateMember(project, approver),
         );
       }
       // The owner's browser pages: public, and every decision still needs the Clerk proof of the exact owner.
@@ -3368,7 +3395,7 @@ export class Project {
           subject,
           admin.approver,
         );
-        this.#memberCache.delete(`${project}\0${member.approver}`);
+        this.#invalidateMember(project, member.approver);
         return Response.json({
           ok: true,
           value: {
@@ -3942,10 +3969,13 @@ export class Project {
       const approver = owner.startsWith("oauth-owner:")
         ? owner.slice("oauth-owner:".length)
         : owner;
-      const mcpRole = await this.#assertApproverCurrent(project, approver);
-      const mcpReadOnly =
-        mcpRole !== undefined && !roleAllows(mcpRole, "write");
+      await this.#assertApproverCurrent(project, approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
+      let mcpReadOnly;
+      while (
+        (mcpReadOnly = this.#cachedReadOnly(project, approver)) === undefined
+      )
+        await this.#assertApproverCurrent(project, approver);
       let op: unknown;
       try {
         op = (JSON.parse(body) as { op?: unknown }).op;
@@ -4068,7 +4098,18 @@ export class Project {
             ? undefined
             : await prepareCloseProof(db, image, body, host);
           let fresh: { now: number; expiresAt: number } | undefined;
-          if (closeProof !== undefined) {
+          let currentReadOnly;
+          let refreshed = false;
+          while (
+            (currentReadOnly = this.#cachedReadOnly(
+              host.project,
+              checked.approver,
+            )) === undefined
+          ) {
+            await this.#assertApproverCurrent(host.project, checked.approver);
+            refreshed = true;
+          }
+          if (refreshed || closeProof !== undefined) {
             const after = Date.now();
             const token = authorizeV3Token(db, seal, parts, after);
             fresh = { now: after, expiresAt: token.expiresAt };
@@ -4077,6 +4118,7 @@ export class Project {
           }
           return commandV3(db, seal, image, body, {
             ...host,
+            readOnly: currentReadOnly,
             ...(fresh === undefined ? {} : fresh),
             ...(closeProof === undefined ? {} : { closeProof }),
           });
@@ -4091,12 +4133,15 @@ export class Project {
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
       const checked = authorizeToken(db, parts, Date.now(), this.#auditKey());
-      const v2Role = await this.#assertApproverCurrent(
-        commandProject(request)!,
-        checked.approver,
-      );
-      const v2ReadOnly = v2Role !== undefined && !roleAllows(v2Role, "write");
+      const project = commandProject(request)!;
+      await this.#assertApproverCurrent(project, checked.approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
+      let v2ReadOnly;
+      while (
+        (v2ReadOnly = this.#cachedReadOnly(project, checked.approver)) ===
+        undefined
+      )
+        await this.#assertApproverCurrent(project, checked.approver);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const now = this.#clock();
       const token = authorizeToken(db, parts, now, this.#auditKey());
@@ -4121,6 +4166,14 @@ export class Project {
           now,
           recheck: () => {
             authorize(db, parts, Date.now(), this.#auditKey());
+            if (
+              kind !== "read" &&
+              this.#cachedReadOnly(project, checked.approver) !== false
+            )
+              throw fail(
+                "AUTH_FORBIDDEN",
+                "Write permission is no longer current",
+              );
           },
           open: () => {
             if (v2ReadOnly)

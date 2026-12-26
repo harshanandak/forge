@@ -35,7 +35,7 @@ const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
 type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
 
 function fixture() {
-  const t = start;
+  let t = start;
   spyOn(Date, "now").mockImplementation(() => t);
   const projectDb = new Database(":memory:");
   const { storage } = browserStorage(projectDb);
@@ -209,6 +209,17 @@ function fixture() {
 
   return {
     directory,
+    project: holder.project,
+    lookups: spyOn(directoryObject, "fetch"),
+    change: (subject: string, role: "removed" | "viewer") => {
+      directoryDb.run(
+        role === "removed"
+          ? "UPDATE domain_cloud_members SET revoked_at=1 WHERE subject=?"
+          : "UPDATE domain_cloud_members SET role='viewer' WHERE subject=?",
+        [subject],
+      );
+      t += 60_000;
+    },
     directoryStorage: directoryStore.storage,
     send,
     jsonOf,
@@ -646,3 +657,62 @@ test("configured FORGE_OWNER_SUBJECT manages members and invites without a direc
     f.close();
   }
 }, 30_000);
+
+for (const change of [
+  "removed",
+  "viewer",
+  "removed on replay",
+  "unchanged",
+] as const) {
+  test(`command checks membership after streaming when ${change}`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const { token, subject } = await f.enroll("user_Stream", "member");
+      const json = {
+        requestId: "rbac-stream-write",
+        op: "issue.create",
+        input: { title: "Streamed" },
+        context: { actor: { kind: "human", id: "member" } },
+      };
+      if (change === "removed on replay")
+        expect((await f.send("/p/p/command", { token, json })).status).toBe(
+          200,
+        );
+      f.lookups.mockClear();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (change !== "unchanged")
+              f.change(subject, change === "viewer" ? "viewer" : "removed");
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(json)));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const reply = await f.project.fetch(
+        new Request(ORIGIN + "/p/p/command", {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}` },
+          body,
+        }),
+      );
+      if (change === "unchanged") {
+        expect(reply.status).toBe(200);
+        expect(
+          f.lookups.mock.calls.filter(
+            ([r]) => new URL(r.url).pathname === "/approver-member",
+          ),
+        ).toHaveLength(1);
+      } else {
+        expect([
+          reply.status,
+          f.jsonOf(await reply.text()).error?.code,
+        ]).toEqual([403, "AUTH_FORBIDDEN"]);
+      }
+    } finally {
+      f.close();
+    }
+  }, 30_000);
+}

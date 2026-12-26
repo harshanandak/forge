@@ -124,6 +124,7 @@ export async function inviteRoute(
   request: Request,
   options: InviteBrowserOptions,
   body: string,
+  admitted?: (project: string, approver: string) => void,
 ): Promise<Response> {
   const url = new URL(request.url);
   requireClerk(env, url, options);
@@ -202,6 +203,7 @@ export async function inviteRoute(
         subject: proof.identity.subject,
       })
       .catch(() => undefined);
+    if (member !== undefined) admitted?.(member.project, member.approver);
     return member === undefined
       ? refusal(403, "invite_refused")
       : html("GET", 200, inviteSuccess());
