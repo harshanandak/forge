@@ -271,6 +271,11 @@
       "slot": "environment",
       "interface": "forge.environment@1",
       "optional": true
+    },
+    {
+      "slot": "searchIndex",
+      "interface": "forge.memory-search@1",
+      "optional": true
     }
   ],
   "docs": "docs/records.json"

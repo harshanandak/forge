@@ -16,6 +16,7 @@ import type {
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
+import type { MemorySearchIndex } from "../../ports/memory-search-index.ts";
 import type {
   DocSyncEnvironment,
   DocSyncProcess,
@@ -53,6 +54,7 @@ interface Services {
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
   readonly process?: DocSyncProcess;
   readonly environment?: DocSyncEnvironment;
+  readonly searchIndex?: MemorySearchIndex;
 }
 interface Untrusted {
   kind: "untrusted";
@@ -1198,13 +1200,16 @@ function contentTime(
   return changed;
 }
 const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
+const TERM_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}+#]*/gu;
 function terms(text: string): string[] {
-  return text
+  const out: string[] = [];
+  for (const match of text
     .normalize("NFKC")
     .toLowerCase()
     .replace(CONTRACTION_ENDING, "")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length > 0 && !STOPWORDS.has(term));
+    .matchAll(TERM_TOKEN))
+    if (!STOPWORDS.has(match[0])) out.push(match[0]);
+  return out;
 }
 function stem(term: string): string {
   return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
@@ -1250,6 +1255,88 @@ function scoreDocuments<T extends DocumentTerms>(
     })
     .filter((entry) => entry.score > 0);
 }
+async function ftsQuerySources(
+  searchIndex: MemorySearchIndex,
+  sources: readonly Source[],
+  bounds: readonly number[],
+  rawTerms: readonly string[],
+  limit: number,
+  offset: number,
+) {
+  const read = (source: Source, after: number, limit: number) => {
+    const page = notePage(source, { after, limit, descending: false });
+    const docs = page
+      .filter((n) => n.value.deleted !== true)
+      .map((n) => ({
+        number: n.number,
+        text: n.value.text,
+        tags: n.value.tags,
+        ...(n.value.proposal === undefined
+          ? {}
+          : {
+              proposalText: n.value.proposal.text,
+              proposalTags: n.value.proposal.tags,
+            }),
+      }));
+    return {
+      docs,
+      lastNumber: page.at(-1)?.number ?? after,
+      done: page.length < limit,
+    };
+  };
+  const pinned: number[] = [];
+  const records: Note[][] = [];
+  const scores = new Map<Note, number>();
+  let hasMore = false;
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index]!;
+    const bound = bounds[index]!;
+    if (bound === -1) {
+      pinned.push(-1);
+      records.push([]);
+      continue;
+    }
+    const req = {
+      terms: rawTerms,
+      limit,
+      offset,
+      ...(bound > 0 ? { maxNumberExclusive: bound } : {}),
+    };
+    let outcome = await searchIndex.query(source.prefix, req);
+    if (outcome.status === "stale") {
+      if (
+        !(await searchIndex.sync(source.prefix, (a, l) => read(source, a, l)))
+      )
+        return undefined;
+      outcome = await searchIndex.query(source.prefix, req);
+    }
+    if (outcome.status !== "ok") return undefined;
+    if (outcome.hasMore && sources.length > 1) return undefined;
+    hasMore ||= outcome.hasMore;
+    pinned.push(
+      bound !== 0 ? bound : outcome.maxNumber > 0 ? outcome.maxNumber + 1 : -1,
+    );
+    const live: Note[] = [];
+    let purged = false;
+    for (const hit of outcome.hits) {
+      const record = source.state.get(noteKey(hit.number));
+      if (!record) continue;
+      const note = noteOf(source, record);
+      if (note.value.deleted === true) {
+        if (!purged) {
+          purged = true;
+          await searchIndex.purge(source.prefix);
+        }
+        continue;
+      }
+      scores.set(note, hit.score);
+      live.push(note);
+    }
+    records.push(live);
+  }
+  return { records, scores, pinned, hasMore, offset };
+}
+
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
   const { id, value } = noteOf(source, record);
   const tag = ownerTag(value.tags, config);
@@ -2585,7 +2672,8 @@ module.exports = {
       else if (!sources.some((source) => source.prefix === other.prefix))
         sources.push(other);
     }
-    const wanted = [...new Set(terms(input.query).map(stem))];
+    const rawTerms = [...new Set(terms(input.query))];
+    const wanted = [...new Set(rawTerms.map(stem))];
     // Each source keeps its own bound: a page looks at the newest notes of each source below its
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
@@ -2637,10 +2725,22 @@ module.exports = {
       1,
       Math.floor(SEARCH_WINDOW / Math.max(1, sources.length)),
     );
+    const fts =
+      services.searchIndex !== undefined && rawTerms.length > 0
+        ? await ftsQuerySources(
+            services.searchIndex,
+            sources,
+            bounds,
+            rawTerms,
+            window,
+            sources.length === 1 ? Math.floor(skip / window) * window : 0,
+          )
+        : undefined;
     const pages = sources.map((source, index) => {
       const bound = bounds[index]!;
-      const records =
-        bound === -1
+      const records = fts
+        ? fts.records[index]!
+        : bound === -1
           ? []
           : notePage(source, {
               ...(bound === 0 ? {} : { before: bound }),
@@ -2652,7 +2752,7 @@ module.exports = {
         index,
         bound,
         records,
-        older: records.length === window,
+        older: !fts && records.length === window,
       };
     });
     const wantedSet = new Set(wanted);
@@ -2692,7 +2792,7 @@ module.exports = {
       }
     }
     const documents =
-      wanted.length === 0
+      fts || wanted.length === 0
         ? []
         : candidates.map((candidate) => ({
             ...candidate,
@@ -2713,7 +2813,14 @@ module.exports = {
       }
       return time;
     };
-    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+    const scored = (
+      fts
+        ? candidates.map((document) => ({
+            document,
+            score: fts.scores.get(document.note) ?? 0,
+          }))
+        : scoreDocuments(documents, wanted)
+    ).sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;
@@ -2734,7 +2841,7 @@ module.exports = {
       }
       if (!targets.length) continue;
       const replacements =
-        page.bound === 0
+        page.bound === 0 && !fts
           ? indexNotes(page.records)
           : readReplacements(page.source, targets, page.records);
       for (const target of targets) {
@@ -2747,6 +2854,7 @@ module.exports = {
     // just above its newest note then, so notes written during the walk are never in a later page
     // and ranks below the bound cannot shift under it.
     const pinned = pages.map((page) => {
+      if (fts) return fts.pinned[page.index]!;
       if (page.bound !== 0) return page.bound;
       const first = page.records[0];
       return first ? first.number + 1 : -1;
@@ -2754,18 +2862,22 @@ module.exports = {
     const encode = (values: readonly number[], at: number) =>
       `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
     const olderBounds = pages.map((page) => {
+      if (fts) return -1;
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
     });
+    const localSkip = fts ? skip - fts.offset : skip;
     const next =
-      skip + limit < scored.length
+      localSkip + limit < scored.length
         ? encode(pinned, skip + limit)
-        : olderBounds.some((bound) => bound !== -1)
-          ? encode(olderBounds, 0)
-          : undefined;
+        : fts?.hasMore
+          ? encode(pinned, fts.offset + window)
+          : olderBounds.some((bound) => bound !== -1)
+            ? encode(olderBounds, 0)
+            : undefined;
     const visible = (entry: (typeof scored)[number]) =>
       !hidden.has(entry.document.note);
-    const hits = scored.slice(skip, skip + limit).filter(visible);
+    const hits = scored.slice(localSkip, localSkip + limit).filter(visible);
     return {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
@@ -3048,6 +3160,7 @@ module.exports = {
         expectRevision: input.expectRevision ?? existing.revision,
       },
     );
+    await services.searchIndex?.purge(source.prefix);
     return { status: "forgotten" as const, id: qualified(input.id) };
   },
 
@@ -3284,6 +3397,7 @@ module.exports = {
               } else if (tombstones.length > 1)
                 source.state.putMany(tombstones);
               retired = tombstones.length;
+              if (retired > 0) await services.searchIndex?.purge(source.prefix);
             } catch (error) {
               if (!conflict(error)) throw error;
               // Reconcile every destination again through single-note moves after a failed batch.
@@ -3489,6 +3603,7 @@ module.exports = {
       { ...TOMBSTONE, movedTo: to },
       { expectRevision: existing.revision },
     );
+    await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
       id: qualified(input.id),

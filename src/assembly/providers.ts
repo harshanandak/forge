@@ -308,6 +308,7 @@ export const ASSEMBLY_PROVIDES: readonly string[] = [
   "forge.project-state@1.0.0",
   "forge.project-state@2.0.0",
   "forge.receipts@1.0.0",
+  "forge.memory-search@1.0.0",
 ];
 export function assemblyProvides(required: string): boolean {
   return ASSEMBLY_PROVIDES.some((provided) =>

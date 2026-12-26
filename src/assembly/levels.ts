@@ -272,6 +272,7 @@ export function openLevels(options: {
   /** Only the explicit recovery invocation replaces registrations for this root. */
   readonly replaceRegistration?: boolean;
   readonly beforeRegistration?: () => void;
+  readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
   const handles: OwnedHandle<unknown>[] = [];
@@ -435,6 +436,10 @@ export function openLevels(options: {
       if (manifest && !recorded) recordProjectId(owner, manifest.id);
     }
     if (!id) return undefined;
+    options.onStorePath?.(
+      `project/${id}`,
+      join(options.stateRoot, ".forge", "state.sqlite"),
+    );
     return {
       identity: { id, name },
       projectId: recorded ?? manifest?.id ?? id,
@@ -576,6 +581,10 @@ export function openLevels(options: {
       // A folder that moved, or now holds a different project, is not the one the caller named.
       if (identityOf(lease.value) !== found.identity.id)
         return { status: "unavailable", identity: found.identity };
+      options.onStorePath?.(
+        `project/${found.identity.id}`,
+        join(found.root, ".forge", "state.sqlite"),
+      );
       return {
         status: "found",
         identity: found.identity,
