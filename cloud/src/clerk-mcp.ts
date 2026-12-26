@@ -1,3 +1,4 @@
+import { refusal as bindingRefusal } from "./binding-mcp.ts";
 import type { AgentIdentity } from "../../src/ports/agent-identity.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
 import {
@@ -312,8 +313,8 @@ async function authorizedProjects(
   env: ClerkMcpEnv,
   config: ClerkMcpConfig,
   subject: string,
+  admitted = admittedProjects(env),
 ): Promise<ReadonlyMap<string, MemberRole> | "unavailable"> {
-  const admitted = admittedProjects(env);
   const issuer = env.CLERK_ISSUER;
   if (typeof issuer !== "string" || issuer !== config.frontendApiUrl)
     return "unavailable";
@@ -512,10 +513,63 @@ export async function clerkMcpRoute(
     return serverError();
   }
   if (result.kind !== "verified") return challenge("invalid_token");
+  const owner = `oauth-owner:${await approverOf({
+    issuer: config.frontendApiUrl,
+    subject: result.subject,
+  })}`;
+  const rpcHeaders: Record<string, string> = {};
+  let visible: string[] | undefined;
+  if (env.FORGE_BINDING_PROJECTS !== undefined) {
+    if (typeof env.FORGE_BINDING_PROJECTS !== "string") return bindingRefusal();
+    const enabled = env.FORGE_BINDING_PROJECTS.split(",").map((name) =>
+      name.trim(),
+    );
+    const admittedNames = admittedProjects(env);
+    const target =
+      project ??
+      request.headers.get("X-Forge-Project") ??
+      (admittedNames.length === 1 ? admittedNames[0] : undefined);
+    if (target && enabled.includes(target)) {
+      const projects = projectsOf(env);
+      const token = request.headers.get("X-Forge-Device");
+      const proof = request.headers.get("X-Forge-Binding");
+      if (!projects || !admittedNames.includes(target) || !token || !proof)
+        return bindingRefusal();
+      try {
+        const grant = await projects.get(projects.idFromName(target)).fetch(
+          new Request(`https://project.internal/p/${target}/bindingrpc`, {
+            method: "POST",
+            headers: {
+              "X-Forge-Owner": owner,
+              Authorization: "Bearer " + token,
+              "X-Forge-Binding": proof,
+            },
+          }),
+        );
+        if (!grant.ok) return bindingRefusal();
+        const { id } = (await grant.json()) as { id: unknown };
+        if (typeof id !== "string") return bindingRefusal();
+        rpcHeaders["X-Forge-Rpc"] = id;
+      } catch {
+        return bindingRefusal();
+      }
+    }
+    if (isUnified) {
+      visible = admittedNames.filter(
+        (name) => !enabled.includes(name) || name === target,
+      );
+      if (!visible.length) return bindingRefusal();
+    }
+  }
   let authorized: ReadonlyMap<string, MemberRole> | undefined;
   let pinnedRole: MemberRole | undefined;
   if (isUnified) {
-    const found = await authorizedProjects(env, config, result.subject);
+    const found = await authorizedProjects(
+      env,
+      config,
+      result.subject,
+      visible,
+    );
     if (found === "unavailable") {
       drop();
       return serverError();
@@ -535,10 +589,6 @@ export async function clerkMcpRoute(
     }
     pinnedRole = access;
   }
-  const owner = `oauth-owner:${await approverOf({
-    issuer: config.frontendApiUrl,
-    subject: result.subject,
-  })}`;
   const submit = async (
     targetProject: string,
     input: unknown,
@@ -560,6 +610,7 @@ export async function clerkMcpRoute(
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
+                  ...rpcHeaders,
                   "X-Forge-Owner": owner,
                   "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
                 },
@@ -597,6 +648,7 @@ export async function clerkMcpRoute(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...rpcHeaders,
           "X-Forge-Owner": owner,
           "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
         },
@@ -779,6 +831,13 @@ export async function clerkMcpRoute(
       const first =
         [...allowedProjects].find(([, role]) => roleAllows(role, "write")) ??
         [...allowedProjects][0]!;
+      if (
+        visible &&
+        typeof input.project === "string" &&
+        admittedList.includes(input.project) &&
+        !visible.includes(input.project)
+      )
+        return Promise.resolve(bindingRefusal());
       const resolved: ProjectResolution =
         op === FEEDBACK_TOOL.op && input.project === undefined
           ? { project: first[0], role: first[1] }

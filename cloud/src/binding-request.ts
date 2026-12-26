@@ -1,3 +1,4 @@
+import { grantMcp, checkMcp, refusal as refuse } from "./binding-mcp.ts";
 import {
   verifyBindingSignature,
   type BindingV1,
@@ -19,6 +20,7 @@ import { bearer, tokenParts } from "./tokens.ts";
 const challenges = new WeakMap<object, BindingChallenges>();
 const protectedRoutes = new Set([
   "bindingchallenge",
+  "bindingrpc",
   "command",
   "state",
   "mcp",
@@ -36,11 +38,6 @@ const protectedRoutes = new Set([
   "invites",
 ]);
 const headers = { "Cache-Control": "no-store" };
-const refuse = () =>
-  Response.json(
-    { error: "Sign in again with forge auth login." },
-    { status: 403, headers },
-  );
 const raw = (x: string) =>
   Uint8Array.from(atob(x.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0),
@@ -72,6 +69,8 @@ export async function bindingRequest(
     )
       return;
     if (projects.length !== 1 || projects[0] !== project) return refuse();
+    if (route === "mcp" || route === "feedback-bucket")
+      return await checkMcp(owner, request);
     const presented = bearer(request);
     const encoded = request.headers.get("X-Forge-Binding");
     if (!presented || !encoded || encoded.length > 8192) return refuse();
@@ -83,6 +82,12 @@ export async function bindingRequest(
       proof: number[];
     };
     const binding = envelope.binding;
+    const rpcOwner = "oauth-owner:" + binding.principalId;
+    if (
+      route === "bindingrpc" &&
+      request.headers.get("X-Forge-Owner") !== rpcOwner
+    )
+      return refuse();
     const signed = { binding, signature: Uint8Array.from(envelope.signature) };
     const parts = await tokenParts(presented);
     if (parts.id !== binding.credentialId || binding.project !== project)
@@ -164,7 +169,19 @@ export async function bindingRequest(
         },
       },
     });
-    return result.ok ? undefined : refuse();
+    if (!result.ok) return refuse();
+    if (route === "bindingrpc")
+      return grantMcp(
+        owner,
+        rpcOwner,
+        async () =>
+          Boolean(await context.member(project, binding.principalId)) &&
+          (await enrollment(db, env, project, projectId))?.fence ===
+            scope.fence &&
+          Date.now() < binding.exp * 1000 &&
+          live(),
+      );
+    return undefined;
   } catch {
     return refuse();
   }

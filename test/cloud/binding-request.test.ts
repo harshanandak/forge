@@ -1,3 +1,4 @@
+import { clerkMcpRoute } from "../../cloud/src/clerk-mcp.ts";
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { fixture, probe } from "./v3-project.fixture.ts";
 setDefaultTimeout(5000);
@@ -168,6 +169,59 @@ for (const org of ["personal", "work"])
       const valid = await proof(await challenge());
       expect((await holder(valid)).status).toBe(200);
       await denied(valid);
+      const env = {
+        ...f.env,
+        CLERK_PUBLISHABLE_KEY:
+          "pk_test_" + btoa("clerk.example$").replaceAll("=", ""),
+        CLERK_SECRET_KEY: "fixture",
+        PROJECTS: {
+          idFromName: (name: string) => name,
+          get: () => ({ fetch: f.fetch }),
+        },
+      };
+      for (const path of ["/p/a/mcp", "/mcp"]) {
+        const call = (extra: Record<string, string>) =>
+          clerkMcpRoute(
+            new Request("https://fixture.example" + path, {
+              method: "POST",
+              headers: { Authorization: "Bearer fixture", ...extra },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/list",
+              }),
+            }),
+            env,
+            {
+              verify: () =>
+                Promise.resolve({
+                  kind: "verified",
+                  subject: identity.subject,
+                }),
+            },
+          );
+        const checked = await proof(await challenge());
+        const h = {
+          "X-Forge-Device": String(token.token),
+          "X-Forge-Binding": checked["X-Forge-Binding"],
+          "X-Forge-Project": "a",
+        };
+        const before = f.snapshot();
+        for (const invalid of [{}, h]) {
+          const reply = await call(invalid);
+          if (invalid === h) {
+            expect(reply?.status).toBe(200);
+            expect((await call(h))?.status).toBe(403);
+            break;
+          }
+          expect(reply?.status).toBe(403);
+          expect(await reply?.json()).toEqual({
+            error: "Sign in again with forge auth login.",
+          });
+          expect(f.snapshot()).toEqual(before);
+          expect(invalid).toEqual({});
+        }
+      }
       const stale = await proof(await challenge());
       bindOrgProject(
         db,
