@@ -1,15 +1,19 @@
 import { checkMeshProof } from "./mesh-proof-contract.ts";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { Socket } from "node:net";
 import { duplexPair } from "node:stream";
-import { setImmediate as tick } from "node:timers/promises";
+import {
+  setImmediate as tick,
+  setTimeout as delay,
+} from "node:timers/promises";
 import { connect, createServer, TLSSocket } from "node:tls";
 import { mock } from "node:test";
 import { meshCertificate } from "../../src/assembly/mesh-certificate.ts";
 import {
   acceptMeshSession,
+  clampMs,
   createMeshSession,
 } from "../../src/assembly/mesh-session.ts";
 import { probeTcp, connectMeshTcp } from "../../src/assembly/mesh-tcp.ts";
@@ -309,4 +313,130 @@ for (const legacy of [true, false]) {
   await assert.rejects(waiting);
   assert(a.destroyed);
   b.destroy();
+}
+{
+  const [a, b] = duplexPair();
+  const gone = once(a, "close");
+  const server = createServer(meshCertificate(), (socket) => {
+    socket.on("error", () => undefined);
+    socket.write(Buffer.from([2]));
+  });
+  server.emit("connection", b);
+  const channel = await createMeshSession(a, signal, ms);
+  await gone;
+  assert(a.destroyed);
+  await assert.rejects(channel.prove(nonce, signal));
+  b.destroy();
+}
+for (const kind of ["version", "reuse", "shortExport"] as const) {
+  for (const side of ["client", "server"] as const) {
+    const patch =
+      kind === "version"
+        ? mock.method(TLSSocket.prototype, "getProtocol", () => "TLSv1.2")
+        : kind === "reuse"
+          ? mock.method(TLSSocket.prototype, "isSessionReused", () => true)
+          : mock.method(TLSSocket.prototype, "exportKeyingMaterial", () =>
+              Buffer.alloc(16),
+            );
+    const [a, b] = duplexPair();
+    const serverDone = acceptMeshSession(b, "hub", privateKey, signal, ms);
+    const clientOpen = createMeshSession(a, signal, ms);
+    if (side === "server") await assert.rejects(serverDone);
+    else {
+      await assert.rejects(clientOpen);
+      await serverDone.catch(() => undefined);
+    }
+    await clientOpen.catch(() => undefined);
+    await serverDone.catch(() => undefined);
+    assert(side === "server" ? b.destroyed : a.destroyed);
+    patch.mock.restore();
+    a.destroy();
+    b.destroy();
+  }
+}
+for (const kind of ["aborted", "short", "long", "closing"] as const) {
+  const pair = fake(() => undefined);
+  const channel = await pair.open();
+  const aborted = new AbortController();
+  aborted.abort();
+  if (kind === "closing") await channel.close();
+  await assert.rejects(
+    channel.prove(
+      kind === "short"
+        ? Buffer.alloc(31)
+        : kind === "long"
+          ? Buffer.alloc(33)
+          : nonce,
+      kind === "aborted" ? aborted.signal : signal,
+    ),
+  );
+  assert(pair.a.destroyed);
+  pair.b.destroy();
+}
+for (const side of ["client", "server"] as const) {
+  for (const preset of ["aborted", "closed"] as const) {
+    const [a, b] = duplexPair();
+    const control = new AbortController();
+    if (preset === "aborted") control.abort();
+    else {
+      a.destroy();
+      await once(a, "close");
+    }
+    const call =
+      side === "client"
+        ? createMeshSession(a, control.signal, ms)
+        : acceptMeshSession(a, "hub", privateKey, control.signal, ms);
+    await assert.rejects(call);
+    b.destroy();
+  }
+}
+for (let i = 0; i < 20; i++) {
+  const { serialNumber } = new X509Certificate(meshCertificate().cert);
+  assert(serialNumber.length <= 32);
+  assert(BigInt("0x" + serialNumber) > 0n);
+  if (serialNumber.length === 32)
+    assert(parseInt(serialNumber.slice(0, 2), 16) < 0x80);
+}
+{
+  const [a, b] = duplexPair();
+  const done = acceptMeshSession(b, "hub", privateKey, signal, ms);
+  const channel = await createMeshSession(a, signal, 40);
+  await channel.prove(nonce, signal);
+  await delay(90);
+  assert(!a.destroyed);
+  await channel.close();
+  await done;
+}
+{
+  const [a, b] = duplexPair();
+  const done = acceptMeshSession(b, "hub", privateKey, signal, 40);
+  const channel = await createMeshSession(a, signal, ms);
+  await channel.prove(nonce, signal);
+  await done;
+  assert(b.destroyed);
+  await channel.close();
+}
+{
+  const [a, b] = duplexPair();
+  const control = new AbortController();
+  const done = acceptMeshSession(b, "hub", privateKey, control.signal, ms);
+  const channel = await createMeshSession(a, control.signal, ms);
+  await channel.prove(nonce, signal);
+  const hang = mock.method(a, "_destroy", () => undefined);
+  const closed = channel.close();
+  control.abort();
+  await assert.rejects(Promise.resolve(closed));
+  await assert.rejects(done);
+  a.emit("error", new Error("late"));
+  b.emit("error", new Error("late"));
+  hang.mock.restore();
+  a.destroy();
+  b.destroy();
+}
+{
+  assert.equal(clampMs(0), 1);
+  assert.equal(clampMs(-5), 1);
+  assert.equal(clampMs(Number.NaN), 1);
+  assert.equal(clampMs(Number.POSITIVE_INFINITY), 60_000);
+  assert.equal(clampMs(250), 250);
 }

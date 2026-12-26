@@ -5,28 +5,29 @@ import { type MeshChannel, signMeshProof } from "../ports/node-mesh.ts";
 import { meshCertificate } from "./mesh-certificate.ts";
 
 const versions = { minVersion: "TLSv1.3", maxVersion: "TLSv1.3" } as const;
+const noop = () => undefined;
+const zero = Buffer.alloc(0);
+export const clampMs = (ms: number): number =>
+  Math.min(60_000, Math.max(1, ms || 1));
 type Identity = { role: "worker" | "hub"; privateKey: KeyObject };
-function session(
-  raw: Duplex,
-  signal: AbortSignal,
-  ms: number,
-  identity?: Identity,
-) {
+function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
+  const ms = clampMs(t);
   const ready = Promise.withResolvers<MeshChannel>();
   const closed = Promise.withResolvers<void>();
   const proof = Promise.withResolvers<Buffer>();
-  void closed.promise.catch(() => undefined);
-  void proof.promise.catch(() => undefined);
+  void closed.promise.catch(noop);
+  void proof.promise.catch(noop);
   let server: Server | undefined;
   let socket: TLSSocket | undefined;
-  let request: AbortSignal | undefined;
+  let req: AbortSignal | undefined;
   let binding = "";
-  let frame = Buffer.alloc(0);
+  let frame = zero;
   let answered = false;
   let closing = false;
   let failed = false;
+  let cleaned = false;
   const error = new Error("Mesh session failed");
-  const timer = setTimeout(expire, ms);
+  let timer = setTimeout(expire, ms);
   const destroyRaw = () => raw.destroy();
   function clientReady() {
     if (socket) {
@@ -35,25 +36,24 @@ function session(
     }
   }
   function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
     clearTimeout(timer);
-    signal.removeEventListener("abort", fail);
-    request?.removeEventListener("abort", fail);
+    sig.removeEventListener("abort", fail);
+    req?.removeEventListener("abort", fail);
     raw.off("end", destroyRaw).off("close", finish).off("error", fail);
-    socket
-      ?.off("secureConnect", clientReady)
-      .off("data", receive)
-      .off("error", fail)
-      .off("end", end);
-    server
-      ?.off("tlsClientError", fail)
-      .off("error", fail)
-      .off("secureConnection", secure);
+    raw.on("error", noop);
+    socket?.off("secureConnect", clientReady).off("data", receive);
+    socket?.off("error", fail).off("end", end).on("error", noop);
+    server?.off("tlsClientError", fail).off("error", fail);
+    server?.off("secureConnection", secure).on("error", noop);
+    server?.on("tlsClientError", noop);
   }
   function finish() {
     cleanup();
     ready.reject(error);
     proof.reject(error);
-    if (identity && (!answered || failed)) closed.reject(error);
+    if (id && (!answered || failed)) closed.reject(error);
     else closed.resolve();
     closing = true;
   }
@@ -62,10 +62,21 @@ function session(
     closing = true;
     ready.reject(error);
     proof.reject(error);
+    if (sig.aborted || req?.aborted) {
+      closed.reject(error);
+      cleanup();
+    }
     socket?.destroy();
     raw.destroy();
   }
   function expire() {
+    if (id && answered) {
+      closing = true;
+      cleanup();
+      socket?.destroy();
+      raw.destroy();
+      return closed.resolve();
+    }
     fail();
     closed.reject(error);
     cleanup();
@@ -80,37 +91,40 @@ function session(
     if (!closing) {
       closing = true;
       proof.reject(error);
+      clearTimeout(timer);
+      timer = setTimeout(expire, ms);
       socket?.end(() => raw.destroy());
     }
     return closed.promise;
   }
   async function prove(nonce: Uint8Array, cancel: AbortSignal) {
-    if (request || closing || cancel.aborted || nonce.length !== 32) {
+    if (req || closing || cancel.aborted || nonce.length !== 32) {
       fail();
       throw error;
     }
-    request = cancel;
+    req = cancel;
     cancel.addEventListener("abort", fail, { once: true });
     socket?.write(Buffer.concat([Buffer.from([1]), nonce]));
     return proof.promise;
   }
   function receive(chunk: Buffer) {
-    const size = identity ? 33 : 65;
+    const size = id ? 33 : 65;
     if (
       closing ||
       answered ||
-      (!identity && !request) ||
+      (!id && !req) ||
       frame.length + chunk.length > size
     )
       return fail();
     frame = Buffer.concat([frame, chunk]);
-    if (frame[0] !== (identity ? 1 : 2)) return fail();
+    if (frame[0] !== (id ? 1 : 2)) return fail();
     if (frame.length < size) return;
     answered = true;
     const bytes = frame.subarray(1);
-    if (!identity) {
+    if (!id) {
+      clearTimeout(timer);
       setImmediate(() => {
-        request?.removeEventListener("abort", fail);
+        req?.removeEventListener("abort", fail);
         proof.resolve(bytes);
       });
       return;
@@ -118,8 +132,8 @@ function session(
     try {
       const signature = signMeshProof(
         { binding },
-        identity.role,
-        identity.privateKey,
+        id.role,
+        id.privateKey,
         bytes,
       );
       socket?.write(Buffer.concat([Buffer.from([2]), signature]));
@@ -127,25 +141,17 @@ function session(
       fail();
     }
   }
-  function secure(stream: TLSSocket) {
-    socket = stream;
-    stream.on("error", fail);
+  function secure(s: TLSSocket) {
+    socket = s;
+    s.on("error", fail);
     try {
-      if (
-        closing ||
-        stream.isSessionReused() ||
-        stream.getProtocol() !== "TLSv1.3"
-      )
+      if (closing || s.isSessionReused() || s.getProtocol() !== "TLSv1.3")
         return fail();
-      const material = stream.exportKeyingMaterial(
-        32,
-        "EXPORTER-Channel-Binding",
-        Buffer.alloc(0),
-      );
-      if (material.length !== 32) return fail();
-      binding = material.toString("base64url");
-      stream.on("data", receive).once("end", end);
-      if (!identity)
+      const key = s.exportKeyingMaterial(32, "EXPORTER-Channel-Binding", zero);
+      if (key.length !== 32) return fail();
+      binding = key.toString("base64url");
+      s.on("data", receive).once("end", end);
+      if (!id)
         ready.resolve(
           Object.freeze({ encrypted: true, binding, prove, close }),
         );
@@ -154,34 +160,32 @@ function session(
     }
   }
   raw.on("error", fail).once("close", finish);
-  signal.addEventListener("abort", fail, { once: true });
+  sig.addEventListener("abort", fail, { once: true });
   try {
     if (raw.closed) finish();
-    else if (signal.aborted || raw.destroyed) fail();
-    else if (identity) {
+    else if (sig.aborted || raw.destroyed) fail();
+    else if (id) {
       server = createServer({
         ...versions,
         ...meshCertificate(),
         handshakeTimeout: ms,
       });
-      server
-        .on("error", fail)
-        .on("tlsClientError", fail)
-        .once("secureConnection", secure);
+      server.on("error", fail).on("tlsClientError", fail);
+      server.once("secureConnection", secure);
       server.emit("connection", raw);
     } else {
-      const client = connect({
+      const c = connect({
         ...versions,
         socket: raw,
         rejectUnauthorized: false,
       });
-      socket = client;
-      client.once("error", fail).once("secureConnect", clientReady);
+      socket = c;
+      c.on("error", fail).once("secureConnect", clientReady);
     }
   } catch {
     fail();
   }
-  if (identity) void ready.promise.catch(() => undefined);
+  if (id) void ready.promise.catch(noop);
   return { ready: ready.promise, closed: closed.promise };
 }
 
