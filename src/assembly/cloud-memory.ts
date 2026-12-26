@@ -344,7 +344,7 @@ export function readsProjectNotes(
   inProject: boolean,
 ): boolean {
   const { id, level } = isObject(input) ? input : ({} as Json);
-  if (declared === "decision.list") return true;
+  if (declared === "decision.list" || declared === "decision.show") return true;
   if (declared === "memory.export") return level === "project";
   if (declared === "memory.list")
     return level === "project" || (level === undefined && inProject);
@@ -355,6 +355,8 @@ export function readsProjectNotes(
 }
 
 const LOCAL_READS: Readonly<Record<string, string>> = {
+  "decision.show":
+    "This decision is local to this device. A shared decision can have the same id and different text. Run forge decision list --level project to read the shared text.",
   "decision.list":
     "These decisions are local to this device. Use level=project to read shared decisions, which can have the same ids.",
   "memory.show":
