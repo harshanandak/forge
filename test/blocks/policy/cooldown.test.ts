@@ -525,3 +525,22 @@ test("multiple active cooldowns select the latest expiring record deterministica
   expect(missingOther.decision).toBe("deny");
   expect(missingOther.activeCooldown).toBeUndefined();
 });
+
+test("a malformed removed rule record denies even after an active match", () => {
+  const result = evaluatePolicy({
+    scope: "rule.alpha",
+    now: STARTED_AT,
+    knownRules: KNOWN_RULES,
+    cooldowns: [
+      makeCooldown(),
+      makeCooldown({
+        id: "cd-2",
+        scope: "rule.removed",
+        expiresAt: STARTED_AT,
+      }),
+    ],
+  });
+  expect(result.decision).toBe("deny");
+  expect(result.code).toBe(INPUT_INVALID);
+  expect(result.activeCooldown).toBeUndefined();
+});
