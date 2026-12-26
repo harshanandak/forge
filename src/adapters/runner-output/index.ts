@@ -142,6 +142,15 @@ function hasReportKey(text: string): boolean {
   return false;
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function nestedReport(text: string): OutputReport {
   let nested: OutputReport | undefined;
   let value: unknown;
@@ -276,6 +285,7 @@ class StructuredReports {
 class SummaryLines {
   bytes = 0;
   structured = false;
+  unreadable = false;
   jest: OutputReport | undefined;
   vitest: OutputReport | undefined;
   pytest: OutputReport | undefined;
@@ -352,11 +362,10 @@ class SummaryLines {
           : malformed;
   }
   private line(): void {
-    const text = this.overlong
+    const raw = this.overlong
       ? ""
-      : stripVTControlCharacters(
-          Buffer.concat(this.pending).toString("utf8"),
-        ).replace(/\r$/, "");
+      : Buffer.concat(this.pending).toString("utf8");
+    const text = stripVTControlCharacters(raw).replace(/\r$/, "");
     this.pending = [];
     this.pendingBytes = 0;
     this.overlong = false;
@@ -373,7 +382,10 @@ class SummaryLines {
     )
       this.nodeFailure = true;
     if (!text) return;
-    if (/^\s*\{/.test(text) && hasReportKey(text)) this.structured = true;
+    if (/^\s*\{/.test(text) && hasReportKey(text)) {
+      this.structured = true;
+      if (!isJson(raw)) this.unreadable = true;
+    }
     const jest = /^\s*Tests:\s*(.*?)\s*(\d+)\s+total\s*$/.exec(text)?.slice(1);
     if (jest) this.jest = retainFailure(this.jest, summary("Jest", jest));
     const vitest = /^\s*Tests\s+(.*?)\((\d+)\)\s*$/.exec(text)?.slice(1);
@@ -486,7 +498,8 @@ function mainRecognizer(format: ReportFormat): OutputRecognizer {
       if (format === "status-json")
         return overflow ? malformed : jsonReport(text.trim(), true);
       const reports: OutputReport[] = [];
-      if (stderr.structured || (stdout.structured && !structured))
+      const lineFault = format === "auto" ? "unreadable" : "structured";
+      if (stderr[lineFault] || (stdout[lineFault] && !structured))
         reports.push(malformed);
       // An overflowing object is never read whole, so its counts may lie past what was kept.
       if (format === "json" || (structured && (overflow || hasReportKey(text))))

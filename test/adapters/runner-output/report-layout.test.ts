@@ -104,7 +104,7 @@ for (const [name, text, malformedResult] of [
   [
     "unfinished string before a failing object",
     `${passing}\nlog: {"message":"unfinished\n${JSON.stringify(failedReport)}`,
-    true,
+    false,
   ],
   ["nested failure beside passing text", `${nestedFailure}\n${passing}`, true],
   [
@@ -142,3 +142,109 @@ for (const [name, text, malformedResult] of [
       else expect(report).toMatchObject({ kind: "recognized", failed: 1 });
       expect(recognizer.report()).toEqual(report);
     }, 10_000);
+
+const bunPassing = "3 pass\n0 fail\nRan 3 tests across 1 file.";
+const bothWays = (stdout: string, stderr: string) => {
+  const report = output.parse(stdout, stderr, "auto");
+  const recognizer = output.recognize("auto");
+  for (const byte of Buffer.from(stdout))
+    recognizer.push("stdout", Uint8Array.of(byte));
+  for (const byte of Buffer.from(stderr))
+    recognizer.push("stderr", Uint8Array.of(byte));
+  expect(recognizer.report()).toEqual(report);
+  return report;
+};
+const reportOf = (total: number, failed: number) => ({
+  numTotalTests: total,
+  numFailedTests: failed,
+  success: !failed,
+});
+const passed = { kind: "recognized", testCount: 3, failed: 0 };
+const failedOne = { kind: "recognized", testCount: 3, failed: 1 };
+
+for (const [name, value, expected] of [
+  ["passing", reportOf(3, 0), passed],
+  ["failing", reportOf(3, 1), failedOne],
+  ["zero-test", reportOf(0, 0), { ...passed, testCount: 0 }],
+  ["nested failing", { reports: [reportOf(3, 1)] }, failedOne],
+] as const)
+  for (const stream of ["stdout", "stderr"] as const)
+    test(`a one-line ${name} report on ${stream} reads like the same report over several lines`, () => {
+      const line = JSON.stringify(value);
+      const read = (json: string) =>
+        stream === "stdout"
+          ? bothWays(`${bunPassing}\n${json}\n`, "")
+          : bothWays(bunPassing, `warming up\n${json}\r\ndone\n`);
+      expect(read(line)).toMatchObject(expected);
+      expect(read(line)).toEqual(read(JSON.stringify(value, null, 2)));
+    }, 10_000);
+
+const passingLine = JSON.stringify(reportOf(3, 0));
+const failingLine = JSON.stringify(reportOf(3, 1));
+for (const [name, stdout, stderr, expected] of [
+  ["failure on stderr wins", passingLine, failingLine, failedOne],
+  ["failure on stdout wins", failingLine, passingLine, failedOne],
+  [
+    "failure wins over a later pass on one stream",
+    bunPassing,
+    `${failingLine}\n${passingLine}`,
+    failedOne,
+  ],
+  ["one report on both streams counts once", passingLine, passingLine, passed],
+  [
+    "one report after a summary on both streams counts once",
+    `${bunPassing}\n${passingLine}`,
+    passingLine,
+    passed,
+  ],
+  [
+    "warnings, progress and unrelated JSON change nothing",
+    bunPassing,
+    'warning: slow\n[1/2] { building\n{"level":"info","tests":0}\n{"note":"numFailedTests"}',
+    passed,
+  ],
+] as const)
+  test(`one-line reports: ${name}`, () => {
+    expect(bothWays(stdout, stderr)).toMatchObject(expected);
+  }, 10_000);
+
+const color = String.fromCharCode(27);
+for (const [name, line] of [
+  ["truncated", passingLine.slice(0, -1)],
+  ["cut inside its first count", '{"numTotalTests":'],
+  ["missing a comma", '{"other":0 "numFailedTests":1}'],
+  ["without a total", '{"numFailedTests":0}'],
+  ["with more failures than tests", '{"numTotalTests":1,"numFailedTests":2}'],
+  [
+    "with color codes inside",
+    `{${color}[32m"numTotalTests"${color}[39m:3,${color}[32m"numFailedTests"${color}[39m:1}`,
+  ],
+  ["inside an unclosed object", `progress {\n${passingLine}`],
+  [
+    "followed by a truncated one",
+    `${passingLine}\n${passingLine.slice(0, -1)}`,
+  ],
+] as const)
+  test(`a one-line report ${name} is malformed on either stream`, () => {
+    expect(bothWays(bunPassing, line).kind).toBe("malformed");
+    expect(bothWays(`${bunPassing}\n${line}`, "").kind).toBe("malformed");
+  }, 10_000);
+
+test("a one-line stderr report over the read limit is malformed", () => {
+  const recognizer = output.recognize("auto");
+  recognizer.push("stdout", Buffer.from(bunPassing));
+  recognizer.push("stderr", Buffer.from('{"padding":"'));
+  recognizer.push("stderr", Buffer.alloc(8_388_608, "a"));
+  recognizer.push("stderr", Buffer.from(`",${passingLine.slice(1)}`));
+  expect(recognizer.report().kind).toBe("malformed");
+}, 10_000);
+
+test("configured formats keep their handling of a one-line stderr report", () => {
+  for (const line of [passingLine, failingLine]) {
+    expect(output.parse(passingLine, line, "json").kind).toBe("malformed");
+    expect(
+      output.parse('{"status":"PASS"}', line, "status-json"),
+    ).toMatchObject({ kind: "recognized", status: "PASS", failed: 0 });
+    expect(output.parse(bunPassing, line, "exit-code").kind).toBe("unknown");
+  }
+}, 10_000);
