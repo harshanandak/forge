@@ -1,7 +1,12 @@
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
-import { same } from "./tokens.ts";
+function same(left: string, right: string) {
+  return (
+    /^[a-f0-9]{64}$/.test(left) &&
+    timingSafeEqual(Buffer.from(left), Buffer.from(right))
+  );
+}
 
 export interface ApprovalRequest {
   id: string;
