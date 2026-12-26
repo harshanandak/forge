@@ -97,12 +97,7 @@ test("a declared value output prints the common envelope with --json, including 
   expect(response.exitCode).toBe(1);
   const displayed = {
     ...failed,
-    error: {
-      ...failed.error,
-      repair:
-        "Run forge --help to list commands and find help for this operation.",
-      disposition: { retry: "unsafe" as const },
-    },
+    error: { ...failed.error, disposition: { retry: "unsafe" as const } },
   };
   expect(response.stdout).toBe(`${JSON.stringify(displayed)}\n`);
   expect(response.envelope).toEqual(displayed);

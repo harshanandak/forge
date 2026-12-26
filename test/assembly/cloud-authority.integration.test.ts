@@ -4758,7 +4758,7 @@ for (const [source, noun, ids] of [
           message:
             "Another holder has the lease. Read the lease state to reconcile before retrying.",
           repair:
-            "Check whether the change took effect before retrying. Run forge --help to find available commands.",
+            "Check whether the change took effect before running the command again.",
           disposition: { retry: "unsafe" as const },
         };
         expect(want.code).toBe("LEASE_HELD");

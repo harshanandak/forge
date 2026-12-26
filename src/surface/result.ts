@@ -47,20 +47,17 @@ export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
     repair?.trim() ||
     /\bforge (?:--help|[a-z][\w-]* [a-z][\w-]*)\b/.test(message) ||
     (typeof hint === "object" && hint.command);
+  const next =
+    envelope.error.retry === "reconcile_first"
+      ? "Check whether the change took effect before running the command again."
+      : envelope.error.retry === "safe"
+        ? "Run the same forge command again."
+        : undefined;
   return {
     ...envelope,
     error: {
       ...displayMessage(envelope.error),
-      ...(guided
-        ? {}
-        : {
-            repair:
-              envelope.error.retry === "reconcile_first"
-                ? "Check whether the change took effect before retrying. Run forge --help to find available commands."
-                : envelope.error.retry === "safe"
-                  ? "Run the same forge command again."
-                  : "Run forge --help to list commands and find help for this operation.",
-          }),
+      ...(guided || next === undefined ? {} : { repair: next }),
       disposition: {
         retry: envelope.error.retry === "safe" ? "safe" : "unsafe",
       },

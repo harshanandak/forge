@@ -76,8 +76,6 @@ test("an unregistered word is neither printed nor stored by the CLI, as noun or 
           message,
           hint: HELP,
           retry: "never",
-          repair:
-            "Run forge --help to list commands and find help for this operation.",
           disposition: { retry: "unsafe" },
         });
         expect(reply.stdout).toContain(message);
@@ -168,8 +166,6 @@ test("a command whose built-in block is off names the block and keeps its code a
         code: "UNKNOWN_COMMAND",
         message: "Unknown command",
         retry: "never",
-        repair:
-          "Run forge --help to list commands and find help for this operation.",
         disposition: { retry: "unsafe" },
         hint: `Enable the forge/${block} block in .forge/config.yaml to use ${noun}.`,
       });

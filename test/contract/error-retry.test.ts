@@ -366,33 +366,23 @@ test("every declared operation checks refused input, missing context and uncerta
     }
 }, 10000);
 
-test("every refusal has a next command with or without an operation", () => {
-  for (const code of Object.keys(allowed)) {
-    for (const context of [undefined, request("sample.read", {}, {})]) {
-      const result = displayEnvelope(
-        failureEnvelope(
-          context,
-          new ForgeFailure({ code, message: "refused", retry: "never" }),
-          false,
-        ),
-      );
-      if (result.ok) throw Error(code);
-      expect(result.error.repair, code).toContain("forge ");
-    }
-  }
-  const retryable = displayEnvelope(
-    failureEnvelope(
-      undefined,
-      new ForgeFailure({
-        code: "UNAVAILABLE",
-        message: "refused",
-        retry: "safe",
-      }),
-      false,
-    ),
+test("a refusal without advice says whether to run the command again", () => {
+  const repair = (retry: "safe" | "reconcile_first" | "never") => {
+    const result = displayEnvelope(
+      failureEnvelope(
+        undefined,
+        new ForgeFailure({ code: "UNAVAILABLE", message: "refused", retry }),
+        false,
+      ),
+    );
+    if (result.ok) throw Error("expected refusal");
+    return result.error.repair;
+  };
+  expect(repair("safe")).toBe("Run the same forge command again.");
+  expect(repair("reconcile_first")).toBe(
+    "Check whether the change took effect before running the command again.",
   );
-  if (retryable.ok) throw Error("UNAVAILABLE");
-  expect(retryable.error.repair).toBe("Run the same forge command again.");
+  expect(repair("never")).toBeUndefined();
 }, 5000);
 
 test("a command in the message needs no competing repair", () => {
@@ -402,7 +392,7 @@ test("a command in the message needs no competing repair", () => {
     error: {
       code: "UNKNOWN_COMMAND",
       message: "Run forge template import delivery.",
-      retry: "never",
+      retry: "safe",
     },
     warnings: [],
   });
