@@ -71,10 +71,10 @@ function integrity(run: () => unknown): ForgeFailure {
 }
 
 /** Pretend to be another user for the duration of one call. */
-function asAnotherUser<T>(run: () => T): T {
+function asAnotherUser<T>(run: () => T, ownedChecks = 0): T {
   const original = process.getuid;
   Object.defineProperty(process, "getuid", {
-    value: () => (original?.call(process) ?? 0) + 1,
+    value: () => (original?.call(process) ?? 0) + (ownedChecks-- > 0 ? 0 : 1),
     configurable: true,
     writable: true,
   });
@@ -458,20 +458,62 @@ test("without the owner option the guard ignores the owner, as for the account a
   }
 }, 20_000);
 
-test("account files keep their existing behaviour: no owner check and a replace over a broad file", () => {
+test("accounts refuse foreign folders and foreign files on read and replace", () => {
+  const s = sandbox();
+  try {
+    const files = createDeviceFiles(s.home, host());
+    files.write("record", "a");
+    if (posix) {
+      for (const owned of [0, 1]) {
+        integrity(() => asAnotherUser(() => files.read("record"), owned));
+        integrity(() => asAnotherUser(() => files.write("record", "b"), owned));
+      }
+    }
+    expect(files.read("record")).toBe("a");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("accounts validate existing destinations and preserve private records", () => {
   const s = sandbox();
   try {
     const files = createDeviceFiles(s.home, host());
     files.write("record", "a");
     const path = join(s.home, ".forge", "accounts", "record");
-    if (posix) chmodSync(path, 0o644);
+    if (posix) {
+      chmodSync(path, 0o644);
+      integrity(() => files.write("record", "b"));
+      chmodSync(path, 0o600);
+      expect(files.read("record")).toBe("a");
+    }
+    linkSync(path, join(s.home, "linked"));
+    integrity(() => files.write("record", "b"));
+    rmSync(join(s.home, "linked"));
     files.write("record", "b");
     expect(files.read("record")).toBe("b");
-    if (posix) {
-      expect(statSync(path).mode & 0o777).toBe(0o600);
-      expect(asAnotherUser(() => files.read("record"))).toBe("b");
-    }
-    expect(existsSync(s.cloud)).toBe(false);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("accounts translate native permission failures without disclosing paths", () => {
+  const s = sandbox();
+  try {
+    createDeviceFiles(s.home, host()).write("record", "a");
+    const files = createDeviceFiles(
+      s.home,
+      hook(() => true),
+    );
+    expect(integrity(() => files.read("record")).message).not.toContain(s.home);
+    integrity(() => files.write("record", "b"));
+    const denied = createDeviceFiles(s.home, {
+      directory() {
+        throw new Error(s.home);
+      },
+      file() {},
+    });
+    integrity(() => denied.lock());
   } finally {
     s.close();
   }
@@ -561,24 +603,25 @@ test("a relative device root becomes absolute when no home is set", () => {
   expect(homeOrDeviceRoot({})).toBeUndefined();
 });
 
-test("accounts recover a live PID only when a comparable process start time changed", () => {
-  const s = sandbox();
-  let started: string | undefined = "linux-starttime-v1:100";
-  const files = createDeviceFiles(s.home, undefined, "accounts", () => started);
-  try {
-    const original = files.lock();
-    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
-    started = undefined;
-    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
-    started = "linux-starttime-v1:101";
-    const replacement = files.lock();
-    original.release();
-    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
-    replacement.release();
-    const legacy = createDeviceFiles(s.home).lock();
-    expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
-    legacy.release();
-  } finally {
-    s.close();
-  }
-}, 5_000);
+for (const folder of ["accounts", "cloud"] as const)
+  test(`${folder} recover a live PID only when a comparable process start time changed`, () => {
+    const s = sandbox();
+    let started: string | undefined = "linux-starttime-v1:100";
+    const files = createDeviceFiles(s.home, host(), folder, () => started);
+    try {
+      const original = files.lock();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      started = undefined;
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      started = "linux-starttime-v1:101";
+      const replacement = files.lock();
+      original.release();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      replacement.release();
+      const legacy = createDeviceFiles(s.home, host(), folder).lock();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      legacy.release();
+    } finally {
+      s.close();
+    }
+  }, 5_000);

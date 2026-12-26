@@ -177,15 +177,11 @@ export function createDeviceFiles(
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
-  // Cloud credentials get the stricter checks; account files keep their existing behaviour.
   const strict = folder === "cloud";
   const foreign = (st: { readonly uid: number | bigint }) =>
-    strict &&
-    typeof process.getuid === "function" &&
-    Number(st.uid) !== process.getuid();
+    typeof process.getuid === "function" && Number(st.uid) !== process.getuid();
   /** A native security failure is an integrity refusal, not an ordinary error that could name a path. */
   const secure = (check: () => void) => {
-    if (!strict) return check();
     try {
       check();
     } catch {
@@ -208,7 +204,6 @@ export function createDeviceFiles(
   };
   function directory(path: string, create: boolean, owned: boolean) {
     let created = false;
-    // Cloud: only a missing folder is absent; an inaccessible one is an integrity refusal, not "absent".
     if (!present(path)) {
       if (!create) return false;
       if (
@@ -338,7 +333,6 @@ export function createDeviceFiles(
     }
   };
   const present = (path: string) => {
-    if (!strict) return existsSync(path);
     try {
       lstatSync(path);
       return true;
@@ -364,19 +358,6 @@ export function createDeviceFiles(
       return guarded(() => {
         ready(true);
         const path = target(name);
-        if (!strict) {
-          const temporary = path + ".new";
-          const fd = createPrivateFile(temporary, false);
-          try {
-            writeFileSync(fd, text);
-            fsyncSync(fd);
-          } finally {
-            closeSync(fd);
-          }
-          replaceDurable(temporary, path);
-          return;
-        }
-        // Cloud: check the file being replaced, stage a private file, check what was staged, then publish.
         // The replace can fail after the rename (the directory sync), so a caller that needs the old
         // document back compares what is on disk; it never assumes a failed write changed nothing.
         if (present(path)) checkFile(path);
@@ -406,7 +387,10 @@ export function createDeviceFiles(
         if (!ready(false)) return;
         const path = target(name);
         if (!present(path)) return;
-        if (strict) checkFile(path);
+        checkFile(
+          path,
+          !strict && name === AUDIT_FILE ? null : DEVICE_FILE_LIMIT,
+        );
         removeDurable(path);
       });
     },
@@ -494,7 +478,7 @@ export function createDeviceFiles(
       // A held lock stays INPUT_CONFLICT; any other failure to take or free it is an integrity refusal.
       const held = guarded(() => {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       });
       return { release: () => guarded(() => held.release()) };
     },
