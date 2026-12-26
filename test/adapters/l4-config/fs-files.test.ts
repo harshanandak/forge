@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as durableIO from "../../../src/adapters/fs/durable-io.ts";
 import {
+  listBoundedEntries,
   nodeConfigFiles,
   restoreClaim,
 } from "../../../src/adapters/fs/index.ts";
@@ -549,5 +550,89 @@ describe("the fs adapter refuses to leave the project root", () => {
     mkdirSync(join(dir, "cfg", "config.yaml"), { recursive: true });
     expect(() => files.write("cfg/config.yaml", bytes("x"))).toThrow();
     expect(readdirSync(join(dir, "cfg"))).toEqual(["config.yaml"]);
+  });
+});
+
+function onDirectoryOpen(unlimited: boolean, change: () => void) {
+  if (unlimited) {
+    const read = nodeFs.readdirSync;
+    return spyOn(nodeFs, "readdirSync").mockImplementationOnce(((
+      path: string,
+    ) => {
+      change();
+      return read(path);
+    }) as typeof read);
+  }
+  const open = nodeFs.opendirSync;
+  return spyOn(nodeFs, "opendirSync").mockImplementationOnce((path) => {
+    change();
+    return open(path);
+  });
+}
+
+describe("directory identity during listing", () => {
+  for (const mode of ["unlimited", "limited", "bounded"]) {
+    for (const folder of ["parent/child", "parent"]) {
+      test(`${mode} refuses a link replacing ${folder} before open`, () => {
+        const dir = root();
+        const outside = root();
+        const path = "parent/child";
+        mkdirSync(join(dir, path), { recursive: true });
+        const destination = folder === path ? outside : join(outside, "child");
+        mkdirSync(destination, { recursive: true });
+        writeFileSync(join(destination, "private"), "");
+        const files = nodeConfigFiles(dir);
+        const spy = onDirectoryOpen(mode === "unlimited", () => {
+          const target = join(dir, folder);
+          nodeFs.renameSync(target, join(dir, "original"));
+          symlinkSync(
+            outside,
+            target,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        });
+        try {
+          if (mode === "bounded")
+            expect(listBoundedEntries(dir, path, 4)).toEqual({
+              names: [],
+              truncated: false,
+              error: "REFUSED",
+            });
+          else
+            expect(() =>
+              files.list(path, mode === "limited" ? 4 : undefined),
+            ).toThrow(/refusing/);
+          expect(spy).toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    }
+  }
+
+  test("a file added at open leaves the directory valid", () => {
+    const dir = root();
+    const files = nodeConfigFiles(dir);
+    expect(files.list("folder", 4)).toEqual([]);
+    mkdirSync(join(dir, "folder"));
+    writeFileSync(join(dir, "folder", "z"), "");
+    const spy = onDirectoryOpen(false, () =>
+      writeFileSync(join(dir, "folder", "a"), ""),
+    );
+    try {
+      expect(files.list("folder", 4)).toEqual(["a", "z"]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(listBoundedEntries(dir, "folder", 4)).toEqual({
+      names: ["a", "z"],
+      truncated: false,
+    });
+    symlinkSync(
+      join(dir, "folder"),
+      join(dir, "alias"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    expect(files.list("alias", 4)).toEqual(["a", "z"]);
   });
 });
