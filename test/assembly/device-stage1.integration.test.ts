@@ -1,4 +1,6 @@
 import * as identityFiles from "../../src/adapters/fs/device-identity.ts";
+import { runHook } from "../../src/surface/hook.ts";
+import { dispatch } from "../../src/surface/dispatch.ts";
 import { test, expect, spyOn } from "bun:test";
 import {
   mkdtempSync,
@@ -9,7 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deviceCall } from "../../src/assembly/device.ts";
+import { deviceCall, deviceCommands } from "../../src/assembly/device.ts";
+import { createAssembly } from "../../src/assembly/index.ts";
 import { directApproval } from "../../src/assembly/approval.ts";
 import type { InvocationRequest } from "../../src/generated/types.ts";
 
@@ -23,6 +26,46 @@ function request(op: string, input: unknown): InvocationRequest {
     context: {},
   };
 }
+test("even direct human-shaped requests on MCP and embedded hosts cannot access foreground device commands", async () => {
+  const root = mkdtempSync(join(tmpdir(), "device-host-"));
+  writeFileSync(
+    join(root, "owner.json"),
+    JSON.stringify({ unattended: deviceCommands.map((entry) => entry.op) }),
+  );
+  const host = await createAssembly({ root, deviceRoot: root, project: false });
+  try {
+    for (const catalog of [host.catalog, host.mcpCatalog]) {
+      const names = catalog.list().map((entry) => entry.op);
+      for (const { op } of deviceCommands) {
+        expect(names).not.toContain(op);
+        const payload = { op, input: {} };
+        expect(
+          await dispatch(catalog, "catalog.call", payload, { caller: "human" }),
+        ).toMatchObject({ ok: false, error: { code: "UNKNOWN_COMMAND" } });
+        const hook = await runHook(
+          catalog,
+          "catalog.call",
+          (async function* () {
+            yield await Promise.resolve(Buffer.from(JSON.stringify(payload)));
+          })(),
+        );
+        expect(JSON.parse(hook.stdout)).toMatchObject({
+          ok: false,
+          error: { code: "UNKNOWN_COMMAND" },
+        });
+        expect(await catalog.invoke(request(op, {}))).toMatchObject({
+          ok: false,
+          error: { code: "ACCESS_DENIED" },
+        });
+      }
+    }
+  } finally {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 test.skipIf(process.platform !== "linux")(
   "a shipped device command needs a local terminal, current grant and fresh proof for every attempt",
   async () => {
@@ -374,8 +417,63 @@ test.skipIf(process.platform !== "linux")(
 
 import { createDeviceFiles } from "../../src/adapters/fs/device-identity.ts";
 import { localSeat } from "../../src/adapters/fs/device-session.ts";
+import {
+  createForgeEngine,
+  engineWorkspaceKey,
+} from "../../src/assembly/engine.ts";
 import { attendedTerminal } from "../../src/assembly/approval.ts";
 import { chmodSync, symlinkSync, readdirSync } from "node:fs";
+test("foreground flags and dotted operations decline before daemon assembly", async () => {
+  const env = { HOME: "/home/test" };
+  const key = (extra: Record<string, string>) =>
+    engineWorkspaceKey("/project", "/home/test/.forge", { ...env, ...extra });
+  expect(key({ FORGE_DEVICE_ROOT: "/home/test/.forge" })).not.toBe(key({}));
+  expect(key({ FORGE_DEVICE_ROOT: "  " })).toBe(key({}));
+  const engine = createForgeEngine();
+  expect(
+    await engine.run({
+      argv: ["issue", "create", "--title", "device", "--input", "-"],
+      cwd: "/",
+      env: {},
+    }),
+  ).toMatchObject({ reason: "stdin" });
+  for (const argv of [
+    ["--help"],
+    ["help", "device"],
+    ["--help", "--json"],
+    ["help", "device", "--json"],
+  ])
+    expect(await engine.run({ argv, cwd: "/", env: {} })).toMatchObject({
+      kind: "decline",
+      reason: "foreground",
+    });
+  const store = mkdtempSync(join(tmpdir(), "engine-"));
+  for (const argv of [
+    ["--json", "device", "list"],
+    ["--text", "device", "list"],
+    ["--input", "{}", "device", "choose", "--unknown"],
+    ["device.list"],
+  ])
+    expect(
+      await engine.run({
+        argv,
+        cwd: store,
+        env: { FORGE_DEVICE_ROOT: "./relative" },
+      }),
+    ).toMatchObject({
+      kind: "decline",
+      reason: "foreground",
+    });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(
+    readFileSync(
+      join(store, "relative/device-access/refused.txt"),
+      "utf8",
+    ).slice(0, 10),
+  ).toBe("0000000004");
+  rmSync(store, { recursive: true });
+  await engine.close();
+}, 5000);
 test("proc stat and command lines require an active local seat and identifiable ancestry", () => {
   const read = (path: string) =>
     path.endsWith("cgroup")
@@ -605,6 +703,115 @@ test("account lookup ignores changed HOME unless device storage is explicitly mo
   }
 }, 5000);
 
+import { createMcpHandlers } from "../../src/surface/mcp.ts";
+test("hidden explicit device calls count once while discovery stays silent", async () => {
+  const root = mkdtempSync(join(tmpdir(), "device-count-"));
+  const host = await createAssembly({ root, deviceRoot: root, project: false });
+  try {
+    const handlers = createMcpHandlers(host.mcpCatalog);
+    const counter = join(root, "device-access/refused.txt");
+    handlers.listTools();
+    await dispatch(
+      host.catalog,
+      "catalog.describe",
+      { op: "device.read" },
+      { caller: "human" },
+    );
+    await dispatch(
+      host.catalog,
+      "catalog.search",
+      { query: "device" },
+      { caller: "human" },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(readdirSync(root)).not.toContain("device-access");
+    await handlers.callTool("device_read", {});
+    await handlers.callTool("catalog_call", { op: "device.list" });
+    await dispatch(
+      host.catalog,
+      "catalog.call",
+      { op: "device.read" },
+      { caller: "human" },
+    );
+    await runHook(
+      host.catalog,
+      "device.list",
+      (async function* () {
+        yield await Promise.resolve(Buffer.from("{}"));
+      })(),
+    );
+    await dispatch(host.catalog, "device.unknown", {}, { caller: "agent" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(readFileSync(counter, "utf8").slice(0, 10)).toBe("0000000005");
+  } finally {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+test.skipIf(process.platform !== "linux")(
+  "daemon decline and unattended foreground each count once even for invalid or oversized input",
+  async () => {
+    const engine = createForgeEngine();
+    const root = mkdtempSync(join(tmpdir(), "device-cli-"));
+    try {
+      for (const argv of [
+        ["--input", "{}", "device", "choose", "--unknown"],
+        ["--json", "device", "list"],
+        ["device.list"],
+        ["--input", "-", "device", "read"],
+      ]) {
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          FORGE_DAEMON: "existing",
+        };
+        for (const key of [
+          "HOME",
+          "USERPROFILE",
+          "FORGE_HOME",
+          "FORGE_DEVICE_ROOT",
+          "XDG_CONFIG_HOME",
+        ])
+          env[key] = mkdtempSync(join(root, "temp-"));
+        const store = env.FORGE_DEVICE_ROOT!;
+        expect(
+          await engine.run({
+            argv,
+            cwd: root,
+            env: { FORGE_DEVICE_ROOT: store },
+          }),
+        ).toMatchObject({ kind: "decline", reason: "foreground" });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const counter = join(store, "device-access/refused.txt");
+        expect(readFileSync(counter, "utf8").slice(0, 10)).toBe("0000000001");
+        const child = spawnSync(
+          "node",
+          [
+            fileURLToPath(new URL("../../bin/forge.ts", import.meta.url)),
+            ...argv,
+          ],
+          {
+            cwd: root,
+            env,
+            input: argv.includes("-") ? "x".repeat(1048577) : "",
+          },
+        );
+        expect(child.status).toBe(argv.includes("--unknown") ? 6 : 1);
+        expect(readdirSync(join(store, "device-access"))).toEqual([
+          "refused.txt",
+        ]);
+        expect(readFileSync(counter, "utf8").slice(0, 10)).toBe("0000000002");
+      }
+    } finally {
+      await engine.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
 test("agent callers and background humans cannot reach a prompt", async () => {
   const root = mkdtempSync(join(tmpdir(), "device-callers-"));
   try {
@@ -657,7 +864,156 @@ test("Mac and Windows explain Linux-only access before prompting", async () => {
   }
 }, 5000);
 
+test("failed account lookup cannot change a hidden tool refusal", async () => {
+  const root = mkdtempSync(join(tmpdir(), "device-count-"));
+  const host = await createAssembly({
+    root,
+    deviceRoot: root,
+    project: false,
+    accessStorage() {
+      throw new Error("account unavailable");
+    },
+  });
+  try {
+    expect(
+      await createMcpHandlers(host.mcpCatalog).callTool("device_read", {}),
+    ).toBeUndefined();
+  } finally {
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+import { confirmDevice } from "../../src/assembly/index.ts";
+import { consumeOwnerApproval } from "../../src/assembly/approval.ts";
 import { digest } from "../../src/core/trust/index.ts";
+
+test("device confirmation stores a single exact expiring proof in access storage", async () => {
+  const root = mkdtempSync(join(tmpdir(), "confirmation-"));
+  const storage = join(root, "private");
+  mkdirSync(storage, { mode: 0o700 });
+  const input = { name: "sample" };
+  const bound = request("device.read", input);
+  const context = { actor: { kind: "human" as const, id: "local-cli" } };
+  let limit = 0;
+  const confirm = (accept = true) =>
+    confirmDevice(
+      { ...bound, context },
+      "read sample",
+      storage,
+      root,
+      undefined,
+      (ask, code, deadline) => {
+        expect(ask).toBe("read sample");
+        limit = deadline;
+        return Promise.resolve(accept ? code : "wrong");
+      },
+    );
+  try {
+    expect(await confirm(false)).toBeUndefined();
+    const proof = await confirm();
+    expect(readdirSync(storage)).toContain("trust.sqlite");
+    expect(consumeOwnerApproval(proof!, bound.op, { name: "other" })).toBe(
+      false,
+    );
+    expect(consumeOwnerApproval(proof!, bound.op, input)).toBe(true);
+    expect(consumeOwnerApproval(proof!, bound.op, input)).toBe(false);
+    const expired = await confirm();
+    const clock = spyOn(performance, "now").mockReturnValue(limit);
+    try {
+      expect(consumeOwnerApproval(expired!, bound.op, input)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 10000);
+
+import { localCall } from "../../src/assembly/index.ts";
+test("only a CLI-marked request prompts once and stores approval outside changed HOME without contacting the daemon", () => {
+  for (const argv of [
+    ["device.forget"],
+    ["--json", "device", "forget"],
+    ["device", "forget"],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), "foreground-"));
+    try {
+      const home = join(root, "home"),
+        store = join(root, "store");
+      mkdirSync(home);
+      const child = spawnSync(
+        "node",
+        [
+          "--import",
+          new URL("./device-cli-fixture.mjs", import.meta.url).href,
+          fileURLToPath(new URL("../../bin/forge.ts", import.meta.url)),
+          ...argv,
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: home,
+            FORGE_DEVICE_ROOT: join(home, ".forge"),
+            FORGE_DAEMON: "existing",
+          },
+        },
+      );
+      expect(child.stderr.match(/Confirmation: type/g)).toHaveLength(1);
+      expect(child.status).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual([false, true, false]);
+      expect(readdirSync(store)).toContain("trust.sqlite");
+      expect(readdirSync(home, { recursive: true })).not.toContain(
+        ".forge/trust.sqlite",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 30000);
+test("telemetry skips device failures and records ordinary failures", async () => {
+  const root = mkdtempSync(join(tmpdir(), "telemetry-"));
+  const host = await createAssembly({ root, deviceRoot: root, project: false });
+  const capture = spyOn(host.reportCapture, "capture").mockImplementation(
+    () => {},
+  );
+  try {
+    const report = localCall(host).onReportFailure!;
+    for (const op of ["device.read", "issue.create"])
+      report({ op, kind: "bug", code: "INTERNAL", message: "fixture" });
+    expect(capture.mock.calls.map(([failure]) => failure.op)).toEqual([
+      "issue.create",
+    ]);
+  } finally {
+    capture.mockRestore();
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);
+test("top level and device help retain the shipped command text", () => {
+  for (const [args, hash] of [
+    [[], "836b2de0b24c2fc177ab6b4bbeaf6686bcf2cd0d3b4e037375f1af20175b5ba8"],
+    [
+      ["device"],
+      "488ec1a296a8e627ae3deda94b9a30c73c9a4c43fc9c5aac468796ca3aa58e24",
+    ],
+  ] as const) {
+    const result = spawnSync(
+      "node",
+      [
+        fileURLToPath(new URL("../../bin/forge.ts", import.meta.url)),
+        ...args,
+        "--help",
+      ],
+      { env: { ...process.env, FORGE_DAEMON: "0" } },
+    );
+    expect(result.status).toBe(0);
+    expect(digest(result.stdout)).toBe("sha256:" + hash);
+  }
+}, 30000);
+
 test("direct and queued refusals survive a briefly held lock", async () => {
   const root = mkdtempSync(join(tmpdir(), "locked-"));
   const files = createDeviceFiles(root, undefined, "device-access");

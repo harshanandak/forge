@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deviceOperation } from "../src/assembly/device-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
       await import("../src/surface/stdin-input.ts");
     const substituted = await substituteInputStdin(argv, process.stdin);
     if (substituted.kind === "limit") {
+      await failedDevice(argv);
       const { failure, respond } = await import("../src/surface/result.ts");
       const response = respond(
         failure("LIMIT_EXCEEDED", inputStdinLimitMessage()),
@@ -42,7 +44,12 @@ async function main(): Promise<void> {
   }
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
+  if (
+    !deviceOperation(argv) &&
+    daemonMode !== "0" &&
+    argv[0] !== "--mcp" &&
+    argv[0] !== "--hook"
+  ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
@@ -66,6 +73,7 @@ async function main(): Promise<void> {
     );
   const { runLocalCommand, dispatchLocalCommand, localCommandResult } =
     await import("../src/assembly/command.ts");
+  const hook = argv[0] === "--hook";
   if (argv[0] === "--mcp") {
     let outputFailureCode: number | undefined;
     const exitCode = await runLocalCommand(argv, (code) => {
@@ -76,13 +84,21 @@ async function main(): Promise<void> {
     process.stdin.destroy();
     return;
   }
+  const { deviceCommands } = await import("../src/assembly/device.ts");
   const { withLocalCommandAssembly } = await import("../src/assembly/index.ts");
   process.exitCode = await localCommandResult(argv, () =>
-    withLocalCommandAssembly(true, (assembly) =>
-      dispatchLocalCommand(argv, assembly, {
+    withLocalCommandAssembly(true, async (assembly) => {
+      let invokedDevice = false;
+      const status = await dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
+        list: (op) =>
+          hook
+            ? assembly.catalog.list(op)
+            : [...deviceCommands, ...assembly.catalog.list(op)],
         invoke(request, signal, invoked) {
-          directRequests.add(request);
+          if (deviceCommands.some((entry) => entry.op === request.op))
+            invokedDevice = true;
+          if (!hook || !invokedDevice) directRequests.add(request);
           guard?.invoking(request.op, () =>
             assembly.catalog
               .list(request.op)
@@ -90,9 +106,35 @@ async function main(): Promise<void> {
           );
           return assembly.catalog.invoke(request, signal, invoked);
         },
-      }),
-    ),
+      });
+      if (!hook && status !== 0 && !invokedDevice) {
+        await failedDevice(argv);
+      }
+      return status;
+    }),
   );
 }
 
 if (import.meta.main) void main().then(() => guard?.finish());
+
+async function failedDevice(argv: readonly string[]) {
+  const op = deviceOperation(argv);
+  if (!op) return;
+  const { deviceCall, deviceCommands, accessRoot } =
+    await import("../src/assembly/device.ts");
+  if (!deviceCommands.some((entry) => entry.op === op)) return;
+  await deviceCall(
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "invalid",
+      op,
+      input: null,
+      context: {},
+      caller: "human",
+    },
+    true,
+    accessRoot(),
+    process.cwd(),
+    () => Promise.resolve(undefined),
+  );
+}

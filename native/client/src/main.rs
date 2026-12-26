@@ -45,6 +45,18 @@ fn main() {
 }
 
 fn use_daemon(arguments: &[OsString]) -> bool {
+    let mut args = arguments.iter();
+    while let Some(arg) = args.next() {
+        let word = arg.as_encoded_bytes();
+        if word == b"--input" {
+            args.next();
+        } else if !word.starts_with(b"-") {
+            if word == b"device" || word.starts_with(b"device.") {
+                return false;
+            }
+            break;
+        }
+    }
     let first = arguments.first().map(|a| a.as_encoded_bytes());
     env::var_os("FORGE_DAEMON").as_deref() != Some(OsStr::new("0"))
         && !matches!(first, Some(b"--mcp" | b"--hook" | b"--version" | b"-v"))
@@ -69,4 +81,17 @@ fn is_package(directory: &Path) -> bool {
         .join("forge.js")
         .is_file()
         && directory.join("package.json").is_file()
+}
+
+#[test]
+fn device_commands_stay_in_foreground() {
+    for args in [
+        vec!["device", "list"],
+        vec!["device.read"],
+        vec!["--json", "device", "forget"],
+        vec!["--input", "{}", "device", "choose"],
+    ] {
+        let arguments: Vec<_> = args.into_iter().map(OsString::from).collect();
+        assert!(!use_daemon(&arguments));
+    }
 }

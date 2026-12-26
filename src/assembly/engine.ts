@@ -1,3 +1,7 @@
+import { resolve as resolvePath } from "node:path";
+import { deviceRootOverride } from "../adapters/fs/private-location.ts";
+import { accessRoot, countRefusal } from "./device.ts";
+import { deviceOperation } from "./device-command.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
@@ -128,6 +132,7 @@ export function engineWorkspaceKey(
   return JSON.stringify([
     root,
     deviceRoot,
+    deviceRootOverride(env),
     checkoutLayout(root),
     assemblyEnvironment(env),
   ]);
@@ -148,7 +153,12 @@ export function createForgeEngine(
     let opened = workspaces.get(key);
     workspaces.delete(key);
     if (opened === undefined) {
-      const created = createAssembly({ root, deviceRoot, singleFlight: true });
+      const created = createAssembly({
+        root,
+        deviceRoot,
+        accessStorage: () => accessRoot(env),
+        singleFlight: true,
+      });
       created.catch(() => {
         if (workspaces.get(key) === created) workspaces.delete(key);
       });
@@ -164,6 +174,19 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
+    const words = call.argv.filter(
+      (arg) => arg !== "--json" && arg !== "--text",
+    );
+    if (
+      (words.length === 1 && ["--help", "-h", "help"].includes(words[0]!)) ||
+      (words[0] === "help" && words[1] === "device")
+    )
+      return { v: 1, kind: "decline", reason: "foreground" };
+    const op = deviceOperation(call.argv);
+    if (op) {
+      countRefusal(resolvePath(call.cwd, accessRoot(call.env)), op);
+      return { v: 1, kind: "decline", reason: "foreground" };
+    }
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
     if (inputStdinIndex(call.argv) !== undefined)

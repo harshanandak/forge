@@ -613,3 +613,30 @@ test("a custom block named like a catalog tool is called as a local-only block, 
     expect(called.result.content[0]!.text).toContain("CUSTOM_BLOCK_LOCAL_ONLY");
   }
 });
+
+test("hosted MCP cannot list, describe or call local device operations", async () => {
+  const f = await setup();
+  const url = "/p/a/mcp?profile=compact";
+  const list = (await (
+    await f.send(url, rpc("tools/list"))
+  ).json()) as ToolsReply;
+  for (const name of [
+    "device_choose",
+    "device_list",
+    "device_read",
+    "device_forget",
+  ]) {
+    expect(list.result.tools.map((tool) => tool.name)).not.toContain(name);
+    for (const method of ["catalog_describe", "catalog_call", name]) {
+      const response = (await (
+        await f.send(url, callTool(method, method === name ? {} : { op: name }))
+      ).json()) as CallReply;
+      expect(response.error !== undefined || response.result.isError).toBe(
+        true,
+      );
+    }
+  }
+  expect(
+    f.forwarded.filter((entry) => String(entry.body.op).startsWith("device.")),
+  ).toHaveLength(0);
+});

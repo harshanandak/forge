@@ -1,3 +1,9 @@
+import {
+  countRefusal,
+  accessRoot,
+  deviceCommands,
+  deviceCall,
+} from "./device.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -425,6 +431,7 @@ const grantCandidate: McpCandidate = {
 };
 
 export interface AssemblyOptions {
+  readonly accessStorage?: () => string;
   readonly root: string;
   readonly deviceRoot: string;
   /**
@@ -2435,6 +2442,14 @@ async function assemble(
     mcp: boolean,
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
+    refused(op) {
+      try {
+        if (op.startsWith("device."))
+          countRefusal(options.accessStorage?.() ?? deviceRoot, op);
+      } catch {
+        return;
+      }
+    },
     admit(blockId, declaredOp, dryRun, input) {
       if (cloudAuthorityMod !== undefined) {
         cloudAuthorityMod.admitCloud(
@@ -2696,6 +2711,12 @@ async function assemble(
     },
     async invoke(request, signal, invoked) {
       const foreground = !mcp && consumeDirectRequest(request);
+      if (deviceCommands.some((entry) => entry.op === request.op)) {
+        const storage = options.accessStorage?.() ?? deviceRoot;
+        return deviceCall(request, foreground, storage, root, (bound, ask) =>
+          confirmDevice(bound, ask, storage, root, signal),
+        );
+      }
       const advisoryDeadline = foreground
         ? performance.now() + advisoryMs
         : undefined;
@@ -5734,6 +5755,7 @@ export function readAttendedCode(
   code: string,
   deadline: number = performance.now() + ATTENDED_CODE_LIFETIME_MS,
   signal?: AbortSignal,
+  label = "Owner confirmation",
 ): Promise<string | undefined> {
   const expiry = new AbortController();
   const promptSignal = signal
@@ -5760,7 +5782,7 @@ export function readAttendedCode(
     if (!canRead()) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
     return terminalReply(
-      `${ask}\nOwner confirmation: type "${code}" and press Enter: `,
+      `${ask}\n${label}: type "${code}" and press Enter: `,
       promptSignal,
     );
   }, promptSignal).finally(() => clearTimeout(timer));
@@ -5820,6 +5842,7 @@ export async function withLocalCommandAssembly<T>(
   const root = process.cwd();
   const assembly = await createAssembly({
     root,
+    accessStorage: accessRoot,
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
     singleFlight,
   });
@@ -5848,10 +5871,13 @@ export function localCall(
       return typedConfirmation(op);
     },
     onReportFailure: (failure) => {
-      if (!belongsToReport(assembly.catalog, failure.op))
+      if (
+        !deviceCommands.some((entry) => entry.op === failure.op) &&
+        !belongsToReport(assembly.catalog, failure.op)
+      )
         assembly.reportCapture.capture(failure, "cli");
     },
-    captureSilentNouns: [REPORT_OP.split(".")[0]!],
+    captureSilentNouns: ["device", REPORT_OP.split(".")[0]!],
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },
@@ -5863,4 +5889,47 @@ export function localCall(
       process.stdin.isTTY === true,
     ),
   };
+}
+
+export async function confirmDevice(
+  request: Parameters<Assembly["catalog"]["invoke"]>[0],
+  ask: string,
+  deviceRoot: string,
+  projectRoot: string,
+  signal?: AbortSignal,
+  read: Parameters<typeof codeConfirmation>[1] = (text, code, limit) =>
+    readAttendedCode(text, code, limit, signal, "Confirmation"),
+): Promise<ReturnType<typeof directApproval> | undefined> {
+  let deadline = 0;
+  const answer = await codeConfirmation(ask, (text, code, limit) => {
+    deadline = limit;
+    return read(text, code, limit);
+  });
+  if (answer !== "confirmed") return;
+  const trust = LocalState.deviceTrust(deviceRoot);
+  try {
+    const owner = await trust.open(true, signal);
+    checkCancellation(signal);
+    if (!owner) return;
+    return directApproval({
+      state: owner.client("forge/core-approvals", request.context.actor!),
+      op: request.op,
+      input: request.input as Record<string, unknown>,
+      deviceRoot,
+      projectRoot,
+      relay: {
+        harness: harnessIdentity(process.env),
+        id: sessionIdentity(
+          process.env,
+          request.context.session?.id ?? "local-cli",
+        ),
+        pid: process.pid,
+      },
+      ask: request.op,
+      method: "attended-code",
+      deadline,
+    });
+  } finally {
+    await trust.close();
+  }
 }

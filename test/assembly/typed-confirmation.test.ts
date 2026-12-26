@@ -697,3 +697,16 @@ test("a two-argument host confirm still approves with its own receiver", async (
     }
   });
 });
+
+test("device code shows terminal confirmation without claiming ownership", async () => {
+  afterPrompt = () => input.end("wrong\n");
+  await readAttendedCode(
+    "Device access",
+    "test",
+    undefined,
+    undefined,
+    "Confirmation",
+  );
+  expect(Buffer.concat(written).toString()).toContain("\nConfirmation: type");
+  expect(Buffer.concat(written).toString()).not.toContain("Owner confirmation");
+});

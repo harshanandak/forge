@@ -195,7 +195,10 @@ test("root text help lists the four core nouns before Experimental", () => {
     const experimentalNouns = nouns(experimental ?? "");
     for (const noun of ["board", "catalog", "lane"])
       expect(experimentalNouns).toContain(noun);
+    const deviceRow = "  device         choose, forget, list, read\n";
+    expect(help).toContain(deviceRow);
     const originalLayout = help
+      .replace(deviceRow, "")
       .slice(identity.length)
       .replace(/(?<=\nCommands:\n)[\s\S]*?(?=\n\nRun forge)/, (rows) =>
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
@@ -211,7 +214,28 @@ test("root text help lists the four core nouns before Experimental", () => {
 test("root JSON help preserves the full catalog contract", () => {
   const { root, cli } = project(boardConfig);
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
+    const text = cli(["--help", "--json"]);
+    expect(sha(text)).toBe(
+      "f1594d56f0da1a500b1dd00345e3942beb435c1228932f0d1e156b26597a3f6f",
+    );
+    const help = JSON.parse(text) as {
+      result: { operations: { op: string }[] };
+    };
+    const devices = [
+      "device.choose",
+      "device.forget",
+      "device.list",
+      "device.read",
+    ];
+    expect(
+      help.result.operations
+        .map(({ op }) => op)
+        .filter((op) => op.startsWith("device.")),
+    ).toEqual(devices);
+    help.result.operations = help.result.operations.filter(
+      ({ op }) => !devices.includes(op),
+    );
+    expect(sha(JSON.stringify(help) + "\n"), "Full JSON help contract").toBe(
       "eb0d93357d7865385e729b8de89033469c5febeafe79fd49a5d2a04b4369b2b5",
     );
   } finally {
