@@ -60,11 +60,7 @@ import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
-import {
-  guardedCheckpoint,
-  maintainV3,
-  upkeepDue,
-} from "./v3-maintenance.ts";
+import { guardedCheckpoint, maintainV3, upkeepDue } from "./v3-maintenance.ts";
 import {
   createPresence,
   PRESENCE_MAX_ENTRIES,

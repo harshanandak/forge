@@ -1529,9 +1529,9 @@ test("serve recovers from a full history tail on a refused write, never on a rea
     };
     const covered = () =>
       (
-        JSON.parse(
-          String(db.get("SELECT body FROM cloud_v3_root")?.body),
-        ) as { coveredHead: number }
+        JSON.parse(String(db.get("SELECT body FROM cloud_v3_root")?.body)) as {
+          coveredHead: number;
+        }
       ).coveredHead;
     await storage.put("v3.maintenance", {
       checkpoint: { attempts: 1, until: Date.now() + 3_600_000 },

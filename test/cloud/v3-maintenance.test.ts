@@ -16,7 +16,11 @@ import {
   V3_ARM_FLOOR_MS,
   V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
-import { bucketOf, PAGE_BYTES, type V3Image } from "../../cloud/src/v3-store.ts";
+import {
+  bucketOf,
+  PAGE_BYTES,
+  type V3Image,
+} from "../../cloud/src/v3-store.ts";
 import {
   guardFixture,
   noWrites,
