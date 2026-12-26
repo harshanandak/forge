@@ -553,21 +553,37 @@ describe("the fs adapter refuses to leave the project root", () => {
   });
 });
 
-function onDirectoryOpen(unlimited: boolean, change: () => void) {
+function onDirectoryOpen(
+  unlimited: boolean,
+  change: () => void,
+  afterRead: () => void = () => undefined,
+) {
   if (unlimited) {
     const read = nodeFs.readdirSync;
     return spyOn(nodeFs, "readdirSync").mockImplementationOnce(((
       path: string,
     ) => {
       change();
-      return read(path);
+      const names = read(path);
+      afterRead();
+      return names;
     }) as typeof read);
   }
   const open = nodeFs.opendirSync;
   return spyOn(nodeFs, "opendirSync").mockImplementationOnce((path) => {
     change();
-    return open(path);
+    const opened = open(path);
+    const close = opened.closeSync.bind(opened);
+    opened.closeSync = () => {
+      close();
+      afterRead();
+    };
+    return opened;
   });
+}
+
+function linkDirectory(target: string, path: string) {
+  symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 }
 
 describe("directory identity during listing", () => {
@@ -609,6 +625,96 @@ describe("directory identity during listing", () => {
       });
     }
   }
+
+  for (const mode of ["unlimited", "limited", "bounded"]) {
+    const unlimited = mode === "unlimited";
+    const list = (dir: string) =>
+      nodeConfigFiles(dir).list("folder", unlimited ? undefined : 4);
+
+    test(`${mode} reports a plain file as ENOTDIR and never lists its replacement`, () => {
+      const dir = root();
+      const outside = root();
+      const target = join(dir, "folder");
+      writeFileSync(target, "");
+      writeFileSync(join(outside, "private"), "");
+      if (mode === "bounded")
+        expect(listBoundedEntries(dir, "folder", 4)).toEqual({
+          names: [],
+          truncated: false,
+          error: "ENOTDIR",
+        });
+      else
+        expect(() => list(dir)).toThrow(
+          expect.objectContaining({ code: "ENOTDIR" }),
+        );
+      const spy = onDirectoryOpen(unlimited, () => {
+        nodeFs.renameSync(target, join(dir, "original"));
+        linkDirectory(outside, target);
+      });
+      try {
+        if (mode === "bounded")
+          expect(listBoundedEntries(dir, "folder", 4).names).toEqual([]);
+        else expect(() => list(dir)).toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    for (const swapped of [false, true]) {
+      test(`${mode} treats a folder ${swapped ? "swapped for a link and then removed" : "deleted at open"} as missing`, () => {
+        const dir = root();
+        const outside = root();
+        const target = join(dir, "folder");
+        mkdirSync(target);
+        writeFileSync(join(outside, "private"), "");
+        const spy = onDirectoryOpen(
+          unlimited,
+          () => {
+            nodeFs.renameSync(target, join(dir, "original"));
+            if (swapped) linkDirectory(outside, target);
+          },
+          () => {
+            if (swapped) nodeFs.renameSync(target, join(dir, "unlinked"));
+          },
+        );
+        try {
+          if (mode === "bounded")
+            expect(listBoundedEntries(dir, "folder", 4)).toEqual({
+              names: [],
+              truncated: false,
+              error: "ENOENT",
+            });
+          else expect(list(dir)).toEqual([]);
+          expect(spy).toHaveBeenCalled();
+          expect(nodeFs.existsSync(target)).toBe(false);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    }
+  }
+
+  test("bounded keeps the names read before an error in an unchanged folder", () => {
+    const dir = root();
+    mkdirSync(join(dir, "folder"));
+    writeFileSync(join(dir, "folder", "a"), "");
+    const spy = onDirectoryOpen(
+      false,
+      () => undefined,
+      () => {
+        throw Object.assign(new Error("read failed"), { code: "EIO" });
+      },
+    );
+    try {
+      expect(listBoundedEntries(dir, "folder", 4)).toEqual({
+        names: ["a"],
+        truncated: false,
+        error: "EIO",
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   test("a file added at open leaves the directory valid", () => {
     const dir = root();
