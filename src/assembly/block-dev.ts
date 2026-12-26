@@ -227,18 +227,20 @@ export async function runBlockDev(
   process.once("SIGINT", onStop);
   process.once("SIGTERM", onStop);
   try {
-    await runCycle(false);
-    if (input.watch === false || stopped) return buildResult();
-    watcher = watchDirectory(folder, () => {
-      if (stopped) return;
-      if (debounce !== undefined) clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        debounce = undefined;
-        queueCycle(true);
-      }, debounceMs);
-    });
+    if (input.watch !== false && !stopped)
+      watcher = watchDirectory(folder, () => {
+        if (stopped) return;
+        if (debounce !== undefined) clearTimeout(debounce);
+        debounce = setTimeout(() => {
+          debounce = undefined;
+          queueCycle(true);
+        }, debounceMs);
+      });
+    watcher?.on("error", onStop);
+    queueCycle(false);
+    await inflight;
+    if (!watcher || stopped) return buildResult();
     hooks.onWatcher?.(watcher);
-    watcher.on("error", onStop);
     await donePromise;
   } finally {
     stop();
