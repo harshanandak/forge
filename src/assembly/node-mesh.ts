@@ -27,6 +27,7 @@ async function bounded<T>(
   const cancel = () => control.abort(parent.reason);
   parent.addEventListener("abort", cancel, { once: true });
   try {
+    const deadline = performance.now() + ms;
     const limit = new Promise<T>((resolve) => {
       control.signal.addEventListener("abort", () => resolve(expired), {
         once: true,
@@ -37,6 +38,10 @@ async function bounded<T>(
     if (parent.aborted) {
       await discard?.(value);
       parent.throwIfAborted();
+    }
+    if (performance.now() >= deadline) {
+      await discard?.(value);
+      return expired;
     }
     return value;
   } finally {
