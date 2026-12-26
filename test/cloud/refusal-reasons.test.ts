@@ -13,6 +13,21 @@ const env = {
   FORGE_CLOUD_PROJECT: "p",
   FORGE_CLOUD_ID_PREFIX: "forge",
   GITHUB_REPOSITORY: "acme/forge",
+  GITHUB_REPOSITORY_ID: "42",
+  GITHUB_MERGE_POLICY: JSON.stringify({
+    project: "p",
+    repositoryId: 42,
+    baseBranch: "main",
+    version: "1",
+    producer: {
+      repositoryId: 42,
+      appId: 15368,
+      workflowId: 99,
+      workflowPath: ".github/workflows/ci.yml",
+      workflowDigest: "a".repeat(64),
+    },
+    requiredChecks: ["CI Gate"],
+  }),
   ADMIN_TOKEN: "fixture-admin",
 };
 const actor = { kind: "agent", id: "builder" };

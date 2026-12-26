@@ -207,7 +207,7 @@ function encode(bytes: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
-function bindingId(value: unknown): number | undefined {
+export function bindingId(value: unknown): number | undefined {
   if (typeof value !== "string" || !/^[1-9]\d{0,15}$/.test(value))
     return undefined;
   const id = Number(value);

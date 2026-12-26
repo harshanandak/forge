@@ -13,7 +13,7 @@ else if (a[0] === "kv") console.log(JSON.stringify([{ id: "fedcba9876543210fedcb
 else process.exit(1);
 `;
 
-function configText(vars: Record<string, string>): string {
+function configText(vars: Record<string, string | undefined>): string {
   let text = readFileSync(join(ROOT, "cloud/wrangler.example.jsonc"), "utf8");
   const replacements: readonly (readonly [string, string])[] = [
     ["<account-id>", "0123456789abcdef0123456789abcdef"],
@@ -25,19 +25,33 @@ function configText(vars: Record<string, string>): string {
     ["<owner-subject>", "user_CI1"],
     ["<project-name>", "ci-project"],
     ["<id-prefix>", "ci"],
+    ["<github-app-id>", "12345"],
+    ["<github-installation-id>", "67890"],
     ["<admitted-repository-id>", "42"],
-    ["<owner>/<repo>", vars.GITHUB_REPOSITORY ?? "acme/ci-project"],
+    ["<owner>/<repo>", "acme/ci-project"],
+    ["<base-branch>", "main"],
+    ["<policy-version>", "1"],
+    ["<producer-app-id>", "15368"],
+    ["<workflow-id>", "99"],
+    ["<workflow-file>", "ci"],
+    ["<workflow-sha256>", "a".repeat(64)],
+    ["<required-check-name>", "CI Gate"],
   ];
   for (const [from, to] of replacements) text = text.replaceAll(from, to);
-  const lines = Object.entries(vars)
-    .filter(([name]) => name !== "GITHUB_REPOSITORY")
-    .map(([name, value]) => `    "${name}": "${value}",\n`)
-    .join("");
-  return text.replace('"vars": {\n', () => `"vars": {\n${lines}`);
+  for (const [name, value] of Object.entries(vars)) {
+    const line = new RegExp(`^ *"${name}": .*\\r?\\n`, "m");
+    text = text.replace(line, "");
+    if (value !== undefined)
+      text = text.replace(
+        /"vars": \{\r?\n/,
+        (match) => `${match}    "${name}": "${value}",\n`,
+      );
+  }
+  return text;
 }
 
 function runPreflight(
-  vars: Record<string, string>,
+  vars: Record<string, string | undefined>,
   secrets: string,
 ): { status: number; output: string; calls: string } {
   const dir = mkdtempSync(join(tmpdir(), "forge-preflight-"));
@@ -74,7 +88,18 @@ function runPreflight(
 }
 
 const VALID_KEY = `pk_test_${btoa("clerk.ci.test$").replaceAll("=", "")}`;
-const BASE_SECRETS = "DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN";
+const CORE_SECRETS = "DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN";
+const BASE_SECRETS = `${CORE_SECRETS},GITHUB_APP_PRIVATE_KEY`;
+const SINGLE_PROJECT_GITHUB_VARS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_INSTALLATION_ID",
+  "GITHUB_REPOSITORY_ID",
+  "GITHUB_REPOSITORY",
+  "GITHUB_MERGE_POLICY",
+] as const;
+const NO_GITHUB_VARS: Record<string, undefined> = Object.fromEntries(
+  SINGLE_PROJECT_GITHUB_VARS.map((name) => [name, undefined]),
+);
 
 test("preflight refuses a publishable key without the secret", () => {
   const run = runPreflight({ CLERK_PUBLISHABLE_KEY: VALID_KEY }, BASE_SECRETS);
@@ -373,4 +398,160 @@ test("preflight adds no data key requirement without a v3 selector", () => {
   const run = runPreflight({}, BASE_SECRETS);
   expect(run.output).not.toContain("Refused");
   expect(run.status).toBe(0);
+}, 30_000);
+
+test("preflight passes with no GitHub settings and notes pull-request close is off", () => {
+  const run = runPreflight(NO_GITHUB_VARS, CORE_SECRETS);
+  expect(run.status).toBe(0);
+  expect(run.output).not.toContain("Refused");
+  expect(run.output).toContain(
+    "Closing an issue with a pull request is off: no GitHub settings.",
+  );
+}, 30_000);
+
+test("preflight passes with all single-project GitHub settings valid and private key set", () => {
+  const run = runPreflight({}, BASE_SECRETS);
+  expect(run.status).toBe(0);
+  expect(run.output).not.toContain("Refused");
+  expect(run.output).not.toContain(
+    "Closing an issue with a pull request is off: no GitHub settings.",
+  );
+}, 30_000);
+
+test("preflight refuses each single-project GitHub var missing in turn locally", () => {
+  for (const name of SINGLE_PROJECT_GITHUB_VARS) {
+    const run = runPreflight({ [name]: undefined }, BASE_SECRETS);
+    expect(run.status, name).not.toBe(0);
+    expect(run.output, name).toContain(
+      `var ${name} is missing, a placeholder or invalid`,
+    );
+    for (const other of SINGLE_PROJECT_GITHUB_VARS)
+      if (other !== name)
+        expect(run.output, `${name} must not blame ${other}`).not.toContain(
+          `var ${other} is missing, a placeholder or invalid`,
+        );
+    expect(run.calls, name).toBe("");
+  }
+}, 30_000);
+
+test("preflight refuses placeholder GitHub vars locally without printing values", () => {
+  const cases: readonly (readonly [string, string, string])[] = [
+    ["GITHUB_APP_ID", "<github-app-id>", "<github-app-id>"],
+    [
+      "GITHUB_APP_INSTALLATION_ID",
+      "placeholder-install",
+      "placeholder-install",
+    ],
+    [
+      "GITHUB_REPOSITORY_ID",
+      "<admitted-repository-id>",
+      "<admitted-repository-id>",
+    ],
+    ["GITHUB_REPOSITORY", "<owner>/<repo>", "<owner>/<repo>"],
+    ["GITHUB_REPOSITORY", "example/ci-project", "example/ci-project"],
+    [
+      "GITHUB_MERGE_POLICY",
+      policiesVar({
+        ...mergePolicyFor("ci-project", 42),
+        baseBranch: "<base-branch>",
+      }),
+      "<base-branch>",
+    ],
+  ];
+  for (const [name, value, marker] of cases) {
+    const run = runPreflight({ [name]: value }, BASE_SECRETS);
+    expect(run.status, `${name}=${marker}`).not.toBe(0);
+    expect(run.output, `${name}=${marker}`).toContain(
+      `var ${name} is missing, a placeholder or invalid`,
+    );
+    expect(run.output, `${name}=${marker}`).not.toContain(marker);
+    expect(run.calls, `${name}=${marker}`).toBe("");
+  }
+}, 30_000);
+
+test("preflight refuses single-project GitHub repository ids that disagree locally", () => {
+  const wrongEnvId = runPreflight({ GITHUB_REPOSITORY_ID: "99" }, BASE_SECRETS);
+  expect(wrongEnvId.status).not.toBe(0);
+  expect(wrongEnvId.output).toContain(
+    "var GITHUB_MERGE_POLICY is missing, a placeholder or invalid",
+  );
+  expect(wrongEnvId.calls).toBe("");
+
+  const wrongProducerId = runPreflight(
+    {
+      GITHUB_MERGE_POLICY: policiesVar({
+        ...mergePolicyFor("ci-project", 42),
+        producer: {
+          ...mergePolicyFor("ci-project", 42).producer,
+          repositoryId: 99,
+        },
+      }),
+    },
+    BASE_SECRETS,
+  );
+  expect(wrongProducerId.status).not.toBe(0);
+  expect(wrongProducerId.output).toContain(
+    "var GITHUB_MERGE_POLICY is missing, a placeholder or invalid",
+  );
+  expect(wrongProducerId.calls).toBe("");
+}, 30_000);
+
+test("preflight checks only required GitHub app vars and private key when FORGE_MERGE_POLICIES is set", () => {
+  const mapVars = {
+    FORGE_V3_PROJECTS: "ci-project,other-project",
+    FORGE_MERGE_POLICIES: policiesVar({
+      "ci-project": mergePolicyFor("ci-project", 42, "acme/ci-project"),
+      "other-project": mergePolicyFor(
+        "other-project",
+        43,
+        "acme/other-project",
+      ),
+    }),
+    GITHUB_REPOSITORY_ID: undefined,
+    GITHUB_REPOSITORY: undefined,
+    GITHUB_MERGE_POLICY: undefined,
+  };
+  const v3Secrets = `${BASE_SECRETS},V3_SEAL_KEY,CLOUD_KEK_CURRENT`;
+  const ok = runPreflight(mapVars, v3Secrets);
+  expect(ok.status).toBe(0);
+  expect(ok.output).not.toContain("Refused");
+  expect(ok.output).not.toContain(
+    "Closing an issue with a pull request is off: no GitHub settings.",
+  );
+
+  for (const name of ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"] as const) {
+    const missing = runPreflight({ ...mapVars, [name]: undefined }, v3Secrets);
+    expect(missing.status, name).not.toBe(0);
+    expect(missing.output, name).toContain(
+      `var ${name} is missing, a placeholder or invalid`,
+    );
+    expect(missing.calls, name).toBe("");
+  }
+
+  const missingKey = runPreflight(
+    mapVars,
+    `${CORE_SECRETS},V3_SEAL_KEY,CLOUD_KEK_CURRENT`,
+  );
+  expect(missingKey.status).not.toBe(0);
+  expect(missingKey.output).toContain(
+    "secret GITHUB_APP_PRIVATE_KEY is not set on the Worker",
+  );
+}, 30_000);
+
+test("preflight requires GITHUB_APP_PRIVATE_KEY as a Worker secret when GitHub closing is configured", () => {
+  const missing = runPreflight({}, CORE_SECRETS);
+  expect(missing.status).not.toBe(0);
+  expect(missing.output).toContain(
+    "secret GITHUB_APP_PRIVATE_KEY is not set on the Worker",
+  );
+
+  const plaintext = runPreflight(
+    { GITHUB_APP_PRIVATE_KEY: "not-a-var" },
+    BASE_SECRETS,
+  );
+  expect(plaintext.status).not.toBe(0);
+  expect(plaintext.output).toContain(
+    "GITHUB_APP_PRIVATE_KEY is a secret and must not be a var",
+  );
+  expect(plaintext.calls).toBe("");
 }, 30_000);

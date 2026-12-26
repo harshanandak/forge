@@ -273,7 +273,8 @@ function runPreflight(minFormat?: string): {
           ...process.env,
           FORGE_WRANGLER: stub,
           STUB_LOG: log,
-          STUB_SECRETS: "DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN",
+          STUB_SECRETS:
+            "DEVICE_LOGIN_HMAC_KEY,ADMIN_TOKEN,GITHUB_APP_PRIVATE_KEY",
           WRANGLER_SEND_METRICS: "false",
         },
       },
