@@ -141,6 +141,15 @@ export const eventValue = (event: StateEvent): HistoryNoteValue | undefined =>
     ? (event.data as HistoryNoteValue)
     : undefined;
 
+const storedSnapshot = (
+  version: HistoryNoteValue["previous"][number],
+): Snapshot => ({
+  revision: version.revision,
+  ...(version.at === undefined ? {} : { at: version.at }),
+  source: "record",
+  text: version.text,
+});
+
 export async function memoryDiff(
   args: {
     input: { id: string; from?: number; to?: number };
@@ -194,6 +203,7 @@ export async function memoryDiff(
     events.length < 2 &&
     stored.length > 1 &&
     stored.at(-1)!.revision >= record.revision;
+  const fromBeforeMove = retained && stored.at(-1)!.revision > record.revision;
   const byRev = new Map(events.map((event) => [event.revision, event]));
   const load = (rev: number): Snapshot | undefined => {
     let event = byRev.get(rev);
@@ -206,6 +216,7 @@ export async function memoryDiff(
       if (hit?.revision === rev) event = hit;
     }
     const version = stored.find((entry) => entry.revision === rev);
+    if (fromBeforeMove && version) return storedSnapshot(version);
     if (
       retained &&
       version &&
@@ -236,13 +247,7 @@ export async function memoryDiff(
         text: value.text,
         value,
       };
-    if (!version) return undefined;
-    return {
-      revision: rev,
-      ...(version.at === undefined ? {} : { at: version.at }),
-      source: "record",
-      text: version.text,
-    };
+    return version && storedSnapshot(version);
   };
 
   const toRev =
