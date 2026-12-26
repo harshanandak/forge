@@ -99,22 +99,38 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
-const upgradeDeferred = new Error("Device store upgrade deferred");
+const upgradeDeferred = new Error("Store upgrade deferred");
 
-export type DeviceUpgrade = "skip" | ((warning: Warning) => void);
+export type UpgradeHandling = "skip" | ((warning: Warning) => void);
 
-function backUpDeviceStore(db: SqlDatabase, to: string): UpgradeBackup {
+const PROJECT_BACKUPS = ".forge/state-backups";
+
+function backUpStore(
+  db: SqlDatabase,
+  to: string,
+  kind: string,
+  projectRoot: string | undefined,
+): UpgradeBackup {
   try {
-    return (db as UpgradeStore).backupBeside(to);
+    return (db as UpgradeStore).backupUpgrade(
+      to,
+      projectRoot === undefined
+        ? undefined
+        : resolveIn(projectRoot, PROJECT_BACKUPS, "refuse"),
+    );
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     const reason =
       typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
         ? ` (${code})`
         : "";
+    const access =
+      projectRoot === undefined
+        ? "fix access to the device folder"
+        : `make sure ${PROJECT_BACKUPS} is a plain, writable folder whose .gitignore, if it has one, contains * and no ! rule`;
     throw new ForgeFailure({
       code: "UNAVAILABLE",
-      message: `This write must first upgrade the device store, but Forge could not back it up${reason}. Nothing was changed. Free some disk space or fix access to the device folder, then run the command again.`,
+      message: `This write must first upgrade the ${kind} store, but Forge could not back it up${reason}. Nothing was changed. Free some disk space or ${access}, then run the command again.`,
       retry: "safe",
     });
   }
@@ -158,7 +174,7 @@ export class LocalState {
   #closed = false;
   #deviceRecords = false;
   #strictDeviceRead = false;
-  #upgrade: DeviceUpgrade | undefined;
+  #upgrade: UpgradeHandling | undefined;
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
@@ -171,6 +187,7 @@ export class LocalState {
     beforeWrite?: () => void,
     verifyOwner?: (owner: StateOwner) => void,
     authority?: () => Promise<AuthorityLock>,
+    upgrade?: UpgradeHandling,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -180,11 +197,12 @@ export class LocalState {
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
     this.#authority = authority;
+    this.#upgrade = upgrade;
   }
   static deviceRecords(
     root: string,
     strictRead = false,
-    upgrade?: DeviceUpgrade,
+    upgrade?: UpgradeHandling,
   ): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
     state.#deviceRecords = true;
@@ -192,7 +210,7 @@ export class LocalState {
     state.#upgrade = upgrade;
     return state;
   }
-  static deviceTrust(root: string): LocalState {
+  static deviceTrust(root: string, upgrade?: UpgradeHandling): LocalState {
     const state = new LocalState(
       join(root, "trust.sqlite"),
       undefined,
@@ -205,6 +223,7 @@ export class LocalState {
         if (!existsSync(root)) ensurePrivateDirectory(root);
         return openAuthorityLock(root, { scope: "device-trust" });
       },
+      upgrade,
     );
     state.#readAuthority = () => openDeviceTrustReadGuard(root);
     return state;
@@ -428,9 +447,7 @@ export class LocalState {
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write && this.#deviceRecords)
-        this.#initializeDevice(owner, result.handle.value);
-      else if (write) owner.initialize([], false, verifiedExisting);
+      if (write) this.#initialize(owner, result.handle.value, verifiedExisting);
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;
@@ -453,12 +470,26 @@ export class LocalState {
       throw error;
     }
   }
-  #initializeDevice(owner: StateOwner, db: SqlDatabase): void {
+  #initialize(
+    owner: StateOwner,
+    db: SqlDatabase,
+    verifiedExisting: boolean,
+  ): void {
+    const project = this.#projectRoot;
+    const kind =
+      project !== undefined
+        ? "project"
+        : this.#deviceRecords
+          ? "device"
+          : "trust";
     const done: { upgrade: StoreUpgrade; backup: UpgradeBackup }[] = [];
     try {
-      owner.initialize([], false, false, (upgrade) => {
+      owner.initialize([], false, verifiedExisting, (upgrade) => {
         if (this.#upgrade === "skip") throw upgradeDeferred;
-        done.push({ upgrade, backup: backUpDeviceStore(db, upgrade.to) });
+        done.push({
+          upgrade,
+          backup: backUpStore(db, upgrade.to, kind, project),
+        });
       });
     } catch (error) {
       for (const { upgrade, backup } of done)
@@ -469,7 +500,7 @@ export class LocalState {
     for (const { upgrade, backup } of done)
       this.#upgrade({
         code: "STORE_UPGRADED",
-        message: `Forge upgraded the device store from ${upgrade.from} to ${upgrade.to}. Older Forge builds can no longer write to it. The previous store is saved beside it as ${backup.name}.`,
+        message: `Forge upgraded the ${kind} store from ${upgrade.from} to ${upgrade.to}. Older Forge builds can no longer write to it. The previous store is saved ${project === undefined ? `beside it as ${backup.name}` : `as ${PROJECT_BACKUPS}/${backup.name}`}.`,
       });
   }
   /** Trust retains a pinned reader/writer for its synchronous admission checks. */

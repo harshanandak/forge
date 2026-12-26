@@ -88,7 +88,7 @@ export interface StateImageStore extends SqlDatabase {
 }
 
 export interface UpgradeStore extends StateImageStore {
-  backupBeside(label: string): UpgradeBackup;
+  backupUpgrade(label: string, directory?: string): UpgradeBackup;
 }
 
 export interface UpgradeBackup {

@@ -587,6 +587,7 @@ export function assemblyEnvironment(
 async function assemble(
   options: AssemblyOptions,
   tracker?: TrackerGuard,
+  outerNotice?: (warning: ResultEnvelope["warnings"][number]) => void,
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
@@ -621,7 +622,15 @@ async function assemble(
       ...options.providers?.cloudLogin,
     },
   });
-  const trustState = LocalState.deviceTrust(deviceRoot);
+  type Notices = { list: ResultEnvelope["warnings"][number][]; open: boolean };
+  const outermostCall = new AsyncLocalStorage<Notices>();
+  const unclaimedNotices: Notices["list"] = [];
+  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) => {
+    if (outerNotice) return outerNotice(warning);
+    const call = outermostCall.getStore();
+    (call?.open ? call.list : unclaimedNotices).push(warning);
+  };
+  const trustState = LocalState.deviceTrust(deviceRoot, noteUpgrade);
   type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
   interface TrustLeaseScope {
     readonly handles: TrustLease[];
@@ -672,13 +681,6 @@ async function assemble(
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
-  type Notices = { list: ResultEnvelope["warnings"][number][]; open: boolean };
-  const outermostCall = new AsyncLocalStorage<Notices>();
-  const unclaimedNotices: Notices["list"] = [];
-  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) => {
-    const call = outermostCall.getStore();
-    (call?.open ? call.list : unclaimedNotices).push(warning);
-  };
   const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
   const getObservations = lazy(async () => {
@@ -828,7 +830,7 @@ async function assemble(
       : undefined;
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
-  const createProjectState = (device: LocalState) =>
+  const createProjectState = (device: LocalState, note = noteUpgrade) =>
     new LocalState(
       join(stateRoot, ".forge", "state.sqlite"),
       undefined,
@@ -842,6 +844,7 @@ async function assemble(
         verifyProjectOwner(owner, manifestRoot);
       },
       openProjectAuthority,
+      note,
     );
   const projectState = createProjectState(deviceState);
   const showReads = createReadTraceStore();
@@ -3667,17 +3670,14 @@ async function assemble(
               },
               { now: Date.now },
             );
-            const device = LocalState.deviceRecords(
-              deviceRoot,
-              false,
-              (warning) => {
-                if (outermostCall.getStore()?.open) return noteUpgrade(warning);
-                process.stderr
-                  .once("error", () => undefined)
-                  .write(`Warning: ${warning.message}\n`);
-              },
-            );
-            const projectState = createProjectState(device);
+            const note: typeof noteUpgrade = (warning) => {
+              if (outermostCall.getStore()?.open) return noteUpgrade(warning);
+              process.stderr
+                .once("error", () => undefined)
+                .write(`Warning: ${warning.message}\n`);
+            };
+            const device = LocalState.deviceRecords(deviceRoot, false, note);
+            const projectState = createProjectState(device, note);
             const readDevice = LocalState.deviceRecords(deviceRoot);
             const readProject = createProjectState(readDevice);
             const projectPath = join(stateRoot, ".forge", "state.sqlite");
@@ -4671,6 +4671,7 @@ async function assemble(
                               }),
                             },
                             guard,
+                            noteUpgrade,
                           ),
                         (request.input as { fingerprint: string }).fingerprint,
                       );
@@ -5263,6 +5264,7 @@ async function assemble(
               ...(internalSender && { reportSender: internalSender }),
             },
             guard,
+            noteUpgrade,
           );
         if (debug)
           await (

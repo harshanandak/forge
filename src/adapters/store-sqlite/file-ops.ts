@@ -395,6 +395,40 @@ export function makePrivateTempDirectory(
   }
 }
 
+const IGNORE_FILE = ".gitignore";
+
+export function ensureIgnoredDirectory(
+  path: string,
+  fs?: DirectorySyncPort,
+): void {
+  const created = !pathExists(path);
+  if (created) mkdirSync(path, { mode: 0o700 });
+  if (!pathIsDirectory(path))
+    throw new Error("Ignored directory is not a plain directory");
+  fs?.security?.directory(path, created);
+  if (created) syncParentDirectory(path, fs);
+  const ignore = join(path, IGNORE_FILE);
+  if (!pathExists(ignore)) {
+    const staging = makePrivateTempDirectory(join(path, ".ignore-"), fs);
+    let failed: unknown;
+    try {
+      const files = { [IGNORE_FILE]: Buffer.from("*\n") };
+      writePrivateFolder(staging, files, fs?.security);
+      linkDurable(join(staging, IGNORE_FILE), ignore, fs);
+    } catch (error) {
+      failed = error;
+      throw error;
+    } finally {
+      removeDurable(staging, { recursive: true, force: true }, fs, failed);
+    }
+  }
+  const rules = lstatSync(ignore).isFile()
+    ? readFileSync(ignore, "utf8").split(/\r?\n/)
+    : [];
+  if (!rules.includes("*") || rules.some((rule) => rule.startsWith("!")))
+    throw new Error("Ignored directory does not ignore everything in it");
+}
+
 const INSPECT_LEFTOVER_NAME =
   /^\.forge-inspect-(?:([1-9]\d*)-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const INSPECT_LEFTOVER_FILES = new Set([

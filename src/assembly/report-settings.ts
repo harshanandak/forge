@@ -11,7 +11,7 @@ import { createConfig, yamlConfigCodec } from "./config.ts";
 import { PROJECT_ID_PATTERN, readProjectManifest } from "./project-manifest.ts";
 import { idPrefixObservation } from "./providers.ts";
 import { REPORT_ACTOR } from "./reports.ts";
-import { LocalState, type DeviceUpgrade } from "./state.ts";
+import { LocalState, type UpgradeHandling } from "./state.ts";
 
 const NAMESPACE = "~builtin/forge-report-settings-v1";
 const KEY = "settings";
@@ -236,7 +236,7 @@ export async function prepareReportSettings(
   input: ReportConfiguration,
   home: string | undefined,
   signal?: AbortSignal,
-  upgrade?: DeviceUpgrade,
+  upgrade?: UpgradeHandling,
 ): Promise<PreparedSettings> {
   const { level, fingerprint, issue, tracker: requestedTracker } = input;
   if ((fingerprint === undefined) !== (issue === undefined))
