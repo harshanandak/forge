@@ -551,13 +551,6 @@ export async function selectCloud(
     const signal = deps.signal
       ? AbortSignal.any([deps.signal, deadline])
       : deadline;
-    const expired = new Promise<never>((_resolve, reject) => {
-      deadline.addEventListener(
-        "abort",
-        () => reject(deadline.reason as Error),
-        { once: true },
-      );
-    });
     const http = createCloudHttp({
       origin,
       project,
@@ -621,7 +614,14 @@ export async function selectCloud(
           },
           valid,
         ),
-        expired,
+        new Promise<never>((_resolve, reject) => {
+          deadline.throwIfAborted();
+          deadline.addEventListener(
+            "abort",
+            () => reject(deadline.reason as Error),
+            { once: true },
+          );
+        }),
       ]);
       budget.remaining();
     } catch (error) {
