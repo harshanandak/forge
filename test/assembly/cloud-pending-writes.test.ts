@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { confirmWrite, delivery } from "../../src/assembly/write-delivery.ts";
 import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { pendingWrite } from "../../src/assembly/cloud-pending-writes.ts";
 import type { Warning } from "../../src/generated/types.ts";
@@ -191,3 +192,32 @@ for (const mode of ["mixed", "protected", "legacy"]) {
     }
   });
 }
+
+test("delivered write cleanup survives abort after the reply", async () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const now = Date.now();
+    const warnings: Warning[] = [];
+    const controller = new AbortController();
+    const pending = await pendingWrite(
+      files,
+      "comment",
+      "actor",
+      entry(now),
+      "one",
+      now,
+      warnings,
+      controller.signal,
+      true,
+    );
+    const waiting: (() => Promise<void>)[] = [];
+    await delivery.run(waiting, () => confirmWrite(pending!.clear));
+    controller.abort();
+    await waiting[0]!();
+    expect(files.read("pending-writes.json")).toBe("[]");
+    expect(warnings).toHaveLength(0);
+  } finally {
+    s.close();
+  }
+});

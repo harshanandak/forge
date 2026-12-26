@@ -583,3 +583,95 @@ test("a cloud issue comment on a missing issue returns NOT_FOUND twice and clear
     }
   });
 }, 30000);
+
+for (const mode of ["CLI", "MCP"])
+  test(
+    `${mode} warns only on stderr when cleanup fails after a successful reply`,
+    () =>
+      withLoopbackHost(async (a, origin, connect) => {
+        await connect(origin);
+        const script = `
+        import {readdirSync, renameSync, mkdirSync} from "node:fs";
+        import {join} from "node:path";
+        const root = process.env.FORGE_DEVICE_ROOT;
+        const write = process.stdout.write;
+        process.stdout.write = function(chunk, ...rest) {
+          if (String(chunk).includes('"ok":true')) {
+            const file = readdirSync(root, {recursive:true}).find(p => p.endsWith("pending-writes.json"));
+            if (file) {
+              const path = join(root, file);
+              renameSync(path, path + ".saved");
+              mkdirSync(path);
+            }
+          }
+          return write.call(this, chunk, ...rest);
+        };
+      `;
+        const input = { title: "cleanup", kind: "task" };
+        const messages = [
+          {
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "cleanup", version: "1" },
+            },
+          },
+          { method: "notifications/initialized" },
+          {
+            id: 2,
+            method: "tools/call",
+            params: { name: "issue_create", arguments: input },
+          },
+        ];
+        const mcp = mode === "MCP";
+        const out = await spawnCapture(
+          "node",
+          [
+            "--import",
+            "data:text/javascript," + encodeURIComponent(script),
+            bin,
+            ...(mcp
+              ? ["--mcp"]
+              : ["issue", "create", "--input", JSON.stringify(input)]),
+          ],
+          {
+            cwd: a.cwd,
+            env: a.env,
+            timeout: 20000,
+            ...(mcp
+              ? {
+                  input: messages
+                    .map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n")
+                    .join(""),
+                }
+              : {}),
+          },
+        );
+        expect(out.status).toBe(0);
+        const replies = out.stdout
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                id?: number;
+                result?: { structuredContent: ResultEnvelope };
+              },
+          );
+        expect(replies).toHaveLength(mcp ? 2 : 1);
+        expect(
+          mcp
+            ? replies.find((r) => r.id === 2)?.result?.structuredContent
+            : replies[0],
+        ).toMatchObject({ ok: true, op: "issue.create" });
+        expect(out.stdout).not.toContain("WRITE_RECOVERY_OFF");
+        expect(out.stderr.trim().split("\n")).toHaveLength(1);
+        expect(out.stderr).toContain("WRITE_RECOVERY_OFF");
+        expect(out.stderr).toContain("write succeeded");
+        expect(out.stderr).toContain("recovery record");
+        expect(out.stderr).toContain("intent_id");
+      }),
+    30000,
+  );
