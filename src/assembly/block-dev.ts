@@ -54,7 +54,11 @@ export interface BlockDevHooks {
   ) => Promise<void>;
 }
 
-function toForgeError(error: unknown, folder: string, path: string): ForgeError {
+function toForgeError(
+  error: unknown,
+  folder: string,
+  path: string,
+): ForgeError {
   const hide = (text: string) => text.replaceAll(folder, path);
   if (error instanceof ForgeFailure)
     return { ...error.error, message: hide(error.error.message) };
