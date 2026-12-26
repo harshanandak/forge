@@ -1962,7 +1962,9 @@ for (const [name, open] of [
       ] as const) {
         slow = true;
         const timeout = await m.call(op, input);
-        expect(timeout.error?.repair).toContain("may have been saved");
+        expect(!timeout.ok && timeout.error.repair).toContain(
+          "may have been saved",
+        );
         expect(timeout).toMatchObject({
           ok: false,
           error: {
