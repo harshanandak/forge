@@ -199,10 +199,10 @@ function checkedListing<T>(
     });
   function verify() {
     const current = resolveIn(root, path, links);
-    const after = lstatSync(current, { bigint: true });
+    const after = lstatSync(current, { bigint: true, throwIfNoEntry: false });
     if (
       current !== target ||
-      !after.isDirectory() ||
+      !after?.isDirectory() ||
       (before.ino !== 0n && after.ino !== 0n && !sameFile(before, after))
     )
       throw escape(path, "directory changed during listing");
