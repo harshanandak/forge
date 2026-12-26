@@ -79,18 +79,30 @@ function checkGraph(
 type DependencyReader = (id: string) => readonly string[] | undefined;
 
 export function checkedDepInput(input: unknown): Fields {
- if (validateWithSchema(DepInput,input).length)
- throw fail("INPUT_INVALID","input must be { id, target, action, expectRevision } with valid issue ids");
- return input as Fields;
+  if (validateWithSchema(DepInput, input).length)
+    throw fail(
+      "INPUT_INVALID",
+      "input must be { id, target, action, expectRevision } with valid issue ids",
+    );
+  return input as Fields;
 }
 
 export function changedDependencies(
- read: DependencyReader, id: string, current: readonly string[], target:string, action:Fields["action"], prefix:string
-){
- const dependsOn = action === "add" ? [...new Set([...current,target])] : current.filter(dependency=>dependency!==target);
- if(dependsOn.length>MAX_DEPENDENCIES) throw fail("INPUT_INVALID","At most 256 dependencies are allowed");
- checkGraph(read,id,dependsOn,prefix);
- return dependsOn;
+  read: DependencyReader,
+  id: string,
+  current: readonly string[],
+  target: string,
+  action: Fields["action"],
+  prefix: string,
+) {
+  const dependsOn =
+    action === "add"
+      ? [...new Set([...current, target])]
+      : current.filter((dependency) => dependency !== target);
+  if (dependsOn.length > MAX_DEPENDENCIES)
+    throw fail("INPUT_INVALID", "At most 256 dependencies are allowed");
+  checkGraph(read, id, dependsOn, prefix);
+  return dependsOn;
 }
 
 /** Adds or removes one dependency of one issue, or returns the recorded answer while the caller still holds its lease. */
@@ -119,10 +131,19 @@ export function depIssue(
         { ...owner.get(NAMESPACE, held.subject)! },
         id,
       );
-      const dependsOn = changedDependencies(next=>{
- const record=owner.get(NAMESPACE,`issue:${next}`);
- return record===undefined?undefined:checkedValue({...record},next).dependsOn;
- },id,current.dependsOn,target,action,prefix);
+      const dependsOn = changedDependencies(
+        (next) => {
+          const record = owner.get(NAMESPACE, `issue:${next}`);
+          return record === undefined
+            ? undefined
+            : checkedValue({ ...record }, next).dependsOn;
+        },
+        id,
+        current.dependsOn,
+        target,
+        action,
+        prefix,
+      );
       const written = owner.put(
         NAMESPACE,
         held.subject,

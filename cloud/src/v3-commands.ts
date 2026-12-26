@@ -847,32 +847,48 @@ const commands: Readonly<Record<string, Command>> = {
     },
   },
   "issue.dep": {
- refusalCodes:["NOT_FOUND"],
- write(state){
- const {image,call,prefix,now}=state;
- store.countWork(image,"decisions.typed");
- const {id:given,target,action,expectRevision}=checkedDepInput(call.input);
- const basis={stage:"state",id:given,prefix} as const;
- const exists=linkDecision(image,basis);
- if("refusal" in exists) throw new CommandRefusal(exists.refusal,basis);
- const id=storedId(given,prefix,minted(image));
- const patch={target:storedId(target,prefix,minted(image)),action};
- const {holder,generation}=fence(call.context,id,call.op);
- const decided=updateDecision(image,{...basis,expectRevision,holder,generation},now);
- if("refusal" in decided) throw new ForgeFailure(decided.refusal);
- const {key,current,lease}=decided;
- try{
- return depEffect({key,prefix,expectRevision,patch},current,now,lease,image.load);
- }catch(error){
- if(error instanceof ForgeFailure) throw new CommandRefusal(error.error,basis,false);
- throw error;
- }
- },
- replay(state){
- const {id}=checkedDepInput(state.call.input);
- updateLease(state,`work-${id.replace(/^.*-/,"")}`,true);
- },
- },
+    refusalCodes: ["NOT_FOUND"],
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      const {
+        id: given,
+        target,
+        action,
+        expectRevision,
+      } = checkedDepInput(call.input);
+      const basis = { stage: "state", id: given, prefix } as const;
+      const exists = linkDecision(image, basis);
+      if ("refusal" in exists) throw new CommandRefusal(exists.refusal, basis);
+      const id = storedId(given, prefix, minted(image));
+      const patch = { target: storedId(target, prefix, minted(image)), action };
+      const { holder, generation } = fence(call.context, id, call.op);
+      const decided = updateDecision(
+        image,
+        { ...basis, expectRevision, holder, generation },
+        now,
+      );
+      if ("refusal" in decided) throw new ForgeFailure(decided.refusal);
+      const { key, current, lease } = decided;
+      try {
+        return depEffect(
+          { key, prefix, expectRevision, patch },
+          current,
+          now,
+          lease,
+          image.load,
+        );
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          throw new CommandRefusal(error.error, basis, false);
+        throw error;
+      }
+    },
+    replay(state) {
+      const { id } = checkedDepInput(state.call.input);
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
+    },
+  },
   "issue.update": {
     refusalCodes: UPDATE_REFUSALS,
     write(state) {

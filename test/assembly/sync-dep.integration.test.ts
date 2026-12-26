@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -146,15 +141,31 @@ test("two connected clients see dependency changes through serve", async () => {
     const create = async (c: typeof a, title: string) =>
       String((await c.issue("create", { title, kind: "task" }))["id"]);
     const id = await create(a, "seed");
- const target=await create(b,"target");
- await a.issue("claim",{id});
- await a.call(["issue","dep","--id",id,"--target",target,"--action","add","--expect-revision","1"]);
- expect((await b.issue("show",{id}))["dependsOn"]).toEqual([target]);
- expect(await b.issue("blocked")).toMatchObject({items:[{id}]});
- await a.issue("dep",{id,target,action:"remove",expectRevision:2});
- await a.issue("release",{id});
- expect((await b.issue("show",{id}))["dependsOn"]).toEqual([]);
- expect(await b.issue("blocked")).toMatchObject({items:[]});
- expect((await b.issue("ready"))["items"]).toContainEqual(expect.objectContaining({id}));
- } finally {await stop();rmSync(dir,{recursive:true,force:true});}
-},30000);
+    const target = await create(b, "target");
+    await a.issue("claim", { id });
+    await a.call([
+      "issue",
+      "dep",
+      "--id",
+      id,
+      "--target",
+      target,
+      "--action",
+      "add",
+      "--expect-revision",
+      "1",
+    ]);
+    expect((await b.issue("show", { id }))["dependsOn"]).toEqual([target]);
+    expect(await b.issue("blocked")).toMatchObject({ items: [{ id }] });
+    await a.issue("dep", { id, target, action: "remove", expectRevision: 2 });
+    await a.issue("release", { id });
+    expect((await b.issue("show", { id }))["dependsOn"]).toEqual([]);
+    expect(await b.issue("blocked")).toMatchObject({ items: [] });
+    expect((await b.issue("ready"))["items"]).toContainEqual(
+      expect.objectContaining({ id }),
+    );
+  } finally {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);

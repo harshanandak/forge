@@ -2632,42 +2632,97 @@ test(
   timeout,
 );
 
-test("v3 dependency edits fence revisions and replay only under the live lease", async () => {
- const f = guardFixture(env);
- using _db = f.db;
- await provision(f);
- await send(f,create);
- await send(f,create,"tablet");
- const input={id:"forge-1",target:"forge-2",action:"add",expectRevision:1};
- const dep={...update,op:"issue.dep",requestId:"dep",input};
- const change=(patch:object,requestId="dep")=>send(f,{...dep,requestId,input:{...input,...patch}});
- refused(await change({id:"forge-9",target:"?"},"missing"),404,"NOT_FOUND");
- refused(await change({action:"bad"},"bad"),400,"INPUT_INVALID");
- refused(await send(f,dep),409,"LEASE_NOT_HELD");
- await rawClaim(f);
- refused(await send(f,{...dep,context:{...holder,leaseGeneration:2}}),409,"LEASE_STALE");
- refused(await change({expectRevision:2}),409,"REVISION_CONFLICT");
- refused(await change({target:"forge-3"}),404,"NOT_FOUND");
- refused(await change({target:"forge-1"}),409,"INPUT_CONFLICT");
- const first=await send(f,dep);
- expect(first.body).toMatchObject({result:{revision:2,dependsOn:["forge-2"]}});
- refused(await change({action:"remove"}),409,"INPUT_CONFLICT");
- expect((await change({action:"remove",expectRevision:2},"remove")).body).toMatchObject({result:{revision:3,dependsOn:[]}});
- expect(await send(f,dep)).toEqual(first);
- setSystemTime(time+ttlMs+1);
- refused(await send(f,dep),409,"LEASE_STALE");
- refused(await change({expectRevision:3},"expired"),409,"LEASE_EXPIRED");
-},timeout);
+test(
+  "v3 dependency edits fence revisions and replay only under the live lease",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    await send(f, create);
+    await send(f, create, "tablet");
+    const input = {
+      id: "forge-1",
+      target: "forge-2",
+      action: "add",
+      expectRevision: 1,
+    };
+    const dep = { ...update, op: "issue.dep", requestId: "dep", input };
+    const change = (patch: object, requestId = "dep") =>
+      send(f, { ...dep, requestId, input: { ...input, ...patch } });
+    refused(
+      await change({ id: "forge-9", target: "?" }, "missing"),
+      404,
+      "NOT_FOUND",
+    );
+    refused(await change({ action: "bad" }, "bad"), 400, "INPUT_INVALID");
+    refused(await send(f, dep), 409, "LEASE_NOT_HELD");
+    await rawClaim(f);
+    refused(
+      await send(f, { ...dep, context: { ...holder, leaseGeneration: 2 } }),
+      409,
+      "LEASE_STALE",
+    );
+    refused(await change({ expectRevision: 2 }), 409, "REVISION_CONFLICT");
+    refused(await change({ target: "forge-3" }), 404, "NOT_FOUND");
+    refused(await change({ target: "forge-1" }), 409, "INPUT_CONFLICT");
+    const first = await send(f, dep);
+    expect(first.body).toMatchObject({
+      result: { revision: 2, dependsOn: ["forge-2"] },
+    });
+    refused(await change({ action: "remove" }), 409, "INPUT_CONFLICT");
+    expect(
+      (await change({ action: "remove", expectRevision: 2 }, "remove")).body,
+    ).toMatchObject({ result: { revision: 3, dependsOn: [] } });
+    expect(await send(f, dep)).toEqual(first);
+    setSystemTime(time + ttlMs + 1);
+    refused(await send(f, dep), 409, "LEASE_STALE");
+    refused(
+      await change({ expectRevision: 3 }, "expired"),
+      409,
+      "LEASE_EXPIRED",
+    );
+  },
+  timeout,
+);
 
-test("dependency graph repairs dangling edges, rejects cycles and bounds reads and fanout",async()=>{
- const {changedDependencies:change}=await import("../../cloud/src/issue-dep.ts");
- const missing=()=>undefined;
- expect(change(missing,"work-1",["work-2"],"work-2","remove","forge")).toEqual([]);
- expect(()=>change(missing,"work-1",["work-2","work-3"],"work-2","remove","forge")).toThrow("Issue forge-3 was not found");
- expect(()=>change(()=>["work-1"],"work-1",[],"work-2","add","forge")).toThrow("cycle");
- const full=Array.from({length:256},(_,i)=>"work-"+(i+2));
- expect(()=>change(missing,"work-1",full,"work-258","add","forge")).toThrow("At most 256");
- let reads=0;
- expect(()=>change(()=>["work-"+(++reads+2)],"work-1",[],"work-2","add","forge")).toThrow("read budget");
- expect(reads).toBe(10000);
-},timeout);
+test(
+  "dependency graph repairs dangling edges, rejects cycles and bounds reads and fanout",
+  async () => {
+    const { changedDependencies: change } =
+      await import("../../cloud/src/issue-dep.ts");
+    const missing = () => undefined;
+    expect(
+      change(missing, "work-1", ["work-2"], "work-2", "remove", "forge"),
+    ).toEqual([]);
+    expect(() =>
+      change(
+        missing,
+        "work-1",
+        ["work-2", "work-3"],
+        "work-2",
+        "remove",
+        "forge",
+      ),
+    ).toThrow("Issue forge-3 was not found");
+    expect(() =>
+      change(() => ["work-1"], "work-1", [], "work-2", "add", "forge"),
+    ).toThrow("cycle");
+    const full = Array.from({ length: 256 }, (_, i) => "work-" + (i + 2));
+    expect(() =>
+      change(missing, "work-1", full, "work-258", "add", "forge"),
+    ).toThrow("At most 256");
+    let reads = 0;
+    expect(() =>
+      change(
+        () => ["work-" + (++reads + 2)],
+        "work-1",
+        [],
+        "work-2",
+        "add",
+        "forge",
+      ),
+    ).toThrow("read budget");
+    expect(reads).toBe(10000);
+  },
+  timeout,
+);

@@ -284,7 +284,8 @@ export function linkDecision(image: V3Image, basis: LinkBasis | CommentBasis) {
     const id = storedId(given, prefix, minted(image));
     if (image.load("record", `r${id.slice(5)}`) === undefined)
       throw fail("NOT_FOUND", `Issue ${given} was not found`);
-    if ("urlValid" in basis && !basis.urlValid) throw fail("INPUT_INVALID", LINK_URL_INVALID);
+    if ("urlValid" in basis && !basis.urlValid)
+      throw fail("INPUT_INVALID", LINK_URL_INVALID);
     return {};
   });
 }
