@@ -378,6 +378,8 @@ export interface PrivateDeviceRoot {
   close(): void;
 }
 
+export class MissingDeviceRoot extends Error {}
+
 export function holdPrivateDeviceRoot(
   path: string,
   security: PrivateFileGuard | undefined,
@@ -388,7 +390,8 @@ export function holdPrivateDeviceRoot(
     if (!security) throw new Error(deviceRecordOpenFailure);
     const location = prepareWindowsDevicePath(root, security, true);
     try {
-      if (location.missing) throw new Error(deviceRecordOpenFailure);
+      if (location.missing)
+        throw new MissingDeviceRoot(deviceRecordOpenFailure);
       prepareDeviceDirectories(location.root, true);
       security.directory(location.root);
       return location;
@@ -397,8 +400,19 @@ export function holdPrivateDeviceRoot(
       throw error;
     }
   }
-  if (process.geteuid?.() === undefined || realpathSync.native(root) !== root)
+  if (process.geteuid?.() === undefined)
     throw new Error(deviceRecordOpenFailure);
+  try {
+    if (realpathSync.native(root) !== root)
+      throw new Error(deviceRecordOpenFailure);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      !lstatSync(root, { throwIfNoEntry: false })
+    )
+      throw new MissingDeviceRoot(deviceRecordOpenFailure);
+    throw error;
+  }
   prepareDeviceDirectories(root, true);
   const fd = openSync(
     root,

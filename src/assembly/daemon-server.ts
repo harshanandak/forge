@@ -25,10 +25,13 @@ import { createForgeEngine, type ForgeEngine } from "./engine.ts";
 import { clearDaemonLaunchMarker } from "./daemon-files.ts";
 import { openPrivateDeviceRoot } from "./state.ts";
 
+import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
 import { UnsafeDeviceAncestor } from "../adapters/store-sqlite/windows-device-path.ts";
 import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
 
 export function daemonStartFailure(error: unknown): string {
+  if (error instanceof MissingDeviceRoot)
+    return `The device folder is missing. Let Forge create it by saving a note, then start the daemon. In PowerShell or sh, run: echo '{"text":"Device initialized","level":"device"}' | forge memory add --input -`;
   if (error instanceof UnsafeDeviceAncestor)
     return error.description() + "; " + error.remedy;
   if (error instanceof NonPrivateDeviceFolder)
