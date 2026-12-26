@@ -128,24 +128,16 @@ export async function doctor(
   }
   const unix = platform === "linux" || platform === "darwin";
   const df = unix ? await read("/bin/df", ["-P"]) : undefined;
-  const rows = df
-    ?.split("\n")
-    .slice(1)
-    .map((line) =>
-      /^.+?\s+\d+\s+-?\d+\s+-?\d+\s+(?:(\d+)%|-)\s+(\/.*)$/.exec(line),
+  const rows = df?.split("\n").slice(1);
+  const valid =
+    rows?.length &&
+    rows.every((line) =>
+      /^.+?\s+\d+\s+-?\d+\s+-?\d+\s+(?:\d+%|-)\s+\/.*$/.test(line),
     );
-  const mounts = rows
-    ?.flatMap((m) =>
-      m
-        ? [{ path: m[2]!, used: m[1] === undefined ? undefined : Number(m[1]) }]
-        : [],
-    )
-    .sort((a, b) => b.path.length - a.path.length);
-  const valid = mounts?.length && mounts.length === rows?.length;
   checks.filesystems = {
     status: !unix ? unavailable : valid ? "pass" : unfinished,
   };
-  const locate = `
+  const measure = `
     const fs = require("node:fs");
     const [project, device] = process.argv.slice(1);
     let parent = device;
@@ -153,28 +145,24 @@ export async function doctor(
       parent = require("node:path").dirname(parent);
     for (const path of [project, parent]) {
       if (!fs.statSync(path).isDirectory()) throw Error();
-      process.stdout.write(fs.realpathSync.native(path) + String.fromCharCode(0));
+      const {blocks, bfree, bavail} = fs.statfsSync(path);
+      const used = blocks - bfree;
+      const total = used + bavail;
+      const percent = Math.ceil(100 * used / total);
+      if (!total || ![blocks, bfree, bavail, used, total, percent].every(Number.isFinite)) throw Error();
+      console.log(percent);
     }
   `;
-  const locations = valid
-    ? await read(process.execPath, ["-e", locate, root, device])
+  const reading = unix
+    ? await read(process.execPath, ["-e", measure, root, device])
     : undefined;
-  const paths = locations?.split("\0") ?? [];
-  if (paths.pop() !== "" || !paths.every((path) => path.startsWith("/")))
-    paths.length = 0;
-  const usage = paths.map(
-    (path) =>
-      mounts?.find(
-        (m) =>
-          m.path === "/" || path === m.path || path.startsWith(m.path + "/"),
-      )?.used,
-  );
+  const usage = reading?.split("\n").map(Number) ?? [];
   checks.disk = {
     status: !unix
       ? unavailable
-      : usage.length !== 2 || usage.includes(undefined)
+      : usage.length !== 2 || !usage.every(Number.isFinite)
         ? unfinished
-        : usage.some((n) => n! >= 95)
+        : usage.some((n) => n >= 95)
           ? "failed"
           : "pass",
   };

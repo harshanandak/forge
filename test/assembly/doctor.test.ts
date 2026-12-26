@@ -17,6 +17,7 @@ async function probe(
     kills?: string;
     stopped?: boolean;
     used?: number | "-";
+    projectUsed?: number | "-";
     extra?: string;
     platform?: NodeJS.Platform;
     hang?: string;
@@ -35,7 +36,7 @@ async function probe(
       time += options.elapsed ?? 0;
       const stdout =
         args[0] === "-e"
-          ? "/project\0/device\0"
+          ? [options.projectUsed ?? 94, options.used ?? 94].join("\n")
           : path.endsWith("/df")
             ? "Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100 90 10 94% /\ndev 100 95 5 " +
               (options.used === "-" ? "-" : (options.used ?? 94) + "%") +
@@ -167,7 +168,7 @@ test("unknown usage on another mount does not obscure measured disks", async () 
   });
 });
 test("unknown usage on the project mount leaves only disk unfinished", async () => {
-  const r = await probe({ extra: "none 0 0 0 - /project" });
+  const r = await probe({ projectUsed: "-", extra: "none 0 0 0 - /project" });
   expect(r.code).toBe(2);
   expect(r.value.result).toMatchObject({
     checks: {
