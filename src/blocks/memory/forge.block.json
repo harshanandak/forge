@@ -82,6 +82,17 @@
       "stability": "stable",
       "timeoutMs": 5000
     },
+    "memory.diff": {
+      "input": "schemas/diff.input.json",
+      "output": "schemas/diff.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["id"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.propose-forget": {
       "input": "schemas/propose-forget.input.json",
       "output": "schemas/propose-forget.output.json",

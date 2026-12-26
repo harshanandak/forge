@@ -35,6 +35,7 @@ declare const fail: (
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
   require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
+const { memoryDiff } = require("./history.ts") as typeof import("./history.ts");
 const {
   SNAPSHOT_REV_INVALID_MESSAGE,
   SNAPSHOT_REV_PATTERN,
@@ -4806,4 +4807,20 @@ module.exports = {
       decisions,
     };
   },
+  "memory.diff": (args: Parameters<typeof memoryDiff>[0]) =>
+    memoryDiff(args, historyDeps),
+};
+
+const historyDeps: import("./history.ts").HistoryDeps = {
+  ownProject: (services) => ownProject(services as Services),
+  sourceFor: (services, id) => sourceFor(services as Services, id),
+  followMoved: (source, record, project) =>
+    followMoved(source, record, project),
+  noteKey,
+  label: (source) => label(source),
+  fence: (text, source, at) => fence(text, source, at),
+  audit: (approval, source) => audit(approval as NoteValue["approval"], source),
+  qualified,
+  qualifiedLinks,
+  canonical,
 };
