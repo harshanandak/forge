@@ -28,7 +28,7 @@ function device(d: Device) {
   check(d && text(d.id) && d.key instanceof Uint8Array && d.key.length === 32);
 }
 function members(ds: readonly Device[]) {
-  check(Array.isArray(ds) && ds.length);
+  check(Boolean(Array.isArray(ds) && ds.length));
   const ids = new Set<string>();
   for (const d of ds) {
     device(d);
