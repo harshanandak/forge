@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -11,9 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPrivateExclusive } from "../../../src/adapters/fs/durable-io.ts";
+import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import { boardTokens } from "../../../src/assembly/board/auth.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
-import type { StateOwner } from "../../../src/core/state/index.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { StateOwner } from "../../../src/core/state/index.ts";
+import type { PrivateCreation } from "../../../src/ports/private-creation.ts";
 
 const day = 86_400_000;
 const epoch = Date.parse("2026-11-01T00:00:00Z");
@@ -32,6 +34,27 @@ async function fixture(run: (state: StateOwner, root: string) => void) {
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+async function inMemory(run: (state: StateOwner) => void) {
+  const opened = await createSqliteStore(tmpdir()).open({
+    path: ":memory:",
+    readOnly: false,
+  });
+  if (!opened.ok) throw new Error(opened.unavailable.reason);
+  try {
+    const state = new StateOwner(opened.handle.value, { now: () => epoch });
+    state.initialize();
+    run(state);
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+const confirmation: PrivateCreation = {
+  durability: "confirmed",
+  release() {},
+  rollback() {},
+};
 
 test.skipIf(process.platform !== "linux")(
   "Board device state keeps only the hash and authenticates until expiry or revocation",
@@ -94,30 +117,140 @@ test.skipIf(process.platform !== "linux")(
   5_000,
 );
 
-test.skipIf(process.platform !== "linux")(
-  "A failed Board token commit rolls back the private file and leaves no active token",
+test(
+  "forge-2372: a failed store commit preserves the storage error and leaves the output available for retry",
   () =>
-    fixture((state, root) => {
-      const path = join(root, "token");
-      const tokens = boardTokens(state, randomUUID());
-      let fileExistedAtCommit = false;
-      const put = spyOn(state, "put").mockImplementation(() => {
-        fileExistedAtCommit = existsSync(path);
-        throw new Error("Injected commit failure");
+    inMemory((state) => {
+      const tokens = boardTokens(state, "project", () => epoch);
+      const storageError = new Error("Injected storage write failure");
+      const put = spyOn(state, "put").mockImplementationOnce(() => {
+        throw storageError;
       });
+      let file: string | undefined;
+      const publish = (bytes: Uint8Array): PrivateCreation => {
+        if (file) throw new Error("Output already exists");
+        file = Buffer.from(bytes).toString("ascii");
+        return {
+          ...confirmation,
+          rollback() {
+            throw new Error("Injected quarantine directory failure");
+          },
+        };
+      };
       try {
-        expect(() =>
-          tokens.create("worker", "agent", writer, (bytes) =>
-            createPrivateExclusive(path, bytes),
-          ),
-        ).toThrow("Could not store the Board token.");
+        expect(() => tokens.create("worker", "agent", writer, publish)).toThrow(
+          storageError,
+        );
       } finally {
         put.mockRestore();
       }
-      expect(fileExistedAtCommit).toBe(true);
-      expect(existsSync(path)).toBe(false);
+      expect(file === undefined).toBe(true);
       expect(tokens.list()).toEqual([]);
       expect(state.events(namespace)).toEqual([]);
+      const { durability: _, ...created } = tokens.create(
+        "worker",
+        "agent",
+        writer,
+        publish,
+      );
+      expect(tokens.authenticate(`Bearer ${file}`)).toEqual(created);
+    }),
+  5_000,
+);
+
+test(
+  "forge-2373: an interruption after publishing leaves an authenticating file and a recoverable retry",
+  () =>
+    inMemory((state) => {
+      const tokens = boardTokens(state, "project", () => epoch);
+      let file: string | undefined;
+      const publish = (bytes: Uint8Array): PrivateCreation => {
+        if (file)
+          throw new ForgeFailure(
+            {
+              code: "ACCOUNT_INTEGRITY",
+              message: "Private file exists",
+              retry: "never",
+            },
+            "private-create-conflict",
+          );
+        file = Buffer.from(bytes).toString("ascii");
+        throw new Error("Injected interruption after publication");
+      };
+      expect(() => tokens.create("worker", "agent", writer, publish)).toThrow();
+      const reader = boardTokens(state, "project", () => epoch);
+      const accepted = reader.authenticate(`Bearer ${file}`);
+      if (!accepted)
+        throw new Error("Could not authenticate the published token");
+      expect(accepted.name).toBe("worker");
+      let failure: unknown;
+      try {
+        tokens.create("worker", "agent", writer, publish);
+      } catch (error) {
+        failure = error;
+      }
+      if (!(failure instanceof ForgeFailure))
+        throw new Error("Expected a file conflict");
+      expect(failure.error.code).toBe("ACCOUNT_INTEGRITY");
+      expect(failure.error.repair).toContain("new output path");
+      expect(reader.authenticate(`Bearer ${file}`)).toEqual(accepted);
+      expect(reader.list()).toEqual([accepted]);
+    }),
+  5_000,
+);
+
+test(
+  "forge-2374: the losing concurrent revoke sees the revoked row and returns false",
+  () =>
+    inMemory((state) => {
+      const tokens = boardTokens(state, "project", () => epoch);
+      const peer = boardTokens(state, "project", () => epoch);
+      const { id } = tokens.create(
+        "worker",
+        "agent",
+        writer,
+        () => confirmation,
+      );
+      const commit = state.put.bind(state);
+      const put = spyOn(state, "put").mockImplementationOnce((...args) => {
+        expect(peer.revoke(id, writer)).toBe(true);
+        return commit(...args);
+      });
+      try {
+        expect(tokens.revoke(id, writer)).toBe(false);
+      } finally {
+        put.mockRestore();
+      }
+      expect(state.events(namespace)).toHaveLength(2);
+      expect(tokens.list()).toMatchObject([{ id, revoked: true }]);
+    }),
+  5_000,
+);
+
+test(
+  "forge-2375: a token that expires during the store read is refused",
+  () =>
+    inMemory((state) => {
+      let time = epoch;
+      let authorization = "";
+      const tokens = boardTokens(state, "project", () => time);
+      const { id } = tokens.create("worker", "agent", writer, (bytes) => {
+        authorization = `Bearer ${Buffer.from(bytes).toString("ascii")}`;
+        return confirmation;
+      });
+      time += 30 * day - 1;
+      expect(tokens.authenticate(authorization)?.id).toBe(id);
+      const read = state.list.bind(state);
+      const list = spyOn(state, "list").mockImplementationOnce((...args) => {
+        const rows = read(...args);
+        time++;
+        return rows;
+      });
+      try {
+        expect(tokens.authenticate(authorization)).toBeUndefined();
+      } finally {
+        list.mockRestore();
+      }
     }),
   5_000,
 );
