@@ -1050,3 +1050,27 @@ test(
   },
   timeout,
 );
+
+for (const kind of ["v2", "v3"] as const) {
+  test(`${kind} revoke keeps only leases covered through expiry`, async () => {
+    const b = await open(kind);
+    using db = b.f.db;
+    await issue(b.f, "laptop", "fixture", leaseMs);
+    expect((await b.claim("issue:equal")).status).toBe(200);
+    expect((await b.claim("issue:long", b.token, { ttlMs: leaseMs + 1 })).status).toBe(200);
+    expect((await b.f.send("revoke", { id: b.token.id })).body).toMatchObject({value:{released:["issue:long"]}});
+  }, timeout);
+
+  for (const typed of [false,true])
+    test(`${kind} replay respects token expiry after sibling renewal (typed ${typed})`, async () => {
+      const b = await open(kind);
+      using db = b.f.db;
+      const short = await issue(b.f,"laptop","fixture",leaseMs);
+      const subject = "issue:work-1";
+      if (typed) expect((await b.raw("command",{op:"issue.create",requestId:"create",input:{title:"Fixture"},context:{actor}})).status).toBe(200);
+      const claim = () => typed ? b.raw("command",{op:"issue.claim",requestId:"claim",input:{id:"forge-1",ttlSeconds:60},context:{actor,session:{id:"fixture"}}},short) : b.claim(subject,short);
+      expect((await claim()).status).toBe(200);
+      expect((await b.renew(subject,1,b.token,{ttlMs:2*leaseMs})).status).toBe(200);
+      expect(codeOf(await claim())).toBe("INPUT_INVALID");
+    },timeout);
+}
