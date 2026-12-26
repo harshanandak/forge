@@ -1,4 +1,13 @@
-import { readFile, rm, cp, lstat, stat, realpath } from "node:fs/promises";
+import {
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  cp,
+  lstat,
+  stat,
+  realpath,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import {
@@ -84,6 +93,40 @@ async function dependencyFingerprint(dir: string): Promise<string | null> {
     }
   }
   return hash.digest("hex");
+}
+async function modulesTreeDigest(modulesPath: string): Promise<string | null> {
+  try {
+    const rootInfo = await lstat(modulesPath);
+    if (!rootInfo.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const hash = createHash("sha256");
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        hash.update(`L\0${rel}\0${await readlink(full)}\0`);
+      } else if (info.isDirectory()) {
+        hash.update(`D\0${rel}\0`);
+        await walk(full, rel);
+      } else if (info.isFile()) {
+        hash.update(`F\0${rel}\0${info.size}\0${info.mtimeMs}\0`);
+      } else {
+        throw new Error("Unsupported entry in node_modules");
+      }
+    }
+  };
+  try {
+    await walk(modulesPath, "");
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
 }
 export async function admit(
   input: {
@@ -291,13 +334,13 @@ export async function admit(
     const reuseModules =
       dependencies.setup === undefined && !guardTouchesModules;
     let installedFingerprint: string | null = null;
-    let installedModulesMtime: number | null = null;
+    let installedModulesDigest: string | null = null;
     for (const [index, row] of rows.entries()) {
       current = row;
       if (index === 2) {
         await wt("apply", "--reverse", resolve(root, input.patch));
         installedFingerprint = null;
-        installedModulesMtime = null;
+        installedModulesDigest = null;
       }
       if (index === 4 && reuseModules) {
         row.seconds = Math.max(rows[0]!.seconds, rows[2]!.seconds);
@@ -339,17 +382,15 @@ export async function admit(
         if (reuseModules) {
           const nextFingerprint = await dependencyFingerprint(worktree);
           const modulesPath = join(worktree, "node_modules");
-          const modulesStat = await stat(modulesPath).catch(() => undefined);
-          const cacheStat = await stat(join(modulesPath, ".cache")).catch(
-            () => undefined,
-          );
-          const canReuse =
+          const currentDigest =
             installedFingerprint !== null &&
             nextFingerprint !== null &&
             nextFingerprint === installedFingerprint &&
-            modulesStat?.isDirectory() === true &&
-            modulesStat.mtimeMs === installedModulesMtime &&
-            cacheStat === undefined;
+            installedModulesDigest !== null
+              ? await modulesTreeDigest(modulesPath)
+              : null;
+          const canReuse =
+            currentDigest !== null && currentDigest === installedModulesDigest;
           if (!canReuse) {
             await rm(modulesPath, {
               recursive: true,
@@ -357,13 +398,13 @@ export async function admit(
               maxRetries: 3,
             });
             installedFingerprint = null;
-            installedModulesMtime = null;
+            installedModulesDigest = null;
             await setup();
             if (nextFingerprint !== null) {
-              const freshStat = await stat(modulesPath).catch(() => undefined);
-              if (freshStat?.isDirectory()) {
+              const freshDigest = await modulesTreeDigest(modulesPath);
+              if (freshDigest !== null) {
                 installedFingerprint = nextFingerprint;
-                installedModulesMtime = freshStat.mtimeMs;
+                installedModulesDigest = freshDigest;
               }
             }
           }
