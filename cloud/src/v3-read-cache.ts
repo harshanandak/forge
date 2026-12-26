@@ -13,7 +13,7 @@ export interface ReadImageStamp {
 }
 
 export const canUseReadCache = (image: V3Image): boolean =>
-  !image.stale && image.staged.length === 0;
+  !image.stale && image.staged?.length === 0;
 
 export function readStampOf(
   image: V3Image,
@@ -47,7 +47,7 @@ export function sameReadStamp(
 
 export interface BoundedImageCache<T> {
   get(image: V3Image): T | undefined;
-  set(image: V3Image, value: T, bytes: number): boolean;
+  set(image: V3Image, value: T, bytes: number): void;
   delete(image: V3Image): void;
   bytes(): number;
   count(): number;
@@ -98,8 +98,7 @@ export function createBoundedImageCache<T>(
     },
     set(image, value, bytes) {
       remove(image);
-      if (!Number.isFinite(bytes) || bytes < 0 || bytes > budgetBytes)
-        return false;
+      if (!Number.isFinite(bytes) || bytes < 0) return;
       sweep();
       while (totalBytes + bytes > budgetBytes && lru.size > 0) {
         const oldest = lru.entries().next().value;
@@ -113,7 +112,6 @@ export function createBoundedImageCache<T>(
       byImage.set(image, { value, bytes, token });
       lru.set(token, { ref: new WeakRef(image), bytes });
       totalBytes += bytes;
-      return true;
     },
     delete: remove,
     bytes: () => (sweep(), totalBytes),

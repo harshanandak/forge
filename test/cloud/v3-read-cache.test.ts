@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,12 +184,18 @@ function syntheticSlotImage(now: number) {
     length: JSON.stringify(issueVal).length,
   };
   record.set("r1", issueSlot);
+  record.set("r2", issueSlot);
+  values.set("record:r2", {
+    slot: issueSlot,
+    value: { ...issueVal, id: "work-2" },
+  });
   values.set("record:r1", { slot: issueSlot, value: issueVal });
   for (let i = 1; i <= 3; i++) {
     const ckey = `c1.${i}`;
     const cval = {
       id: "work-1",
       body: `Body ${i}`,
+      updatedBy: { kind: "agent", id: "tester" },
       updatedAt: ts,
     };
     const cslot = {
@@ -204,6 +210,7 @@ function syntheticSlotImage(now: number) {
       id: "work-1",
       relation: "related",
       url: `https://example.com/${i}`,
+      updatedBy: { kind: "agent", id: "tester" },
       updatedAt: ts,
     };
     const lslot = {
@@ -226,41 +233,40 @@ function syntheticSlotImage(now: number) {
   return { db, image, close };
 }
 
-test("createBoundedImageCache enforces isolate-wide byte budget via LRU eviction and refuses oversized entries", () => {
+test("createBoundedImageCache enforces isolate-wide byte budget via LRU eviction and retains the newest oversized entry", () => {
   const cache = createBoundedImageCache<string>(100);
   const a = baseImage({}, new Map(), 1);
   const b = baseImage({}, new Map(), 2);
   const c = baseImage({}, new Map(), 3);
   const big = baseImage({}, new Map(), 4);
 
-  expect(cache.set(a, "a", 40)).toBe(true);
-  expect(cache.set(b, "b", 40)).toBe(true);
+  cache.set(a, "a", 40);
+  cache.set(b, "b", 40);
   expect(cache.bytes()).toBe(80);
   expect(cache.count()).toBe(2);
 
   expect(cache.get(a)).toBe("a");
-  expect(cache.set(c, "c", 40)).toBe(true);
+  cache.set(c, "c", 40);
   expect(cache.get(b)).toBeUndefined();
   expect(cache.get(a)).toBe("a");
   expect(cache.get(c)).toBe("c");
   expect(cache.bytes()).toBe(80);
 
-  expect(cache.set(big, "big", 101)).toBe(false);
-  expect(cache.get(big)).toBeUndefined();
-  expect(cache.count()).toBe(2);
-
-  expect(cache.set(a, "a-huge", 101)).toBe(false);
-  expect(cache.get(a)).toBeUndefined();
-  expect(cache.bytes()).toBe(40);
+  cache.set(big, "big", 101);
+  expect(cache.get(big)).toBe("big");
   expect(cache.count()).toBe(1);
-
-  expect(cache.set(c, "c-neg", -1)).toBe(false);
+  expect(cache.bytes()).toBe(101);
+  cache.set(c, "c", 40);
+  expect(cache.get(big)).toBeUndefined();
+  cache.set(a, "invalid", Infinity);
+  expect(cache.get(a)).toBeUndefined();
+  cache.set(c, "c-neg", -1);
   expect(cache.get(c)).toBeUndefined();
   expect(cache.bytes()).toBe(0);
   expect(cache.count()).toBe(0);
 
   const probe = createBoundedImageCache<string>(100, true);
-  expect(probe.set(a, "held", 25)).toBe(true);
+  probe.set(a, "held", 25);
   expect(probe.count()).toBe(1);
   dropV3ReadCaches(a);
   expect(probe.get(a)).toBeUndefined();
@@ -326,7 +332,12 @@ test("comment and link slot indexes invalidate on root change, write, and stale 
     ).toEqual(["link:work-1:1", "link:work-1:2", "link:work-1:3"]);
 
     const swapped = cloneImage(fx.image);
-    const c4 = { id: "work-1", body: "Body 4", updatedAt: ts };
+    const c4 = {
+      id: "work-1",
+      body: "Body 4",
+      updatedBy: { kind: "agent", id: "tester" },
+      updatedAt: ts,
+    };
     swapped.entries.comment.delete("c1.3");
     swapped.entries.comment.set("c1.4", {
       revision: 1,
@@ -341,6 +352,7 @@ test("comment and link slot indexes invalidate on root change, write, and stale 
       id: "work-1",
       relation: "related",
       url: "https://example.com/4",
+      updatedBy: { kind: "agent", id: "tester" },
       updatedAt: ts,
     };
     swapped.entries.link.delete("l1.3");
@@ -497,7 +509,7 @@ test("comment and link slot indexes invalidate on root change, write, and stale 
 
 test("indexed note list and decision list match uncached reads across cursors, order, filters, and budget truncation", () => {
   const fx = syntheticMemoryImage(60, 40);
-  const large = syntheticMemoryImage(12, 12, "x".repeat(45_000));
+  const large = syntheticMemoryImage(160, 160, "x".repeat(7500));
   try {
     const uncached = cloneImage(fx.image);
     uncached.stale = true;
@@ -545,18 +557,18 @@ test("indexed note list and decision list match uncached reads across cursors, o
 
     const uncachedLarge = cloneImage(large.image);
     uncachedLarge.stale = true;
-    const largeNotes = listV3Notes(large.db, large.image, { limit: 12 });
+    const largeNotes = listV3Notes(large.db, large.image, { limit: 160 });
     expect(largeNotes.truncated).toBe(true);
     expect(largeNotes).toEqual(
-      listV3Notes(large.db, uncachedLarge, { limit: 12 }),
+      listV3Notes(large.db, uncachedLarge, { limit: 160 }),
     );
     const largeDecisions = listV3Decisions(large.db, large.image, {
       order: "newest",
-      limit: 12,
+      limit: 160,
     });
     expect(largeDecisions.truncated).toBe(true);
     expect(largeDecisions).toEqual(
-      listV3Decisions(large.db, uncachedLarge, { order: "newest", limit: 12 }),
+      listV3Decisions(large.db, uncachedLarge, { order: "newest", limit: 160 }),
     );
 
     const badNote = cloneImage(fx.image);
@@ -667,51 +679,6 @@ test("memory key indexes invalidate on write, restore, stale image, releaseV3Ima
       ),
     ).toEqual(["ADR-001"]);
 
-    const image2 = recoverV3(conn2.db, seal, verify);
-    send(
-      conn2.db,
-      image2,
-      "memory.add",
-      "k-3",
-      { text: "Beta note", tags: ["fact"] },
-      now + 20,
-    );
-    const reloaded = recoverV3(conn1.db, seal, verify);
-    expect(
-      listV3Notes(conn1.db, reloaded, { limit: 10 }).notes.map((n) => n.id),
-    ).toEqual(["note-2", "note-1"]);
-
-    const restored = cloneImage(image1);
-    restored.entries.memory.delete("note-1");
-    restored.values.delete("memory:note-1");
-    expect(listV3Notes(conn1.db, restored, { limit: 10 }).notes).toEqual([]);
-
-    const savedEntries = new Map(reloaded.entries.memory);
-    const savedValues = new Map(reloaded.values);
-    const note1 = savedValues.get("memory:note-1");
-    releaseV3ImageMemory(reloaded);
-    for (const [key, slot] of savedEntries)
-      reloaded.entries.memory.set(key, slot);
-    for (const [key, entry] of savedValues) reloaded.values.set(key, entry);
-    if (note1 !== undefined) {
-      const note99 = {
-        ...(note1.value as Record<string, unknown>),
-        id: "note-99",
-      };
-      reloaded.entries.memory.delete("note-1");
-      reloaded.values.delete("memory:note-1");
-      reloaded.entries.memory.set("note-99", { ...note1.slot, value: note99 });
-      reloaded.values.set("memory:note-99", {
-        slot: { ...note1.slot, value: note99 },
-        value: note99,
-      });
-    }
-    expect(
-      listV3Notes(conn1.db, reloaded, { limit: 10 }).notes.map((n) => n.id),
-    ).toEqual(["note-99", "note-2"]);
-    releaseV3ImageMemory(reloaded);
-    expect(listV3Notes(conn1.db, reloaded, { limit: 10 }).notes).toEqual([]);
-
     const failingDb: SqlDatabase = {
       ...conn1.db,
       transaction: <T>(fn: () => T) => conn1.db.transaction(() => fn()),
@@ -739,9 +706,79 @@ test("memory key indexes invalidate on write, restore, stale image, releaseV3Ima
     expect(
       listV3Notes(conn1.db, image1, { limit: 10 }).notes.map((n) => n.id),
     ).toEqual(["note-1"]);
+
+    const image2 = recoverV3(conn2.db, seal, verify);
+    send(
+      conn2.db,
+      image2,
+      "memory.add",
+      "k-3",
+      { text: "Beta note", tags: ["fact"] },
+      now + 20,
+    );
+    const reloaded = recoverV3(conn1.db, seal, verify);
+    expect(
+      listV3Notes(conn1.db, reloaded, { limit: 10 }).notes.map((n) => n.id),
+    ).toEqual(["note-2", "note-1"]);
+
+    const restored = cloneImage(image1);
+    restored.entries.memory.delete("note-1");
+    restored.values.delete("memory:note-1");
+    expect(listV3Notes(conn1.db, restored, { limit: 10 }).notes).toEqual([]);
+
+    const savedEntries = new Map(reloaded.entries.memory);
+    const savedValues = new Map(reloaded.values);
+    const note1 = {
+      value: reloaded.load("memory", "note-1"),
+      slot: savedEntries.get("note-1")!,
+    };
+    releaseV3ImageMemory(reloaded);
+    for (const [key, slot] of savedEntries)
+      reloaded.entries.memory.set(key, slot);
+    for (const [key, entry] of savedValues) reloaded.values.set(key, entry);
+    if (note1 !== undefined) {
+      const note99 = {
+        ...(note1.value as Record<string, unknown>),
+        id: "note-99",
+      };
+      reloaded.entries.memory.delete("note-1");
+      reloaded.values.delete("memory:note-1");
+      reloaded.entries.memory.set("note-99", { ...note1.slot, value: note99 });
+      reloaded.values.set("memory:note-99", {
+        slot: { ...note1.slot, value: note99 },
+        value: note99,
+      });
+    }
+    expect(
+      listV3Notes(conn1.db, reloaded, { limit: 10 }).notes.map((n) => n.id),
+    ).toEqual(["note-99", "note-2"]);
+    releaseV3ImageMemory(reloaded);
+    expect(listV3Notes(conn1.db, reloaded, { limit: 10 }).notes).toEqual([]);
   } finally {
     conn1.close();
     conn2.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("different issues share an oversized comment index until another image evicts it", () => {
+  const now = 1_800_000_000_000;
+  const first = syntheticSlotImage(now);
+  const second = syntheticSlotImage(now);
+  try {
+    const { image, db } = first;
+    const slot = image.entries.comment.get("c1.1");
+    if (!slot) throw new Error("missing comment");
+    image.entries.comment.set(`c${"9".repeat(530000)}.1`, slot);
+    const scans = spyOn(image.entries.comment, "keys");
+    commentsV3(db, image, { id: "work-1" }, now, "work");
+    commentsV3(db, image, { id: "work-2" }, now, "work");
+    expect(scans).toHaveBeenCalledTimes(1);
+    commentsV3(second.db, second.image, { id: "work-1" }, now, "work");
+    commentsV3(db, image, { id: "work-1" }, now, "work");
+    expect(scans).toHaveBeenCalledTimes(2);
+  } finally {
+    first.close();
+    second.close();
   }
 }, 30_000);
