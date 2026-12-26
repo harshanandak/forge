@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sanitizeFtsTerms } from "../../../src/adapters/store-sqlite/fts-query.ts";
+import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import {
   createMemorySearchIndex,
   memoryFtsPath,
@@ -573,9 +574,16 @@ test("unrelated namespace events keep the index current", async () => {
     storePaths: new Map([["device", path]]),
   });
   expect(await index.sync("device", pageOf(docs))).toBe(true);
-  const db = new Database(path);
-  db.exec("INSERT INTO state_events VALUES(2,'other','x','{}')");
-  db.close();
+  const opened = await createSqliteStore(dir).open({ path, readOnly: false });
+  if (!opened.ok) throw new Error("Store did not open");
+  const db = opened.handle.value;
+  db.transaction(() =>
+    db.run("INSERT INTO state_events VALUES(2,'other','x','{}')", []),
+  );
+  expect(
+    db.get("SELECT generation FROM state_store_generation WHERE id=1", []),
+  ).toEqual({ generation: 2n });
+  await opened.handle.close();
   expect((await index.query("device", { terms: ["marble"] })).status).toBe(
     "ok",
   );
