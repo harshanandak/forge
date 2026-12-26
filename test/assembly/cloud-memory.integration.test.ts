@@ -1728,6 +1728,31 @@ test("unreachable and expired decision reads never return empty success", () =>
     await m.bind(Date.now() - 40 * 86_400_000);
     expect(await m.call("decision.list", projectLevel)).toMatchObject({
       ok: false,
-      error: { code: "AUTH_EXPIRED" },
+      error: {
+        code: "AUTH_REQUIRED",
+        message: expect.stringContaining("login"),
+      },
     });
+    expect(m.calls).toHaveLength(1);
   }));
+
+test("a server-expired decision login keeps the authentication error", () =>
+  lone(
+    async () => {
+      return fx.json(
+        {
+          ok: false,
+          status: "FAIL",
+          error: { code: "AUTH_EXPIRED", message: "expired" },
+          warnings: [],
+        },
+        401,
+      );
+    },
+    async (m) => {
+      expect(await m.call("decision.list", projectLevel)).toMatchObject({
+        ok: false,
+        error: { code: "AUTH_EXPIRED" },
+      });
+    },
+  ));
