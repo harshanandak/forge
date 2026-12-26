@@ -67,6 +67,20 @@ async function dependencyFingerprint(dir: string): Promise<string | null> {
     return null;
   const record = manifest as Record<string, unknown>;
   if ("workspaces" in record || "patchedDependencies" in record) return null;
+  const scripts = record.scripts;
+  if (
+    typeof scripts === "object" &&
+    scripts !== null &&
+    [
+      "preinstall",
+      "install",
+      "postinstall",
+      "preprepare",
+      "prepare",
+      "postprepare",
+    ].some((hook) => hook in scripts)
+  )
+    return null;
   for (const section of DEPENDENCY_SECTIONS) {
     const entries = record[section];
     if (entries === undefined) continue;

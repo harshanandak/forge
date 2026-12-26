@@ -1201,7 +1201,10 @@ if (value === 'BROKEN') {
   }
 });
 
-test("nested node_modules writes during clean or replay force a fresh install before the next row", () => {
+function checkNestedInstalls(
+  scripts: Record<string, string> | undefined,
+  expectedInstalls: number,
+) {
   const base = mkdtempSync(join(tmpdir(), "forge-admit-nested-cache-")),
     root = join(base, "repo"),
     bin = join(base, "bin");
@@ -1270,6 +1273,7 @@ fs.writeFileSync(path.join(pkgDir, 'index.js'), 'module.exports = 1;\\n');
       join(root, "package.json"),
       JSON.stringify({
         name: "admission-nested-cache-fixture",
+        scripts,
         private: true,
         version: "1.0.0",
         dependencies: { tool: "1.0.0" },
@@ -1316,7 +1320,9 @@ process.exitCode = value === 'BROKEN' || seen ? 1 : 0;
       .split("\n")
       .map((line) => JSON.parse(line) as { value: string; seen: boolean });
     expect(entries.every((entry) => entry.seen === false)).toBe(true);
-    expect(readFileSync(installs, "utf8").trim().split("\n")).toHaveLength(3);
+    expect(readFileSync(installs, "utf8").trim().split("\n")).toHaveLength(
+      expectedInstalls,
+    );
   } finally {
     rmSync(base, {
       recursive: true,
@@ -1325,4 +1331,16 @@ process.exitCode = value === 'BROKEN' || seen ? 1 : 0;
       retryDelay: 50,
     });
   }
+}
+
+test("nested node_modules writes during clean or replay force a fresh install before the next row", () => {
+  checkNestedInstalls(undefined, 3);
+});
+
+test("ordinary scripts allow dependency reuse", () => {
+  checkNestedInstalls({ build: "echo build", test: "echo test" }, 3);
+});
+
+test("a root install hook requires fresh setup on every checkout", () => {
+  checkNestedInstalls({ postinstall: "echo generated > generated.txt" }, 5);
 });
