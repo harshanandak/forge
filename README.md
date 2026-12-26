@@ -383,6 +383,10 @@ See the [report guide](src/blocks/report/README.md) for debug setup and `forge r
 
 ## MCP
 
+Forge uses the project in its start folder. Outside a project, Forge asks legacy
+MCP clients that support roots for one local directory and otherwise keeps the
+start folder, including with 2026-07-28 clients. Restart Forge to switch projects.
+
 After importing the delivery template, add this section to `.forge/config.yaml`
 to expose the issue and check commands as MCP tools.
 

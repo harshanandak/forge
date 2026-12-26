@@ -347,15 +347,22 @@ for (const legacy of [true, false]) {
 }
 {
   const pair = fake((socket, challenge) => {
-    socket.end(
+    socket.write(
       response(signMeshProof(binding(socket), "hub", privateKey, challenge)),
-      () => pair.b.destroy(),
     );
   });
   const channel = await pair.open();
+  const later = globalThis.setImmediate;
+  const restore = replace(globalThis, "setImmediate", (run: () => void) => {
+    restore();
+    pair.a.emit("close");
+    return later(run);
+  });
   const proof = await channel.prove(nonce, signal);
   assert.equal((proof as Uint8Array).length, 64);
   await channel.close();
+  pair.a.destroy();
+  pair.b.destroy();
 }
 for (const kind of ["version", "reuse", "shortExport"] as const) {
   for (const side of ["client", "server"] as const) {

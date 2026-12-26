@@ -28,6 +28,7 @@ import {
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
   readSealedRoot,
+  type V3Image,
 } from "./v3-store.ts";
 import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
 
@@ -140,7 +141,24 @@ export interface MaintenanceReport {
   readonly nextIn: "1s" | "<1m" | "<1h" | "1h" | "none";
 }
 
+export function needsBucketGrowth(image: V3Image): boolean {
+  return (
+    image.bucketUsage.length < MINIMUM_SNAPSHOT_BUCKETS &&
+    image.bucketUsage.some(
+      (bucket) =>
+        bucket.snapshot > image.bucketFillBytes ||
+        bucket.directory > image.bucketFillBytes,
+    )
+  );
+}
+
+export const upkeepDue = (image: V3Image): boolean =>
+  needsBucketGrowth(image) ||
+  image.head - image.root.coveredHead >= CHECKPOINT_TAIL_ROWS ||
+  image.tailBytes >= CHECKPOINT_TAIL_BYTES;
+
 export interface MaintainV3Input {
+  readonly image?: V3Image | undefined;
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
@@ -482,7 +500,10 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
 }> {
   const { db, seal, storage, checkpoint, now } = input;
   const state = await readState(storage, now);
-  const growthRequest = await readGrowthRequest(storage);
+  const growthRequest =
+    input.image && needsBucketGrowth(input.image)
+      ? { buckets: input.image.bucketUsage.length }
+      : await readGrowthRequest(storage);
   const growthCap = Math.max(
     MINIMUM_SNAPSHOT_BUCKETS,
     input.checkpointBucketsMax ?? MINIMUM_SNAPSHOT_BUCKETS,

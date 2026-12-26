@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { dropV3ReadCaches } from "./v3-read-cache.ts";
 import {
   isPublisherGrant,
   type TrustedPublisherGrant,
@@ -850,6 +851,7 @@ export function releaseV3ImageMemory(image: V3Image): void {
   image.values.clear();
   image.valueCacheBytes = 0;
   for (const collection of COLLECTIONS) image.entries[collection].clear();
+  dropV3ReadCaches(image);
 }
 
 export type VerifiedDirectories =

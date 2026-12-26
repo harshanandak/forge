@@ -1,3 +1,4 @@
+import { approverOf } from "../../cloud/src/tokens.ts";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import {
@@ -8,6 +9,11 @@ import {
 import { writableStore } from "../../cloud/src/store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
+
+if (!("timingSafeEqual" in crypto.subtle))
+  Object.defineProperty(crypto.subtle, "timingSafeEqual", {
+    value: crypto.timingSafeEqual.bind(crypto),
+  });
 
 test("feedbackBucketTake caps one subject per hour window and resets in the next", () => {
   const now = Date.parse("2026-12-11T10:15:00.000Z");
@@ -25,7 +31,12 @@ test("feedbackBucketTake caps one subject per hour window and resets in the next
 }, 30_000);
 
 test("the feedback-bucket DO route counts in project storage and separates subjects", async () => {
+  const issuer = "https://clerk.example";
+  const subject = "user_Owner";
+  const owner = await approverOf({ issuer, subject });
   const f = guardFixture({
+    CLERK_ISSUER: issuer,
+    FORGE_OWNER_SUBJECT: subject,
     FORGE_CLOUD_PROJECT: "a",
     FORGE_CLOUD_ID_PREFIX: "forge",
     ADMIN_TOKEN: newKey(),
@@ -35,7 +46,7 @@ test("the feedback-bucket DO route counts in project storage and separates subje
       "feedback-bucket",
       { subject },
       {
-        "X-Forge-Owner": "oauth-owner:fixture",
+        "X-Forge-Owner": "oauth-owner:" + owner,
         "X-Forge-Owner-Expires": String(Date.now() + 60_000),
       },
     );
