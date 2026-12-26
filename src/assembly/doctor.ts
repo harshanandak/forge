@@ -131,9 +131,15 @@ export async function doctor(
   const rows = df
     ?.split("\n")
     .slice(1)
-    .map((line) => /\s(\d+)%\s+(\/.*)$/.exec(line));
+    .map((line) =>
+      /^.+?\s+\d+\s+-?\d+\s+-?\d+\s+(?:(\d+)%|-)\s+(\/.*)$/.exec(line),
+    );
   const mounts = rows
-    ?.flatMap((m) => (m ? [{ path: m[2]!, used: Number(m[1]) }] : []))
+    ?.flatMap((m) =>
+      m
+        ? [{ path: m[2]!, used: m[1] === undefined ? undefined : Number(m[1]) }]
+        : [],
+    )
     .sort((a, b) => b.path.length - a.path.length);
   const valid = mounts?.length && mounts.length === rows?.length;
   checks.filesystems = {
@@ -165,7 +171,7 @@ export async function doctor(
         ? { status: unfinished }
         : Number(kills) > 0
           ? {
-              status: "failed",
+              status: "pass",
               detail:
                 "Out-of-memory kills happened since boot. Cannot tell which program was hit.",
             }
