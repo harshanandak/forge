@@ -29,6 +29,7 @@ const { ForgeFailure } = (await import(
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
   "serve.register": registerInput,
+  "serve.binding-disable": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
   "serve.device-list": registerInput,
@@ -514,7 +515,7 @@ test("serve.start passes the process environment to evidence-verified issue clos
   }
 }, 30_000);
 
-test("local commands approve the first device on a running server, list and revoke it", async () => {
+test("local commands approve the first device, list and revoke it and block mint without the server environment", async () => {
   const previous = process.env.FORGE_BINDING_PROJECTS;
   process.env.FORGE_BINDING_PROJECTS = "proj";
   try {
@@ -607,6 +608,7 @@ test("local commands approve the first device on a running server, list and revo
         socket.send("ping");
         expect(await closed).toBe(4401);
         expect((await list()).devices[0]!.revokedAt).toBeNumber();
+        delete process.env.FORGE_BINDING_PROJECTS;
         expect(
           await codeOf(() =>
             invoke("serve.device-mint", {
@@ -687,4 +689,49 @@ test("listing requests never initializes missing server or project files", async
     });
     expect(existsSync(join(dataDir, "proj.sqlite"))).toBeFalse();
   });
+});
+
+test("startup refuses unknown binding projects before listening", async () => {
+  const previous = process.env.FORGE_BINDING_PROJECTS;
+  try {
+    await withTempDir(async (dataDir) => {
+      await invoke("serve.init", { dataDir });
+      process.env.FORGE_BINDING_PROJECTS = "missing";
+      await expect(
+        invoke(
+          "serve.start",
+          { dataDir, port: await freePort() },
+          { signal: AbortSignal.timeout(1000) },
+        ),
+      ).rejects.toThrow("missing");
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = previous;
+  }
+});
+test("explicit local disable overrides the mint environment", async () => {
+  const previous = process.env.FORGE_BINDING_PROJECTS;
+  try {
+    await withTempDir(async (dataDir) => {
+      const args = { dataDir, project: "proj" };
+      await invoke("serve.init", { dataDir });
+      await invoke("serve.register", args);
+      process.env.FORGE_BINDING_PROJECTS = "proj";
+      await invoke("serve.binding-disable", args);
+      expect(
+        resultOf(
+          await invoke("serve.device-mint", {
+            ...args,
+            device: "d",
+            session: "s",
+            ttlMs: 60000,
+          }),
+        ).id,
+      ).toBeString();
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
+    else process.env.FORGE_BINDING_PROJECTS = previous;
+  }
 });

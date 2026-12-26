@@ -420,6 +420,17 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     }),
   ],
   [
+    "serve.binding-disable",
+    handler((meta, args) => {
+      requireInitialized(meta);
+      const project = requireProjectName(stringArg(args, "project"));
+      const record = meta.registry.project(project);
+      if (!record) return refuse("INPUT_INVALID", "Project is not registered");
+      meta.registry.setBinding(project, false);
+      return { project, path: record.path };
+    }),
+  ],
+  [
     "serve.device-mint",
     handler(async (meta, args, _signal, warnings) => {
       requireInitialized(meta);
@@ -427,8 +438,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       if (meta.registry.project(project) === undefined)
         refuse("INPUT_INVALID", "Project is not registered");
       if (
-        process.env.FORGE_BINDING_PROJECTS !== undefined &&
-        (await import("#serve-bridge")).needsBinding(process.env, [project])
+        meta.registry.binding(project) ??
+        (process.env.FORGE_BINDING_PROJECTS !== undefined &&
+          (await import("#serve-bridge")).needsBinding(process.env, [project]))
       )
         refuse(
           "AUTH_FORBIDDEN",
@@ -520,11 +532,26 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let host: V3Host;
       let server: ReturnType<typeof createServeServer>;
       try {
-        if (process.env.FORGE_BINDING_PROJECTS !== undefined) {
+        const requested = new Set(
+          (process.env.FORGE_BINDING_PROJECTS ?? "")
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean),
+        );
+        for (const name of requested)
+          if (!meta.registry.project(name))
+            refuse(
+              "INPUT_INVALID",
+              "FORGE_BINDING_PROJECTS names an unregistered project: " + name,
+            );
+        const selected = meta.registry
+          .projects()
+          .filter(
+            ({ projectId }) =>
+              meta.registry.binding(projectId) ?? requested.has(projectId),
+          );
+        if (selected.length) {
           const bridge = await import("#serve-bridge");
-          const selected = meta.registry
-            .projects()
-            .filter((row) => bridge.needsBinding(process.env, [row.projectId]));
           const connect = await loadBinding();
           for (const row of selected) {
             if (!existsSync(row.path)) continue;
@@ -540,7 +567,16 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
             bridge.initializeServeDirectory(db, true);
           }
         }
-        host = await createServeV3Host({ env: process.env });
+        for (const row of selected)
+          meta.registry.setBinding(row.projectId, true);
+        host = await createServeV3Host({
+          env: {
+            ...process.env,
+            FORGE_BINDING_PROJECTS: selected
+              .map((row) => row.projectId)
+              .join(","),
+          },
+        });
         server = createServeServer({
           registry: meta.registry,
           projects: stores,

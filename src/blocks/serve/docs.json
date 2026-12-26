@@ -111,6 +111,18 @@
           }
         }
       ]
+    },
+    "serve.binding-disable": {
+      "title": "Disable device approval",
+      "summary": "Disable local approval for this project. Restart the server to apply the change. The stored setting overrides FORGE_BINDING_PROJECTS.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
     }
   }
 }

@@ -51,6 +51,20 @@ export class Registry {
     );
   }
 
+  binding(project: string): boolean | undefined {
+    const row = this.#db.get("SELECT value FROM serve_meta WHERE key=?", [
+      "binding:" + project,
+    ]);
+    return row ? row.value !== "off" : undefined;
+  }
+
+  setBinding(project: string, enabled: boolean): void {
+    this.#db.run("INSERT OR REPLACE INTO serve_meta(key,value) VALUES(?,?)", [
+      "binding:" + project,
+      enabled ? "on" : "off",
+    ]);
+  }
+
   get initialized(): boolean {
     return (
       this.#db.get("SELECT value FROM serve_meta WHERE key='admin_hash'")
