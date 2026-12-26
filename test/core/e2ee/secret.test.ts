@@ -44,6 +44,7 @@ test("removed device cannot read new epoch even with transplanted wrap", async (
 });
 test("inherited wrap does not authorise a device", async () => {
   const e = await first();
-  const wrappedDeks: typeof e.wrappedDeks = Object.create(e.wrappedDeks);
+  const wrappedDeks = {};
+  Object.setPrototypeOf(wrappedDeks, e.wrappedDeks);
   await expect(openSecret({ ...e, wrappedDeks }, a)).rejects.toThrow();
 });
