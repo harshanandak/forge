@@ -166,6 +166,11 @@ type CloseIssue = (
   learnFiles?: LearnFiles,
 ) => Promise<TrackerItem>;
 type LaneRef = ItemRef & { attempt?: string };
+type WorktreeRelease = {
+  worktree: string;
+  pr: number;
+  discardIgnored?: boolean;
+};
 type CloseLaneInput = LaneRef & {
   pr?: number;
   noPr?: boolean;
@@ -336,8 +341,8 @@ type WorkOperations = TrackerOperations<"issue"> & {
   readonly "lane.start": readonly [LaneInput, LaneOutput];
   readonly "lane.show": readonly [LaneRef, LaneShow];
   readonly "lane.release": readonly [
-    LaneRef,
-    { issue: string; removed: boolean; keptBranch: string },
+    LaneRef | WorktreeRelease,
+    { issue?: string; removed: boolean; keptBranch?: string },
   ];
   readonly "lane.close": readonly [
     CloseLaneInput,
@@ -5187,7 +5192,7 @@ const listOperation =
   (mode?: "ready" | "blocked" | "stale") =>
   ({ input, services, config }: HandlerCall<WorkListInput>) =>
     list(client(services), input, mode, config as WorkConfig | undefined);
-const operations: Operations<WorkOperations> = {
+const laneOperations = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
   "lane.dispatch": () =>
@@ -5508,7 +5513,9 @@ const operations: Operations<WorkOperations> = {
     }
   },
 
-  "lane.release": async ({ input, services, config, signal, deadline }) => {
+  "lane.release": async (call) => {
+    const { input, services, config, signal, deadline } = call;
+    if ("worktree" in input) return cleanup.run({ ...call, input });
     const boundState = client(services),
       frozen = freezeRead(boundState),
       state = pinned(boundState, frozen),
@@ -6017,15 +6024,11 @@ const operations: Operations<WorkOperations> = {
       }
     }
   },
-
-  "lane.close": async (call) => {
+} satisfies Partial<Operations<WorkOperations>>;
+const cleanup = {
+  async run(call: HandlerCall<CloseLaneInput | WorktreeRelease>) {
     const LANE_DISCARD_RESERVE_MS = 45_000;
     const { input, services, config, signal, deadline } = call;
-    const { state, ids, id } = issueTarget(services, config, input.id),
-      laneId = laneKey(id, input.attempt);
-    let current = issueView(state, ids, id, input.id);
-    if (input.dropped !== undefined && !input.dropped.trim())
-      fail("INPUT_INVALID", "Supply a nonempty dropped reason");
     const files = laneFiles(services),
       bound = services as {
         process?: ProcessService;
@@ -6040,7 +6043,7 @@ const operations: Operations<WorkOperations> = {
       gh = executor.resolve("gh", env);
     if (git.kind !== "resolved")
       fail("UNAVAILABLE", `${git.reason} ${git.remedy}`);
-    if (!input.noPr && gh.kind !== "resolved")
+    if (!("noPr" in input && input.noPr) && gh.kind !== "resolved")
       fail("UNAVAILABLE", "Install gh and put it on PATH");
     const windows = bound.environment.platform === "win32",
       pathKey = (path: string) => {
@@ -6077,6 +6080,7 @@ const operations: Operations<WorkOperations> = {
             : {}),
         };
       try {
+        if ("worktree" in input) message = `${input.worktree}: ${message}`;
         fail(code, message, { observed });
       } catch (error) {
         const failure = error as { error?: Record<string, unknown> };
@@ -6156,8 +6160,105 @@ const operations: Operations<WorkOperations> = {
       );
     }
     try {
-      const saved = laneRegistry(files),
-        lane = findLane(saved.lanes, laneId);
+      const saved = laneRegistry(files);
+      if ("worktree" in input) {
+        const list = async () =>
+          (await run(["worktree", "list", "--porcelain", "-z"]))
+            .split("\0\0")
+            .map((row) => row.split("\0"));
+        const trees = await list();
+        checkout = porcelain(trees[0]!, "worktree") ?? "";
+        const root = slash(checkout) + "/.worktrees";
+        const flags = ["rev-parse", "--show-toplevel", "--show-prefix"];
+        const probe = await execute(["-C", input.worktree, ...flags]);
+        const worktree = probe.stdout.replace(/(?:\r?\n){2}$/, "");
+        const matches = (fields: string[]) =>
+          pathKey(porcelain(fields, "worktree") ?? "") === pathKey(worktree);
+        const tree = trees.find(matches);
+        if (
+          probe.exitCode !== 0 ||
+          /[\r\n]/.test(worktree) ||
+          !checkout ||
+          !tree ||
+          tree === trees[0] ||
+          !pathKey(worktree).startsWith(pathKey(root) + "/") ||
+          files.lane(worktree, root) !== "worktree"
+        )
+          return refuse("INPUT_CONFLICT", "Worktree outside .worktrees");
+        if (tree.some((field) => /^locked(?: |$)/.test(field)))
+          refuse("INPUT_CONFLICT", "Worktree is locked");
+        const ref = porcelain(tree, "branch"),
+          branch = ref?.slice(11),
+          head = porcelain(tree, "HEAD");
+        if (!isCommit(head) || !branch || !ref?.startsWith("refs/heads/"))
+          return refuse("INPUT_CONFLICT", "Expected a local topic branch");
+        const name = slash(worktree).split("/").pop()!;
+        const state = client(services),
+          ids = idsFor(state, config);
+        if (
+          saved.lanes.some(
+            (lane) =>
+              pathKey(lane.worktree) === pathKey(worktree) ||
+              lane.branch === branch,
+          ) ||
+          pendingCloseList(files, ids).some(
+            (row) => row.worktree === laneWorktreePath(worktree),
+          )
+        )
+          refuse("INPUT_CONFLICT", "Registered lane or pending close");
+        const [, number, attempt] =
+          /-(\d+)(?:-(attempt-\d+))?$/.exec(name) ?? [];
+        const issue = STORED + number;
+        if (
+          (number && live(state, issue)) ||
+          (attempt && live(state, `attempt:${issue}:${attempt}`)) ||
+          heldRunLock(files, number ? [name, issue, ids.shown(issue)] : [name])
+        )
+          refuse("INPUT_CONFLICT", "Live lease or run lock");
+        runLock = files.lock([`forge-lane-${name}.lock`]);
+        const pin = await originPin();
+        if (!pin)
+          return refuse("INPUT_CONFLICT", "Cannot pin origin repository");
+        const pr = await viewPull(input.pr, pin);
+        if (
+          !pr ||
+          pr.state !== "MERGED" ||
+          pr.headRefOid !== head ||
+          typeof pr.url !== "string" ||
+          repositoryPin(pr.url) !== pin ||
+          !pr.url.endsWith("/pull/" + input.pr) ||
+          !isCommit(pr.mergeCommit?.oid)
+        )
+          return refuse(
+            "PR_NOT_MERGED",
+            `Expected a MERGED origin PR at HEAD; kept ${branch}`,
+          );
+        await proveMain(pr.baseRefName, pr.mergeCommit.oid);
+        await verifyFiles(pr.mergeCommit.oid, head);
+        await checkClean(worktree, branch, head, []);
+        await run(["worktree", "remove", worktree]);
+        const remaining = await list();
+        if (files.lane(worktree, root) !== "missing" || remaining.some(matches))
+          refuse("INPUT_CONFLICT", "Worktree removal incomplete");
+        const keep =
+          /^(main|master)$/.test(branch) ||
+          branch !== pr.headRefName ||
+          branch === pr.baseRefName ||
+          remaining.some((row) => porcelain(row, "branch") === ref) ||
+          (await execute(["update-ref", "--no-deref", "-d", ref, head]))
+            .exitCode !== 0;
+        return {
+          worktree: laneWorktreePath(worktree),
+          removed: true,
+          ...(keep ? { keptBranch: branch } : {}),
+        };
+      }
+      const { state, ids, id } = issueTarget(services, config, input.id),
+        laneId = laneKey(id, input.attempt);
+      let current = issueView(state, ids, id, input.id);
+      if (input.dropped !== undefined && !input.dropped.trim())
+        fail("INPUT_INVALID", "Supply a nonempty dropped reason");
+      const lane = findLane(saved.lanes, laneId);
       const journal = closeJournal(files, id, lane, input.attempt),
         progress = journal.value;
       const recorded = lane?.branch ?? progress?.branch,
@@ -6245,7 +6346,7 @@ const operations: Operations<WorkOperations> = {
       checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
         .split("\0")[0]!
         .slice(9);
-      const originPin = async () => {
+      async function originPin() {
         const expanded = await run(
           ["remote", "get-url", "origin"],
           checkout,
@@ -6290,7 +6391,7 @@ const operations: Operations<WorkOperations> = {
         } catch {
           return pin;
         }
-      };
+      }
       const pinnedRepo = hosted
         ? hostedRepo
         : noPr
@@ -6307,12 +6408,15 @@ const operations: Operations<WorkOperations> = {
             mergeCommit: null,
             url: "",
           }
-        : (JSON.parse(
+        : await viewPull(input.pr!, pinnedRepo);
+      async function viewPull(pr: number, pinnedRepo?: string) {
+        try {
+          return JSON.parse(
             await run(
               [
                 "pr",
                 "view",
-                String(input.pr),
+                String(pr),
                 ...(pinnedRepo === undefined ? [] : ["--repo", pinnedRepo]),
                 "--json",
                 "state,headRefName,baseRefName,headRefOid,mergeCommit,url",
@@ -6327,7 +6431,13 @@ const operations: Operations<WorkOperations> = {
             headRefOid?: string;
             mergeCommit?: { oid?: string } | null;
             url?: string;
-          });
+          };
+        } catch (error) {
+          if (error instanceof SyntaxError)
+            return refuse("INPUT_CONFLICT", "Invalid PR data");
+          throw error;
+        }
+      }
       const commit = (value: unknown): value is string =>
         typeof value === "string" &&
         /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value);
@@ -6434,10 +6544,19 @@ const operations: Operations<WorkOperations> = {
         }
       };
       const exists = () => place() === "worktree";
-      const discardable = (config as WorkConfig | undefined)?.lanes
-        ?.discardIgnored ?? ["node_modules/", "dist/"];
       let ignored: string[] = [];
       const clean = async () => {
+        ignored = await checkClean(worktree, branch, head, resume);
+      };
+      async function checkClean(
+        worktree: string,
+        branch: string,
+        head: string,
+        resume: string[],
+      ) {
+        const discardable = (config as WorkConfig | undefined)?.lanes
+          ?.discardIgnored ?? ["node_modules/", "dist/"];
+
         if (
           (await run(["symbolic-ref", "--short", "HEAD"], worktree)) !==
             branch ||
@@ -6465,7 +6584,7 @@ const operations: Operations<WorkOperations> = {
             "INPUT_CONFLICT",
             `Clear assume-unchanged or skip-worktree flags before closing the lane: ${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ` and ${hidden.length - 5} more` : ""}`,
           );
-        ignored = (
+        const ignored = (
           await run(
             [
               "status",
@@ -6498,7 +6617,8 @@ const operations: Operations<WorkOperations> = {
             `Preserve ignored paths before discarding: ${protectedPaths.join(", ")}`,
           );
         }
-      };
+        return ignored;
+      }
       if (exists()) await clean();
       else if (!progress) refuse("INPUT_CONFLICT", "Lane checkout is missing");
       current = issueView(state, ids, id, input.id);
@@ -6559,7 +6679,18 @@ const operations: Operations<WorkOperations> = {
         current.status === "closed" &&
         matchesLanding();
       if (!resumingLanding) assertHeld(state, id);
-      if (!dropped) {
+      if (!dropped) await proveMain(pull.baseRefName, mergeCommit);
+      async function verifyFiles(merge: string, head: string) {
+        return readMergeFiles(
+          (args, stdin) =>
+            execute(args, checkout, false, undefined, true, stdin),
+          merge,
+          head,
+          refuse,
+        );
+      }
+      async function proveMain(base: string | undefined, mergeCommit: string) {
+        if (git.kind !== "resolved") return refuse("UNAVAILABLE", git.reason);
         // A merge into another branch has not landed. Check before any write.
         const main = await laneMainBranch(config, () =>
           run(
@@ -6569,7 +6700,7 @@ const operations: Operations<WorkOperations> = {
             true,
           ),
         );
-        if (pull.baseRefName !== main)
+        if (base !== main)
           refuse("PR_NOT_MERGED", `PR must be merged into ${main}`);
         // Fetch main into a ref only this call uses: FETCH_HEAD is shared, and
         // any other fetch in the repository can overwrite it.
@@ -6729,13 +6860,7 @@ const operations: Operations<WorkOperations> = {
           refuse("INPUT_CONFLICT", "Issue was closed by another landing");
         if (keepOpen && previous.filesAt === learnedAt) return undefined;
         learningRevision = record.revision;
-        const paths = await readMergeFiles(
-          (args, stdin) =>
-            execute(args, checkout, false, undefined, true, stdin),
-          learnedAt,
-          head.toLowerCase(),
-          refuse,
-        );
+        const paths = await verifyFiles(learnedAt, head.toLowerCase());
         learning = learnMergeFiles(
           previous,
           paths,
@@ -6947,7 +7072,15 @@ const operations: Operations<WorkOperations> = {
       releaseLocks(runLock, lock);
     }
   },
-
+};
+const operations: Operations<WorkOperations> = {
+  ...laneOperations,
+  "lane.close": async (call) => {
+    const result = await cleanup.run(call);
+    if (!("status" in result))
+      fail("INPUT_CONFLICT", "Unexpected worktree release");
+    return result;
+  },
   "issue.create": ({ input, services, config }) => {
     const { state, ids } = bind(services, config);
     const declarations = normalizeFileDeclarations(input, ["expectedFiles"]);

@@ -4894,7 +4894,8 @@ async function assemble(
                 if (
                   namespace === "forge/work" &&
                   current.catalog.resolve(scope.op).operation.declaredOp ===
-                    "lane.release"
+                    "lane.release" &&
+                  typeof (request.input as { id?: string }).id === "string"
                 ) {
                   const id = (request.input as { id: string }).id;
                   scope.authorizeFinalizer?.(

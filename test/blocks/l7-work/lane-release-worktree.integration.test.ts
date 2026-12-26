@@ -1,0 +1,129 @@
+import { expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  laneCommands,
+  laneGit,
+  laneRepository,
+  pullFiles,
+} from "./lane-repository-fixture.ts";
+
+test("release verifies a squash landing and refuses unsafe unregistered worktrees", async () => {
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "forge-release-")));
+  let commands: Awaited<ReturnType<typeof laneCommands>> | undefined;
+  try {
+    const { repo, origin } = laneRepository(
+      sandbox,
+      ".worktrees/briefs/task.md",
+      { base: "main", ignore: "secret\nnode_modules/\n" },
+    );
+    const git = (...args: string[]) => laneGit(args, repo);
+    const url = "https://github.com/example/project";
+    git("config", `url.${origin}.insteadOf`, url);
+    git("remote", "set-url", "origin", url);
+    const branch = "feature",
+      worktree = join(repo, ".worktrees", "task");
+    git("worktree", "add", "-b", branch, worktree);
+    const local = (...args: string[]) => laneGit(args, worktree);
+    const tracked = join(worktree, "tracked");
+    writeFileSync(tracked, "feature\n");
+    local("commit", "-am", "feature");
+    const head = local("rev-parse", "HEAD");
+    const merge = git(
+      "commit-tree",
+      head + "^{tree}",
+      "-p",
+      "main",
+      "-m",
+      "squash",
+    );
+    const pull = (state = "MERGED", repository = url) =>
+      writeFileSync(
+        join(sandbox, "bin", "pull.json"),
+        JSON.stringify({
+          state,
+          headRefName: branch,
+          headRefOid: head,
+          baseRefName: "main",
+          mergeCommit: { oid: merge },
+          url: repository + "/pull/42",
+        }),
+      );
+    pullFiles(sandbox);
+    pull();
+    commands = await laneCommands(sandbox, repo);
+    const { cli, good } = commands;
+    const release = (path = worktree, ...flags: string[]) =>
+      cli(["lane", "release", "--worktree", path, "--pr", "42", ...flags]);
+    const refused = async (reason: RegExp, path = worktree) => {
+      const reply = await release(path);
+      expect(reply.ok, JSON.stringify(reply)).toBe(false);
+      expect(reply.error?.message, JSON.stringify(reply)).toContain(path);
+      expect(reply.error?.message).toMatch(reason);
+      expect(existsSync(path)).toBe(true);
+    };
+    await refused(/not on main/);
+    git("push", "origin", merge + ":refs/heads/main");
+    pull("OPEN");
+    await refused(/MERGED/);
+    pull("MERGED", "https://github.com/example/other");
+    await refused(/MERGED/);
+    pull();
+    git("worktree", "lock", worktree);
+    await refused(/locked/);
+    git("worktree", "unlock", worktree);
+    const lock = join(repo, ".git", "forge-lane-task.lock");
+    writeFileSync(lock, "busy");
+    await refused(/run lock/);
+    rmSync(lock);
+    writeFileSync(tracked, "dirty");
+    await refused(/not clean/);
+    local("restore", "tracked");
+    writeFileSync(join(worktree, "new"), "new");
+    await refused(/not clean/);
+    rmSync(join(worktree, "new"));
+    for (const flag of ["skip-worktree", "assume-unchanged"]) {
+      local("update-index", "--" + flag, "tracked");
+      await refused(new RegExp(flag));
+      local("update-index", "--no-" + flag, "tracked");
+    }
+    const { id } = await good("issue.create", { title: "Active lease" });
+    await good("issue.claim", { id });
+    const leased = join(repo, ".worktrees", String(id));
+    git("worktree", "add", "-b", "leased", leased, head);
+    await refused(/lease/, leased);
+    const outside = join(sandbox, "outside");
+    git("worktree", "add", "-b", "outside", outside, head);
+    await refused(/\.worktrees/, outside);
+    local("commit", "--allow-empty", "-m", "extra");
+    const extra = local("rev-parse", "HEAD");
+    await refused(/kept feature/);
+    expect(git("rev-parse", branch)).toBe(extra);
+    local("reset", "--soft", head);
+    writeFileSync(join(worktree, "secret"), "private");
+    await refused(/ignored/);
+    const result = await release(worktree, "--discard-ignored");
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.result).toMatchObject({
+      removed: true,
+      worktree: ".worktrees/task",
+    });
+    expect(existsSync(worktree)).toBe(false);
+    expect(git("branch", "--list", branch)).toBe("");
+    git("worktree", "add", "-b", "other", worktree, head);
+    const other = await release(".worktrees/task");
+    expect(other.ok, JSON.stringify(other)).toBe(true);
+    expect(other.result).toMatchObject({ removed: true, keptBranch: "other" });
+    expect(git("rev-parse", "other")).toBe(head);
+  } finally {
+    await commands?.dispose();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}, 30000);
