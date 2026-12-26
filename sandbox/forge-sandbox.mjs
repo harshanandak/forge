@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { basename, join, relative } from "node:path";
 import {
   checkoutStamp,
+  gitLayout,
   inspectGit,
   scanGit,
   scanSystemGit,
@@ -27,7 +28,10 @@ UNAVAILABLE UNKNOWN_COMMAND INPUT_INVALID CONTEXT_MISSING`.split(/\s+/),
 );
 const isolated =
   "HOME FORGE_DEVICE_ROOT XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME TMPDIR";
-const refuse = (status, code) => [status, { ok: false, code }];
+const refuse = (status, code, message) => [
+  status,
+  { ok: false, code, message },
+];
 const blocked = (findings) => [
   20,
   { ok: false, code: "SANDBOX_STATE_PRESENT", findings },
@@ -94,6 +98,50 @@ function pinLauncher(launcher, checkoutRoots) {
   }
 }
 
+const receipt = (path, entry, roots) =>
+  JSON.stringify([path, entry.dev, entry.ino, ...roots]);
+
+function reclaimScratch(pinned, root, repo) {
+  const pattern = /^forge-sandbox-seal-([1-9]\d{0,8})-[a-zA-Z0-9]{6}$/;
+  for (const name of fs.readdirSync(pinned)) {
+    const match = pattern.exec(name);
+    if (!match) continue;
+    try {
+      process.kill(Number(match[1]), 0);
+      continue;
+    } catch (error) {
+      if (error.code !== "ESRCH") continue;
+    }
+    try {
+      const path = join(root, name);
+      const directory = join(pinned, name);
+      const checkout = requireTrustedStore(repo, readPath(repo)?.uid);
+      const layout = gitLayout(repo, checkout.uid);
+      if (!layout) continue;
+      const roots = [repo, layout.common];
+      if (!roots.every((item) => outside(path, item) && outside(item, path)))
+        continue;
+      withPinnedDirectory(path, (scratch) => {
+        const marker = readText(
+          join(scratch, ".seal-owner"),
+          (stat) =>
+            stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600,
+        );
+        const entry = fs.statSync(scratch);
+        const current = fs.lstatSync(directory);
+        if (
+          current.isDirectory() &&
+          marker === receipt(path, entry, roots) &&
+          marker === receipt(path, current, roots)
+        )
+          fs.rmSync(directory, { recursive: true, force: true });
+      });
+    } catch {
+      continue;
+    }
+  }
+}
+
 function withScratch(checkoutRoots, run) {
   const owner = process.getuid();
   const root = owner === 0 ? "/run" : process.env.HOME;
@@ -104,7 +152,10 @@ function withScratch(checkoutRoots, run) {
   return withPinnedDirectory(
     root,
     (pinned) => {
-      const directory = fs.mkdtempSync(join(pinned, "forge-sandbox-seal-"));
+      if (!run) return reclaimScratch(pinned, root, checkoutRoots[0]);
+      const directory = fs.mkdtempSync(
+        join(pinned, `forge-sandbox-seal-${process.pid}-`),
+      );
       const created = fs.lstatSync(directory);
       if (!created.isDirectory()) throw new Error("Scratch directory changed");
       let result;
@@ -113,6 +164,11 @@ function withScratch(checkoutRoots, run) {
         const path = join(root, basename(directory));
         if (fs.realpathSync.native(directory) !== path)
           throw new Error("Scratch path changed");
+        fs.writeFileSync(
+          join(directory, ".seal-owner"),
+          receipt(path, created, checkoutRoots),
+          { flag: "wx", mode: 0o600 },
+        );
         result = run(directory, path);
       } finally {
         const entry = readPath(directory);
@@ -187,6 +243,19 @@ function seal(manifest) {
     return refuse(30, "SANDBOX_PREREQUISITE_MISSING");
   const user = sandboxUser(manifest.user);
   if (!user) return refuse(30, "SANDBOX_USER_HOME_UNAVAILABLE");
+
+  const version = command("git", ["--version"], { cwd: "/" });
+  const [, major, minor] =
+    /^git version (\d+)\.(\d+)\b/.exec(version.stdout) ?? [];
+  if (version.status !== 0 || !(+major > 2 || (+major === 2 && +minor >= 31)))
+    return refuse(
+      30,
+      "SANDBOX_PREREQUISITE_MISSING",
+      "Git 2.31 or newer is required",
+    );
+  try {
+    withScratch([manifest.repo.dir]);
+  } catch {}
 
   const findings = [];
   const preflight = () => {
