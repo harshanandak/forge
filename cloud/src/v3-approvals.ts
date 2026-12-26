@@ -338,6 +338,9 @@ export function approvalBinding(
     !bound ||
     control.incarnation !== root.incarnation ||
     control.stopAll === null ||
+    (resume &&
+      row.decidedAt !== null &&
+      row.decidedAt < Date.parse(control.stopAll)) ||
     row.policyIdentity !== policyIdentity() ||
     token === undefined ||
     token.revokedAt !== null ||
