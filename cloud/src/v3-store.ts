@@ -3205,6 +3205,12 @@ export function admissionRefusal(
   );
   if (failing === undefined) return undefined;
   const { dimension, total, limit } = failing;
+  const guidance =
+    dimension === "transcript" ||
+    dimension === "snapshot" ||
+    (dimension === "directory" && limit < DIRECTORY_BYTES)
+      ? " Ask the person running the server to check the storage limit."
+      : "";
   const named =
     dimension === "snapshot"
       ? `snapshot ${groupedBytes(total)} of ${groupedBytes(limit)} bytes (${buckets} buckets x ${groupedBytes(bucketFillBytes)} bytes)`
@@ -3215,7 +3221,7 @@ export function admissionRefusal(
     message:
       dimension === "leases"
         ? `Too many live claims (limit ${limit}). Release one with forge issue release <id> and retry.`
-        : `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
+        : `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.${guidance}`,
     observed: {
       dimension,
       usedBytes: total,

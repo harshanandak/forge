@@ -225,6 +225,7 @@ import {
   guardedCheckpoint,
   maintainV3,
   requestV3Growth,
+  storageLimitReporter,
   retentionNextAt,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
@@ -1113,6 +1114,8 @@ export class Project {
     }
   }
 
+  readonly #reportStorageLimit = storageLimitReporter();
+
   async #armV3Refusal(error: ForgeFailure): Promise<void> {
     try {
       if (!this.#selection.selected || !this.#hasV3Root()) return;
@@ -1123,6 +1126,7 @@ export class Project {
     const observed = error.error.observed;
     if (!isObject(observed)) return;
     const { dimension, buckets } = observed;
+    this.#reportStorageLimit(dimension, observed.limitBytes, Date.now());
     if (
       dimension !== "snapshot" &&
       dimension !== "bucket" &&
