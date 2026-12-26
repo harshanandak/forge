@@ -871,6 +871,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.projects",
+          "cli": "forge memory projects",
+          "mcp": { "exposure": "tool", "name": "memory_projects" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.rules",
           "cli": "forge memory rules",
           "mcp": { "exposure": "tool", "name": "memory_rules" }
