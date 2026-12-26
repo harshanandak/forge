@@ -689,6 +689,24 @@ function live(state: LeaseStateClient, id: string) {
   const lease = unreleased(state, id);
   return lease && Date.parse(lease.expiresAt) > state.now() ? lease : undefined;
 }
+function withLeaseSnapshot(
+  state: LeaseStateClient,
+  now = state.now(),
+): LeaseStateClient {
+  if (typeof state.leases !== "function") return { ...state, now: () => now };
+  const rows = state.leases("issue:");
+  if (rows === undefined) return { ...state, now: () => now };
+  const bySubject = new Map<string, ReturnType<LeaseStateClient["lease"]>>();
+  for (const entry of rows) bySubject.set(entry.subject, entry);
+  return {
+    ...state,
+    now: () => now,
+    lease: (subject) =>
+      subject.startsWith("issue:")
+        ? bySubject.get(subject)
+        : state.lease(subject),
+  };
+}
 const cleanupKey = (id: string) => `cleanup:${id}`;
 function cleanupHeld(state: LeaseStateClient, id: string): string | undefined {
   const value = state.get(cleanupKey(id))?.value as
@@ -1137,7 +1155,10 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const now = state.now(),
     ids = idsFor(state, config),
     records = state.list("issue:");
-  const snapshot = { ...state, now: () => now };
+  const snapshot =
+    !input.id && records.length > 0
+      ? withLeaseSnapshot(state, now)
+      : { ...state, now: () => now };
   const graph = dependencyGraph(state, records),
     reverse = new Map<string, { id: string }[]>();
   for (const record of records) {
@@ -1159,7 +1180,7 @@ function board(services: unknown, input: BoardInput, config: unknown) {
       return (
         input.id ||
         (value.status === "open" &&
-          holder(state, value.id).holder !== undefined)
+          holder(snapshot, value.id).holder !== undefined)
       );
     })
     .map((record) => {
@@ -1203,14 +1224,14 @@ function board(services: unknown, input: BoardInput, config: unknown) {
   const page = ordered.slice(offset, offset + (input.limit ?? 100));
   const items = page.map(({ record, id }) => {
     const value = stored(record),
-      lease = unreleased(state, id);
+      lease = unreleased(snapshot, id);
     const checkpoint = recoveryOf(state, id);
     const pr = deliveryLinks(state, id).at(-1);
     const notReadyBecause = readiness(snapshot, graph, value, ids);
     return {
       id: ids.shown(id),
       title: value.title,
-      ...holder(state, id),
+      ...holder(snapshot, id),
       ...(lease
         ? {
             leaseState: live(snapshot, id) ? "live" : "stale",
@@ -1274,12 +1295,16 @@ function rank(order: readonly string[], value: Stored): number {
   return at === -1 ? order.length : at;
 }
 function list(
-  state: LeaseStateClient,
+  rawState: LeaseStateClient,
   input: WorkListInput,
   mode?: "ready" | "blocked" | "stale",
   config?: WorkConfig,
 ): { items: readonly TrackerItem[]; truncated: boolean } {
-  let records = state.list("issue:");
+  let records = rawState.list("issue:");
+  const state =
+    records.length > 0
+      ? withLeaseSnapshot(rawState)
+      : { ...rawState, now: () => rawState.now() };
   const graph = dependencyGraph(state, records);
   const ids = idsFor(state, config);
   const parent =
@@ -1406,6 +1431,12 @@ function appended(
 const CALL_WINDOW = 30 * 3600_000;
 /** Release reads the whole index to check flags: 32 MiB covers about 750,000 tracked files. */
 const RELEASE_INDEX_OUTPUT_BYTES = 33554432;
+const HIDDEN_INDEX_FLAG = /^[a-zS]/;
+const hiddenIndexPaths = (output: string) =>
+  output
+    .split("\0")
+    .filter((entry) => HIDDEN_INDEX_FLAG.test(entry))
+    .map((entry) => entry.slice(2));
 function callBudget(state: LeaseStateClient, ids: Ids, given: string) {
   let id = ids.stored(given);
   const visited = new Set<string>();
@@ -5940,17 +5971,15 @@ const operations: Operations<WorkOperations> = {
       )
         fail("INPUT_CONFLICT", "Lane checkout is unavailable");
       if (
-        (
+        hiddenIndexPaths(
           await run(
             ["ls-files", "-v", "-z"],
             worktree,
             undefined,
             RELEASE_INDEX_OUTPUT_BYTES,
             "Too many tracked files to verify flags; release the lane by hand",
-          )
-        )
-          .split("\0")
-          .some((entry) => /^[a-zS]/.test(entry))
+          ),
+        ).length
       )
         fail(
           "INPUT_CONFLICT",
@@ -6064,6 +6093,7 @@ const operations: Operations<WorkOperations> = {
       removing?: string,
       capture = false,
       stdin?: string,
+      maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -6076,9 +6106,9 @@ const operations: Operations<WorkOperations> = {
         env: capture ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
         signal,
         timeoutMs: Math.min(20000, remaining),
-        maxOutputBytes: MERGE_FILE_OUTPUT_LIMIT,
+        maxOutputBytes,
         ...(capture
-          ? { capture: { headBytes: MERGE_FILE_OUTPUT_LIMIT, tailBytes: 0 } }
+          ? { capture: { headBytes: maxOutputBytes, tailBytes: 0 } }
           : {}),
         ...(stdin === undefined ? {} : { stdin }),
         ...(removing ? { leaveDirectory: removing } : {}),
@@ -6096,8 +6126,17 @@ const operations: Operations<WorkOperations> = {
       cwd = checkout,
       github = false,
       optional = false,
+      maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
     ) => {
-      const result = await execute(args, cwd, github);
+      const result = await execute(
+        args,
+        cwd,
+        github,
+        undefined,
+        false,
+        undefined,
+        maxOutputBytes,
+      );
       if (result.exitCode !== 0) {
         if (optional) return "";
         refuse(
@@ -6370,6 +6409,20 @@ const operations: Operations<WorkOperations> = {
           )
         )
           refuse("INPUT_CONFLICT", "Lane checkout is not clean");
+        const hidden = hiddenIndexPaths(
+          await run(
+            ["ls-files", "-v", "-z"],
+            worktree,
+            false,
+            false,
+            RELEASE_INDEX_OUTPUT_BYTES,
+          ),
+        );
+        if (hidden.length)
+          refuse(
+            "INPUT_CONFLICT",
+            `Clear assume-unchanged or skip-worktree flags before closing the lane: ${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ` and ${hidden.length - 5} more` : ""}`,
+          );
         ignored = (
           await run(
             [

@@ -30,7 +30,8 @@ Path or package copies need a human grant for those bytes and effects.
 all and required checks, paged threads, projected remarks, then a final head/state check.
 It prints one JSON line with `ready`, `waiting`, `blocked` or `gone`, reasons, news,
 `end` and an opaque repository/PR-scoped `next` token. Unchanged reads with `--since`
-print nothing. Read failures exit nonzero. The caller carries the token; no state is stored.
+print nothing; pass `--json` for the common `{ok, op, status, result, warnings}` envelope
+instead (with `"result": null` when unchanged). Read failures exit nonzero. The caller carries the token; no state is stored.
 Readiness requires CLEAN or HAS_HOOKS and complete nonempty check evidence; BLOCKED
 cannot distinguish missing checks from missing approvals. The receipt-based gate still decides merge.
 

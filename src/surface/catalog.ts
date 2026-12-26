@@ -26,6 +26,8 @@ export interface SurfaceCatalog {
     caller: Caller,
     readOnly?: boolean,
   ): TemplateHint | undefined;
+  disabledBlockHint?(noun: string): string | undefined;
+  declaresOperation?(op: string): boolean;
   invoke(
     request: InvocationRequest,
     signal?: AbortSignal,

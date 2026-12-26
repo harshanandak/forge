@@ -457,7 +457,7 @@ test("a newest delivery for another PR refuses delivery mismatch before any GitH
   }
 });
 
-test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry after merge succeeds", async () => {
+test("an open unmerged PR refuses INPUT_CONFLICT unrecorded like v2 and a retry after merge succeeds", async () => {
   const backend = await ready();
   using _db = backend.f.db;
   const double = github({ prState: "open" });
@@ -466,8 +466,8 @@ test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry aft
     const call = close("open-close");
     const refused = await backend.run(call);
     expect([refused.status, errorOf(refused)?.code]).toEqual([
-      503,
-      "UNAVAILABLE",
+      409,
+      "INPUT_CONFLICT",
     ]);
     expect(commitCount(backend.f)).toBe(before);
     double.state.prState = "merged";
@@ -478,6 +478,41 @@ test("an open unmerged PR refuses UNAVAILABLE unrecorded like v2 and a retry aft
     double.restore();
   }
 });
+
+for (const [prState, detail, reasonId] of [
+  ["open", "it is open", "receipt.pr_open"],
+  ["closed", "it was closed without merging", "receipt.pr_closed_unmerged"],
+] as const)
+  test(`issue.close with a ${prState} unmerged PR refuses INPUT_CONFLICT with no state change or receipt`, async () => {
+    const backend = await ready();
+    using _db = backend.f.db;
+    const beforeShow = resultOf(await backend.run(show("show-before")));
+    const beforeCommits = commitCount(backend.f);
+    const double = github({ prState });
+    try {
+      const reply = await backend.run(close(`unmerged-${prState}`));
+      expect(reply.status).toBe(409);
+      expect(errorOf(reply) as Json).toEqual({
+        code: "INPUT_CONFLICT",
+        message: `Pull request #490 is not merged (${detail})`,
+        retry: "never",
+        reasonId,
+      });
+      expect(commitCount(backend.f)).toBe(beforeCommits);
+      const afterShow = resultOf(await backend.run(show("show-after")));
+      expect(afterShow).toMatchObject({
+        id: "forge-1",
+        status: "open",
+        revision: beforeShow.revision,
+      });
+      expect(afterShow).not.toHaveProperty("receipt");
+      const db = writableStore(backend.f.storage);
+      const image = recovered(db, backend.f.seal());
+      expect(readV3Value(db, image, "evidence", "work-1")).toBeUndefined();
+    } finally {
+      double.restore();
+    }
+  });
 
 test("a merged PR closes with a deterministic receipt id, the v2 show shape and byte-identical replay", async () => {
   const backend = await ready();
@@ -1015,3 +1050,121 @@ test("non-bootstrap project B uses its own repository slug for delivery policy a
     double.restore();
   }
 });
+
+for (const kind of ["v2", "v3"] as const) {
+  for (const [label, withLink, mutate] of [
+    [
+      "missing GITHUB_REPOSITORY, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_REPOSITORY;
+      },
+    ],
+    [
+      "missing GITHUB_REPOSITORY, with link",
+      true,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_REPOSITORY;
+      },
+    ],
+    [
+      "missing GITHUB_MERGE_POLICY, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_MERGE_POLICY;
+      },
+    ],
+    [
+      "missing GITHUB_MERGE_POLICY, with link",
+      true,
+      (e: Record<string, unknown>) => {
+        delete e.GITHUB_MERGE_POLICY;
+      },
+    ],
+    [
+      "disagreeing GITHUB_REPOSITORY_ID, no link",
+      false,
+      (e: Record<string, unknown>) => {
+        e.GITHUB_REPOSITORY_ID = "99";
+      },
+    ],
+    [
+      "disagreeing GITHUB_REPOSITORY_ID, with mismatched link",
+      true,
+      (e: Record<string, unknown>) => {
+        e.GITHUB_REPOSITORY_ID = "99";
+      },
+    ],
+  ] as const)
+    test(`${kind} PR close refuses misconfigured settings with UNAVAILABLE: ${label}`, async () => {
+      const backend = await ready(kind, 0);
+      using _db = backend.f.db;
+      if (withLink)
+        expect(
+          (
+            await backend.run(
+              link(
+                "link-1",
+                label.includes("mismatched")
+                  ? "https://github.com/acme/forge/pull/491"
+                  : pullUrl,
+              ),
+            )
+          ).status,
+        ).toBe(200);
+      mutate(backend.f.env);
+      const double = github();
+      try {
+        const before = kind === "v3" ? commitCount(backend.f) : 0;
+        const reply = await backend.run(close("misconfigured-close"));
+        expect(reply.status).toBe(503);
+        expect(errorOf(reply)).toMatchObject({
+          code: "UNAVAILABLE",
+          message: "Server merge policy is missing or invalid",
+        });
+        expect(double.state.calls).toEqual([]);
+        if (kind === "v3") expect(commitCount(backend.f)).toBe(before);
+      } finally {
+        double.restore();
+      }
+    });
+
+  test(`${kind} PR close keeps INPUT_INVALID when settings are valid and no link exists, and checks auth and lease first when settings are missing`, async () => {
+    const backend = await ready(kind, 0);
+    using _db = backend.f.db;
+    const double = github();
+    try {
+      const noLink = await backend.run(close("valid-settings-no-link"));
+      expect(noLink.status).toBe(400);
+      expect(errorOf(noLink)).toMatchObject({
+        code: "INPUT_INVALID",
+        message: "Newest delivery must name the admitted repository and PR",
+        reasonId: "receipt.delivery_mismatch",
+      });
+      expect(double.state.calls).toEqual([]);
+
+      delete backend.f.env.GITHUB_MERGE_POLICY;
+      delete backend.f.env.GITHUB_REPOSITORY;
+      expect((await backend.run(release("release-before-close"))).status).toBe(
+        200,
+      );
+      const stale = await backend.run(close("stale-lease-no-settings"));
+      expect([stale.status, errorOf(stale)?.code]).toEqual([
+        409,
+        "LEASE_STALE",
+      ]);
+
+      expect(
+        (await backend.f.send("revoke", { id: backend.token.id })).status,
+      ).toBe(200);
+      const revoked = await backend.run(close("revoked-no-settings"));
+      expect([revoked.status, errorOf(revoked)?.code]).toEqual([
+        401,
+        "AUTH_REVOKED",
+      ]);
+      expect(double.state.calls).toEqual([]);
+    } finally {
+      double.restore();
+    }
+  });
+}

@@ -1,3 +1,7 @@
+import { applyV3 } from "./v3-apply.ts";
+import { inventoryPageV3 } from "./v3-inventory.ts";
+import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
+import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
 //   POST renew    { subject, holder, generation, ttlMs, requestId }
@@ -177,6 +181,8 @@ import {
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
+  sha256,
+  carriesPublisher,
   bearer,
   wellFormed,
   ownedToken,
@@ -233,7 +239,8 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdRequestOf, setV3Hold } from "./v3-hold.ts";
+import { HOLD_DEVICE_HEADER } from "../../src/contract/hold-placement.ts";
+import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -249,8 +256,10 @@ import {
 } from "./v3-seal.ts";
 import {
   admittedProjects,
+  idPrefixOf,
   isAdmitted,
   parseV3Projects,
+  isLocalSourceProject,
 } from "./v3-selector.ts";
 import {
   changedFrameText,
@@ -269,11 +278,14 @@ import {
 } from "./v3-push.ts";
 import {
   appendV3Frames,
+  withV3WritePolicy,
+  checkLocalSourceWrite,
   hasV2Data,
   hasV3Root,
   leaseV3,
   PROVISIONED,
   provisionV3,
+  PAGE_BYTES,
   publishV3,
   readV3GlobalControl,
   readV3Root,
@@ -390,6 +402,8 @@ export const STATUS: Record<string, number> = {
   QUOTA_EXHAUSTED: 503,
   RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
+  BATCH_TOO_LARGE: 413,
+  ISSUE_TOO_LARGE: 413,
   INPUT_CONFLICT: 409,
   WRONG_SCOPE: 403,
   APPROVAL_REQUIRED: 409,
@@ -544,7 +558,6 @@ async function bounded(
   request: Request,
   max = MAX_BODY,
   code = "INPUT_INVALID",
-  strictUtf8 = false,
 ): Promise<string> {
   const tooBig = (): ForgeFailure => fail(code, `body is over ${max} bytes`);
   if (Number(request.headers.get("content-length")) > max) throw tooBig();
@@ -568,7 +581,7 @@ async function bounded(
   }
   const bytes = await new Blob(chunks).arrayBuffer();
   try {
-    return new TextDecoder("utf-8", { fatal: strictUtf8 }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw fail("INPUT_INVALID", "body must be valid UTF-8");
   }
@@ -599,8 +612,7 @@ export async function validateUpgrade(request: Request): Promise<void> {
     );
   if (
     request.method === "POST" &&
-    Object.keys(object(await bounded(request, 64, "INPUT_INVALID", true)))
-      .length !== 0
+    Object.keys(object(await bounded(request, 64))).length !== 0
   )
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
@@ -772,6 +784,7 @@ const V3_CHECKPOINT_TABLES = [
   "cloud_v3_retired_pages",
 ];
 const V3_ROOTLESS_TABLES = [
+  "cloud_v3_publisher",
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
@@ -796,6 +809,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "members/revoke",
   "provision",
   "hold",
+  "publisher",
 ]);
 
 type RuntimeSocketState = DurableState & {
@@ -975,6 +989,11 @@ export class Project {
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
     this.#ownProjects = ownProjectsOf(this.#env, ctx.id);
+    if (this.#env.FORGE_CLOUD_ID_PREFIXES !== undefined)
+      this.#env = {
+        ...this.#env,
+        FORGE_CLOUD_ID_PREFIX: idPrefixOf(this.#env, this.#ownProjects[0]),
+      };
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??
@@ -998,6 +1017,7 @@ export class Project {
   }
 
   async alarm(): Promise<void> {
+    if (reserved(this.#id?.name)) return;
     this.#probe = undefined;
     try {
       if (!checkStoredFormat(this.#storage, this.#format).ok) return;
@@ -1645,6 +1665,25 @@ export class Project {
     };
   }
 
+  #isBootstrapProject(): boolean {
+    const bootstrap = this.#env.FORGE_CLOUD_PROJECT;
+    if (
+      typeof bootstrap !== "string" ||
+      bootstrap === "" ||
+      this.#id === undefined
+    )
+      return false;
+    const projects = this.#env.PROJECTS as
+      Partial<ProjectNamespace> | undefined;
+    if (typeof projects?.idFromName !== "function") return false;
+    try {
+      const id = this.#id.toString();
+      return id !== "" && projects.idFromName(bootstrap)?.toString() === id;
+    } catch {
+      return false;
+    }
+  }
+
   #portalDevices(local: LocalPortalDevices): webLogin.WebLoginDevices {
     const own =
       this.#ownProjects[0] ??
@@ -2061,6 +2100,7 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (reserved(this.#id?.name)) return;
     if (!checkStoredFormat(this.#storage, this.#format).ok) {
       this.#closeSyncSocket(socket, "superseded");
       return;
@@ -2197,17 +2237,53 @@ export class Project {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+    const route = new URL(request.url).pathname.split("/")[3];
+    const response =
+      carriesPublisher(request) &&
+      !(route === "inventory" && request.method === "GET") &&
+      !(route === "apply" && request.method === "POST")
+        ? Response.json(
+            failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+            { status: 403 },
+          )
+        : await this.#fetchProject(request);
+    if (route === "publisher" || route === "inventory" || route === "apply")
+      response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
+  async #fetchProject(request: Request): Promise<Response> {
+    if (
+      reserved(this.#id?.name) ||
+      /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
+    )
+      return refused();
+    const segments = new URL(request.url).pathname.split("/");
+    const routeName = segments[3] ?? "";
+    const deferRowCipher =
+      request.method === "POST" &&
+      routeName === "publisher" &&
+      segments[1] === "p" &&
+      Boolean(segments[2]) &&
+      segments.length === 4;
     const revoking = request.method === "POST" && routeName === "revoke";
     if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
     try {
+      let localSource: string | undefined;
       let backing: PortableBackingPages | undefined;
-      const sqlOnly = request.method === "GET" && routeName === "devices";
+      const readingHold = request.method === "GET" && routeName === "hold";
+      const sqlOnly =
+        routeName === "publisher" ||
+        readingHold ||
+        (request.method === "GET" && routeName === "devices");
       try {
         const formatRefusal = this.#formatRefusal(request);
         if (formatRefusal !== undefined) return formatRefusal;
-        await this.#loadRowCipher(this.#mintsKey(request));
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        if (isLocalSourceProject(this.#env, project)) localSource = project;
+        if (!deferRowCipher) await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
@@ -2231,9 +2307,14 @@ export class Project {
         });
       }
       return await portableContext.run(backing, async () => {
-        const response = await this.#serve(request);
+        const response = await withV3WritePolicy({ localSource }, () =>
+          this.#serve(request),
+        );
         if (
           response.status < 400 &&
+          routeName !== "publisher" &&
+          routeName !== "inventory" &&
+          !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
           this.#v3Data().root
@@ -2271,6 +2352,103 @@ export class Project {
         if (repliesTyped(request))
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "inventory" || route === "apply") {
+        const method = route === "apply" ? "POST" : "GET";
+        if (request.method !== method || segments.length !== 4 || !pathProject)
+          throw fail("UNKNOWN_COMMAND", `Unknown ${route} route`);
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        const prefix = idPrefixOf(this.#env, project);
+        if (
+          !project ||
+          !data.root ||
+          !this.#selection.selected ||
+          typeof prefix !== "string" ||
+          !prefix
+        )
+          throw fail("INPUT_CONFLICT", "A selected v3 project is required");
+        const token = bearer(request);
+        if (!token) throw fail("AUTH_REQUIRED", "A bearer token is required");
+        if (!token.startsWith("fpt_") || token === this.#env.ADMIN_TOKEN)
+          throw fail("AUTH_FORBIDDEN", "Publisher login required");
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const source = request.headers.get("X-Forge-Publisher-Source") ?? "";
+        const authorize = () =>
+          authorizePublisher(db, seal, project, source, token, Date.now());
+        authorize();
+        if (route === "apply") {
+          if (!isLocalSourceProject(this.#env, project))
+            throw fail(
+              "INPUT_CONFLICT",
+              "This project is not published from a local Forge store",
+            );
+          const input = object(
+            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE"),
+          );
+          const image = this.#image(db, seal);
+          const head = image.head;
+          const now = this.#clock();
+          const host = { project, source, prefix, now, authorize };
+          try {
+            const value = applyV3(db, seal, image, input, host);
+            return Response.json({ ok: true, value: settled(value) });
+          } finally {
+            if (image.head !== head) await this.#afterCommit(image, head);
+          }
+        }
+        const value = inventoryPageV3(
+          db,
+          this.#image(db, seal),
+          prefix,
+          url.searchParams,
+        );
+        return Response.json({ ok: true, value });
+      }
+      if (route === "publisher" && pathProject && segments.length === 4) {
+        if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
+        if (request.method !== "POST" && request.method !== "GET")
+          throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
+        const token = bearer(request);
+        const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
+        if (!token) throw forbidden;
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const secret = this.#env.ADMIN_TOKEN;
+        let recheck: () => string | undefined;
+        if (
+          typeof secret === "string" &&
+          secret &&
+          same(await sha256(secret), await sha256(token))
+        ) {
+          recheck = () => undefined;
+        } else {
+          const parts = await tokenParts(token);
+          const { approver } = authorizeV3Token(db, seal, parts, Date.now());
+          if (!approver || !(await this.#isConfiguredOwner(approver)))
+            throw forbidden;
+          recheck = () => {
+            if (
+              authorizeV3Token(db, seal, parts, Date.now()).approver !==
+              approver
+            )
+              throw forbidden;
+            return approver;
+          };
+        }
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        if (request.method === "POST" && input?.action !== "revoke")
+          await this.#loadRowCipher(false);
+        const value = db.transaction(() => {
+          const approver = recheck();
+          if (!approver && input?.action !== "revoke") throw forbidden;
+          return publisher(db, seal, pathProject, approver, input, Date.now());
+        });
+        return Response.json({ ok: true, value });
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
@@ -2442,6 +2620,13 @@ export class Project {
         }
       }
       if (route === "hold" && this.#selection.selected) {
+        if (request.method === "GET" && segments[4] === undefined) {
+          const db = writableStore(this.#storage);
+          if (!hasV3Root(db))
+            throw fail("INPUT_CONFLICT", "A v3 root is required");
+          const value = readV3Hold(db, this.#seal());
+          return Response.json({ ok: true, value });
+        }
         if (request.method !== "POST")
           throw fail("UNKNOWN_COMMAND", `No route for ${request.method} /hold`);
         if (!this.#hasV3Root())
@@ -2452,6 +2637,7 @@ export class Project {
           this.#seal(),
           action === "hold",
           move,
+          { device: request.headers.get(HOLD_DEVICE_HEADER) },
         );
         return Response.json({ ok: true, value });
       }
@@ -2462,7 +2648,7 @@ export class Project {
         this.#hasV3Root()
       ) {
         const projectIdentity = exportIdentityOf(
-          await bounded(request, EXPORT_BODY_MAX, "INPUT_INVALID", true),
+          await bounded(request, EXPORT_BODY_MAX),
         );
         const exported = exportV3(
           writableStore(this.#storage),
@@ -2585,7 +2771,6 @@ export class Project {
           request,
           2 * 1024 * 1024,
           "RESTORE_TOO_LARGE",
-          true,
         );
         const legacy = await this.#v2Data(db);
         this.#v3Root = this.#v3Image = undefined;
@@ -2948,7 +3133,28 @@ export class Project {
         (webLogin.isWebLoginRoute(request) ||
           webLogin.isWebLoginCallback(request))
       ) {
-        const v3 = this.#selection.selected && this.#hasV3Root();
+        const bootstrapAdmitted = isAdmitted(
+          this.#env,
+          this.#env.FORGE_CLOUD_PROJECT,
+        );
+        const recovery =
+          !bootstrapAdmitted &&
+          this.#isBootstrapProject() &&
+          webLogin.isRecoveryRoute(request);
+        if (
+          !bootstrapAdmitted &&
+          webLogin.isRecoveryPath(url.pathname) &&
+          (!recovery ||
+            !(await webLogin.hasLiveWebSession(
+              readOnlyStore(this.#storage, LOGIN, [webLogin.LOGIN_SELECT]),
+              request,
+            )))
+        )
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const v3 = (recovery || this.#selection.selected) && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -3533,12 +3739,7 @@ export class Project {
       );
       if (route.kind === "commit")
         this.#requireRole(stateRole, "write", "Viewer role is read-only");
-      const body = await bounded(
-        request,
-        MAX_COMMAND_BODY,
-        "INPUT_INVALID",
-        true,
-      );
+      const body = await bounded(request, MAX_COMMAND_BODY);
       // Recheck after the stream; no writable owner is opened by admission.
       const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const input = parseStateInput(body);
@@ -3788,7 +3989,11 @@ export class Project {
       } catch {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
-      if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      if (!isMcpOp(op)) {
+        if (op === "issue.link" || op === "issue.renew")
+          checkLocalSourceWrite();
+        throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      }
       const now = this.#clock();
       tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(

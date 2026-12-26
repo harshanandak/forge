@@ -147,11 +147,206 @@ for (const items of [
   ["carol", "bob", "alice"],
 ]) {
   test(`sequence replacement ${items.join(",")}`, () => {
-    const before =
-      "# header\na:\n  - 'alice' # primary\n  - 'bob' # backup\n  - 'carol' # last\nb: 'unchanged' # outside\n";
-    const result = codec.edit!(before, [{ path: ["a"], value: items }]);
-    expect(result.text).toBe(
-      `# header\na:\n${items.map((i) => `  - ${i}\n`).join("")}b: 'unchanged' # outside\n`,
-    );
+    const lines = {
+      alice: "  - 'alice' # primary\n",
+      bob: "  - 'bob' # backup\n",
+      carol: "  - 'carol' # last\n",
+    };
+    const wrap = (list: string) =>
+      `# header\na:\n${list}b: 'unchanged' # outside\n`;
+    const before = wrap(Object.values(lines).join(""));
+    expect(codec.edit!(before, [{ path: ["a"], value: items }])).toEqual({
+      text: wrap(items.map((i) => lines[i as keyof typeof lines]).join("")),
+      formattingLost: false,
+    });
   });
 }
+for (const [name, value, before, after] of [
+  [
+    "a removed list item takes its comments without a warning",
+    ["kept"],
+    "  - 'kept' # backup\n  # about old\n  - old # primary\n",
+    "  - 'kept' # backup\n",
+  ],
+  [
+    "equal list items keep their own comments in order",
+    ["same", "same"],
+    "  - same # first\n  - same # second\n  - gone # third\n",
+    "  - same # first\n  - same # second\n",
+  ],
+  [
+    "a removed item does not give its comment to a later equal item",
+    ["other", "same"],
+    "  - same # first\n  - other # middle\n  - same # second\n",
+    "  - other # middle\n  - same # second\n",
+  ],
+  [
+    "a list item map is equal whatever its key order",
+    [{ n: 1, name: "x" }],
+    "  - name: 'x' # note\n    n: 1\n  - gone # bye\n",
+    "  - name: 'x' # note\n    n: 1\n",
+  ],
+  [
+    "a new list item joins the kept ones",
+    ["kept", "added"],
+    "  - 'kept' # backup\n",
+    "  - 'kept' # backup\n  - added\n",
+  ],
+  [
+    "a replaced map keeps surviving keys and drops removed ones",
+    { version: "2", inner: { y: "z" }, extra: true },
+    "  # why\n  version: '1' # note\n  gone: 1 # bye\n  inner:\n    x: 1 # bye\n    y: 'z' # deep\n",
+    "  # why\n  version: '2' # note\n  inner:\n    y: 'z' # deep\n  extra: true\n",
+  ],
+] as const)
+  for (const nl of ["\n", "\r\n"])
+    test(`${name} (${JSON.stringify(nl)})`, () => {
+      const wrap = (body: string) =>
+        `# header\na:\n${body}b: 'unchanged' # outside\n`.replaceAll("\n", nl);
+      expect(codec.edit!(wrap(before), [{ path: ["a"], value }])).toEqual({
+        text: wrap(after),
+        formattingLost: false,
+      });
+    });
+test("a flow list stays a flow list when an item is removed", () => {
+  expect(
+    codec.edit!("a: [ 'old', 'kept' ] # people\n", [
+      { path: ["a"], value: ["kept"] },
+    ]),
+  ).toEqual({ text: "a: [ 'kept' ] # people\n", formattingLost: false });
+});
+for (const [name, before, value] of [
+  [
+    "an alias inside a replaced list",
+    "base: &x 1\na:\n  - *x\n  - gone\n",
+    [{ source: "x" }],
+  ],
+  [
+    "a removed list item whose anchor is used elsewhere",
+    "a:\n  - &x old\n  - kept\nb: *x\n",
+    ["kept"],
+  ],
+  [
+    "a shortened list whose anchor is used elsewhere",
+    "a: &x\n  - old\n  - kept\nb: *x\n",
+    ["kept"],
+  ],
+] as const)
+  test(`${name} is refused, as decoding refuses it`, () => {
+    expect(codec.decode(before, DEFAULT_PARSE_LIMITS).ok).toBe(false);
+    expect(() => codec.edit!(before, [{ path: ["a"], value }])).toThrow();
+  });
+test("an anchor nothing uses does not stop a list edit", () => {
+  expect(
+    codec.edit!("a:\n  - &x old\n  - kept # backup\n", [
+      { path: ["a"], value: ["kept"] },
+    ]),
+  ).toEqual({ text: "a:\n  - kept # backup\n", formattingLost: false });
+});
+for (const name of ["? [ k ]\n  ", "? { k: 1 }\n  ", "null", "1", "true"])
+  test(`a kept map entry named ${JSON.stringify(name)} keeps its comment`, () => {
+    const before = `a:\n  ${name}: 'kept' # note\n  gone: 1\n`;
+    const decoded = codec.decode(before, DEFAULT_PARSE_LIMITS);
+    if (!decoded.ok) throw new Error(decoded.error.message);
+    const { gone: _gone, ...value } = (
+      decoded.value as { a: Record<string, unknown> }
+    ).a;
+    expect(Object.values(value)).toEqual(["kept"]);
+    const { text } = codec.edit!(before, [{ path: ["a"], value }]);
+    expect(text).toContain("'kept' # note\n");
+    expect(codec.decode(text, DEFAULT_PARSE_LIMITS)).toEqual({
+      ok: true,
+      value: { a: value },
+    });
+  });
+for (const [written, key] of [
+  ["1", "1"],
+  ["true", "true"],
+  ["false", "false"],
+  ["null", ""],
+] as const)
+  for (const nl of ["\n", "\r\n"]) {
+    test(`changing a ${written} key keeps its spelling, quotes and comments (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  # before\n  ${written}: 'old' # beside\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(codec.edit!(before, [{ path: ["a", key], value: "new" }])).toEqual(
+        {
+          text: before.replace("'old'", "'new'"),
+          formattingLost: false,
+        },
+      );
+    });
+    test(`deleting a ${written} key removes it and keeps sibling comments (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  ${written}: 'old' # beside\n  # before keep\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(codec.edit!(before, [{ path: ["a", key] }])).toEqual({
+        text: before.replace(`  ${written}: 'old' # beside${nl}`, ""),
+        formattingLost: false,
+      });
+    });
+    test(`renaming a ${written} key moves its quotes and inline comment (${JSON.stringify(nl)})`, () => {
+      const before =
+        `# header\na:\n  ${written}: 'old' # beside\n  # before keep\n  keep: 'stay' # outside\n`.replaceAll(
+          "\n",
+          nl,
+        );
+      expect(
+        codec.edit!(before, [
+          { from: ["a", key], path: ["a", "renamed"], value: "new" },
+        ]),
+      ).toEqual({
+        text:
+          before.replace(`  ${written}: 'old' # beside${nl}`, "") +
+          `  renamed: 'new' # beside${nl}`,
+        formattingLost: false,
+      });
+    });
+  }
+for (const nl of ["\n", "\r\n"])
+  test(`nested path through a number key keeps ancestor spelling and comments (${JSON.stringify(nl)})`, () => {
+    const before =
+      "# header\n1:\n  # before\n  true: 'old' # beside\n  keep: 'stay' # outside\n".replaceAll(
+        "\n",
+        nl,
+      );
+    expect(
+      codec.edit!(before, [{ path: ["1", "true"], value: "new" }]),
+    ).toEqual({
+      text: before.replace("'old'", "'new'"),
+      formattingLost: false,
+    });
+  });
+test("renaming onto an existing entry reports the comment it loses", () => {
+  expect(
+    codec.edit!("a:\n  1: old\n  2: kept # target\n", [
+      { from: ["a", "1"], path: ["a", "2"], value: "new" },
+    ]),
+  ).toEqual({ text: "a:\n  2: new\n", formattingLost: true });
+});
+test("a new numeric entry with no existing match is written as text", () => {
+  const before = "# header\n1:\n  keep: 'stay' # outside\n";
+  expect(codec.edit!(before, [{ path: ["1", "2"], value: "added" }])).toEqual({
+    text: `${before}  "2": added\n`,
+    formattingLost: false,
+  });
+});
+test("ambiguous entries that decode to the same name keep exact-key lookup", () => {
+  const before = '# header\na:\n  1: first # num\n  "1": second # text\n';
+  expect(codec.edit!(before, [{ path: ["a", "1"], value: "new" }])).toEqual({
+    text: '# header\na:\n  1: first # num\n  "1": new # text\n',
+    formattingLost: false,
+  });
+});
+test("sequence index inside a number key works alongside non-text map lookup", () => {
+  const before = "# header\n1:\n  - 2: 'old' # beside\n  - keep # outside\n";
+  expect(codec.edit!(before, [{ path: ["1", 0, "2"], value: "new" }])).toEqual({
+    text: before.replace("'old'", "'new'"),
+    formattingLost: false,
+  });
+});

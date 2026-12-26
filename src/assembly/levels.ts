@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join, relative } from "node:path";
 import { realpathSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type {
@@ -9,8 +9,12 @@ import type {
   Caller,
   Warning,
 } from "../generated/types.ts";
-import type { ExtendedStateClient } from "../ports/state.ts";
-import type { AsyncStoreLevels } from "../ports/state.ts";
+import type {
+  AsyncStoreLevels,
+  ExtendedStateClient,
+  ProjectStoreOptions,
+} from "../ports/state.ts";
+export type { ProjectStoreOptions } from "../ports/state.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import { refuse } from "../core/trust/index.ts";
 import { createStateClient } from "./state-client.ts";
@@ -72,6 +76,7 @@ export interface StoreLevels {
   readonly caller: Caller;
   /** True when this host serves a project. Nothing is opened to answer it. */
   readonly inProject: boolean;
+  readonly projectKey?: string | undefined;
   /** The device alias or normalized folder scope, without opening or creating a store. */
   readonly defaultScope?: string | undefined;
   /** Host warnings already known when the operation reads its memory packet. */
@@ -81,7 +86,7 @@ export interface StoreLevels {
    * records the project on the device; a reading one never creates a store and gets undefined when
    * the project has no identity yet.
    */
-  project(): Promise<ProjectStore | undefined>;
+  project(options?: ProjectStoreOptions): Promise<ProjectStore | undefined>;
   /** Another project on this device, read-only. */
   peer(ref: string): Promise<PeerLookup>;
 }
@@ -93,12 +98,15 @@ export function createAsyncLevels(levels: StoreLevels): AsyncStoreLevels {
   return Object.freeze({
     caller: levels.caller,
     inProject: levels.inProject,
+    get projectKey() {
+      return levels.projectKey;
+    },
     get defaultScope() {
       return levels.defaultScope;
     },
     ...(levels.warnings === undefined ? {} : { warnings: levels.warnings }),
-    async project() {
-      const project = await levels.project();
+    async project(options?: ProjectStoreOptions) {
+      const project = await levels.project(options);
       return project === undefined
         ? undefined
         : {
@@ -383,6 +391,20 @@ export function openLevels(options: {
       }
     }
   }
+  async function openExistingOwn(): Promise<ProjectStore | undefined> {
+    const reader = await options.projectState.acquire(false, signal);
+    const exists = reader.value !== undefined;
+    await reader.close();
+    if (!exists) return undefined;
+    const lease = await acquire(options.projectState);
+    try {
+      options.verifyOwner?.(lease.value);
+      if (!identityOf(lease.value)) return undefined;
+      return await (own ??= openOwn());
+    } finally {
+      await lease.close();
+    }
+  }
   async function openOwn(): Promise<ProjectStore | undefined> {
     options.checking?.();
     const lease = await acquire(options.projectState);
@@ -486,6 +508,13 @@ export function openLevels(options: {
   const levels: StoreLevels = {
     caller: options.caller,
     inProject: options.servesProject,
+    get projectKey() {
+      return options.servesProject
+        ? createHash("sha256")
+            .update(canonicalRoot(options.stateRoot))
+            .digest("hex")
+        : undefined;
+    },
     warnings: Object.freeze(
       (options.warnings ?? []).map((warning) => Object.freeze({ ...warning })),
     ),
@@ -525,9 +554,11 @@ export function openLevels(options: {
         : undefined;
       return scope ?? (defaultScope || undefined);
     },
-    project() {
+    project(projectOptions?: ProjectStoreOptions) {
       if (!options.servesProject) return Promise.resolve(undefined);
-      own ??= openOwn();
+      if (own) return own;
+      if (projectOptions?.existing && options.write) return openExistingOwn();
+      own = openOwn();
       return own;
     },
     async peer(ref: string): Promise<PeerLookup> {

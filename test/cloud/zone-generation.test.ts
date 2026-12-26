@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { storageOf } from "../../cloud/conformance/storage.ts";
 import * as directory from "../../cloud/src/auth/directory.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -385,16 +387,19 @@ test("a half-finished upgrade is refused until it is complete", () => {
 });
 
 test("an interrupted upgrade leaves nothing behind and can run again", () => {
-  const db = emptyDatabase();
+  let interrupt = false;
+  const db = writableStore(
+    storageOf(new Database(":memory:"), { n: 0 }, (sql) => {
+      if (interrupt && sql.startsWith(`INSERT INTO ${COUNTS} `))
+        throw new Error("interrupted");
+    }).storage,
+  );
   db.run(OLD_TABLE);
   const { personal } = directoryWith(db);
   db.run(OLD_WORKER_MOVE, ["p", personal, 1]);
-  expect(() =>
-    db.transaction(() => {
-      upgradeProjectZones(db);
-      throw new Error("interrupted");
-    }),
-  ).toThrow("interrupted");
+  interrupt = true;
+  expect(() => upgradeProjectZones(db)).toThrow("interrupted");
+  interrupt = false;
   expect(countParts(db)).toEqual([]);
   expect(codeOf(() => projectZone(db, "p"))).toBe("UNAVAILABLE");
   upgradeProjectZones(db);
@@ -543,4 +548,58 @@ test("after a move a copied binding without the device key and an expired one ne
 
 test("the count table is not mistaken for data from the old store", () => {
   expect(hasV2Data(upgraded().db, undefined, undefined)).toBe(false);
+});
+
+test("an upgrade during an older serve writer's transaction is refused cleanly and counts that write after commit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-zone-interleave-"));
+  const file = join(dir, "serve.sqlite");
+  let older:
+    | Awaited<ReturnType<ReturnType<typeof createSqliteStore>["open"]>>
+    | undefined;
+  let newer:
+    | Awaited<ReturnType<ReturnType<typeof createSqliteStore>["open"]>>
+    | undefined;
+  try {
+    const store = createSqliteStore(dir);
+    older = await store.open({ path: file, readOnly: false, busyTimeoutMs: 0 });
+    if (!older.ok) throw new Error(older.unavailable.reason);
+    const { personal, work } = directoryWith(older.handle.value);
+    newer = await store.open({ path: file, readOnly: false, busyTimeoutMs: 0 });
+    if (!newer.ok) throw new Error(newer.unavailable.reason);
+    const olderDb = older.handle.value;
+    const newerDb = newer.handle.value;
+    olderDb.transaction(() => {
+      olderDb.run(OLD_WORKER_MOVE, ["p", personal, 1]);
+      expect(() => upgradeProjectZones(newerDb)).toThrow(/locked|busy/i);
+    });
+    expect(countParts(newerDb)).toEqual([]);
+    expect(codeOf(() => projectZone(newerDb, "p"))).toBe("UNAVAILABLE");
+    upgradeProjectZones(newerDb);
+    expect(projectZone(newerDb, "p")).toEqual({
+      zoneId: personal,
+      assignmentGeneration: 1,
+    });
+    olderDb.run(OLD_WORKER_MOVE, ["p", work, 2]);
+    olderDb.run(OLD_WORKER_MOVE, ["p", personal, 3]);
+    expect(projectZone(newerDb, "p")).toEqual({
+      zoneId: personal,
+      assignmentGeneration: 3,
+    });
+  } finally {
+    if (newer?.ok) await newer.handle.close();
+    if (older?.ok) await older.handle.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deleting a project row by explicit rowid while its count row is missing is refused", () => {
+  const { db } = upgraded();
+  const row = db.get(`SELECT rowid FROM ${ORG_PROJECTS} WHERE project='p'`);
+  expect(row?.rowid).toBeDefined();
+  withoutGuards(db, () => db.run(`DELETE FROM ${COUNTS}`));
+  const before = everything(db);
+  expect(() =>
+    db.run(`DELETE FROM ${ORG_PROJECTS} WHERE rowid=?`, [Number(row!.rowid)]),
+  ).toThrow(REFUSED);
+  expect(everything(db)).toEqual(before);
 });

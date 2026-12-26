@@ -1,6 +1,36 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "SharedNote": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "defs.json#/$defs/NoteId" },
+        "level": { "const": "project" },
+        "origin": { "$ref": "defs.json#/$defs/Origin" },
+        "kind": { "$ref": "defs.json#/$defs/Note/properties/kind" },
+        "date": { "$ref": "defs.json#/$defs/Note/properties/date" },
+        "scope": { "$ref": "defs.json#/$defs/Scope" },
+        "tags": { "$ref": "defs.json#/$defs/Tags" },
+        "links": { "$ref": "defs.json#/$defs/Links" },
+        "rawTrail": { "$ref": "defs.json#/$defs/Note/properties/rawTrail" },
+        "text": { "$ref": "defs.json#/$defs/Untrusted" },
+        "createdAt": { "$ref": "defs.json#/$defs/Note/properties/createdAt" },
+        "updatedAt": { "$ref": "defs.json#/$defs/Note/properties/updatedAt" },
+        "proposedForget": { "$ref": "defs.json#/$defs/ProposedForget" }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "level",
+        "origin",
+        "kind",
+        "tags",
+        "links",
+        "text",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Untrusted": {
       "type": "object",
       "properties": {

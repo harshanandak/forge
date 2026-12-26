@@ -321,7 +321,7 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
     );
     const companion = (rel: string) => {
       const path = `${rootPath}/templates/delivery/${rel}`;
-      const unsupported = path.match(/[$`"'%!]/)?.[0];
+      const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
       if (unsupported)
         fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
       return `node "${path}"`;
@@ -366,12 +366,14 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
       }
     }
     if (memory) {
-      const path = `${rootPath}/templates/delivery/harness/memory-start.mjs`;
-      const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
-      if (unsupported)
-        fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
       add(memory.start, {
-        hooks: [{ type: "command", command: `node "${path}"`, timeout: 20 }],
+        hooks: [
+          {
+            type: "command",
+            command: companion("harness/memory-start.mjs"),
+            timeout: 20,
+          },
+        ],
       });
     }
     return {

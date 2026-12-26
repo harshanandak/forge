@@ -34,6 +34,15 @@ SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel)
 `tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
 connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+`forge remote hold <url> --project <name> --admin-token-env <NAME>` shows whether
+the project is free, held or reserved for a named move. It works without a checkout.
+For a hold, it shows the host's time and the device the client reported, which is not verified.
+Holds placed by older versions say "not recorded".
+Use `--admin-token-file <path>` instead to read a private file. Upgrade older hosts first.
+For a plain hold, add `--release --confirm-stopped` only when certain the earlier move
+stopped. Releasing during a move can lose writes. If the move finished and the target
+may be accepting writes, keep the source held. This command cannot cancel a reservation.
+
 `forge remote migrate <url> --source-admin-token-file <p> --target-admin-token-file <p> [--project <name>]`
 moves the bound Forge Cloud project to an empty forge serve project. It holds the source, exports and
 restores the project, verifies the bytes, promotes and resumes the target, then mints this device a

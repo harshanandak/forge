@@ -51,9 +51,10 @@ into a digest before executing code.
 
 - `input` and `output` name the JSON schemas for the handler's argument and return.
   An output schema may set `"x-cli-output": "value"` to print the returned JSON
-  directly, with `null` producing no stdout. `"x-cli-output": "pretty"` prints
-  two-space JSON with a trailing newline. Failures still print the error envelope; MCP and hooks keep
-  their normal envelopes.
+  directly, with `null` producing no stdout; passing `--json` prints the common
+  result envelope instead, with `"result": null` for `null`. `"x-cli-output": "pretty"`
+  prints two-space JSON with a trailing newline even with `--json`. Failures still
+  print the error envelope; MCP and hooks keep their normal envelopes.
 - `context: stateless` requires no project state or lease.
 - `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.
 - `effects: []` declares no external effects; admission alone grants no effects.
@@ -184,6 +185,14 @@ Changing captured files changes the digest: check, add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
+
+If the block declares `distribution.state` with scope `project`, a person can also
+run `npx forge block enroll <block id>`. It approves the block's storage in this
+project on this device only, and syncs nothing yet. The request shows the number of records
+and their inline size against `runtime.sharedInlineBytes` in `.forge/config.yaml`
+(default 65536 bytes); being over the limit is reported, never blocked. Blocks that
+need `e2ee`, other effects or other interfaces are refused. `block reconcile` shows
+the result as `storageApproved`.
 
 ## Second machine or resumed VM
 

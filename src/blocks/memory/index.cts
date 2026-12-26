@@ -12,6 +12,7 @@ import type {
 import type {
   PeerLookup,
   ProjectIdentity,
+  ProjectStoreOptions,
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
@@ -730,8 +731,11 @@ function projectSource(
   };
 }
 /** The caller's own project, or undefined when it has none (or, on a read, no notes yet). */
-async function ownProject(services: Services): Promise<Source | undefined> {
-  const own = await services.levels.project();
+async function ownProject(
+  services: Services,
+  options?: ProjectStoreOptions,
+): Promise<Source | undefined> {
+  const own = await services.levels.project(options);
   return own && projectSource(own.identity, own.state, false);
 }
 type Unreached =
@@ -787,7 +791,7 @@ async function sourceFor(
   if (ref.level === "device")
     return { source: deviceSource(services.state), number: ref.number };
   const own = services.levels.inProject
-    ? await ownProject(services)
+    ? await ownProject(services, { existing: true })
     : undefined;
   if (
     own &&
@@ -2423,10 +2427,18 @@ module.exports = {
         ...(hint.similarTo === undefined ? {} : { similarTo: hint.similarTo }),
       };
     }
-    const target = await writeTarget(
-      services,
-      chooseLevel(input.level, config, services),
-    );
+    const level = chooseLevel(input.level, config, services);
+    if (level === "project" && input.replaces?.length) {
+      requireProject(services);
+      if (input.replaces.length > 8)
+        fail("INPUT_INVALID", "A note can replace at most eight notes");
+      if (!(await ownProject(services, { existing: true })))
+        fail(
+          "INPUT_INVALID",
+          `Expected an earlier note in this store: ${input.replaces[0]}`,
+        );
+    }
+    const target = await writeTarget(services, level);
     // The number and the note it numbers commit together.
     return committed(() => {
       const prior = retrying(target.state).prior?.(NOTE_PREFIX);
@@ -2518,6 +2530,7 @@ module.exports = {
     services,
   }: {
     input: {
+      source?: "all";
       query: string;
       level?: Level;
       projects?: readonly string[];
@@ -2530,6 +2543,8 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
+    if (input.source !== undefined)
+      fail("UNAVAILABLE", "Connect this project before using source=all.");
     // Inside a project a search covers that project and the device. Another project is searched
     // only when the caller names it, and its notes come back read-only.
     if (input.level === "device" && (input.projects?.length ?? 0) > 0)
@@ -2537,13 +2552,12 @@ module.exports = {
         "INPUT_INVALID",
         'level "device" cannot be combined with projects; omit level to search device and named projects, or omit projects for a device-only search',
       );
-    const sources: Source[] = [];
+    let sources: Source[] = [];
     const unreachable: Unreached[] = [];
     if (input.level !== "project") sources.push(deviceSource(services.state));
-    if (input.level !== "device" && services.levels.inProject) {
-      const own = await ownProject(services);
-      if (own) sources.push(own);
-    }
+    const wantsOwn = input.level !== "device" && services.levels.inProject;
+    const own = wantsOwn ? await ownProject(services) : undefined;
+    if (own) sources.push(own);
     for (const ref of input.projects ?? []) {
       const other = await pulled(services, ref);
       if (!isSource(other)) unreachable.push(other);
@@ -2555,17 +2569,34 @@ module.exports = {
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const cursorDigest = services.crypto
-      .sha256(
-        JSON.stringify([
-          input.level ?? null,
-          ...sources.map((source) => source.prefix),
-        ]),
-      )
-      .slice(0, 16);
+    const digestOf = (covered: readonly Source[], ownEmpty: boolean) =>
+      services.crypto
+        .sha256(
+          JSON.stringify([
+            input.level ?? null,
+            wanted,
+            input.scope ?? null,
+            input.tag ?? null,
+            input.trust ?? null,
+            ...covered.map((source) => source.prefix),
+            ...(ownEmpty
+              ? [{ emptyProject: services.levels.projectKey ?? null }]
+              : []),
+          ]),
+        )
+        .slice(0, 16);
+    let cursorDigest = digestOf(sources, wantsOwn && !own);
     const cursorMismatch =
-      "This cursor belongs to a search over other levels or projects; repeat that search's level and projects";
+      "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
+    if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
+      const withoutOwn = sources.filter((source) => source !== own);
+      const emptyAtStart = digestOf(withoutOwn, true);
+      if (parts[0] === emptyAtStart) {
+        sources = withoutOwn;
+        cursorDigest = emptyAtStart;
+      }
+    }
     if (
       input.cursor !== undefined &&
       (parts.length !== 3 || parts[0] !== cursorDigest)
@@ -3598,6 +3629,7 @@ module.exports = {
         tags: [...note.value.tags],
         ...exportRelations(note),
         links: qualifiedLinks(note.value.links),
+        ...(note.value.from === undefined ? {} : { from: note.value.from }),
         text: {
           kind: "untrusted" as const,
           source: `memory:${note.id}`,
@@ -3644,6 +3676,7 @@ module.exports = {
         tags: readonly string[];
         links: readonly string[];
         replaces?: readonly string[];
+        from?: string;
         text: { text: string };
         status?: "proposed" | "rejected" | "withdrawn";
         proposal?: RestoredProposal;
@@ -3665,6 +3698,8 @@ module.exports = {
           "INPUT_INVALID",
           `Note ${note.id} carries an invalid date: ${note.date}`,
         );
+      if (note.from !== undefined && !parseRef(note.from)?.number)
+        fail("INPUT_INVALID", `Note ${note.id} carries an invalid origin`);
       const ref = parseRef(note.id);
       const replacements = new Set<number>();
       if ((note.replaces?.length ?? 0) > 8)
@@ -3904,6 +3939,7 @@ module.exports = {
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
             tags: note.tags,
             links: relinked(note.links, number),
+            ...(note.from === undefined ? {} : { from: qualified(note.from) }),
             ...(replaces.length ? { replaces } : {}),
             restored: { id: restoreId, sourceId, pending: pendingLinks },
             previous: [],

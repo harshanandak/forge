@@ -177,9 +177,7 @@ test("memory search binds cursor to source set and order and refuses old-format 
     const err = (caught as { error?: { code?: string; message?: string } })
       ?.error;
     expect(err?.code).toBe("INPUT_INVALID");
-    expect(err?.message).toContain(
-      "This cursor belongs to a search over other levels or projects",
-    );
+    expect(err?.message).toContain("This cursor belongs to a different search");
   }
 });
 

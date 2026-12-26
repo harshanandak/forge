@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -1208,6 +1209,44 @@ const cliInput = {
   sourceAdminTokenFile: "source-admin.txt",
   targetAdminTokenFile: "target-admin.txt",
 };
+
+test.each([
+  ["dev-1", "dev-1"],
+  [
+    "person@example.com",
+    `device-${createHash("sha256").update("person@example.com").digest("hex")}`,
+  ],
+])(
+  "remote migrate reports device %s only on the hold, in its login form",
+  async (local, wire) => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    const reported: [string, string, unknown][] = [];
+    const recording = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const device = new Headers(init?.headers).get("x-forge-hold-device");
+      if (device !== null) reported.push([url, device, init?.body]);
+      return rig.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const handles = memoryHandles();
+      await cliService(checkout, rig, handles, recording, local).remoteMigrate(
+        cliInput,
+      );
+      expect(reported).toEqual([
+        [`${cliOrigins.source}/p/proj/hold`, wire, '{"action":"hold"}'],
+      ]);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
 
 test(
   "remote migrate switches the binding and credential to the serve host after verification",

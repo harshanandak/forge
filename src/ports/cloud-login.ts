@@ -1,5 +1,7 @@
 /** What a finished login reports. It never holds the token. */
 export interface CloudLoginResult {
+  readonly fingerprint?: string;
+  readonly warning?: string;
   readonly origin: string;
   readonly project: string;
   readonly device: string;
@@ -74,6 +76,7 @@ export interface RemoteMovePreview {
 }
 /** Log this device in to one Forge cloud project and keep the credential private. */
 export interface CloudLogin {
+  remoteHold(input: unknown): Promise<RemoteHoldResult>;
   login(input: unknown): Promise<CloudLoginResult>;
   logout(input: unknown): Promise<CloudLogoutResult>;
   remoteConnect(input: unknown): Promise<RemoteConnectResult>;
@@ -82,4 +85,14 @@ export interface CloudLogin {
   remoteMigrate(
     input: unknown,
   ): Promise<RemoteMigrateResult | RemoteMovePreview>;
+}
+
+export interface RemoteHoldResult {
+  readonly host: string;
+  readonly project: string;
+  readonly state: "free" | "held" | "reserved";
+  readonly move?: { id: string; origin: string; project: string };
+  readonly placedAt?: string;
+  readonly reportedDevice?: string;
+  readonly message?: string;
 }

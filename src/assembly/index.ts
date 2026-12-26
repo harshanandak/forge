@@ -216,6 +216,7 @@ import {
   createAsyncLevels,
   openLevels,
   PROJECT_STATE,
+  projectName,
   requireRegisteredStore,
   verifyProjectOwner,
 } from "./levels.ts";
@@ -225,6 +226,7 @@ import {
   initProjectManifest,
   manifestExists,
   projectManifestExists,
+  readProjectManifest,
 } from "./project-manifest.ts";
 import {
   recordedPathsUnchanged,
@@ -264,6 +266,7 @@ const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
+const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
 const loadReportSendRequest = lazy(() => import("./report-send-request.ts"));
@@ -432,8 +435,17 @@ export interface AssemblyOptions {
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
-    readonly confirm: (op: string, ask: string) => Promise<boolean>;
-    readonly code?: (ask: string, code: string) => Promise<string | undefined>;
+    readonly confirm: (
+      op: string,
+      ask: string,
+      signal?: AbortSignal,
+    ) => Promise<boolean>;
+    readonly code?: (
+      ask: string,
+      code: string,
+      deadline?: number,
+      signal?: AbortSignal,
+    ) => Promise<string | undefined>;
   };
 }
 export interface UnavailableBlock {
@@ -575,14 +587,50 @@ export function assemblyEnvironment(
 async function assemble(
   options: AssemblyOptions,
   tracker?: TrackerGuard,
+  outerNotice?: (warning: ResultEnvelope["warnings"][number]) => void,
 ): Promise<Assembly> {
   const root = resolve(options.root);
   const deviceRoot = resolve(options.deviceRoot);
+  const tty = () =>
+    options.terminal?.tty() ?? {
+      stdin: process.stdin.isTTY === true,
+      stderr: process.stderr.isTTY === true,
+    };
+  const readCode = (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) => {
+    const host = options.terminal?.code;
+    return host === undefined
+      ? readAttendedCode(ask, code, deadline, signal)
+      : awaitPrompt(
+          () => host.call(options.terminal, ask, code, deadline, signal),
+          signal,
+          deadline,
+        );
+  };
   const providers = createAssemblyProviders(root, {
     ...options.providers,
     deviceRoot,
+    cloudLogin: {
+      get terminal() {
+        return tty();
+      },
+      readCode,
+      ...options.providers?.cloudLogin,
+    },
   });
-  const trustState = LocalState.deviceTrust(deviceRoot);
+  type Notices = { list: ResultEnvelope["warnings"][number][]; open: boolean };
+  const outermostCall = new AsyncLocalStorage<Notices>();
+  const unclaimedNotices: Notices["list"] = [];
+  const noteUpgrade = (warning: ResultEnvelope["warnings"][number]) => {
+    if (outerNotice) return outerNotice(warning);
+    const call = outermostCall.getStore();
+    (call?.open ? call.list : unclaimedNotices).push(warning);
+  };
+  const trustState = LocalState.deviceTrust(deviceRoot, noteUpgrade);
   type TrustLease = Awaited<ReturnType<LocalState["acquire"]>>;
   interface TrustLeaseScope {
     readonly handles: TrustLease[];
@@ -633,7 +681,7 @@ async function assemble(
   const stateRoot = await projectStateRoot(root, options.providers);
   const scopeRoot = await checkoutScopeRoot(root, options.providers);
   const manifestRoot = projectManifestRoot(root);
-  const deviceState = LocalState.deviceRecords(deviceRoot);
+  const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
   const getObservations = lazy(async () => {
     const instance = (await loadReportDebug()).reportObservations(
@@ -782,7 +830,12 @@ async function assemble(
       : undefined;
   const openProjectAuthority = () =>
     openAuthorityLock(projectAuthorityRoots(root, stateRoot).shared);
-  const createProjectState = (device: LocalState) =>
+  const keepStoreOutOfGit = (note: typeof noteUpgrade) => async () => {
+    const { excludeStore } = await import("./store-exclude.ts");
+    const warning = await excludeStore(stateRoot, providers.processPort, env);
+    if (warning) note(warning);
+  };
+  const createProjectState = (device: LocalState, note = noteUpgrade) =>
     new LocalState(
       join(stateRoot, ".forge", "state.sqlite"),
       undefined,
@@ -796,6 +849,8 @@ async function assemble(
         verifyProjectOwner(owner, manifestRoot);
       },
       openProjectAuthority,
+      note,
+      keepStoreOutOfGit(note),
     );
   const projectState = createProjectState(deviceState);
   const showReads = createReadTraceStore();
@@ -819,14 +874,15 @@ async function assemble(
     },
     consumeOwnerApproval,
   );
-  const tty = () =>
-    options.terminal?.tty() ?? {
-      stdin: process.stdin.isTTY === true,
-      stderr: process.stderr.isTTY === true,
-    };
-  const confirm = (op: string, ask: string, signal?: AbortSignal) =>
-    options.terminal?.confirm(op, escapeDisplayText(ask)) ??
-    typedConfirmation(op, ask, signal);
+  const confirm = (op: string, ask: string, signal?: AbortSignal) => {
+    const host = options.terminal?.confirm;
+    return host === undefined
+      ? typedConfirmation(op, ask, signal)
+      : awaitPrompt(
+          () => host.call(options.terminal, op, escapeDisplayText(ask), signal),
+          signal,
+        ).then((confirmed) => confirmed === true);
+  };
   async function openApproval(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     privateFailure = false,
@@ -1132,9 +1188,23 @@ async function assemble(
       ...catalog,
       async invoke(request, signal, invoked) {
         invoking += 1;
+        const nested = outermostCall.getStore()?.open === true;
+        const notices: Notices = { list: [], open: true };
+        const run = () => catalog.invoke(request, signal, invoked);
         try {
-          return await catalog.invoke(request, signal, invoked);
+          if (nested) return await run();
+          const result = await outermostCall
+            .run(notices, run)
+            .catch((error: unknown) => {
+              if (notices.list.length === 0) throw error;
+              return failure(request.op, error);
+            });
+          const upgraded = [...unclaimedNotices.splice(0), ...notices.list];
+          return upgraded.length === 0
+            ? result
+            : { ...result, warnings: [...upgraded, ...result.warnings] };
         } finally {
+          notices.open = false;
           invoking -= 1;
           if (invoking === 0) beforeExecution = undefined;
         }
@@ -2255,6 +2325,25 @@ async function assemble(
     }
     return result;
   }
+  function deviceHold(call: CallScope, show: ShowResult, required: boolean) {
+    const source = { builtin: "forge/cloud" };
+    const isolated = {
+      ...show,
+      configured: true,
+      instances: [{ name: "cloud", source, enabled: true }],
+      effective: { blocks: { cloud: { source } } },
+    };
+    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    if (
+      required &&
+      !cloud.candidates.some(({ op }) => op === "cloud.remote-hold")
+    )
+      refuse(
+        "PROVIDER_MISSING",
+        "Remote hold requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
+      );
+    return cloud;
+  }
   function snapshotCopy(
     snap: ReturnType<typeof buildSnapshot>,
   ): ReturnType<typeof buildSnapshot> {
@@ -2281,6 +2370,63 @@ async function assemble(
       retry: "reconcile_first",
       reconcileWith: "config.show",
     };
+  }
+  function declarationIn(
+    sources: readonly BlockSource[],
+    rename: BlockInstance["rename"],
+    op: string,
+    cli: boolean,
+  ): { matches: boolean; readable: boolean } {
+    let readable = false;
+    const matches = sources.some((source) => {
+      const manifest = readDeclaredManifest(root, source);
+      if (manifest === undefined) return false;
+      readable = true;
+      return declaredCommands(manifest, rename, cli).includes(op);
+    });
+    return { matches, readable };
+  }
+  function* configuredOrExcludedDeclarations(
+    current: ReturnType<typeof snapshot>,
+    op: string,
+    cli: boolean,
+  ) {
+    const names = new Set([
+      ...current.show.instances
+        .filter((instance) => instance.enabled)
+        .map((instance) => instance.name),
+      ...current.show.excluded.flatMap(({ pointer }) => {
+        const [, area, name] = pointer.split("/");
+        return area === "blocks" && name !== undefined ? [name] : [];
+      }),
+      ...(!current.show.valid &&
+      (current.show.excluded.length === 0 ||
+        current.show.excluded.some(
+          ({ pointer }) => pointer === "" || pointer === "/blocks",
+        ))
+        ? Object.keys(firstPartyBlocks).map((id) => id.slice("forge/".length))
+        : []),
+    ]);
+    for (const name of names) {
+      const instance = current.document.blocks[name];
+      const source = instance?.source;
+      const sources: BlockSource[] = source === undefined ? [] : [source];
+      if (
+        source === undefined ||
+        ("builtin" in source && firstPartyBlocks[source.builtin] === undefined)
+      )
+        for (const noun of new Set([
+          name,
+          ...Object.keys(instance?.rename ?? {}),
+        ]))
+          if (firstPartyBlocks[`forge/${noun}`] !== undefined)
+            sources.push({ builtin: `forge/${noun}` });
+      yield {
+        name,
+        instance,
+        ...declarationIn(sources, instance?.rename, op, cli),
+      };
+    }
   }
   const createCatalog = (
     mcp: boolean,
@@ -2375,6 +2521,48 @@ async function assemble(
         return undefined;
       }
     },
+    disabledBlockHint(noun) {
+      try {
+        const { show, document } = snapshot(callScope());
+        if (!show.valid) return undefined;
+        const enabled = new Set(
+          Object.values(document.blocks).flatMap(({ enabled, source }) =>
+            enabled !== false && "builtin" in source ? [source.builtin] : [],
+          ),
+        );
+        const builtin = Object.keys(firstPartyBlocks).find(
+          (id) =>
+            !enabled.has(id) &&
+            Object.entries(
+              readDeclaredManifest(root, { builtin: id })?.operations ?? {},
+            ).some(([op, declaration]) =>
+              [op, cliOperation({ op, declaration })].some(
+                (path) => path.split(".")[0] === noun,
+              ),
+            ),
+        );
+        return builtin === undefined
+          ? undefined
+          : `Enable the ${builtin} block in .forge/config.yaml to use ${noun}.`;
+      } catch {
+        return undefined;
+      }
+    },
+    declaresOperation(op) {
+      if (op === REPORT_OP) return true;
+      const call = diagnostic?.call ?? callScope();
+      const current =
+        diagnostic?.current ?? (mcp ? mcpSnapshot(call) : snapshot(call));
+      return (
+        Object.keys(firstPartyBlocks).some(
+          (builtin) =>
+            declarationIn([{ builtin }], undefined, op, !mcp).matches,
+        ) ||
+        [...configuredOrExcludedDeclarations(current, op, !mcp)].some(
+          ({ matches }) => matches,
+        )
+      );
+    },
     unavailable: () => snapshot(callScope()).unavailable,
     diagnose(op) {
       const parsed = parseOperationName(op);
@@ -2408,8 +2596,6 @@ async function assemble(
           "Fix .forge/config.yaml before using the default report command.",
           ...current.show.problems,
         ]);
-      // Invalid YAML can hide the whole composition; otherwise only inspect
-      // configured or excluded instances, preserving their local noun renames.
       const report = current.unavailable.find(
         ({ name, source }) =>
           "builtin" in source &&
@@ -2420,48 +2606,14 @@ async function assemble(
       );
       if (report)
         return configError([report.reason, report.remedy], report.error.code);
-      const names = new Set([
-        ...current.show.instances
-          .filter((instance) => instance.enabled)
-          .map((instance) => instance.name),
-        ...current.show.excluded.flatMap(({ pointer }) => {
-          const [, area, name] = pointer.split("/");
-          return area === "blocks" && name !== undefined ? [name] : [];
-        }),
-        ...(!current.show.valid &&
-        (current.show.excluded.length === 0 ||
-          current.show.excluded.some(
-            ({ pointer }) => pointer === "" || pointer === "/blocks",
-          ))
-          ? Object.keys(firstPartyBlocks).map((id) => id.slice("forge/".length))
-          : []),
-      ]);
       const reserved = current.reportReservations.get(parsed.noun);
       let declared: string | undefined;
-      for (const name of names) {
-        const instance = current.document.blocks[name];
-        const source = instance?.source;
-        const sources: BlockSource[] = source === undefined ? [] : [source];
-        if (
-          source === undefined ||
-          ("builtin" in source &&
-            firstPartyBlocks[source.builtin] === undefined)
-        )
-          for (const noun of new Set([
-            name,
-            ...Object.keys(instance?.rename ?? {}),
-          ]))
-            if (firstPartyBlocks[`forge/${noun}`] !== undefined)
-              sources.push({ builtin: `forge/${noun}` });
-        let readable = false;
-        const matches = sources.some((source) => {
-          const manifest = readDeclaredManifest(root, source);
-          if (manifest === undefined) return false;
-          readable = true;
-          return declaredCommands(manifest, instance?.rename, !mcp).includes(
-            op,
-          );
-        });
+      for (const {
+        name,
+        instance,
+        matches,
+        readable,
+      } of configuredOrExcludedDeclarations(current, op, !mcp)) {
         if (matches) declared ??= name;
         if (reserved?.has(name) && instance && (matches || !readable)) {
           try {
@@ -2498,7 +2650,23 @@ async function assemble(
         const current = mcpSnapshot(call);
         return mcpListedCandidates(current);
       }
-      const candidates = [...snapshot(call, true).candidates];
+      const current = snapshot(call, true);
+      const candidates = [...current.candidates];
+      if (
+        !candidates.some(
+          (entry) =>
+            entry.op === "cloud.remote-hold" ||
+            cliOperation(entry) === "remote.hold",
+        ) &&
+        !current.fallback
+      ) {
+        const required = requestedOp === "remote.hold";
+        const cloud = deviceHold(call, current.show, required);
+        const hold = cloud.candidates.find(
+          ({ op }) => op === "cloud.remote-hold",
+        );
+        if (hold) candidates.push(hold);
+      }
       if (
         call.warnings.some(
           (warning) => warning.code === "PROJECT_CONFIG_UNAVAILABLE",
@@ -2835,6 +3003,8 @@ async function assemble(
               beforeProjectWrite,
               undefined,
               openProjectAuthority,
+              undefined,
+              keepStoreOutOfGit(noteUpgrade),
             );
             recovery.validateCreate();
             const ask = (path: string) =>
@@ -3120,6 +3290,31 @@ async function assemble(
               };
             return { ...success(request.op, synced), warnings };
           }
+          const readProjectRecords = async (namespace: string) => {
+            const opened = openLevels({
+              root,
+              manifestRoot,
+              stateRoot,
+              projectState,
+              deviceState,
+              namespace,
+              actor: request.context.actor!,
+              servesProject: call.inProject,
+              caller: request.caller,
+              write: false,
+              requestId: request.requestId,
+              signal,
+            });
+            try {
+              const store = await opened.levels.project();
+              return {
+                id: store?.projectId ?? readProjectManifest(manifestRoot)?.id,
+                records: store?.state.list() ?? [],
+              };
+            } finally {
+              await opened.close();
+            }
+          };
           if (request.op === "block.reconcile") {
             if (existsSync(join(deviceRoot, "trust.sqlite")))
               await ensureTrust(false);
@@ -3137,6 +3332,11 @@ async function assemble(
               cloudBindingMod?.cloudBinding(root, home, undefined, stateRoot)
                 .kind === "bound";
             const { reconcileBlocks } = await loadBlockReconcile();
+            const { approvedStorage } = await loadBlockEnroll();
+            const storageApproved = await approvedStorage(
+              trustState.currentReader,
+              async () => (await readProjectRecords("forge/core-project")).id,
+            );
             checkCancellation(signal);
             const reconciled = reconcileBlocks({
               root,
@@ -3147,6 +3347,7 @@ async function assemble(
               trust,
               readTrust,
               cloudBound,
+              storageApproved,
             });
             return {
               ...success(request.op, reconciled),
@@ -3375,11 +3576,89 @@ async function assemble(
                   },
             );
           }
+          if (request.op === "block.enroll") {
+            await ensureTrust(false);
+            const current = snapshot(call);
+            if (!current.show.valid)
+              throw new ForgeFailure(configError(current.show.problems));
+            const id = String(input.id);
+            const candidates = [...current.blocks].filter(
+              ([, block]) => block.manifest.id === id && !block.shipped,
+            );
+            const [first] = candidates;
+            if (!first) refuse("NOT_FOUND", "No custom block has this id");
+            const storage = await loadBlockEnroll();
+            for (const [, block] of candidates) {
+              trust.check(block.digest, []);
+              storage.requireSimpleStateBlock(block);
+            }
+            const namespace = selectStateNamespace(
+              first[1],
+              current.document.blocks[first[0]]!.source,
+            );
+            if (namespace !== id)
+              refuse("INPUT_INVALID", "Storage is tied to a code digest");
+            const { id: project, records } =
+              await readProjectRecords(namespace);
+            if (project === undefined)
+              refuse("UNAVAILABLE", "This project has no identity yet", {
+                repair: "Run forge project init, then retry.",
+              });
+            const { summary, over } = storage.measureStorage(
+              records,
+              current.document.runtime?.sharedInlineBytes,
+            );
+            const message = `Block ${id} stores ${summary}. Nothing was cut.`;
+            const warnings = over
+              ? [...call.warnings, { code: "LIMIT_EXCEEDED", message }]
+              : call.warnings;
+            const existing = storage.readEnrollment(
+              trustState.currentReader,
+              project,
+              namespace,
+            );
+            if (existing) return { ...success(request.op, existing), warnings };
+            const ask = (format: (text: string) => string) =>
+              `Approve storage of block ${format(id)} in project ${format(projectName(stateRoot))} (${format(project)}) on this device. It holds ${summary}. Nothing syncs yet. This does not replace approval by a hosted project's admin, and it is not tied to the block's exact code.`;
+            const bound = { id, project, namespace };
+            const approval = await approve(
+              { ...request, input: { ...input, ...bound } },
+              ask(String),
+              ask(quoteDisplayText),
+            );
+            checkCancellation(signal);
+            const owner = (await ensureTrust(true))!;
+            if (!consumeOwnerApproval(approval, request.op, bound))
+              refuse("APPROVAL_REQUIRED", "Enrolment requires owner approval");
+            const saved = storage.saveEnrollment(
+              owner,
+              { project, namespace, blockId: id },
+              request.context.actor!,
+            );
+            return { ...success(request.op, saved), warnings };
+          }
           refuse("UNKNOWN_COMMAND", "Operation is not assembled");
         }
         const load = () =>
           selected ?? (mcp ? mcpSnapshot(call) : snapshot(call, deviceMemory));
         let current = load();
+        if (
+          !mcp &&
+          !call.inProject &&
+          !current.show.configured &&
+          request.op.startsWith("cloud.")
+        ) {
+          if (request.op !== "cloud.remote-hold")
+            refuse("INPUT_INVALID", "This operation requires a Forge project.");
+        }
+        if (
+          !mcp &&
+          request.op === "cloud.remote-hold" &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => op === request.op)
+        ) {
+          current = deviceHold(call, current.show, true);
+        }
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
@@ -3409,6 +3688,7 @@ async function assemble(
                   stateRoot,
                   manifestRoot,
                   deviceRoot,
+                  noteUpgrade,
                   attendedApproval: (ask, displayAsk = ask) =>
                     attendedApproval(request, ask, displayAsk, signal),
                 },
@@ -3434,8 +3714,14 @@ async function assemble(
               },
               { now: Date.now },
             );
-            const device = LocalState.deviceRecords(deviceRoot);
-            const projectState = createProjectState(device);
+            const note: typeof noteUpgrade = (warning) => {
+              if (outermostCall.getStore()?.open) return noteUpgrade(warning);
+              process.stderr
+                .once("error", () => undefined)
+                .write(`Warning: ${warning.message}\n`);
+            };
+            const device = LocalState.deviceRecords(deviceRoot, false, note);
+            const projectState = createProjectState(device, note);
             const readDevice = LocalState.deviceRecords(deviceRoot);
             const readProject = createProjectState(readDevice);
             const projectPath = join(stateRoot, ".forge", "state.sqlite");
@@ -3559,25 +3845,33 @@ async function assemble(
         const laneStart =
           workOperation === "lane.start" || workOperation === "lane.attempt";
         const cloudNeeded =
+          (target?.blockId === "forge/memory" &&
+            record(request.input)?.source === "shared") ||
           cloudAuthorityMod !== undefined ||
           hasCloudProjectFiles(root, stateRoot) ||
           workOperation === "lane.dispatch" ||
           (workOperation === "issue.close" && isRecordWithPr(request.input)) ||
           (target?.blockId === "forge/core" &&
             target.declaredOp === "store.reinit");
-        const fromCloud = async (runtime: Pick<Runtime, "preflight">) => {
+        const fromCloud = async (
+          runtime: Pick<Runtime, "preflight" | "deadline">,
+          cloudRequest = request,
+          localFallback = false,
+          cloudSignal = signal,
+        ) => {
           if (!cloudNeeded) return undefined;
           const { selectCloud } =
             cloudAuthorityMod ?? (await ensureCloud()).authority;
           return selectCloud(
             {
+              localFallback,
               root,
               stateRoot,
               deviceRoot,
               scope: ownContext,
               env: options.providers?.env ?? process.env,
               cloud: options.providers?.cloudLogin,
-              ...(signal === undefined ? {} : { signal }),
+              ...(cloudSignal === undefined ? {} : { signal: cloudSignal }),
               localState: () => projectState.acquire(false, signal),
               coordinate: async (flight, project) =>
                 (await loadLaneCoordinator()).coordinateLane(
@@ -3623,7 +3917,7 @@ async function assemble(
                 ),
             },
             runtime,
-            request,
+            cloudRequest,
             target?.declaredOp,
             target?.blockId,
             invoked,
@@ -4421,6 +4715,7 @@ async function assemble(
                               }),
                             },
                             guard,
+                            noteUpgrade,
                           ),
                         (request.input as { fingerprint: string }).fingerprint,
                       );
@@ -4497,6 +4792,7 @@ async function assemble(
                             scan.leaseUnavailable = true;
                           },
                         ),
+                        leases: () => undefined,
                       })
                     : client;
                 const traced =
@@ -4748,6 +5044,7 @@ async function assemble(
                 input as ReportConfiguration,
                 home,
                 configureSignal,
+                noteUpgrade,
               );
           const { binding } = setting;
           const affirmative = "yes";
@@ -4758,12 +5055,10 @@ async function assemble(
           };
           let proof;
           if (enablingSharing) {
-            const readCode = options.terminal?.code;
             const confirmation = await codeConfirmation(
               setting.ask,
               (text, code, deadline) =>
-                readCode?.(text, code) ??
-                readAttendedCode(text, code, deadline, configureSignal),
+                readCode(text, code, deadline, configureSignal),
             );
             checkCancellation(configureSignal);
             if (confirmation === "expired")
@@ -4903,6 +5198,74 @@ async function assemble(
               runTarget: invokeTarget,
             });
           }
+        } else if (
+          target?.builtin &&
+          target.blockId === "forge/memory" &&
+          target.declaredOp === "memory.search" &&
+          record(request.input)?.source === "all" &&
+          !request.dryRun &&
+          hasCloudProjectFiles(root, stateRoot) &&
+          (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
+            root,
+            home,
+            undefined,
+            stateRoot,
+          ).kind === "bound"
+        ) {
+          const { combinedSearch } =
+            cloudAuthorityMod ?? (await ensureCloud()).authority;
+          runtime.preflight(request);
+          const show = current.candidates.find(
+            (c) =>
+              c.builtin &&
+              c.blockId === "forge/memory" &&
+              c.declaredOp === "memory.show",
+          )?.op;
+          const { block, operation } = current.catalog.resolve(request.op);
+          const deadline = invocationDeadline(
+            {
+              declared: target.declaration.timeoutMs,
+              configured:
+                current.document.blocks[operation.instance]
+                  ?.operationTimeouts?.[operation.declaredOp],
+              host: current.document.runtime?.timeoutMs,
+              embedding: undefined,
+            },
+            { now: Date.now },
+          );
+          const timeout = AbortSignal.timeout(deadline.remaining());
+          const searchSignal = signal
+            ? AbortSignal.any([signal, timeout])
+            : timeout;
+          try {
+            result = await combinedSearch(
+              request.input as Record<string, unknown>,
+              (input, readSignal) =>
+                fromCloud(runtime, { ...request, input }, true, readSignal),
+              (input, read) =>
+                runtime.invoke(
+                  {
+                    ...request,
+                    op: read ? (show ?? request.op) : request.op,
+                    input,
+                  },
+                  { signal: searchSignal },
+                ),
+              searchSignal,
+            );
+          } finally {
+            checkCancellation(signal);
+            if (timeout.aborted)
+              refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
+            deadline.remaining();
+          }
+          if (result.ok) {
+            if (!block.validate(operation.declaration.output, result.result))
+              refuse(
+                "OUTPUT_INVALID",
+                "Invalid combined memory search result.",
+              );
+          }
         } else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
@@ -4945,6 +5308,7 @@ async function assemble(
               ...(internalSender && { reportSender: internalSender }),
             },
             guard,
+            noteUpgrade,
           );
         if (debug)
           await (
@@ -5317,6 +5681,51 @@ function terminalPrompt<T>(
     signal?.addEventListener("abort", cancel, { once: true });
   });
 }
+function awaitPrompt<T>(
+  start: () => Promise<T>,
+  signal?: AbortSignal,
+  deadline?: number,
+): Promise<T | undefined> {
+  const ended = () =>
+    signal?.aborted === true ||
+    (deadline !== undefined && !(performance.now() < deadline));
+  if (ended()) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      settled = true;
+      signal?.removeEventListener("abort", stop);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    const stop = () => {
+      if (settled) return;
+      cleanup();
+      resolve(undefined);
+    };
+    const arm = () => {
+      if (settled || deadline === undefined) return;
+      const remaining = deadline - performance.now();
+      if (!(remaining > 0)) stop();
+      else timer = setTimeout(arm, Math.ceil(remaining)).unref();
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+    arm();
+    const answer = Promise.try(start);
+    answer.then(
+      (value) => {
+        if (settled) return;
+        cleanup();
+        resolve(ended() ? undefined : value);
+      },
+      () => {
+        if (settled) return;
+        cleanup();
+        resolve(ended() ? undefined : answer);
+      },
+    );
+  });
+}
 export function readAttendedCode(
   ask: string,
   code: string,
@@ -5339,7 +5748,12 @@ export function readAttendedCode(
     if (!canRead()) return;
     const stdin = process.stdin;
     stdin.pause();
-    if (stdin.isTTY && !(await discardTerminalInput(canRead))) return;
+    if (
+      stdin.isTTY &&
+      (await awaitPrompt(() => discardTerminalInput(canRead), promptSignal)) !==
+        true
+    )
+      return;
     if (!canRead()) return;
     if (stdin.readableLength > 0) stdin.read(stdin.readableLength);
     return terminalReply(

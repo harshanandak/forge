@@ -399,6 +399,7 @@ function admissionFrames(
   count: number,
   bodyBytes: number,
   lastBodyBytes = bodyBytes,
+  links: Record<number, { dependsOn: string[]; parent?: string }> = {},
 ) {
   const at = new Date(f.at).toISOString();
   const source = {
@@ -429,7 +430,7 @@ function admissionFrames(
           kind: "task",
           status: "open",
           labels: [],
-          dependsOn: [],
+          ...(links[number] ?? { dependsOn: [] }),
           createdAt: at,
         },
         updatedAt: at,
@@ -676,7 +677,7 @@ async function expectRoundTripParity(
   s: ReturnType<typeof seed>,
   bundle: V3ImportBundle,
   prefix: string,
-  inspect?: (read: RestoreRead) => void,
+  inspect?: (read: RestoreRead, revision: number) => void,
 ) {
   const key = newKey();
   const fold = guardFixture(
@@ -726,7 +727,7 @@ async function expectRoundTripParity(
     expect(record50.dependsOn).toEqual(["work-49"]);
     expect(record50.parent).toBe("work-1");
   }
-  inspect?.(read);
+  inspect?.(read, restored.entries.record.get("r50")!.revision!);
   const report = await compareV3Import({
     backup: s.backup,
     manifest: s.manifest,
@@ -1337,11 +1338,8 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
   expect(message).toMatch(/transcript capacity/);
 });
 
-test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
-  const s = seed({ count: 51 });
-  using _s = { [Symbol.dispose]: () => s.cleanup() };
-  const { bundle } = await bundleFor(s, "legacy-outcome-links");
-  const pages = bundle.pages.map((page) => {
+function legacyCreatePages(pages: readonly string[]) {
+  return pages.map((page) => {
     const frames = JSON.parse(page) as Record<string, unknown>[];
     for (const frame of frames) {
       if (frame.operation !== "issue.create") continue;
@@ -1361,6 +1359,13 @@ test("replays previously imported create frames whose outcome digest kept intern
     }
     return canonicalJson(frames);
   });
+}
+
+test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
+  const s = seed({ count: 51 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "legacy-outcome-links");
+  const pages = legacyCreatePages(bundle.pages);
   const unsigned = {
     format: bundle.format,
     source: bundle.source,
@@ -1441,4 +1446,104 @@ test("fitting an import larger than the value cache reads each transcript page a
   expect(items.length).toBeGreaterThanOrEqual(2 * issues);
   expect(scanV3Records(db, image)).toHaveLength(issues);
   expect(Math.max(...reads)).toBe(1);
+});
+
+for (const prefix of ["forge", "work"]) {
+  test(`import fitting reloads create outcomes with ${prefix} links from digest-only frames`, () => {
+    const frames = admissionFrames(4, 10, 10, {
+      2: { dependsOn: [], parent: "work-1" },
+      3: { dependsOn: ["work-1"] },
+      4: { dependsOn: ["work-3"], parent: "work-2" },
+    }).slice(0, 4);
+    const bundle = bundleForFrames(frames, 4);
+    const pages =
+      prefix === "work" ? legacyCreatePages(bundle.pages) : bundle.pages;
+    const host = guardFixture(
+      { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+      { key: newKey() },
+    );
+    using _db = host.db;
+    const db = writableStore(host.storage);
+    const { counted, reads } = countPageReads(pages);
+    const image = recoverPortableTranscript(db, counted, refuseAdmit);
+    reads.fill(0);
+    image.values.clear();
+    image.valueCacheBytes = 0;
+    v3ImportFit(db, image, { pages });
+    expect(reads).toContain(1);
+    const results = Array.from(
+      image.entries.outcome.keys(),
+      (key) => readV3Value(db, image, "outcome", key)?.outcome.result,
+    );
+    expect(results).toHaveLength(4);
+    const expected = expect.arrayContaining([
+      expect.objectContaining({ id: "forge-1", dependsOn: [] }),
+      expect.objectContaining({
+        id: "forge-2",
+        parent: `${prefix}-1`,
+        dependsOn: [],
+      }),
+      expect.objectContaining({ id: "forge-3", dependsOn: [`${prefix}-1`] }),
+      expect.objectContaining({
+        id: "forge-4",
+        parent: `${prefix}-2`,
+        dependsOn: [`${prefix}-3`],
+      }),
+    ]) as unknown[];
+    expect(results).toEqual(expected);
+  }, 10_000);
+}
+
+test("import fit reloads every create across pages and refuses a damaged outcome digest", () => {
+  const issues = 400;
+  const links = Object.fromEntries(
+    Array.from({ length: issues }, (_, index) => [
+      index + 1,
+      {
+        dependsOn: index % 4 >= 2 ? ["work-1"] : [],
+        ...(index % 2 ? { parent: "work-1" } : {}),
+      },
+    ]),
+  );
+  const frames = admissionFrames(issues, 2048, 2048, links).slice(0, issues);
+  const { pages } = bundleForFrames(frames, issues);
+  expect(pages.length).toBeGreaterThan(1);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, pages, refuseAdmit);
+  image.values.clear();
+  image.valueCacheBytes = 0;
+  const outcomes = image.entries.outcome;
+  expect(outcomes.size).toBe(issues);
+  expect(v3ImportFit(db, image, { pages }).chosen).toBeDefined();
+  for (const key of outcomes.keys())
+    expect(readV3Value(db, image, "outcome", key)?.outcome.id).toBe(key);
+  const [key, slot] = [...outcomes].at(-1)!;
+  if (!("digest" in slot)) throw new Error("Expected a digest pointer");
+  outcomes.set(key, { ...slot, digest: digestBytes("damaged") });
+  expect(() => v3ImportFit(db, image, { pages })).toThrow(
+    /^UNAVAILABLE: Cannot load import outcome for issue\.create$/,
+  );
+});
+
+test("source digest survives import with a different hosted revision", async () => {
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "digest");
+  const { loadProjection } = await import("../../tools/import-v3.ts");
+  const local = (await loadProjection(s)).issues.find(
+    (row) => row.number === 50,
+  )!;
+  await expectRoundTripParity(s, bundle, "forge", (read, revision) => {
+    expect(revision).toBe(2);
+    expect(issueDigest({ ...local.value, revision: 1 }, "forge")).toBe(
+      issueDigest({ ...(read("record", "r50") as object), revision }, "forge"),
+    );
+  });
 });

@@ -742,7 +742,7 @@ jobs:
       - name: Preflight refuses placeholders and missing values
         working-directory: cloud
         run: |
-          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' wrangler.example.jsonc > wrangler.ci.jsonc
+          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' -e '/"GITHUB_/d' wrangler.example.jsonc > wrangler.ci.jsonc
           cat > "$RUNNER_TEMP/stub.mjs" <<'EOF'
           import { appendFileSync, readFileSync } from "node:fs";
           const a = process.argv.slice(2);

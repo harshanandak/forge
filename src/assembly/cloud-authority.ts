@@ -47,6 +47,7 @@ import {
   type CloudReplyRefresherLaunchOptions,
 } from "./cloud-refresher-launch.ts";
 
+export { combinedSearch } from "./cloud-memory.ts";
 export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
@@ -72,6 +73,7 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly localFallback?: boolean;
   readonly coordinate?: (
     flight: Preflight,
     project: BoundProject,
@@ -316,7 +318,7 @@ export async function deviceNoteWarnings(
 /** The cloud's envelope for a bound project's served operation; undefined when the local runtime should run. */
 export async function selectCloud(
   deps: CloudAuthorityDeps,
-  runtime: Pick<Runtime, "preflight">,
+  runtime: Pick<Runtime, "preflight" | "deadline">,
   request: InvocationRequest,
   declaredOp?: string,
   blockId?: string,
@@ -351,7 +353,17 @@ export async function selectCloud(
   const route = cloudRoute(block.manifest.id, declared, request.input);
   if (route === "local") return undefined;
   const bound = binding();
-  if (bound.kind === "unbound") return undefined;
+  if (bound.kind === "unbound") {
+    if (
+      blockId === MEMORY_BLOCK &&
+      (declared === "memory.show" || declared === "memory.propose-forget")
+    )
+      throw fail(
+        "UNAVAILABLE",
+        "Connect this project before using source=shared.",
+      );
+    return undefined;
+  }
   deps.scope(flight.context);
   if (route === "coordinator") {
     if (!block.shipped) throw notServed(declared);
@@ -522,35 +534,92 @@ export async function selectCloud(
       }
     }
     deps.signal?.throwIfAborted();
-    const [{ createCloudHttp }, { createCloudLeaseClient }] = await Promise.all(
-      [loadHttp(), loadLeaseClient()],
-    );
+    const [{ createCloudHttp, unknownCloudRetry }, { createCloudLeaseClient }] =
+      await Promise.all([loadHttp(), loadLeaseClient()]);
+    const budget = runtime.deadline(operation);
+    const deadline = AbortSignal.timeout(budget.remaining());
+    const signal = deps.signal
+      ? AbortSignal.any([deps.signal, deadline])
+      : deadline;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline.addEventListener(
+        "abort",
+        () => reject(deadline.reason as Error),
+        { once: true },
+      );
+    });
+    const http = createCloudHttp({
+      origin,
+      project,
+      ...(fetch ? { fetch } : {}),
+      ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
+    });
+    let sent = false;
     const client = createCloudLeaseClient({
       key: { origin, identity, project },
       credentials,
       now: clockNow,
-      http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
-      ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+      http: {
+        ...http,
+        command: (...args) => {
+          sent = true;
+          return http.command(...args);
+        },
+      },
+      signal,
     });
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
     const startedAt = clockNow();
-    const result = await client.command(
-      {
-        requestId: request.requestId,
-        op: declared,
-        input: memory ? memory.input : request.input,
-        ...(request.dryRun === true ? { dryRun: true } : {}),
-        context: {
-          ...(isMemory || isDispatch(blockId, declared)
-            ? withoutGeneration
-            : request.context),
-          device: { id: device },
+    let result: Record<string, unknown> | undefined;
+    try {
+      result = await Promise.race([
+        client.command(
+          {
+            requestId: request.requestId,
+            op: declared,
+            input: memory ? memory.input : request.input,
+            ...(request.dryRun === true ? { dryRun: true } : {}),
+            context: {
+              ...(isMemory || isDispatch(blockId, declared)
+                ? withoutGeneration
+                : request.context),
+              device: { id: device },
+            },
+          },
+          valid,
+        ),
+        expired,
+      ]);
+      budget.remaining();
+    } catch (error) {
+      if (
+        !(deadline.aborted && signal.reason === deadline.reason) &&
+        !(
+          result !== undefined &&
+          error instanceof ForgeFailure &&
+          error.error.code === "INVOCATION_TIMEOUT"
+        )
+      )
+        throw error;
+      const retry = sent ? unknownCloudRetry(declared) : "never";
+      return {
+        ok: false,
+        op: request.op,
+        status: "FAIL",
+        error: {
+          code: "INVOCATION_TIMEOUT",
+          retry,
+          message:
+            budget.message() +
+            (retry === "reconcile_first"
+              ? " The outcome is unknown. Reconcile before retrying."
+              : ""),
         },
-      },
-      valid,
-    );
+        warnings: [],
+      };
+    }
     if (cacheable && session !== undefined) {
       session.store(
         declared,
@@ -568,7 +637,16 @@ export async function selectCloud(
       status: "OK",
       result: memory ? memory.answer(result) : result,
       warnings: memory
-        ? await localNoteWarnings(deps.localState)
+        ? declared === "memory.show"
+          ? [
+              {
+                code: "MEMORY_SHARED",
+                message:
+                  "This is the shared note. Omit --source shared to read the copy on this device.",
+              },
+              ...(await localNoteWarnings(deps.localState)),
+            ]
+          : await localNoteWarnings(deps.localState)
         : cacheWarnings,
     };
   } catch (error) {

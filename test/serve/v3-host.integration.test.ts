@@ -1368,6 +1368,13 @@ test("serve hold is admin-only and validates the exact action body", async () =>
       ).status,
     ).toBe(200);
     const device = await adminDevice(h);
+    const show = (token?: string) =>
+      fetch(`${h.url}/p/proj/hold`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+    expect((await show()).status).toBe(401);
+    expect((await show(device.token)).status).toBe(401);
+    expect((await show(h.adminToken)).status).toBe(200);
     const refusedDevice = await post(h.url, "/p/proj/hold", {
       token: device.token,
       body: { action: "hold" },

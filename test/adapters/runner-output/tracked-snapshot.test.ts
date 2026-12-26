@@ -1,22 +1,38 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssemblyProviders } from "../../../src/assembly/providers.ts";
+import {
+  createAssemblyProviders,
+  type FilesService,
+} from "../../../src/assembly/providers.ts";
+import type { OwnedHandle } from "../../../src/ports/lifetime.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import { gitResolutionFixture } from "../../fixtures/git-resolution.ts";
 
-test("tracked snapshots retain exact dirty paths and refuse truncated Git output", async () => {
-  using eligibleGit = gitResolutionFixture();
-  const root = mkdtempSync(join(tmpdir(), "tracked-snapshot-"));
+const head = "a".repeat(40);
+const input = {
+  tracked: true,
+  paths: [],
+  maxBytes: 100,
+  timeoutMs: 10000,
+  maxOutputBytes: 66,
+};
+
+let eligibleGit: ReturnType<typeof gitResolutionFixture>;
+let root: string;
+let lease: OwnedHandle<FilesService>;
+let paths: string[];
+let truncated: boolean;
+let flag: string;
+let query: string;
+let fault: "truncated" | "failed" | "timedOut";
+
+beforeAll(async () => {
+  eligibleGit = gitResolutionFixture();
+  root = mkdtempSync(join(tmpdir(), "tracked-snapshot-"));
   const git = join(root, ".git");
   mkdirSync(git);
-  const head = "a".repeat(40);
-  let paths = ["staged.txt", "renamed\nfile.ts"];
-  let truncated = false;
-  let flag = "H";
-  let query = "";
-  let fault: "truncated" | "failed" | "timedOut" = "truncated";
   const process: ProcessPort = {
     capability: "forge.process/v1",
     resolve: eligibleGit.resolve,
@@ -42,7 +58,7 @@ test("tracked snapshots retain exact dirty paths and refuse truncated Git output
       });
     },
   };
-  const lease = await createAssemblyProviders(
+  lease = await createAssemblyProviders(
     root,
     {
       env: eligibleGit.env,
@@ -61,43 +77,66 @@ test("tracked snapshots retain exact dirty paths and refuse truncated Git output
     deadline: Date.now() + 30000,
     processContainment: "supervised",
   });
-  const input = {
-    tracked: true,
-    paths: [],
-    maxBytes: 100,
-    timeoutMs: 10000,
-    maxOutputBytes: 66,
-  };
+});
+
+beforeEach(() => {
+  paths = ["staged.txt", "renamed\nfile.ts"];
+  truncated = false;
+  flag = "H";
+  query = "";
+  fault = "truncated";
+});
+
+afterAll(async () => {
   try {
-    expect((await lease.value.snapshot(input)).dirtyPaths).toEqual(
-      [...paths].sort(),
-    );
-    paths = [];
-    expect((await lease.value.snapshot(input)).dirtyPaths).toEqual([]);
-    for (flag of ["h", "S", "s"])
-      await expect(lease.value.snapshot(input)).rejects.toMatchObject({
-        error: { code: "INPUT_CONFLICT" },
-      });
-    flag = "H";
-    truncated = true;
+    await lease?.close();
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+    eligibleGit?.[Symbol.dispose]();
+  }
+});
+
+test("tracked snapshots retain exact sorted dirty paths", async () => {
+  expect((await lease.value.snapshot(input)).dirtyPaths).toEqual(
+    [...paths].sort(),
+  );
+}, 1000);
+
+test("tracked snapshots report no dirty paths on a clean tree", async () => {
+  paths = [];
+  expect((await lease.value.snapshot(input)).dirtyPaths).toEqual([]);
+}, 1000);
+
+for (const hiddenFlag of ["h", "S", "s"]) {
+  test(`tracked snapshots refuse ls-files flag ${hiddenFlag}`, async () => {
+    flag = hiddenFlag;
     await expect(lease.value.snapshot(input)).rejects.toMatchObject({
       error: { code: "INPUT_CONFLICT" },
     });
-    truncated = false;
-    for (query of ["ls-files", "diff"])
-      for (fault of ["truncated", "failed", "timedOut"] as const) {
-        const error: unknown = await lease.value
-          .snapshot(input)
-          .catch((error: unknown) => error);
-        expect(error).toBeInstanceOf(Error);
-        expect(String(error)).toContain(query);
-        expect(String(error)).not.toContain("first commit");
-        expect(String(error)).not.toContain("repair HEAD");
-        if (fault === "truncated")
-          expect(String(error)).toMatch(/too large|too dirty/i);
-      }
-  } finally {
-    await lease.close();
-    rmSync(root, { recursive: true, force: true });
-  }
+  }, 1000);
+}
+
+test("tracked snapshots refuse truncated diff output", async () => {
+  truncated = true;
+  await expect(lease.value.snapshot(input)).rejects.toMatchObject({
+    error: { code: "INPUT_CONFLICT" },
+  });
 }, 1000);
+
+for (const failingQuery of ["ls-files", "diff"]) {
+  for (const failingFault of ["truncated", "failed", "timedOut"] as const) {
+    test(`tracked snapshots report ${failingQuery} ${failingFault} without blaming HEAD`, async () => {
+      query = failingQuery;
+      fault = failingFault;
+      const error: unknown = await lease.value
+        .snapshot(input)
+        .catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain(failingQuery);
+      expect(String(error)).not.toContain("first commit");
+      expect(String(error)).not.toContain("repair HEAD");
+      if (failingFault === "truncated")
+        expect(String(error)).toMatch(/too large|too dirty/i);
+    }, 1000);
+  }
+}

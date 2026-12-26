@@ -1,8 +1,16 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
+    "Checks POSIX lock retention with competing writers on Bun and Node.",
+  "test/assembly/mirror-source.integration.test.ts":
+    "Uses Node filesystem and resident memory measurements for synthetic stores.",
+  "test/adapters/l5-state/store-copy.integration.test.ts":
+    "Launches the running executable to copy synthetic stores outside the test process.",
   "test/assembly/agent-config/orientation.integration.test.ts":
     "Runs the packaged hook CLI and its issue commands with Node.",
+  "test/assembly/agent-config/session-start-daemon.integration.test.ts":
+    "Runs the packaged session-start hook CLI with Node against a running or absent daemon.",
   "test/adapters/l5-state/authority-lock.integration.test.ts":
     "Launches selected Node to verify authority exclusion and zero-byte lock identity.",
   "test/blocks/l7-work/lane-release.test.ts":
@@ -91,6 +99,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
+  "test/assembly/early-exit.integration.test.ts":
+    "Launches selected Node because the built CLI must print one result when Node exits early.",
   "test/assembly/engine-background.integration.test.ts":
     "Launches selected Node because Node async hooks observe warm-engine background work.",
   "test/assembly/command-graph.integration.test.ts":
@@ -103,6 +113,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for config fallback coverage.",
   "test/assembly/deleted-store.integration.test.ts":
     "Launches selected Node for deleted store coverage.",
+  "test/assembly/device-store-upgrade.integration.test.ts":
+    "Runs the packaged CLI under Node to upgrade a device store.",
   "test/assembly/device-store.integration.test.ts":
     "Launches selected Node for device record permission and path checks.",
   "test/assembly/first-run/stateless.integration.test.ts":
@@ -119,6 +131,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to run the built CLI and check that stale decision snapshots are refused.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
+  "test/assembly/project-trust-store-upgrade.integration.test.ts":
+    "Runs the packaged CLI under Node to upgrade the project and trust stores.",
+  "test/assembly/store-exclude.integration.test.ts":
+    "Runs the packaged CLI under Node to keep new and upgraded project stores out of Git.",
   "test/assembly/project-preflight.integration.test.ts":
     "Launches selected Node for project preflight CLI and stdio MCP coverage.",
   "test/assembly/memory-search-input.integration.test.ts":
@@ -139,6 +155,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for project init coverage.",
   "test/assembly/read-modules.integration.test.ts":
     "Launches selected Node for read modules coverage.",
+  "test/assembly/remote-hold.integration.test.ts":
+    "Launches selected Node to run the built remote hold command outside a checkout.",
   "test/assembly/remote-ssh.integration.test.ts":
     "Launches selected Node for the built serve and remote commands over real OpenSSH.",
   "test/assembly/report-sender-launch.integration.test.ts":
@@ -201,6 +219,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to hold a writer lock on the device records store.",
   "test/blocks/report/debug-bundle.integration.test.ts":
     "Checks the diagnostic bundle against the host Node version.",
+  "test/blocks/report/fixture-cleanup.test.ts":
+    "Checks cleanup of the shared Node executable used by packed report fixtures.",
   "test/blocks/report/handler.integration.test.ts":
     "Reopens real device state through the platform-specific SQLite and ACL providers.",
   "test/blocks/report/reservation.integration.test.ts":

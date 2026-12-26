@@ -277,6 +277,26 @@ test(
 );
 
 test(
+  "a project shows its issues under its own listed prefix",
+  async () => {
+    for (const [prefixes, id] of [
+      ["a=sidenote", "sidenote-1"],
+      ["other=sidenote", "forge-1"],
+    ] as const) {
+      const { f, run, restart } = await open("v3");
+      using _db = f.db;
+      f.env.FORGE_CLOUD_ID_PREFIXES = prefixes;
+      restart();
+      const created = await run(create(1));
+      expect(created).toMatchObject({ status: 200, body: { result: { id } } });
+      const listed = await run(read("issue.list"));
+      expect(resultOf(listed).items.map((item) => item.id)).toEqual([id]);
+    }
+  },
+  timeout,
+);
+
+test(
   "ready, blocked, stale, filters, leases, order and limits agree with v2",
   async () => {
     const { v2, v3 } = await seeded();

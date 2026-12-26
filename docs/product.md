@@ -117,6 +117,7 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.orient-and-claim` · CLI `forge cloud orient-and-claim` · MCP conditional `cloud_orient-and-claim`
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
+- `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
@@ -236,6 +237,7 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `block.add` · CLI `forge block add` · MCP tool `block_add`
 - `forge/core` / `block.admit` · CLI `forge block admit` · MCP human-only
 - `forge/core` / `block.check` · CLI `forge block check` · MCP tool `block_check`
+- `forge/core` / `block.enroll` · CLI `forge block enroll` · MCP human-only
 - `forge/core` / `block.reconcile` · CLI `forge block reconcile` · MCP human-only
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only
 - `forge/core` / `owner.policy` · CLI `forge owner policy` · MCP human-only

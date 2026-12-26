@@ -1,3 +1,16 @@
+import {
+  attendedSession,
+  codeConfirmation,
+  type TerminalSession,
+} from "./approval.ts";
+import {
+  checkStartPin,
+  deviceKeys,
+  isChangingTunnelHost,
+  PERSON_REQUIRED,
+  verifyLogin,
+  type PinCheckResult,
+} from "./login-enrollment.ts";
 // `forge auth login`: the device flow against one Forge cloud project, then a private credential.
 //
 // The CLI starts a challenge, prints the verification address and the user code on stderr, and polls
@@ -22,7 +35,12 @@ import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
-import { createRemote, type ProcessIdentity } from "./remote-connect.ts";
+import { remoteHold } from "./remote-hold.ts";
+import {
+  createRemote,
+  readSecretFile,
+  type ProcessIdentity,
+} from "./remote-connect.ts";
 import type {
   CloudLogin,
   CloudLoginResult,
@@ -59,6 +77,13 @@ export interface CloudLoginDeps {
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetch?: CloudFetch;
+  readonly terminal?: NonNullable<TerminalSession["terminal"]>;
+  readonly readCode?: (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   readonly browser?: DesktopLauncher;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
@@ -99,6 +124,7 @@ const INPUT_SCHEMA = {
     origin: { type: "string", minLength: 1, maxLength: 300 },
     project: { type: "string", minLength: 1, maxLength: 64 },
     bindSession: { type: "boolean" },
+    acceptHostChange: { type: "string", minLength: 1, maxLength: 128 },
   },
 } as const;
 
@@ -254,6 +280,33 @@ async function openBrowser(deps: CloudLoginDeps, url: string): Promise<void> {
   }
 }
 
+async function confirmHostChange(
+  deps: CloudLoginDeps,
+  origin: string,
+  change: PinCheckResult,
+): Promise<void> {
+  const organization = change.acceptedOrgMove
+    ? ` Organization: old=${change.previousZoneId}, new=${change.zoneId}.`
+    : "";
+  const answer = await codeConfirmation(
+    `Trust a changed host at ${origin}? Signing key fingerprint: old=${change.previousFingerprint}, new=${change.fingerprint}.${organization} Confirm this with the host owner first.`,
+    (ask, code, deadline) =>
+      deps.readCode?.(ask, code, deadline, deps.signal) ??
+      Promise.resolve(undefined),
+  );
+  if (deps.signal.aborted) throw cancelled();
+  if (answer !== "confirmed")
+    throw new ForgeFailure({
+      code: "APPROVAL_REQUIRED",
+      message:
+        answer === "expired"
+          ? "The typed code expired. The host change was not accepted."
+          : "The code was not typed exactly. The host change was not accepted.",
+      retry: "never",
+      repair: "Run the same forge auth login command again to get a new code.",
+    });
+}
+
 async function login(
   deps: CloudLoginDeps,
   input: unknown,
@@ -264,14 +317,18 @@ async function login(
   if (problems.length > 0)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project and boolean bindSession`,
+      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession and acceptHostChange`,
       retry: "never",
     });
   const given = input as {
     origin?: string;
     project?: string;
     bindSession?: boolean;
+    acceptHostChange?: string;
   };
+  const attended = attendedSession(deps);
+  if (given.acceptHostChange !== undefined && !attended)
+    throw failed(PERSON_REQUIRED, "INPUT_INVALID");
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
   if (session === "")
@@ -311,6 +368,7 @@ async function login(
     readBinding(deps.root),
     store.associations(manifest.id),
   );
+  const hostPin = store.hostPin?.(target);
   const local = deviceId(deps);
   const wire = wireDeviceId(local);
   const signal = deps.signal;
@@ -321,15 +379,38 @@ async function login(
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   });
   const fanout = deps.env.FORGE_CLOUD_FANOUT === "1";
-  const started = await http.loginStart(wire, signal, session, fanout);
+  const keys = deviceKeys();
+  const started = await http.loginStart(
+    wire,
+    signal,
+    session,
+    fanout,
+    fanout ? undefined : keys.deviceKeyId,
+  );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
+  const startPin = checkStartPin(
+    hostPin,
+    challenge.scope,
+    target,
+    given.acceptHostChange,
+    attended,
+  );
+  if (startPin.acceptedRotation || startPin.acceptedOrgMove)
+    await confirmHostChange(deps, target.origin, startPin);
+  const { fingerprint, firstTrust } = startPin;
   const progress =
     deps.progress ??
     ((line: string) =>
       process.stderr.write(`${line}
 `));
+  const warning = `Warning: ${target.origin} does not sign logins. A changed host cannot be detected.`;
+  if (!fingerprint) progress(warning);
+  else if (firstTrust)
+    progress(
+      `First contact with ${target.origin}. Signing key SHA-256 fingerprint: ${fingerprint}. Confirm it with the host owner before approval.`,
+    );
   const link = `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
   const expiresAt = new Date(deadline).toISOString();
   progress(
@@ -340,11 +421,27 @@ async function login(
   );
   progress(`Waiting for approval. The CLI stops waiting by ${expiresAt}.`);
   progress(
-    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
+    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt, ...(fingerprint ? { fingerprint } : { warning }) })}`,
   );
   await openBrowser(deps, link);
-  const text = await pollForCredential(deps, http, challenge, signal, deadline);
+  const response = await pollForCredential(
+    deps,
+    http,
+    challenge,
+    signal,
+    deadline,
+  );
   const now = (deps.now ?? Date.now)();
+  const { text, enrollment } = await verifyLogin(
+    response,
+    challenge.scope,
+    target,
+    keys,
+    now,
+    store.hostPin?.(target),
+    given.acceptHostChange,
+    attended,
+  );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
     : {
@@ -359,9 +456,16 @@ async function login(
   } as const;
   const authority = await openAuthorityLock(deps.root);
   let binding: CloudLoginResult["binding"];
+  let finalPinCheck: PinCheckResult | undefined;
   try {
     binding = await store.save(
-      { ...target, identity: manifest.id, localDevice: local, ...credential },
+      {
+        ...target,
+        identity: manifest.id,
+        localDevice: local,
+        ...credential,
+        ...(enrollment ? { enrollment } : {}),
+      },
       () => writeLoginBinding(deps.root, targetBinding),
       () =>
         authority.enter(() => {
@@ -373,9 +477,34 @@ async function login(
             );
           resolveTarget(target, manifest.id, readBinding(deps.root), []);
         }),
+      undefined,
+      given.acceptHostChange,
+      false,
+      (result) => {
+        finalPinCheck = result;
+      },
+      attended,
     );
   } finally {
     authority.close();
+  }
+  if (enrollment !== undefined && finalPinCheck?.fingerprint !== undefined) {
+    if (finalPinCheck.acceptedRotation)
+      progress(
+        `Accepted new signing key for ${target.origin} (old: ${finalPinCheck.previousFingerprint}, new: ${finalPinCheck.fingerprint}).`,
+      );
+    else if (isChangingTunnelHost(target.origin))
+      progress(
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
+      );
+    else if (finalPinCheck.firstTrust)
+      progress(
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
+      );
+    if (finalPinCheck.acceptedOrgMove)
+      progress(
+        `Accepted organization change for ${target.project} on ${target.origin} (old: ${finalPinCheck.previousZoneId} gen ${finalPinCheck.previousGeneration}, new: ${finalPinCheck.zoneId} gen ${finalPinCheck.generation}).`,
+      );
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {
     if (error instanceof ForgeFailure) throw error;
@@ -402,6 +531,7 @@ async function login(
     origin: target.origin,
     project: target.project,
     device: wire,
+    ...(fingerprint ? { fingerprint } : { warning }),
     tokenId: credential.id,
     expiresAt: credential.expiresAt,
     binding,
@@ -496,6 +626,8 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
     remoteConnect: (input) => remote.connect(input),
     remoteStatus: (input) => remote.status(input),
     remoteDisconnect: (input) => remote.disconnect(input),
+    remoteHold: (input) =>
+      remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
   };
 }

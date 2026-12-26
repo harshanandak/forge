@@ -16,6 +16,7 @@ const SECRETS = [
   "CLOUD_KMS_ACCESS_KEY_ID",
   "CLOUD_KMS_SECRET_ACCESS_KEY",
   "CLERK_SECRET_KEY",
+  "GITHUB_APP_PRIVATE_KEY",
 ];
 const FAKE =
   /[<>]|example|replace|placeholder|public-client-id|worker\.workers\.dev|your-/i;
@@ -33,6 +34,13 @@ const VARS = [
   "FORGE_OWNER_SUBJECT",
   "FORGE_CLOUD_PROJECT",
   "FORGE_CLOUD_ID_PREFIX",
+];
+const GITHUB_VARS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_INSTALLATION_ID",
+  "GITHUB_REPOSITORY_ID",
+  "GITHUB_REPOSITORY",
+  "GITHUB_MERGE_POLICY",
 ];
 const sorted = (_key, v) =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -79,6 +87,7 @@ try {
     poppy,
     mergePolicy,
     formatGuard,
+    githubCredential,
   ] = await Promise.all([
     import("../src/adapters/workers-oauth/config.ts"),
     import("../src/project-name.ts"),
@@ -91,6 +100,7 @@ try {
     import("../src/poppy.ts"),
     import("../src/merge-policy.ts"),
     import("../src/format-guard.ts"),
+    import("../src/github-app-credential.ts"),
   ]);
   rules = {
     ...oauth,
@@ -101,6 +111,7 @@ try {
     ...poppy,
     ...mergePolicy,
     ...formatGuard,
+    ...githubCredential,
     idPrefix: work.default.properties.idPrefix,
   };
 } catch {
@@ -109,6 +120,7 @@ try {
 const flag = process.argv.indexOf("--config");
 const path = flag > 0 ? process.argv[flag + 1] : undefined;
 let config;
+let githubConfigured = false;
 if (!path || /example/i.test(path))
   bad("pass --config <your local config>, not the example");
 else
@@ -187,6 +199,22 @@ if (config) {
     "FORGE_CLOUD_ID_PREFIX",
     (v) => rules.validateWithSchema(rules.idPrefix, v).length === 0,
   );
+  unless(
+    "FORGE_CLOUD_ID_PREFIXES",
+    (v) =>
+      v === undefined ||
+      (typeof v === "string" &&
+        v.split(",").every((pair) => {
+          const [name] = pair.split("=");
+          return (
+            rules.isAdmitted(vars, name) &&
+            rules.validateWithSchema(
+              rules.idPrefix,
+              rules.idPrefixOf(vars, name),
+            ).length === 0
+          );
+        })),
+  );
   // readOAuthConfig names the first var it refuses; a callback that is not a URL throws something else.
   unless("CLERK_REDIRECT_URI", (uri) => {
     rules.readOAuthConfig(vars, new URL(uri).origin);
@@ -201,11 +229,38 @@ if (config) {
     !rules.isAdmitted(vars, vars.FORGE_CLOUD_PROJECT)
   )
     bad("var FORGE_V3_PROJECTS must include FORGE_CLOUD_PROJECT");
-  if (
-    rules &&
-    vars.FORGE_MERGE_POLICIES !== undefined &&
-    !rules.validateMergePolicies(vars)
-  )
+  const hasMergePolicies = vars.FORGE_MERGE_POLICIES !== undefined;
+  githubConfigured =
+    hasMergePolicies || GITHUB_VARS.some((name) => vars[name] !== undefined);
+  if (githubConfigured) {
+    unless("GITHUB_APP_ID", (v) => rules.bindingId(v) !== undefined);
+    unless(
+      "GITHUB_APP_INSTALLATION_ID",
+      (v) => rules.bindingId(v) !== undefined,
+    );
+    if (!hasMergePolicies) {
+      unless("GITHUB_REPOSITORY_ID", (v) => rules.bindingId(v) !== undefined);
+      unless(
+        "GITHUB_REPOSITORY",
+        (v) =>
+          typeof v === "string" &&
+          !FAKE.test(v) &&
+          rules.parseRepositorySlug(v) !== undefined,
+      );
+      unless(
+        "GITHUB_MERGE_POLICY",
+        (v) =>
+          typeof v === "string" &&
+          !FAKE.test(v) &&
+          (flawed.has("GITHUB_REPOSITORY_ID") ||
+            rules.readMergePolicyPreimage({
+              ...vars,
+              GITHUB_REPOSITORY: undefined,
+            }).ok),
+      );
+    }
+  }
+  if (rules && hasMergePolicies && !rules.validateMergePolicies(vars))
     bad("var FORGE_MERGE_POLICIES is invalid");
   if (rules && vars.FORGE_CLOUD_MIN_FORMAT_VERSION !== undefined) {
     const guard = rules.checkIngressFormat(vars);
@@ -249,6 +304,7 @@ if (config) {
     const names = ask("secret", "list", "--format", "json").map((s) => s?.name);
     const required = SECRETS.filter((name) => {
       if (name === "CLERK_SECRET_KEY") return false;
+      if (name === "GITHUB_APP_PRIVATE_KEY") return githubConfigured;
       if (name.startsWith("CLOUD_KMS_"))
         return vars.CLOUD_CUSTOMER_KEYS !== undefined;
       return (
@@ -273,6 +329,10 @@ if (problems.length > 0) {
   );
   process.exit(1);
 }
+if (!githubConfigured)
+  console.log(
+    "Closing an issue with a pull request is off: no GitHub settings.",
+  );
 console.log(
   "Preflight passed. Deploy with: bun x wrangler deploy --config <your local config>",
 );

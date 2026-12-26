@@ -516,14 +516,14 @@ test("the loop backs off after a failed refresh and exits when the cache goes id
 test("the run loop keeps cycling after an invalidate and re-fetches the stale hot row on its next cycle instead of exiting idle", async () => {
   const cache = memoryCache([row()]);
   let time = NOW;
-  let waits = 0;
+  const waits: number[] = [];
   const fetched: string[] = [];
   const refresher = createCloudReplyRefresher({
     cache,
     now: () => time,
-    wait: () => {
-      waits += 1;
-      if (waits === 1) {
+    wait: (ms) => {
+      waits.push(ms);
+      if (waits.length === 1) {
         cache.invalidate(["issue.show"]);
         time += CLOUD_REPLY_REFRESH_CYCLE_MS;
       } else {
@@ -537,6 +537,10 @@ test("the run loop keeps cycling after an invalidate and re-fetches the stale ho
     },
   });
   await refresher.run();
+  expect(waits).toEqual([
+    CLOUD_REPLY_REFRESH_CYCLE_MS,
+    CLOUD_REPLY_REFRESH_CYCLE_MS,
+  ]);
   expect(fetched).toEqual([INPUT]);
   const stored = cache.rows.get(keyOf("issue.show", INPUT))!;
   expect(stored.result).toContain('"revision":4');

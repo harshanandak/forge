@@ -41,6 +41,7 @@ export const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
   "PROCESS_LIMIT_EXCEEDED",
   "EFFECT_UNCERTAIN",
   "LIMIT_EXCEEDED",
+  "STORE_NEWER",
   "UNAVAILABLE",
   "INTERNAL",
 ]);

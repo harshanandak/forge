@@ -95,7 +95,7 @@ function accessFailure(error: unknown): boolean {
 function checkCompanionPath(path: string, origin: string): readonly string[] {
   const parts = path.split("/");
   if (
-    /[\\:,\r\n]/.test(path) ||
+    /[\\:,\r\n\u2028\u2029]/.test(path) ||
     path !== path.trim() ||
     parts.some((part) => ["", ".", ".."].includes(part)) ||
     key(path) === key("SKILL.md")
@@ -183,7 +183,8 @@ function skillBytes(copy: Copy, adopted: readonly string[]): Uint8Array {
     new TextEncoder().encode(
       copy.text.replace(
         GENERATED_MARKER,
-        `${GENERATED_MARKER}${adopted.length ? `\n${companionLine(adopted)}` : ""}`,
+        () =>
+          `${GENERATED_MARKER}${adopted.length ? `\n${companionLine(adopted)}` : ""}`,
       ),
     )
   );

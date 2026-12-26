@@ -6,10 +6,15 @@ const mark = (step) =>
     `BOARD_TIMING ${Math.round(performance.now())} ${step}\n`,
   );
 
+const requestTag = (request) => {
+  const id = request?.headers["x-board-trace"];
+  return id === undefined ? "" : ` request ${id}`;
+};
+
 const emit = Server.prototype.emit;
 Server.prototype.emit = function (event, ...args) {
   if (event === "request") {
-    mark(`server received ${args[0].method}`);
+    mark(`server received ${args[0].method}${requestTag(args[0])}`);
     args[0].socket.once("close", () => mark("server socket closed"));
   }
   return Reflect.apply(emit, this, [event, ...args]);
@@ -17,7 +22,7 @@ Server.prototype.emit = function (event, ...args) {
 
 const writeHead = ServerResponse.prototype.writeHead;
 ServerResponse.prototype.writeHead = function (status, ...args) {
-  mark(`response headers ${status}`);
+  mark(`response headers ${status}${requestTag(this.req)}`);
   return Reflect.apply(writeHead, this, [status, ...args]);
 };
 

@@ -11,7 +11,7 @@ import { createConfig, yamlConfigCodec } from "./config.ts";
 import { PROJECT_ID_PATTERN, readProjectManifest } from "./project-manifest.ts";
 import { idPrefixObservation } from "./providers.ts";
 import { REPORT_ACTOR } from "./reports.ts";
-import { LocalState } from "./state.ts";
+import { LocalState, type UpgradeHandling } from "./state.ts";
 
 const NAMESPACE = "~builtin/forge-report-settings-v1";
 const KEY = "settings";
@@ -236,6 +236,7 @@ export async function prepareReportSettings(
   input: ReportConfiguration,
   home: string | undefined,
   signal?: AbortSignal,
+  upgrade?: UpgradeHandling,
 ): Promise<PreparedSettings> {
   const { level, fingerprint, issue, tracker: requestedTracker } = input;
   if ((fingerprint === undefined) !== (issue === undefined))
@@ -317,7 +318,7 @@ export async function prepareReportSettings(
             "APPROVAL_REQUIRED",
             "The owner approval does not match these report settings.",
           );
-        const writer = LocalState.deviceRecords(deviceRoot);
+        const writer = LocalState.deviceRecords(deviceRoot, false, upgrade);
         try {
           const owner = (await writer.open(true, signal))!;
           requireReport(owner, fingerprint);

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-
-const WIRE_DEVICE = /^[A-Za-z0-9][\w.:-]{0,127}$/;
+import { WIRE_DEVICE } from "../contract/hold-placement.ts";
 
 /**
  * The device id sent to the Worker. An id the Worker accepts goes unchanged; any other becomes

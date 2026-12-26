@@ -651,3 +651,146 @@ test("configured Worker refuses an unlisted admin route with a wrong token and f
     ["idFromName:gamma", "get:gamma"],
   ]);
 });
+
+const SESSION_COOKIE = `__Host-forge_session=${"a".repeat(43)}`;
+const RECOVERY_PATHS = [
+  "/logout",
+  "/portal/revoke",
+  "/portal/revoke-all",
+] as const;
+const UNADMITTED_SELECTORS = ["beta", "alpha,alpha", "BAD!"] as const;
+
+test("recovery posts with a same-origin session cookie reach the unadmitted bootstrap object", async () => {
+  for (const selector of UNADMITTED_SELECTORS) {
+    for (const worker of [createDefaultWorker(), createConfiguredWorker()]) {
+      const { calls, projects } = recorded();
+      const bindings = env(selector, projects) as never;
+      for (const path of RECOVERY_PATHS) {
+        for (const headers of [
+          { origin: ORIGIN, cookie: SESSION_COOKIE },
+          { "sec-fetch-site": "same-origin", cookie: SESSION_COOKIE },
+        ]) {
+          const response = await worker.fetch(
+            new Request(`${ORIGIN}${path}`, { method: "POST", headers }),
+            bindings,
+          );
+          expect([selector, path, response.status, calls]).toEqual([
+            selector,
+            path,
+            200,
+            ["idFromName:alpha", "get:alpha"],
+          ]);
+          calls.length = 0;
+        }
+      }
+    }
+  }
+});
+
+test("unadmitted bootstrap keeps 403 without touching PROJECTS for non-recovery requests", async () => {
+  const blocked: readonly {
+    readonly name: string;
+    readonly method: string;
+    readonly path: string;
+    readonly headers?: Record<string, string>;
+  }[] = [
+    ...RECOVERY_PATHS.flatMap((path) => [
+      {
+        name: `no cookie ${path}`,
+        method: "POST",
+        path,
+        headers: { origin: ORIGIN },
+      },
+      {
+        name: `empty cookie ${path}`,
+        method: "POST",
+        path,
+        headers: { origin: ORIGIN, cookie: "__Host-forge_session=" },
+      },
+      {
+        name: `malformed cookie ${path}`,
+        method: "POST",
+        path,
+        headers: { origin: ORIGIN, cookie: "__Host-forge_session=short" },
+      },
+      {
+        name: `cross-origin ${path}`,
+        method: "POST",
+        path,
+        headers: { origin: "https://evil.example", cookie: SESSION_COOKIE },
+      },
+      {
+        name: `cross-site ${path}`,
+        method: "POST",
+        path,
+        headers: {
+          origin: ORIGIN,
+          "sec-fetch-site": "cross-site",
+          cookie: SESSION_COOKIE,
+        },
+      },
+      {
+        name: `missing origin ${path}`,
+        method: "POST",
+        path,
+        headers: { cookie: SESSION_COOKIE },
+      },
+      {
+        name: `get ${path}`,
+        method: "GET",
+        path,
+        headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+      },
+      {
+        name: `put ${path}`,
+        method: "PUT",
+        path,
+        headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+      },
+    ]),
+    {
+      name: "portal",
+      method: "GET",
+      path: "/portal",
+      headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+    },
+    {
+      name: "login post",
+      method: "POST",
+      path: "/login",
+      headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+    },
+    {
+      name: "login callback",
+      method: "GET",
+      path: "/callback?state=forge-login.n0",
+      headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+    },
+    {
+      name: "invite post",
+      method: "POST",
+      path: "/invite",
+      headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+    },
+    {
+      name: "invite callback",
+      method: "GET",
+      path: "/callback?state=forge-invite.n0",
+      headers: { origin: ORIGIN, cookie: SESSION_COOKIE },
+    },
+  ];
+  for (const selector of UNADMITTED_SELECTORS) {
+    const { calls, projects } = recorded();
+    const worker = createDefaultWorker();
+    const bindings = env(selector, projects) as never;
+    for (const row of blocked) {
+      const response = await send(worker, bindings, row, "alpha");
+      expect([selector, row.name, response.status, calls]).toEqual([
+        selector,
+        row.name,
+        403,
+        [],
+      ]);
+    }
+  }
+});

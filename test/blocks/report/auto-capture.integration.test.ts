@@ -99,18 +99,18 @@ test("unknown-command-records-missing", async () => {
       ok: false,
       error: {
         code: "UNKNOWN_COMMAND",
-        message: `Unknown operation: ${op}`,
+        message: "Unknown config command",
       },
     });
   });
-  const summary = `Unknown operation: ${op}`;
-  const key = fingerprint(op, "UNKNOWN_COMMAND", "missing", summary);
+  const summary = "Unknown config command";
+  const key = fingerprint("unknown", "UNKNOWN_COMMAND", "missing", summary);
   const rows = await reportRows(f.device);
   expect(rows.map((row) => row.key)).toEqual([key]);
   expect(rows[0]?.value).toMatchObject({
     fingerprint: key,
     kind: "missing",
-    op,
+    op: "unknown",
     code: "UNKNOWN_COMMAND",
     summary,
     count: 1,
@@ -304,10 +304,10 @@ test("unknown_noun_with_flag_value_is_not_stored", async () => {
     op: "unknown",
     code: "UNKNOWN_COMMAND",
     kind: "missing",
-    summary: "Unknown operation",
+    summary: "Unknown command",
   });
   expect(rows[0]?.key).toBe(
-    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown operation"),
+    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown command"),
   );
   expect(JSON.stringify(rows[0])).not.toContain("hunter2");
 });
@@ -332,10 +332,10 @@ test("unknown_noun_typed_word_is_not_stored", async () => {
     op: "unknown",
     code: "UNKNOWN_COMMAND",
     kind: "missing",
-    summary: "Unknown operation",
+    summary: "Unknown command",
   });
   expect(rows[0]?.key).toBe(
-    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown operation"),
+    fingerprint("unknown", "UNKNOWN_COMMAND", "missing", "Unknown command"),
   );
   expect(JSON.stringify(rows[0])).not.toContain("mypassword");
 });

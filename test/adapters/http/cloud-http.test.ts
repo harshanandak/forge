@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import {
   createCloudHttp,
   validateOrigin,
@@ -1362,3 +1363,46 @@ test("the widest fan-out credential, 63 projects with 64-character names, fits t
   );
   expect(over.error.code).toBe("UNAVAILABLE");
 }, 10_000);
+
+for (const outcome of ["success", "overflow", "stream error", "abort"]) {
+  test(`response body releases its abort listener on ${outcome}`, async () => {
+    const caller = new AbortController();
+    let duringRead = 0;
+    const net = network(
+      ({ init }) =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                duringRead = getEventListeners(init.signal, "abort").length;
+                if (outcome === "abort") caller.abort();
+                else if (outcome === "stream error")
+                  controller.error(new Error("broken"));
+                else {
+                  controller.enqueue(
+                    outcome === "overflow"
+                      ? new Uint8Array(1025)
+                      : new TextEncoder().encode(JSON.stringify(started)),
+                  );
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+    );
+    const run = () =>
+      http(net.fetch, { maxBytes: 1024 }).loginStart("dev-1", caller.signal);
+    if (outcome === "success") await run();
+    else {
+      expect((await failure(run)).error.code).toBe(
+        outcome === "abort" ? "INVOCATION_CANCELLED" : "UNAVAILABLE",
+      );
+    }
+    expect(duringRead).toBe(2);
+    const [call] = net.calls;
+    if (!call) throw new Error("expected a request");
+    expect(getEventListeners(call.init.signal, "abort")).toHaveLength(0);
+  });
+}

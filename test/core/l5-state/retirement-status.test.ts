@@ -50,9 +50,13 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
         const payloadColumns =
           query.match(/\b(?:\w+\.)?(?:body|fingerprint|result)\b/gi) ?? [];
         for (const column of payloadColumns) {
-          expect(column).toBe("checkpoint_record.body");
+          expect(["checkpoint_record.body", "retired_event.body"]).toContain(
+            column,
+          );
           expect(query).toMatch(
-            /\bFROM state_checkpoint_live AS checkpoint_record\b/i,
+            column === "retired_event.body"
+              ? /\bFROM state_events AS retired_event\b/i
+              : /\bFROM state_checkpoint_live AS checkpoint_record\b/i,
           );
         }
       }
@@ -223,6 +227,104 @@ test("retirement_status_is_read_only_and_checks_ledger_coverage", async () => {
     await unsupported.close();
     await lookalike.close();
     await forged.close();
+    await close();
+  }
+});
+
+async function retiredStore() {
+  const store = await fixture();
+  store.owner.initialize();
+  store.owner.put(ns, "key", 1, actor, { expectRevision: 0 });
+  store.owner.put(ns, "key", 2, actor, { expectRevision: 1 });
+  store.owner.retireNamespace(ns, actor);
+  return store;
+}
+const retiredCoverage = {
+  watermark: 3,
+  throughSequence: 3,
+  at: new Date(1000).toISOString(),
+};
+
+test.each([
+  [
+    "newest event that is not a deletion",
+    `json_set(body,'$.type','${ns}:record.retired@1') WHERE sequence=3`,
+  ],
+  [
+    "older event of another type",
+    `json_set(body,'$.type','${ns}:record.updated@1') WHERE sequence=1`,
+  ],
+  ["older event without a type", "json_remove(body,'$.type') WHERE sequence=1"],
+  [
+    "event with a request ID",
+    "json_set(body,'$.requestId','request') WHERE sequence=1",
+  ],
+  [
+    "deletion with data",
+    "json_set(body,'$.data','retained payload') WHERE sequence=3",
+  ],
+  ["damaged event body", "'{' WHERE sequence=1"],
+])("a retired namespace is invalid with a %s", async (_name, change) => {
+  const { db, owner, close } = await retiredStore();
+  try {
+    expect(owner.namespaceRetirement(ns)).toEqual({
+      status: "retired",
+      ...retiredCoverage,
+    });
+    db.exec(`UPDATE state_events SET body=${change}`);
+    expect(owner.namespaceRetirement(ns)).toEqual({
+      status: "invalid",
+      ...retiredCoverage,
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("event rules apply only to retired namespaces and search their namespace index", async () => {
+  const { db, owner, close } = await retiredStore();
+  try {
+    const live = "forge/live";
+    owner.put(live, "key", 1, actor, {
+      expectRevision: 0,
+      requestId: "request",
+    });
+    owner.put(live, "key", 2, actor, { expectRevision: 1 });
+    expect(owner.namespaceRetirement(live)).toEqual({
+      status: "live",
+      watermark: 5,
+    });
+    db.run("UPDATE state_events SET body='{' WHERE namespace=?", [live]);
+    expect(owner.namespaceRetirement(live)).toEqual({
+      status: "live",
+      watermark: 5,
+    });
+    expect(owner.namespaceRetirement(ns).status).toBe("retired");
+
+    const plans: string[] = [];
+    const observed = new StateOwner(
+      {
+        get(sql: string, params?: readonly SqlValue[]) {
+          for (const row of db.all(`EXPLAIN QUERY PLAN ${sql}`, params))
+            plans.push(String(row.detail));
+          return db.get(sql, params);
+        },
+        all: db.all.bind(db),
+        exec: db.exec.bind(db),
+        run: db.run.bind(db),
+        transaction: db.transaction.bind(db),
+      },
+      { now: () => 9000 },
+    );
+    expect(observed.namespaceRetirement(ns).status).toBe("retired");
+    const eventPlans = plans.filter((detail) =>
+      detail.includes("retired_event"),
+    );
+    expect(eventPlans).toHaveLength(1);
+    expect(eventPlans[0]).toMatch(
+      /^SEARCH retired_event USING INDEX state_events_by_namespace \(namespace=\?\)/,
+    );
+  } finally {
     await close();
   }
 });

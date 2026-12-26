@@ -66,14 +66,13 @@ export async function request(
   route: string,
   method: string,
   body?: string,
-  manifestDigest?: string,
+  extra: Readonly<Record<string, string>> = {},
 ): Promise<unknown> {
   const headers: Record<string, string> = {
+    ...extra,
     authorization: `Bearer ${endpoint.adminToken}`,
   };
   if (body !== undefined) headers["content-type"] = "application/json";
-  if (manifestDigest !== undefined)
-    headers["x-forge-manifest-digest"] = manifestDigest;
   const response = await fetcher(
     `${endpoint.origin}/p/${endpoint.project}/${route}`,
     {

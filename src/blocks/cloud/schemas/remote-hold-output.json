@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "required": ["host", "project", "state"],
+  "additionalProperties": false,
+  "properties": {
+    "host": { "type": "string" },
+    "project": { "type": "string" },
+    "state": { "enum": ["free", "held", "reserved"] },
+    "message": { "type": "string" },
+    "placedAt": { "type": "string" },
+    "reportedDevice": { "type": "string" },
+    "move": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "origin", "project"],
+      "properties": {
+        "id": { "type": "string" },
+        "origin": { "type": "string" },
+        "project": { "type": "string" }
+      }
+    }
+  }
+}

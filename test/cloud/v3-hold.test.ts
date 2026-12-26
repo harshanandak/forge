@@ -10,10 +10,11 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
+import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
-import { isV3Held, setV3Hold } from "../../cloud/src/v3-hold.ts";
+import { isV3Held, readV3Hold, setV3Hold } from "../../cloud/src/v3-hold.ts";
 import { sealOf } from "../../cloud/src/v3-seal.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { makeDatabase } from "../serve/support.ts";
@@ -247,6 +248,17 @@ test(
     );
     expect(admitted.status).toBe(200);
     expect(calls).toBe(1);
+    const show = (token?: string) =>
+      worker.fetch(
+        new Request("https://fixture.example/p/a/hold", {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        }),
+        bindings,
+      );
+    expect((await show()).status).toBe(401);
+    expect((await show(device)).status).toBe(401);
+    expect(calls).toBe(1);
+    expect((await show("fixture-admin")).status).toBe(200);
   },
   timeout,
 );
@@ -315,7 +327,8 @@ interface Answer {
   readonly message?: string;
 }
 interface HoldHost {
-  hold(body: unknown): Promise<Answer>;
+  show(): Promise<Answer>;
+  hold(body: unknown, device?: string): Promise<Answer>;
   write(requestId: string): Promise<Answer>;
   checkpoint(): Promise<void>;
   exported(): Promise<unknown>;
@@ -335,11 +348,16 @@ const answerOf = (body: unknown): Answer => {
     : { code: reply.error.code, message: reply.error.message };
 };
 
+const deviceHeader = (device?: string): Record<string, string> =>
+  device === undefined ? {} : { "x-forge-hold-device": device };
+
 async function cloudHost(): Promise<HoldHost> {
   const f = guardFixture(env);
   await provision(f);
   return {
-    hold: async (body) => answerOf((await f.send("hold", body)).body),
+    show: async () => answerOf((await f.send("hold")).body),
+    hold: async (body, device) =>
+      answerOf((await f.send("hold", body, deviceHeader(device))).body),
     write: async (requestId) => answerOf((await command(f, requestId)).body),
     checkpoint: () => checkpoint(f),
     exported: () => exportBackup(f),
@@ -395,7 +413,12 @@ async function serveHost(): Promise<HoldHost> {
     }
   };
   return {
-    hold: (body) => send("hold", body),
+    show: () => send("hold", {}, { method: "GET", body: "" }),
+    hold: (body, holdDevice) =>
+      send("hold", body, {
+        method: "POST",
+        ...(holdDevice === undefined ? {} : { holdDevice }),
+      }),
     write: (requestId) =>
       send(
         "command",
@@ -449,9 +472,15 @@ const competitors = [
   ["project", { ...moveA, project: "elsewhere" }],
 ] as const;
 const reservedA = { value: { held: true, move: moveA } };
-const refusalNaming = (move: unknown) => ({
+const placedAt = new Date(time).toISOString();
+const later = time + 60_000;
+const withoutDevice = `The hold was placed at ${placedAt}; device not reported.`;
+const fromLaptop = `The hold was placed at ${placedAt} from device "laptop" (reported by the client, not verified).`;
+const notRecorded = "Who placed the hold was not recorded.";
+const unverified = "The record of who placed the hold could not be verified.";
+const refusalNaming = (move: unknown, placed = withoutDevice) => ({
   code: "INPUT_CONFLICT",
-  message: `The project is reserved for the move ${JSON.stringify(move)}. Send release with exactly that move to cancel it`,
+  message: `The project is reserved for the move ${JSON.stringify(move)}. ${placed} Send release with exactly that move to cancel it`,
 });
 const free = { value: { held: false } };
 const MOVE_ROWS = "SELECT * FROM cloud_v3_hold_move";
@@ -507,6 +536,222 @@ describe.each([
   });
   afterEach(() => host.close());
 
+  const secret = "private-admin-example";
+  const input = {
+    url: "https://source.example",
+    project: "proj",
+    adminTokenEnv: "ADMIN",
+  };
+  const release = { ...input, release: true, confirmStopped: true };
+  const calls: string[] = [];
+  const command = (mode = "normal") => {
+    calls.length = 0;
+    const service = createCloudLogin({
+      root: ".",
+      home: undefined,
+      deviceRoot: ".",
+      env: { ADMIN: secret },
+      readTokenFile: () => secret + "\n",
+      signal: new AbortController().signal,
+      fetch: async (url, init) => {
+        calls.push(init.method);
+        expect(url).toBe(input.url + "/p/proj/hold");
+        expect(init.redirect).toBe("manual");
+        expect(init.headers.authorization).toBe("Bearer " + secret);
+        if (mode === "redirect")
+          return Response.redirect("https://other.example");
+        if (mode === "UNKNOWN_COMMAND" || mode === "AUTH_INVALID")
+          return Response.json(
+            { ok: false, error: { code: mode, message: secret } },
+            { status: 403 },
+          );
+        if (init.method === "POST") {
+          expect(init.body).toBe('{"action":"release"}');
+          if (mode === "race") {
+            await host.hold({ action: "release" });
+            await host.hold({ action: "hold", move: moveA });
+          }
+        }
+        const reply =
+          init.method === "GET"
+            ? await host.show()
+            : await host.hold(JSON.parse(init.body ?? ""));
+        return reply.code
+          ? Response.json({ ok: false, error: reply }, { status: 409 })
+          : Response.json({ ok: true, value: reply.value });
+      },
+    });
+    return (options: unknown) => service.remoteHold(options);
+  };
+
+  test(
+    "remote hold shows free and skips release",
+    async () => {
+      const run = command();
+      expect(await run(input)).toEqual({
+        host: input.url,
+        project: "proj",
+        state: "free",
+      });
+      expect(await run(release)).toHaveProperty(
+        "message",
+        expect.stringContaining("nothing was held"),
+      );
+      expect(calls).toEqual(["GET", "GET"]);
+    },
+    timeout,
+  );
+
+  test(
+    "remote hold shows and releases an anonymous hold",
+    async () => {
+      await host.hold({ action: "hold" });
+      const run = command();
+      const result = await run(input);
+      expect(result.state).toBe("held");
+      expect(result.message).toBe(withoutDevice);
+      expect(JSON.stringify(result)).not.toContain(secret);
+      const { adminTokenEnv: _env, ...options } = release;
+      expect(await run({ ...options, adminTokenFile: "admin" })).toEqual({
+        host: input.url,
+        project: "proj",
+        state: "free",
+        message: "Hold released.",
+      });
+      expect(calls).toEqual(["GET", "GET", "POST"]);
+      expect(await host.show()).toEqual({ value: { state: "free" } });
+    },
+    timeout,
+  );
+
+  test(
+    "remote hold names a reservation and never cancels it",
+    async () => {
+      await host.hold({ action: "hold", move: moveA });
+      const run = command();
+      expect<unknown>(await run(input)).toEqual({
+        host: input.url,
+        project: "proj",
+        state: "reserved",
+        move: moveA,
+        placedAt,
+        message: withoutDevice,
+      });
+      await expect(run(release)).rejects.toThrow(moveA.id);
+      expect(calls).toEqual(["GET", "GET"]);
+    },
+    timeout,
+  );
+
+  test(
+    "remote hold surfaces a new reservation at release",
+    async () => {
+      await host.hold({ action: "hold" });
+      await expect(command("race")(release)).rejects.toThrow(/reserved/);
+      expect(calls).toEqual(["GET", "POST"]);
+      expect(await host.show()).toEqual({
+        value: { state: "reserved", move: moveA, placement: { placedAt } },
+      });
+    },
+    timeout,
+  );
+
+  test(
+    "remote hold requires confirmation and exactly one credential source",
+    async () => {
+      const run = command();
+      await expect(run({ ...input, release: true })).rejects.toThrow(
+        /stopped.*lose writes.*target.*accepting writes.*stay held/,
+      );
+      const { adminTokenEnv: _env, ...missing } = release;
+      for (const options of [
+        missing,
+        { ...release, adminTokenFile: "admin" },
+        { ...release, adminToken: secret },
+      ])
+        await expect(run(options)).rejects.toThrow(/admin-token/);
+      expect(calls).toEqual([]);
+    },
+    timeout,
+  );
+
+  test(
+    "remote hold refuses old hosts, non-admins and redirects without echoing credentials",
+    async () => {
+      for (const [mode, reason] of [
+        ["UNKNOWN_COMMAND", /upgrade/i],
+        ["AUTH_INVALID", /admin/i],
+        ["redirect", /redirect/i],
+      ] as const) {
+        const error = await command(mode)(release).catch(
+          (cause: ForgeFailure) => cause.error,
+        );
+        expect(error.message ?? "").toMatch(reason);
+        expect(JSON.stringify(error)).not.toContain(secret);
+        expect(calls).toEqual(["GET"]);
+      }
+    },
+    timeout,
+  );
+
+  test(
+    "GET reports free without creating tables",
+    async () => {
+      const schema = "SELECT name FROM sqlite_schema ORDER BY name";
+      const before = host.rows(schema);
+      expect(await host.show()).toEqual({ value: { state: "free" } });
+      expect(host.rows(schema)).toEqual(before);
+    },
+    timeout,
+  );
+
+  test(
+    "GET distinguishes a plain hold from a release",
+    async () => {
+      await host.hold({ action: "hold" });
+      expect(await host.show()).toEqual({
+        value: { state: "held", placement: { placedAt } },
+      });
+      await host.hold({ action: "release" });
+      expect(await host.show()).toEqual({ value: { state: "free" } });
+    },
+    timeout,
+  );
+
+  test(
+    "GET reports the reserved move without changing it",
+    async () => {
+      await host.hold({ action: "hold", move: moveA });
+      const before = host.rows(MOVE_ROWS);
+      expect(await host.show()).toEqual({
+        value: { state: "reserved", move: moveA, placement: { placedAt } },
+      });
+      expect(host.rows(MOVE_ROWS)).toEqual(before);
+    },
+    timeout,
+  );
+
+  test(
+    "GET respects a reservation after an older release",
+    async () => {
+      await reserveThenReleaseAsOlderHost(host);
+      expect(await host.show()).toEqual({
+        value: { state: "reserved", move: moveA, placement: "not-recorded" },
+      });
+    },
+    timeout,
+  );
+
+  test.each(["cloud_v3_hold", "cloud_v3_hold_move"])(
+    "GET refuses a damaged signature in %s",
+    async (table) => {
+      await host.hold({ action: "hold", move: moveA });
+      host.run(`UPDATE ${table} SET mac=?`, ["damaged"]);
+      expect((await host.show()).code).toBe("UNAVAILABLE");
+    },
+    timeout,
+  );
+
   test.each(competitors)(
     "of two reservations with a different %s exactly one wins",
     async (_field, rival) => {
@@ -544,15 +789,16 @@ describe.each([
     [
       "still held",
       (open: HoldHost) => open.hold({ action: "hold", move: moveA }),
+      withoutDevice,
     ],
-    ["released by an older host", reserveThenReleaseAsOlderHost],
+    ["released by an older host", reserveThenReleaseAsOlderHost, notRecorded],
   ] as const)(
     "a plain hold on a reserved project %s writes nothing and names the move that cancels it",
-    async (_state, reserve) => {
+    async (_state, reserve, placed) => {
       await reserve(host);
       const before = [stored(host), host.rows(MOVE_ROWS)];
       const refused = await host.hold({ action: "hold" });
-      expect(refused).toEqual(refusalNaming(moveA));
+      expect(refused).toEqual(refusalNaming(moveA, placed));
       expect([stored(host), host.rows(MOVE_ROWS)]).toEqual(before);
       const named = /\{.*\}/.exec(refused.message ?? "")?.[0] ?? "null";
       const move: unknown = JSON.parse(named);
@@ -576,9 +822,7 @@ describe.each([
       expect(refused.code).toBe("INPUT_CONFLICT");
       expect(refused.message).toContain("earlier move may still be running");
       expect(refused.message).toContain("a project admin");
-      expect(refused.message).toContain(
-        'POST /p/<project>/hold with {"action":"release"}',
-      );
+      expect(refused.message).toContain("forge remote hold");
       expect(stored(host)).toEqual(before);
       expect(await host.hold({ action: "release" })).toEqual(free);
       expect(await host.hold({ action: "hold", move: moveA })).toEqual(
@@ -627,7 +871,7 @@ describe.each([
       for (const attempt of ["first", "second"]) {
         expect((await host.write(attempt)).code).toBe("INPUT_CONFLICT");
         expect(await host.hold({ action: "hold" })).toEqual(
-          refusalNaming(moveA),
+          refusalNaming(moveA, notRecorded),
         );
         for (const body of [
           { action: "hold", move: moveA },
@@ -767,7 +1011,294 @@ describe.each([
     },
     timeout,
   );
+
+  const plainHold = { action: "hold" };
+  const reserve = { action: "hold", move: moveA };
+  const laptop = { placedAt, reportedDevice: "laptop" };
+  const holdMac = () =>
+    (host.rows("SELECT mac FROM cloud_v3_hold") as [{ mac: string }])[0].mac;
+  const olderHostSets = (held: 0 | 1, mac: string) =>
+    host.run(`UPDATE cloud_v3_hold SET held=${held}, mac=? WHERE id=1`, [mac]);
+  const placement = async () =>
+    ((await host.show()).value as { placement?: unknown }).placement;
+
+  test.each([
+    ["plain", plainHold, "held"],
+    ["reserved", reserve, "reserved"],
+  ] as const)(
+    "a %s hold shows the host time and the reported device as not verified",
+    async (_kind, body, state) => {
+      await host.hold(body, "laptop");
+      await host.reopen();
+      setSystemTime(later);
+      const moving = state === "reserved" ? { move: moveA } : {};
+      expect(await host.show()).toEqual({
+        value: { state, ...moving, placement: laptop },
+      });
+      expect(await command()(input)).toEqual({
+        host: input.url,
+        project: "proj",
+        state,
+        ...moving,
+        ...laptop,
+        message: fromLaptop,
+      });
+    },
+    timeout,
+  );
+
+  test(
+    "refusals for a held project and for another move name the recorded holder",
+    async () => {
+      await host.hold(plainHold, "laptop");
+      const held = await host.hold(reserve, "desktop");
+      expect(held.code).toBe("INPUT_CONFLICT");
+      expect(held.message).toContain(fromLaptop);
+      expect(held.message).not.toContain("desktop");
+      await host.hold({ action: "release" });
+      await host.hold(reserve, "laptop");
+      const rival = { action: "hold", move: competitors[0][1] };
+      const reserved = await host.hold(rival, "desktop");
+      expect(reserved.code).toBe("INPUT_CONFLICT");
+      expect(reserved.message).toContain(fromLaptop);
+      expect(await host.hold(plainHold, "desktop")).toEqual(
+        refusalNaming(moveA, fromLaptop),
+      );
+    },
+    timeout,
+  );
+
+  test(
+    "a hold written by the old SQL says not recorded and can be released",
+    async () => {
+      await host.hold(plainHold);
+      const mac = holdMac();
+      host.run("DROP TABLE cloud_v3_hold", []);
+      host.run("DROP TABLE IF EXISTS cloud_v3_hold_placement", []);
+      host.run(
+        "CREATE TABLE cloud_v3_hold (id INTEGER PRIMARY KEY CHECK(id=1), held INTEGER NOT NULL CHECK(held IN (0,1)), mac TEXT NOT NULL) WITHOUT ROWID",
+        [],
+      );
+      host.run("INSERT INTO cloud_v3_hold VALUES (1, 1, ?)", [mac]);
+      expect(await host.hold(plainHold, "laptop")).toEqual({
+        value: { held: true },
+      });
+      expect(await host.show()).toEqual({
+        value: { state: "held", placement: "not-recorded" },
+      });
+      expect((await host.hold(reserve)).message).toContain(notRecorded);
+      const run = command();
+      expect(await run(input)).toHaveProperty("message", notRecorded);
+      expect(await run(release)).toHaveProperty("state", "free");
+      await host.hold(plainHold, "laptop");
+      expect(await placement()).toEqual(laptop);
+    },
+    timeout,
+  );
+
+  test(
+    "an older host changing held clears the attribution and re-signing keeps it",
+    async () => {
+      await host.hold(plainHold);
+      const heldMac = holdMac();
+      await host.hold({ action: "release" });
+      const freeMac = holdMac();
+      await host.hold(plainHold, "laptop");
+      olderHostSets(1, heldMac);
+      expect(await placement()).toEqual(laptop);
+      olderHostSets(0, freeMac);
+      olderHostSets(1, heldMac);
+      expect(await placement()).toBe("not-recorded");
+      await host.hold({ action: "release" });
+      await host.hold(plainHold, "laptop");
+      expect(await placement()).toEqual(laptop);
+      host.run("DELETE FROM cloud_v3_hold", []);
+      host.run("INSERT INTO cloud_v3_hold VALUES (1, 1, ?)", [heldMac]);
+      expect(await placement()).toBe("not-recorded");
+    },
+    timeout,
+  );
+
+  test.each([
+    ["plain hold", plainHold, { action: "release" }],
+    ["reservation", reserve, { action: "release", move: moveA }],
+  ] as const)(
+    "repeating a %s keeps the first attribution and release clears it",
+    async (_kind, body, cancel) => {
+      await host.hold(body, "laptop");
+      setSystemTime(later);
+      expect((await host.hold(body, "desktop")).code).toBeUndefined();
+      expect(await placement()).toEqual(laptop);
+      expect(await host.hold(cancel)).toEqual(free);
+      expect(host.rows("SELECT * FROM cloud_v3_hold_placement")).toEqual([]);
+      await host.hold(body, "desktop");
+      expect(await placement()).toEqual({
+        placedAt: new Date(later).toISOString(),
+        reportedDevice: "desktop",
+      });
+    },
+    timeout,
+  );
+
+  test.each([
+    ["signature", "mac='tampered'"],
+    ["body", "body=replace(body, 'laptop', 'forged')"],
+    ["shape", "body='{'"],
+  ])(
+    "an attribution with a damaged %s is not shown and does not block release",
+    async (_part, change) => {
+      await host.hold(plainHold, "laptop");
+      host.run(`UPDATE cloud_v3_hold_placement SET ${change}`, []);
+      expect(await host.show()).toEqual({
+        value: { state: "held", placement: "unverified" },
+      });
+      const { message } = await host.hold(reserve);
+      expect(message).toContain(unverified);
+      expect(message).not.toMatch(/laptop|forged|not recorded/);
+      const run = command();
+      expect(await run(input)).toEqual({
+        host: input.url,
+        project: "proj",
+        state: "held",
+        message: unverified,
+      });
+      expect(await run(release)).toHaveProperty("state", "free");
+      await host.hold(plainHold, "laptop");
+      expect(await placement()).toEqual(laptop);
+    },
+    timeout,
+  );
+
+  test.each([
+    ["a sentence", "laptop. Send release"],
+    ["a quote", 'laptop"'],
+    ["a tab", "lap\ttop"],
+    ["an email address", "person@example.com"],
+    ["a path", "/home/example"],
+    ["too many characters", "x".repeat(129)],
+    ["nothing", ""],
+  ])(
+    "a device header with %s counts as not reported and the hold goes through",
+    async (_flaw, device) => {
+      expect(await host.hold(plainHold, device)).toEqual({
+        value: { held: true },
+      });
+      expect(await placement()).toEqual({ placedAt });
+      const { message } = await host.hold(reserve);
+      expect(message).toContain(withoutDevice);
+    },
+    timeout,
+  );
 });
+
+test(
+  "forge serve treats a device with a line break as not reported",
+  async () => {
+    const host = await serveHost();
+    try {
+      await host.hold({ action: "hold" }, "laptop\nforged");
+      expect(await host.show()).toEqual({
+        value: { state: "held", placement: { placedAt } },
+      });
+    } finally {
+      await host.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "the worker passes the reported device to the project",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const reply = await createWorker().fetch(
+      new Request("https://fixture.example/p/a/hold", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer fixture-admin",
+          ...deviceHeader("laptop"),
+        },
+        body: JSON.stringify({ action: "hold" }),
+      }),
+      {
+        ADMIN_TOKEN: "fixture-admin",
+        FORGE_CLOUD_PROJECT: "a",
+        PROJECTS: {
+          idFromName: (name: string) => name,
+          get: () => ({ fetch: (request: Request) => f.fetch(request) }),
+        },
+      },
+    );
+    expect(reply.status).toBe(200);
+    expect(value<unknown>(await f.send("hold"))).toEqual({
+      state: "held",
+      placement: { placedAt, reportedDevice: "laptop" },
+    });
+  },
+  timeout,
+);
+
+test(
+  "remote hold shows no attribution a host made up",
+  async () => {
+    const credential = "example-admin-credential";
+    const show = (placement: unknown) =>
+      createCloudLogin({
+        root: ".",
+        home: undefined,
+        deviceRoot: ".",
+        env: { ADMIN: credential },
+        signal: new AbortController().signal,
+        fetch: () =>
+          Promise.resolve(
+            Response.json({ ok: true, value: { state: "held", placement } }),
+          ),
+      }).remoteHold({
+        url: "https://source.example",
+        project: "proj",
+        adminTokenEnv: "ADMIN",
+      });
+    for (const placement of [
+      "forged text",
+      null,
+      { placedAt: "forged text" },
+      { placedAt, reportedDevice: "forged text" },
+      { placedAt, reportedDevice: credential },
+    ])
+      expect(await show(placement)).toEqual({
+        host: "https://source.example",
+        project: "proj",
+        state: "held",
+        message: unverified,
+      });
+    expect(await show(undefined)).toHaveProperty("message", notRecorded);
+  },
+  timeout,
+);
+
+test(
+  "repeating a hold re-signs its attribution after a key rotation",
+  () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    const db = writableStore(f.storage);
+    const scope = { toString: () => "rotated" };
+    const first = newKey();
+    const second = newKey();
+    const rotated = { V3_SEAL_KEY: second, V3_SEAL_KEY_PREVIOUS: first };
+    setV3Hold(db, sealOf({ V3_SEAL_KEY: first }, scope), true);
+    setSystemTime(later);
+    setV3Hold(db, sealOf(rotated, scope), true);
+    const shown: unknown = readV3Hold(
+      db,
+      sealOf({ V3_SEAL_KEY: second }, scope),
+    );
+    expect(shown).toEqual({ state: "held", placement: { placedAt } });
+  },
+  timeout,
+);
 
 test(
   "repeating the reserved move re-signs a reservation sealed by the previous key",

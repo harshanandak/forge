@@ -1723,7 +1723,6 @@ test(
       }).replace('"ttlMs":100000000000000000000', '"ttlMs":1e20');
       const subject = "!".repeat(8192 - Buffer.byteLength(minimal));
       const body = Buffer.from(minimal.replace('""', JSON.stringify(subject)));
-      body[body.indexOf("!")] = 0xff;
       expect(body.byteLength).toBe(8192);
       const project = new Project(f.context, f.env);
       const response = await project.fetch(
@@ -1744,6 +1743,97 @@ test(
       f.restart();
       expect((await checkpoint(f)).status).toBe(200);
       expect(commits(f)).toEqual([]);
+    }),
+  timeout,
+);
+
+test(
+  "Project.admitLeaseRequest preserves the U+FFFD length adjustment for replayed refusals",
+  () => {
+    const minimal = JSON.stringify({
+      subject: "",
+      holder,
+      requestId: "a",
+      ttlMs: HOUR,
+    });
+    const filler = 8192 - Buffer.byteLength(minimal);
+    const withinSubject = `\ufffd${"!".repeat(filler - 1)}`;
+    const within = minimal.replace('""', JSON.stringify(withinSubject));
+    expect(Buffer.byteLength(within)).toBe(8194);
+    const admitted = Project.admitLeaseRequest(
+      "claim",
+      within,
+      "owner-a",
+      null,
+      undefined,
+      E1 + HOUR,
+      T0,
+    );
+    expect(admitted.subject).toBe(withinSubject);
+    const overSubject = `\ufffd${"!".repeat(filler)}`;
+    const over = minimal.replace('""', JSON.stringify(overSubject));
+    expect(Buffer.byteLength(over)).toBe(8195);
+    let caught: unknown;
+    try {
+      Project.admitLeaseRequest(
+        "claim",
+        over,
+        "owner-a",
+        null,
+        undefined,
+        E1 + HOUR,
+        T0,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ForgeFailure);
+    expect((caught as ForgeFailure).error).toEqual({
+      code: "INPUT_INVALID",
+      message: "body is over 8192 bytes",
+      retry: "never",
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 probe claim refuses the 8192-byte request with a raw 0xff byte and records no commit",
+  () =>
+    withFixture(async (f) => {
+      const minimal = JSON.stringify({
+        subject: "",
+        holder,
+        requestId: "a",
+        ttlMs: 1e20,
+      }).replace('"ttlMs":100000000000000000000', '"ttlMs":1e20');
+      const subject = "!".repeat(8192 - Buffer.byteLength(minimal));
+      const body = Buffer.from(minimal.replace('""', JSON.stringify(subject)));
+      body[body.indexOf("!")] = 0xff;
+      expect(body.byteLength).toBe(8192);
+      const effects = f.observeEffects();
+      const project = new Project(f.context, f.env);
+      const response = await project.fetch(
+        new Request(`https://fixture.example/p/a/${probe}/claim`, {
+          method: "POST",
+          body: new Blob([new Uint8Array(body)]),
+          headers: {
+            "X-Forge-Owner": "owner-a",
+            "X-Forge-Owner-Expires": String(E1 + HOUR),
+          },
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message: "body must be valid UTF-8",
+          retry: "never",
+        },
+      });
+      expect(commits(f)).toEqual([]);
+      expect(effects()).toEqual(noWrites);
     }),
   timeout,
 );

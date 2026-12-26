@@ -17,6 +17,7 @@ import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { createSqliteStore as rawSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { sddlTrustees } from "../../src/adapters/store-sqlite/private-acl.ts";
+import { readStoreCopy } from "../../src/assembly/store-copy.ts";
 import type { StateImageStore } from "../../src/core/state/index.ts";
 import type { SqlDatabase, StorePort } from "../../src/ports/store.ts";
 
@@ -297,6 +298,39 @@ for (const entry of ["singleton", "factory"] as const) {
     },
   );
 }
+
+test.skipIf(process.platform !== "win32")(
+  "a store copy and its folder are private to this user on Windows",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-store-copy-acl-"));
+    const native = windowsPrivateFiles();
+    try {
+      const path = join(root, "state.sqlite");
+      const opened = await rawSqliteStore(root).open({ path, readOnly: false });
+      if (!opened.ok) throw new Error(opened.unavailable.reason);
+      opened.handle.value.exec("CREATE TABLE sample(value INTEGER)");
+      await opened.handle.close();
+      const copy = await readStoreCopy(path, (db) => {
+        const file = db.all("PRAGMA database_list")[0]?.file;
+        if (typeof file !== "string" || file === "")
+          throw new Error("Expected a temporary database file");
+        privateFileGuard(native).file(file);
+        expect(
+          sddlTrustees(native.sid).some((sid) =>
+            [`D:P(A;OICI;FA;;;${sid})`, `D:PAI(A;OICI;FA;;;${sid})`].includes(
+              native.read(dirname(file)),
+            ),
+          ),
+        ).toBe(true);
+        return file;
+      });
+      expect(dirname(copy)).not.toBe(root);
+      expect(existsSync(dirname(copy))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test.skipIf(process.platform !== "win32")(
   "public SQLite singleton refuses a broad cwd for a relative database path",

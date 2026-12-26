@@ -43,6 +43,7 @@ import {
   stateMigrations,
   migrate,
   type Migration,
+  type StoreUpgrade,
   retentionTables,
   assertRetention,
   assertRetentionAuthority,
@@ -84,6 +85,15 @@ export interface StateImageStore extends SqlDatabase {
     prepare: (candidate: SqlDatabase) => void,
     verify: () => void,
   ): void;
+}
+
+export interface UpgradeStore extends StateImageStore {
+  backupUpgrade(label: string, directory?: string): UpgradeBackup;
+}
+
+export interface UpgradeBackup {
+  readonly name: string;
+  discard(): void;
 }
 
 export interface Fence {
@@ -264,6 +274,7 @@ export function checkLeaseRecord(lease: LeaseRecord): void {
 /** The longest stored floor text accepted: the wrapper of a two-field value is well under this. */
 const FLOOR_TEXT_MAX = 4096;
 const EVENT_RESERVE_BYTES = 1048576;
+const READ_SET_BATCH = 256;
 /** The stored floor's number; any value that is not the exact floor shape is refused, never read as zero. */
 export function floorNumber(value: unknown, prefix: string): number {
   const number = allocationFloorNumber(value, prefix);
@@ -323,6 +334,14 @@ const retirementTombstone = Object.freeze({ retired: true });
 const CHECKPOINT_TOMBSTONE_MISMATCH = `CASE WHEN json_valid(checkpoint_record.body)
   THEN json_type(checkpoint_record.body,'$.value') IS NOT 'object'
     OR json_extract(checkpoint_record.body,'$.value') IS NOT ?
+  ELSE 1 END`;
+const RETIRED_EVENT_MISMATCH = `CASE WHEN json_valid(retired_event.body)
+  THEN COALESCE(json_extract(retired_event.body,'$.type'),'') NOT IN
+      (retired_event.namespace||':record.retired@1',retired_event.namespace||':record.deleted@1')
+    OR json_type(retired_event.body,'$.requestId') IS NOT NULL
+    OR CASE json_extract(retired_event.body,'$.type')
+      WHEN retired_event.namespace||':record.deleted@1' THEN json_type(retired_event.body,'$.data') IS NOT NULL
+      ELSE retired_event.sequence=ledger.through_sequence END
   ELSE 1 END`;
 function tombstoneEvent(event: StateEvent): StateEvent {
   return {
@@ -754,7 +773,7 @@ function verifyRetirementLedger(
     const through = Number(row.through_sequence);
     const at = typeof row.at === "string" ? Date.parse(row.at) : NaN;
     const boundary = db.get(
-      "SELECT sequence,body FROM state_events WHERE namespace=? ORDER BY sequence DESC LIMIT 1",
+      "SELECT sequence FROM state_events WHERE namespace=? ORDER BY sequence DESC LIMIT 1",
       [namespace],
     );
     const deletion =
@@ -763,8 +782,7 @@ function verifyRetirementLedger(
             "SELECT 1 FROM state_checkpoint_deleted JOIN state_checkpoint_header ON id=1 WHERE namespace=? AND sequence=? AND archive_through>=?",
             [namespace, through, through],
           ) !== undefined
-        : Number(boundary.sequence) === through &&
-          body<StateEvent>(boundary)?.type === `${namespace}:record.deleted@1`;
+        : Number(boundary.sequence) === through;
     if (
       typeof row.namespace !== "string" ||
       !validateStateNamespace(namespace).ok ||
@@ -785,13 +803,9 @@ function verifyRetirementLedger(
         [namespace, namespace, namespace, namespace],
       ) ||
       db.get(
-        "SELECT 1 FROM state_events WHERE namespace=? AND (json_extract(body,'$.type') NOT IN (?,?) OR json_type(body,'$.requestId') IS NOT NULL OR (json_extract(body,'$.type')=? AND json_type(body,'$.data') IS NOT NULL)) LIMIT 1",
-        [
-          namespace,
-          retiredEventType(namespace),
-          `${namespace}:record.deleted@1`,
-          `${namespace}:record.deleted@1`,
-        ],
+        `SELECT 1 FROM state_events AS retired_event JOIN state_retired AS ledger ON ledger.namespace=retired_event.namespace
+         WHERE retired_event.namespace=? AND ${RETIRED_EVENT_MISMATCH} LIMIT 1`,
+        [namespace],
       )
     )
       throw new RestoreConsistencyFailure("state_retired", namespace);
@@ -1494,7 +1508,11 @@ const NAMESPACE_RETIREMENT_SQL = `SELECT
       checkpoint.covered_sequence>=watermark.sequence OR checkpoint_record.sequence>=watermark.sequence OR
       ${CHECKPOINT_TOMBSTONE_MISMATCH}
     )
-  ) ELSE 0 END AS has_checkpoint_conflict
+  ) ELSE 0 END AS has_checkpoint_conflict,
+  CASE WHEN ledger.namespace IS NOT NULL THEN EXISTS(
+    SELECT 1 FROM state_events AS retired_event INDEXED BY state_events_by_namespace
+    WHERE retired_event.namespace=target.namespace AND ${RETIRED_EVENT_MISMATCH}
+  ) ELSE 0 END AS has_event_conflict
 FROM (SELECT ? AS namespace) AS target
 LEFT JOIN state_namespace_watermarks AS watermark ON watermark.namespace=target.namespace
 LEFT JOIN state_retired AS ledger ON ledger.namespace=target.namespace
@@ -1627,6 +1645,7 @@ export class StateOwner {
     domains: readonly ReviewedDomain[] = [],
     stagedRestore = false,
     existingOnly = false,
+    beforeUpgrade?: (upgrade: StoreUpgrade) => void,
   ): void {
     for (const domain of domains) {
       namespaceValid(domain.namespace);
@@ -1688,6 +1707,7 @@ export class StateOwner {
           );
       },
       existingOnly,
+      beforeUpgrade,
     );
     this.#knownMigrations = new Set([
       ...stateMigrations.map((migration) => migration.id),
@@ -1903,7 +1923,8 @@ export class StateOwner {
       at === undefined ||
       row.has_live_records ||
       row.has_leases_or_receipts ||
-      row.has_checkpoint_conflict
+      row.has_checkpoint_conflict ||
+      row.has_event_conflict
     )
       return invalidStatus;
     return { status: "retired", watermark, throughSequence, at };
@@ -2115,6 +2136,25 @@ export class StateOwner {
         [namespace, subject],
       ),
     );
+  }
+  leases(namespace: string, prefix = ""): readonly LeaseRecord[] {
+    namespaceValid(namespace);
+    wellFormedText(prefix, "Lease prefix");
+    const upper = upperBound(prefix);
+    const rows: LeaseRecord[] = [];
+    for (const row of this.#db.all(
+      `SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=?${upper === undefined ? "" : " AND subject<?"} ORDER BY subject`,
+      upper === undefined ? [namespace, prefix] : [namespace, prefix, upper],
+    )) {
+      if (typeof row.subject !== "string")
+        invalid("Stored lease subject mismatch");
+      if (!row.subject.startsWith(prefix)) continue;
+      const lease = body<LeaseRecord>(row);
+      if (lease === undefined || lease.subject !== row.subject)
+        invalid("Stored lease subject mismatch");
+      rows.push(lease);
+    }
+    return rows;
   }
   #now(): number {
     const now = this.#clock.now();
@@ -2869,15 +2909,38 @@ export class StateOwner {
       if (revision !== expectRevision)
         this.#stale({ key, expectRevision }, revision);
     }
-    for (const read of readSet) {
-      const currentRevision = this.get(namespace, read.key)?.revision ?? 0;
-      if (currentRevision !== read.expectRevision)
-        throw new ForgeFailure({
-          code: "REVISION_CONFLICT",
-          message: `Read-set key ${read.key}: expected revision ${read.expectRevision}; current revision is ${currentRevision}`,
-          retry: "reconcile_first",
-          currentRevision,
-        });
+    for (let from = 0; from < readSet.length; from += READ_SET_BATCH) {
+      const batch = readSet.slice(from, from + READ_SET_BATCH);
+      const rows = this.#db.all(
+        `SELECT w.key AS position, CASE WHEN json_valid(r.body)
+           THEN json_extract(r.body,'$.revision') END AS revision
+         FROM json_each(?) w
+         CROSS JOIN state_records r ON r.namespace=? AND r.key=w.value`,
+        [
+          JSON.stringify(batch.map((read) => read.key.toWellFormed())),
+          namespace,
+        ],
+      );
+      const found = new Map(
+        rows.map((row) => [
+          Number(row.position),
+          typeof row.revision === "bigint" || typeof row.revision === "number"
+            ? Number(row.revision)
+            : undefined,
+        ]),
+      );
+      for (const [index, read] of batch.entries()) {
+        const currentRevision = found.has(index)
+          ? (found.get(index) ?? this.get(namespace, read.key)?.revision ?? 0)
+          : 0;
+        if (currentRevision !== read.expectRevision)
+          throw new ForgeFailure({
+            code: "REVISION_CONFLICT",
+            message: `Read-set key ${read.key}: expected revision ${read.expectRevision}; current revision is ${currentRevision}`,
+            retry: "reconcile_first",
+            currentRevision,
+          });
+      }
     }
   }
 

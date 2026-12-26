@@ -76,6 +76,14 @@ const refused = (message: string): ForgeError => ({
   retry: "never",
 });
 export const INPUT_REFUSALS = {
+  "issue.apply": [
+    refused("Invalid issue batch"),
+    {
+      code: "INPUT_CONFLICT",
+      message: "Issue batch conflicts with stored records",
+      retry: "never",
+    },
+  ] as ForgeError[],
   "issue.create": [
     CREATE_GRAPH,
     CREATE_SCHEMA,

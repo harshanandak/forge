@@ -20,6 +20,8 @@ import {
   test,
 } from "bun:test";
 import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import {
   credentialStore,
@@ -200,24 +202,30 @@ async function serveHost(): Promise<Host> {
   };
 }
 
-const CONFIG = JSON.stringify({
-  schemaVersion: "forge.config/1",
-  blocks: {
-    memory: {
-      source: { builtin: "forge/memory" },
-      config: { levels: { human: "nearest", agent: "project" } },
+const memoryConfig = (searchMs?: number) =>
+  JSON.stringify({
+    schemaVersion: "forge.config/1",
+    blocks: {
+      memory: {
+        source: { builtin: "forge/memory" },
+        operationTimeouts:
+          searchMs === undefined ? undefined : { "memory.search": searchMs },
+        config: { levels: { human: "nearest", agent: "project" } },
+      },
+      cloud: { source: { builtin: "forge/cloud" } },
     },
-    cloud: { source: { builtin: "forge/cloud" } },
-  },
-});
+  });
+
+const CONFIG = memoryConfig();
 
 async function machine(
   device: string,
   target: { project: string; fetch: CloudFetch },
   token: { id: string; token: string },
+  searchMs?: number,
 ) {
   const s = fx.sandbox();
-  writeFileSync(join(s.root, ".forge", "config.yaml"), CONFIG);
+  writeFileSync(join(s.root, ".forge", "config.yaml"), memoryConfig(searchMs));
   const bind = async () => {
     writeFileSync(
       s.binding,
@@ -537,6 +545,39 @@ test("a shared add cancelled after the save says the note may exist and how to r
   );
 });
 
+test("a cancelled shared proposal asks for a mark check, and a missing shared note is not an outage", () => {
+  const cancel = new AbortController();
+  let armed = false;
+  return pair(
+    cloudHost,
+    async (a) => {
+      const { id } = done(
+        await a.call("memory.add", { ...note, text: "cancelled proposal" }),
+      ) as { id: string };
+      armed = true;
+      const input = { id, source: "shared" };
+      expect(
+        await a.call("memory.propose-forget", input, cancel.signal),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVOCATION_CANCELLED", retry: "reconcile_first" },
+      });
+      expect(done(await a.call("memory.show", input))).toMatchObject({
+        note: { proposedForget: true },
+      });
+      expect(
+        await a.call("memory.show", { ...input, id: `${PREFIX}/note-99` }),
+      ).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    },
+    (fetch) => async (url, init) => {
+      const reply = await fetch(url, init);
+      if (!armed || cancel.signal.aborted) return reply;
+      cancel.abort();
+      throw new Error("reply lost");
+    },
+  );
+});
+
 test("a full page of shared hits says more remain and offers no next page", () =>
   pair(cloudHost, async (a, b) => {
     for (let n = 1; n <= 51; n++)
@@ -668,6 +709,12 @@ test("older notes that share a number with a shared note read and export unchang
         { id: SHARED_ID, text: { text: "shared words" } },
       ]);
 
+      expect(
+        done(await a.call("memory.show", { id: SHARED_ID, source: "shared" })),
+      ).toMatchObject({
+        connected: true,
+        note: { text: { text: "shared words" } },
+      });
       down = true;
       const sent = a.calls.length;
       const after = await readAll(a, SHARED_ID);
@@ -1047,3 +1094,496 @@ test("an unreachable server fails project add and search and writes nothing loca
     expect(existsSync(m.store)).toBe(false);
     expect(await stateRows(m.device, "forge/memory")).toEqual([]);
   }));
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  test(
+    `shared show and proposal round trip across two clients through ${name}`,
+    () =>
+      pair(open, async (a, b) => {
+        const input = { id: SHARED_ID, source: "shared" };
+        done(await a.call("memory.add", { ...note, text: "shared kestrel" }));
+        const { envelope } = await runCli(
+          b.assembly.catalog,
+          ["memory", "show", SHARED_ID, "--source", "shared"],
+          {
+            caller: "human",
+            context: localContext(b.assembly, { kind: "human", id: "h1" }),
+          },
+        );
+        expect(done(envelope)).toMatchObject({
+          connected: true,
+          status: "found",
+          note: { id: SHARED_ID, text: { text: "shared kestrel" } },
+        });
+        expect(
+          done(await b.call("memory.propose-forget", input)),
+        ).toMatchObject({ status: "proposed" });
+        const show = async () =>
+          done(
+            (await createMcpHandlers(
+              a.assembly.catalog,
+              { expose: ["memory.show"] },
+              { context: a.context },
+            ).callTool("catalog_call", { op: "memory.show", input }))!,
+          );
+        expect(await show()).toMatchObject({ note: { proposedForget: true } });
+        expect(
+          done(
+            await a.call("memory.propose-forget", { ...input, withdraw: true }),
+          ),
+        ).toMatchObject({ status: "withdrawn" });
+        expect(done(await b.call("memory.show", input))).not.toHaveProperty(
+          "note.proposedForget",
+        );
+        const count = b.calls.length;
+        for (const op of ["memory.show", "memory.propose-forget"])
+          expect(
+            await b.call(op, { ...input, id: "device/note-1" }),
+          ).toMatchObject({ ok: false });
+        expect(b.calls).toHaveLength(count);
+      }),
+    30000,
+  );
+
+test(
+  "shared show names the offline retry",
+  () =>
+    lone(never, async (m) => {
+      expect(
+        await m.call("memory.show", { id: SHARED_ID, source: "shared" }),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining("Retry memory show") as unknown,
+        },
+      });
+    }),
+  30000,
+);
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  test(
+    `combined search pages shared and private hits through ${name}`,
+    () =>
+      pair(open, async (a, b) => {
+        await added(a, { ...note, text: "harbour gull" });
+        await added(a, { ...note, text: "harbour tern" });
+        await added(b, { level: "device", text: "harbour private puffin" });
+        const find = async (cursor?: string) =>
+          done(
+            await b.call("memory.search", {
+              query: "harbour",
+              source: "all",
+              limit: 1,
+              ...(cursor ? { cursor } : {}),
+            }),
+          ) as Found & { next?: string };
+        const first = await find();
+        expect(first.hits).toMatchObject([
+          { id: `${PREFIX}/note-2`, source: "shared" },
+        ]);
+        expect(first.next).toBeDefined();
+        const second = await find(first.next);
+        expect(second.hits).toMatchObject([
+          { id: SHARED_ID, source: "shared" },
+        ]);
+        expect(second.next).toBeDefined();
+        const third = await find(second.next);
+        expect(third.hits).toMatchObject([{ source: "device" }]);
+        expect(third.next).toBeUndefined();
+        expect(third.truncated).toBe(false);
+        expect(JSON.stringify(b.calls)).not.toContain("private puffin");
+      }),
+    30000,
+  );
+
+test(
+  "search keeps distinct same-id notes and collapses identical copies",
+  () =>
+    pair(
+      cloudHost,
+      async (a, b) => {
+        await openStore(a, PREFIX.slice("project/".length));
+        await added(a, { ...note, text: "island local" });
+        await added(a, { ...note, text: "island duplicate" });
+        await b.bind();
+        await added(b, { ...note, text: "island shared" });
+        await added(b, { ...note, text: "island duplicate" });
+        await a.bind();
+        const found = done(
+          await a.call("memory.search", { query: "island", source: "all" }),
+        ) as Found;
+        expect(found.hits).toMatchObject([
+          { source: "shared", id: `${PREFIX}/note-2` },
+          { source: "shared", id: SHARED_ID },
+          { source: "local", id: SHARED_ID },
+        ]);
+        expect(JSON.stringify(a.calls)).not.toContain("island local");
+      },
+      undefined,
+      false,
+    ),
+  30000,
+);
+
+test(
+  "offline combined search retains labelled device hits and names the retry",
+  () =>
+    lone(never, async (m) => {
+      await added(m, { text: "private petrel", level: "device" });
+      const result = await m.call("memory.search", {
+        query: "petrel",
+        source: "all",
+      });
+      expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+      expect(result.warnings.map((w) => w.message).join(" ")).toContain(
+        "Retry memory search",
+      );
+      expect(JSON.stringify(m.calls)).not.toContain("private petrel");
+    }),
+  30000,
+);
+
+test(
+  "an explicit shared proposal never marks an unconnected local note",
+  () =>
+    unconnected(async (m) => {
+      const id = await added(m, { ...note, text: "unconnected local" });
+      const before = await stateRows(m.store, "forge/memory");
+      for (const op of ["memory.show", "memory.propose-forget"])
+        expect(await m.call(op, { id, source: "shared" })).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE" },
+        });
+      expect(await stateRows(m.store, "forge/memory")).toEqual(before);
+      expect(m.calls).toEqual([]);
+    }),
+  30000,
+);
+
+test(
+  "an uncertain proposal or withdrawal asks for a mark check first",
+  () =>
+    lone(never, async (m) => {
+      for (const withdraw of [false, true]) {
+        const result = await m.call("memory.propose-forget", {
+          id: SHARED_ID,
+          source: "shared",
+          withdraw,
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retry: "reconcile_first",
+            message: withdraw
+              ? "The server did not confirm the withdrawal."
+              : "The server did not confirm the proposal.",
+          },
+        });
+        if (!result.ok)
+          expect(result.error.repair).toContain(
+            "check whether it is marked for forgetting",
+          );
+      }
+    }),
+  30000,
+);
+
+for (const [code, message, repair] of [
+  [
+    "AUTH_EXPIRED",
+    "The cloud credential has expired.",
+    "Run forge auth login again.",
+  ],
+  ["AUTH_FORBIDDEN", "Permission denied.", "Ask the owner for read access."],
+  ["UNKNOWN_COMMAND", "Unsupported command.", "Upgrade the host."],
+  ["INPUT_INVALID", "Invalid query.", "Correct the query."],
+] as const) {
+  test(`combined search handles thrown and returned ${code}`, async () => {
+    const local = () =>
+      Promise.resolve({
+        ok: true,
+        op: "memory.search",
+        status: "OK",
+        warnings: [],
+        result: { hits: [{ level: "device" }], truncated: false },
+      } as const);
+    const error = {
+      code,
+      message,
+      retry: "never",
+      repair,
+      observed: "raw server output",
+    } as const;
+    for (const thrown of [true, false]) {
+      const result = combinedSearch(
+        { query: "petrel" },
+        () =>
+          thrown
+            ? Promise.reject(new ForgeFailure(error))
+            : Promise.resolve({
+                ok: false,
+                status: "FAIL",
+                error,
+                warnings: [],
+              }),
+        local,
+      );
+      if (code === "INPUT_INVALID") {
+        if (thrown) await expect(result).rejects.toThrow(message);
+        else expect(await result).toMatchObject({ ok: false, error });
+      } else {
+        const answer = await result;
+        expect(done(answer)).toMatchObject({ hits: [{ source: "device" }] });
+        expect(answer.warnings).toEqual([
+          {
+            code: "SHARED_NOTES_UNAVAILABLE",
+            message: `Shared notes are missing. ${message} ${repair}`,
+          },
+        ]);
+      }
+    }
+  }, 30000);
+}
+
+test(
+  "a silent shared host releases device results within the cloud read window",
+  () =>
+    lone(
+      () => new Promise<never>(() => undefined),
+      async (m) => {
+        await added(m, { text: "private tern", level: "device" });
+        const start = performance.now();
+        const result = await m.call("memory.search", {
+          query: "tern",
+          source: "all",
+        });
+        expect(performance.now() - start).toBeLessThan(2500);
+        expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+        expect(result.warnings.map((w) => w.message).join(" ")).toContain(
+          "Retry memory search when connected.",
+        );
+      },
+    ),
+  10000,
+);
+
+const answered = (result: object) =>
+  ({
+    ok: true,
+    op: "memory.search",
+    status: "OK",
+    warnings: [],
+    result,
+  }) as const;
+const sharedHit = (number: number, text: string) => ({
+  id: `${PREFIX}/note-${number}`,
+  text: { text },
+});
+
+test("shared paging refuses to continue once the shared matches changed", async () => {
+  let hits = [sharedHit(2, "gull"), sharedHit(1, "tern")];
+  const find = async (query: string, cursor?: string) =>
+    combinedSearch(
+      { query, limit: 1, ...(cursor === undefined ? {} : { cursor }) },
+      () => Promise.resolve(answered({ hits, truncated: false })),
+      () =>
+        Promise.resolve(
+          answered({ hits: [], matched: 0, scanned: 0, truncated: false }),
+        ),
+    );
+  const first = done(await find("sea")) as Found & { next: string };
+  expect(first.hits).toMatchObject([{ id: `${PREFIX}/note-2` }]);
+  expect(done(await find("sea", first.next))).toMatchObject({
+    hits: [{ id: `${PREFIX}/note-1` }],
+  });
+  await expect(find("lake", first.next)).rejects.toThrow("Search again");
+  hits = [sharedHit(3, "petrel"), ...hits];
+  await expect(find("sea", first.next)).rejects.toThrow("Search again");
+}, 5000);
+
+test("a local note with a pending proposal is kept beside its shared copy", async () => {
+  const shared = sharedHit(1, "baseline policy");
+  const search = (pending: object) =>
+    combinedSearch(
+      { query: "release" },
+      () => Promise.resolve(answered({ hits: [shared], truncated: false })),
+      (_input, show) =>
+        Promise.resolve(
+          answered(
+            show
+              ? { note: shared }
+              : {
+                  hits: [{ id: shared.id, level: "project", ...pending }],
+                  truncated: false,
+                },
+          ),
+        ),
+    );
+  expect((done(await search({})) as Found).hits).toHaveLength(1);
+  expect(
+    (done(await search({ pendingProposal: true })) as Found).hits,
+  ).toMatchObject([
+    { source: "shared" },
+    { source: "local", pendingProposal: true },
+  ]);
+}, 5000);
+
+test("a shared copy made while paging never hides a local note", async () => {
+  const notes = [sharedHit(1, "gull"), sharedHit(2, "tern")];
+  const cursors = ["a".repeat(16) + ":0:1", "a".repeat(16) + ":0:2"];
+  let shared: object[] = [];
+  let online = true;
+  let asked = 0;
+  const find = async (cursor?: string) =>
+    combinedSearch(
+      { query: "sea", limit: 1, ...(cursor === undefined ? {} : { cursor }) },
+      () => {
+        asked++;
+        return online
+          ? Promise.resolve(answered({ hits: shared, truncated: false }))
+          : Promise.reject(
+              new ForgeFailure({
+                code: "UNAVAILABLE",
+                message: "offline",
+                retry: "safe",
+              }),
+            );
+      },
+      (input, show) => {
+        if (show)
+          return Promise.resolve(
+            answered({ note: notes.find(({ id }) => id === input.id) }),
+          );
+        const at = cursors.indexOf(String(input.cursor)) + 1;
+        const hit = notes[at];
+        const next = at + 1 < notes.length ? cursors[at] : undefined;
+        return Promise.resolve(
+          answered({
+            hits: hit ? [{ id: hit.id, level: "project" }] : [],
+            truncated: next !== undefined,
+            ...(next === undefined ? {} : { next }),
+          }),
+        );
+      },
+    );
+  const page = async (cursor?: string) =>
+    done(await find(cursor)) as Found & { next?: string };
+  const first = await page();
+  expect(first.hits).toMatchObject([{ id: notes[0]!.id }]);
+  const second = await page(first.next);
+  expect(second.hits).toMatchObject([{ id: notes[1]!.id }]);
+  expect(second.next).toBeUndefined();
+  shared = [notes[1]!];
+  await expect(find(first.next)).rejects.toThrow("Search again");
+  online = false;
+  expect((await page(first.next)).hits).toMatchObject([{ id: notes[1]!.id }]);
+  const offline = await page();
+  online = true;
+  asked = 0;
+  const resumed = await find(offline.next);
+  expect((done(resumed) as Found).hits).toMatchObject([{ id: notes[1]!.id }]);
+  expect(asked).toBe(0);
+  expect(resumed.warnings).toMatchObject([
+    { code: "SHARED_NOTES_UNAVAILABLE" },
+  ]);
+}, 5000);
+
+test("a plain search on a connected project sends nothing", () =>
+  lone(never, async (m) => {
+    await added(m, { text: "private avocet", level: "device" });
+    const found = await m.call("memory.search", { query: "avocet" });
+    expect(done(found)).toMatchObject({ hits: [{ level: "device" }] });
+    expect(m.calls).toEqual([]);
+    for (const more of [
+      { level: "device" },
+      { projects: ["other"] },
+      { trust: "owner" },
+    ])
+      expect(
+        await m.call("memory.search", {
+          query: "avocet",
+          source: "all",
+          ...more,
+        }),
+      ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+    expect(m.calls).toEqual([]);
+  }));
+
+test("a combined search needs a connected project", () =>
+  unconnected(async (m) => {
+    expect(
+      await m.call("memory.search", { query: "avocet", source: "all" }),
+    ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(m.calls).toEqual([]);
+  }));
+
+test("a stalled credential lookup releases device results", async () => {
+  const start = performance.now();
+  const result = await combinedSearch(
+    { query: "tern" },
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      return undefined;
+    },
+    () =>
+      Promise.resolve(
+        answered({ hits: [{ level: "device" }], truncated: false }),
+      ),
+  );
+  expect(performance.now() - start).toBeLessThan(2500);
+  expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+}, 5000);
+
+test("shared paging warns when device search restarts", async () => {
+  const hit = sharedHit(1, "tern");
+  const local = () =>
+    Promise.resolve(answered({ hits: [hit], truncated: false }));
+  const first = done(
+    await combinedSearch(
+      { query: "tern", limit: 1 },
+      () =>
+        Promise.resolve(
+          answered({ hits: [hit, sharedHit(2, "tern")], truncated: false }),
+        ),
+      local,
+    ),
+  ) as { next: string };
+  const second = await combinedSearch(
+    { query: "tern", cursor: first.next },
+    () => Promise.resolve(undefined),
+    local,
+  );
+  expect(done(second)).toMatchObject({ hits: [{ id: hit.id }] });
+  expect(second.warnings[0]?.message).toContain("Device search restarted");
+}, 5000);
+
+test("combined search charges shared time to the configured deadline", async () => {
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => new Promise<never>(() => undefined) },
+    fx.entry(Date.now()),
+    300,
+  );
+  try {
+    await m.bind();
+    const result = await m.call("memory.search", {
+      query: "tern",
+      source: "all",
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVOCATION_TIMEOUT" },
+    });
+  } finally {
+    await m.close();
+  }
+}, 5000);

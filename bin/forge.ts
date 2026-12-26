@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
 const directRequests = new WeakSet<object>();
 export function consumeDirectRequest(request: object): boolean {
   return import.meta.main && directRequests.delete(request);
 }
+
+let guard: EarlyExitGuard | undefined;
 
 async function main(): Promise<void> {
   let argv = process.argv.slice(2);
@@ -18,6 +21,10 @@ async function main(): Promise<void> {
     process.exitCode = 0;
     return;
   }
+  if (argv[0] !== "--mcp" && argv[0] !== "--hook")
+    guard = (await import("../src/assembly/early-exit.ts")).guardEarlyExit(
+      argv,
+    );
   if (argv.includes("-") || argv.includes("--input=-")) {
     const { inputStdinLimitMessage, substituteInputStdin } =
       await import("../src/surface/stdin-input.ts");
@@ -33,12 +40,9 @@ async function main(): Promise<void> {
     }
     argv = [...substituted.argv];
   }
+  const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
-  if (
-    process.env.FORGE_DAEMON !== "0" &&
-    argv[0] !== "--mcp" &&
-    argv[0] !== "--hook"
-  ) {
+  if (daemonMode !== "0" && argv[0] !== "--mcp" && argv[0] !== "--hook") {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());
     if (outcome.kind === "done") {
@@ -50,7 +54,7 @@ async function main(): Promise<void> {
       process.exitCode = outcome.exitCode;
       return;
     }
-    launch = outcome.kind === "absent";
+    launch = outcome.kind === "absent" && daemonMode !== "existing";
   }
   // A command is a short, allocation-heavy start-up. Letting V8 grow its young generation to 16 MB
   // costs about 6 MB of resident memory for no speed a one-shot process can use; growth stays at
@@ -79,6 +83,11 @@ async function main(): Promise<void> {
         ...assembly.catalog,
         invoke(request, signal, invoked) {
           directRequests.add(request);
+          guard?.invoking(request.op, () =>
+            assembly.catalog
+              .list(request.op)
+              .some((entry) => entry.op === request.op),
+          );
           return assembly.catalog.invoke(request, signal, invoked);
         },
       }),
@@ -86,4 +95,4 @@ async function main(): Promise<void> {
   );
 }
 
-if (import.meta.main) void main();
+if (import.meta.main) void main().then(() => guard?.finish());

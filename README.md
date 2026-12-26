@@ -221,6 +221,16 @@ writes under `.forge/`:
 !.forge/cloud.json
 ```
 
+On `main` (unreleased on main), Forge also keeps the project store out of Git
+by itself. When it creates a project store, including with `forge store reinit`,
+or upgrades an existing one, it adds `/.forge/state.sqlite*` to the repository's
+`info/exclude` file inside `.git`, with the project's folder in front when the
+project is in a subfolder. That file is local to the clone and never committed.
+Forge writes nothing if Git already ignores the store, and never changes the
+index. If Git still does not ignore the store, or already tracks it, the
+result's `warnings` say what to do. Projects created by an older build are
+covered at their next store upgrade; until then, add the rules above yourself.
+
 Skills directories are shared rather than Forge-only. `forge skills sync`
 writes into each enabled adapter's skills directory (`.agents/skills` by
 default, plus mirrors such as `.claude/skills`) and preserves hand-written
@@ -261,7 +271,7 @@ there would be ignored too.
 - **Undo a throwaway demo:** delete the demo folder. Its project store is
   inside the folder.
 - **Undo a store upgrade:** restore the pre-upgrade project and device store
-  backups, as described under Upgrade and rollback below. Issue and comment
+  backups that Forge saved, as described under Upgrade and rollback below. Issue and comment
   history is a ledger; there is no generic undo command for it.
 
 ### Windows private directory
@@ -284,6 +294,39 @@ The store upgrade in 0.0.11 is one-way. Back up both the project and device
 stores before upgrading. Upgrade every Forge installation on the machine
 together. Older builds can fail with schema or context errors on upgraded
 stores, including writes in other projects that use the shared device store.
+
+On `main` (unreleased on main), a write that has to upgrade an existing store
+first saves a copy of it and names that copy in the result's `warnings`:
+
+| Store   | File                                  | Backup                                                      |
+| ------- | ------------------------------------- | ----------------------------------------------------------- |
+| Device  | `records.sqlite` in the device folder | `records.sqlite.before-<migration>-<id>` beside it          |
+| Trust   | `trust.sqlite` in the device folder   | `trust.sqlite.before-<migration>-<id>` beside it            |
+| Project | `.forge/state.sqlite`                 | `.forge/state-backups/state.sqlite.before-<migration>-<id>` |
+
+A running `forge board serve` writes the notice to its stderr instead. If the
+backup fails, the write is refused and the store stays as it was.
+`.forge/state-backups/` holds a `.gitignore` that keeps its contents out of Git.
+Forge never deletes these backups. Remove them yourself once you no longer need
+to go back.
+
+To go back to a backup:
+
+1. Stop every Forge process, including `forge board serve` and the daemon.
+2. Move the store file and any `-journal`, `-wal` or `-shm` file with the same
+   name beside it to another folder, together. A journal left behind could be
+   applied to the restored store.
+3. Leave every `.before-*` backup where it is.
+4. Copy the backup you chose to the store's own file: for the device and trust
+   stores, `records.sqlite` or `trust.sqlite` in the same folder; for a project,
+   from `.forge/state-backups/` to `.forge/state.sqlite`.
+
+Anything saved after the upgrade is not in the backup. Restoring an old
+`trust.sqlite` also brings back trust that was revoked after the upgrade.
+
+To try another Forge build without touching your own device store, set
+`FORGE_DEVICE_ROOT` to a new, empty private folder outside any Git work tree.
+`FORGE_HOME` does not isolate a run.
 
 Retain migration `003_device_session_identity`. To roll back, restore both
 pre-upgrade backups and run the older build. Existing leases without a device

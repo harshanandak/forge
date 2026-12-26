@@ -86,7 +86,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
   gitleaksRule(
     "private-key",
-    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----",
+    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
   gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
   gitleaksRule(
@@ -137,11 +137,33 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
 ];
 
+const EMAIL_LOCAL = "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+";
+
+const EMAIL_SOURCE =
+  EMAIL_LOCAL + "@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}";
+
+class EmailPattern extends RegExp {
+  private readonly locals = new RegExp(EMAIL_LOCAL, "gu");
+  private readonly address = new RegExp(this.source, this.flags + "y");
+
+  override exec(text: string): RegExpExecArray | null {
+    this.locals.lastIndex = this.global ? this.lastIndex : 0;
+    for (let run = this.locals.exec(text); run; run = this.locals.exec(text)) {
+      if (text[this.locals.lastIndex] !== "@") continue;
+      this.address.lastIndex = run.index;
+      const match = this.address.exec(text);
+      if (match) {
+        if (this.global) this.lastIndex = this.address.lastIndex;
+        return match;
+      }
+    }
+    if (this.global) this.lastIndex = 0;
+    return null;
+  }
+}
+
 export const PII_RULES: readonly DetectorRuleDefinition[] = [
-  piiRule(
-    "pii/EMAIL_ADDRESS",
-    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
-  ),
+  piiRule("pii/EMAIL_ADDRESS", EMAIL_SOURCE),
   piiRule(
     "pii/PHONE_NUMBER",
     "(?<![\\d+])(?:\\+?\\d{1,3}[\\s.-]?)?(?:\\(\\d{3}\\)|\\d{3})[\\s.-]\\d{3}[\\s.-]\\d{4}(?!\\d)",
@@ -237,9 +259,13 @@ export function compileRule(
   const translated = translatePattern(definition.source);
   const flags = new Set<string>([...translated.flags]);
   for (const flag of extraFlags) flags.add(flag);
+  const Pattern =
+    definition.source === EMAIL_SOURCE && !flags.has("y")
+      ? EmailPattern
+      : RegExp;
   return {
     definition,
-    pattern: new RegExp(translated.source, [...flags].join("")),
+    pattern: new Pattern(translated.source, [...flags].join("")),
   };
 }
 

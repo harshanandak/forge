@@ -344,7 +344,12 @@ test("pending closes keep recorded worktree folders after the display prefix cha
   }
 });
 
-test("pending closes show a recorded folder only when it is that lane's own folder name", async () => {
+async function checkRecordedFolders(
+  cases: (
+    own: string,
+    fallback: string,
+  ) => readonly (readonly [string, string])[],
+) {
   const f = await fixture();
   try {
     await f.refuseAfterRemoval();
@@ -354,20 +359,7 @@ test("pending closes show a recorded folder only when it is that lane's own fold
     >;
     const pattern = /^\.worktrees\/[^/\\]+$/;
     const own = `old-${f.id.replace(/^.*-/, "")}`;
-    const cases = [
-      [`C:\\secret-root\\.worktrees\\${own}\\`, `.worktrees/${own}`],
-      [`/secret-root/.worktrees/${own}/`, `.worktrees/${own}`],
-      [`.worktrees\\${own}`, `.worktrees/${own}`],
-      [`/secret-root/outside/${own}`, f.lanePath],
-      [`C:\\secret-root\\outside\\${own}`, f.lanePath],
-      [`/secret-root/.worktrees/${own}9`, f.lanePath],
-      [`/secret-root/.worktrees/${own}-attempt-2`, f.lanePath],
-      [`/secret-root/.worktrees/Secret_${own}`, f.lanePath],
-      [`/secret-root/.worktrees/lane/${own}`, f.lanePath],
-      ["/secret-root/.worktrees/lane", f.lanePath],
-      ["/secret-root/.worktrees/..", f.lanePath],
-    ] as const;
-    for (const [recorded, expected] of cases) {
+    for (const [recorded, expected] of cases(own, f.lanePath)) {
       progress.worktree = recorded;
       writeFileSync(f.journal, JSON.stringify(progress));
       const pending = (await f.commands.good("lane.status")).pendingCloses as {
@@ -383,7 +375,30 @@ test("pending closes show a recorded folder only when it is that lane's own fold
   } finally {
     await f.dispose();
   }
-});
+}
+
+test("pending closes show the lane's own recorded folder across path formats", () =>
+  checkRecordedFolders((own) => [
+    [`C:\\secret-root\\.worktrees\\${own}\\`, `.worktrees/${own}`],
+    [`/secret-root/.worktrees/${own}/`, `.worktrees/${own}`],
+    [`.worktrees\\${own}`, `.worktrees/${own}`],
+  ]));
+
+test("pending closes reject folders outside the worktree directory or with another issue suffix", () =>
+  checkRecordedFolders((own, fallback) => [
+    [`/secret-root/outside/${own}`, fallback],
+    [`C:\\secret-root\\outside\\${own}`, fallback],
+    [`/secret-root/.worktrees/${own}9`, fallback],
+    [`/secret-root/.worktrees/${own}-attempt-2`, fallback],
+  ]));
+
+test("pending closes reject malformed or nested recorded folders", () =>
+  checkRecordedFolders((own, fallback) => [
+    [`/secret-root/.worktrees/Secret_${own}`, fallback],
+    [`/secret-root/.worktrees/lane/${own}`, fallback],
+    ["/secret-root/.worktrees/lane", fallback],
+    ["/secret-root/.worktrees/..", fallback],
+  ]));
 
 test("lane status carries discard-ignored through a pending close resume", async () => {
   const f = await fixture();

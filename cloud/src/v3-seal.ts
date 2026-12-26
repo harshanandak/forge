@@ -404,6 +404,18 @@ export const signHoldMove = (seal: Seal, body: string) =>
 export const verifyHoldMove = (seal: Seal, body: string, mac: unknown) =>
   authentic(seal, holdMoveParts(seal, body), mac);
 
+const holdPlacementParts = ({ scope }: Seal, body: string) => [
+  "forge/v3/hold-placement/1",
+  scope,
+  body,
+];
+
+export const signHoldPlacement = (seal: Seal, body: string) =>
+  sealed(seal, holdPlacementParts(seal, body));
+
+export const verifyHoldPlacement = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, holdPlacementParts(seal, body), mac);
+
 export interface TicketFields {
   readonly action: "approve" | "deny";
   readonly approvalId: string;
@@ -520,3 +532,18 @@ export const verifyBrowserRow = (
 
 export const approvalPayloadDigest = (seal: Seal, row: ApprovalFields) =>
   digestValue(approvalParts(seal, row));
+
+const publisherParts = (seal: Seal, body: string) => [
+  "forge/v3/publisher/1",
+  seal.scope,
+  body,
+];
+export const signPublisher = (seal: Seal, body: string) =>
+  sealed(seal, publisherParts(seal, body));
+export const verifyPublisher = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, publisherParts(seal, body), mac);
+
+export const signRestoreGroup = (seal: Seal, body: string) =>
+  sealed(seal, ["forge/v3/restore-group/1", seal.scope, body]);
+export const verifyRestoreGroup = (seal: Seal, body: string, mac: unknown) =>
+  authentic(seal, ["forge/v3/restore-group/1", seal.scope, body], mac);

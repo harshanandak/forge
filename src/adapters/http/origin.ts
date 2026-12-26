@@ -20,7 +20,8 @@ export function validateOrigin(origin: string): string {
     url.protocol !== "https:" ||
     url.username !== "" ||
     url.password !== "" ||
-    url.origin !== origin
+    url.origin !== origin ||
+    url.hostname.endsWith(".")
   )
     throw invalid(
       "origin must be an HTTPS origin with no credentials, path, query or fragment",
@@ -76,7 +77,8 @@ function parseStoredOrigin(origin: string): URL {
     (url.protocol !== "https:" && url.protocol !== "http:") ||
     url.username !== "" ||
     url.password !== "" ||
-    url.origin !== origin
+    url.origin !== origin ||
+    url.hostname.endsWith(".")
   )
     throw invalid(
       "origin must be an HTTP or HTTPS origin with no credentials, path, query or fragment",
@@ -91,6 +93,28 @@ export function validateStoredOrigin(origin: string): string {
       "origin must be an HTTPS origin, or a plain HTTP origin on a loopback, private, local or ts.net host",
     );
   return origin;
+}
+
+export function isTrailingDotStoredOrigin(origin: string): boolean {
+  if (!URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  if (
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.origin !== origin ||
+    !url.hostname.endsWith(".")
+  )
+    return false;
+  const trimmed = new URL(origin);
+  trimmed.hostname = url.hostname.slice(0, -1);
+  if (trimmed.hostname === url.hostname || trimmed.hostname.endsWith("."))
+    return false;
+  try {
+    return validateStoredOrigin(trimmed.origin) === trimmed.origin;
+  } catch {
+    return false;
+  }
 }
 
 export function validateRemoteOrigin(origin: string, insecure = false): string {

@@ -868,6 +868,112 @@ test("a missing binding with a saved association repairs only toward that associ
   ).toBe("INPUT_CONFLICT");
 }, 10_000);
 
+test("a missing binding with only --origin infers the project from a unique saved match", () => {
+  const tunnelOne = "https://one.trycloudflare.com";
+  const tunnelTwo = "https://two.trycloudflare.com";
+  const tunnelThree = "https://three.trycloudflare.com";
+  const tunnelSaved = [key(tunnelOne), key(tunnelTwo)];
+  expect(
+    resolveTarget({ origin: tunnelOne }, PROJECT_ID, undefined, tunnelSaved),
+  ).toEqual({
+    origin: tunnelOne,
+    project: PROJECT,
+  });
+  expect(() =>
+    resolveTarget({ origin: tunnelThree }, PROJECT_ID, undefined, tunnelSaved),
+  ).toThrow(
+    "The saved cloud credentials and the binding name different servers or projects",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelThree },
+        PROJECT_ID,
+        undefined,
+        tunnelSaved,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  const sameOriginDifferentProjects = [
+    key(tunnelOne, PROJECT),
+    key(tunnelOne, "other"),
+  ];
+  expect(() =>
+    resolveTarget(
+      { origin: tunnelOne },
+      PROJECT_ID,
+      undefined,
+      sameOriginDifferentProjects,
+    ),
+  ).toThrow(
+    "The saved cloud credentials and the binding name different servers or projects",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne },
+        PROJECT_ID,
+        undefined,
+        sameOriginDifferentProjects,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  const tunnelAndFixed = [key(tunnelOne), key(ORIGIN)];
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne, project: PROJECT },
+        PROJECT_ID,
+        undefined,
+        tunnelAndFixed,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(() =>
+    resolveTarget({ origin: tunnelOne }, PROJECT_ID, undefined, tunnelAndFixed),
+  ).toThrow(
+    "This project is already bound to another Forge cloud origin or project",
+  );
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelOne },
+        PROJECT_ID,
+        undefined,
+        tunnelAndFixed,
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(
+    resolveTarget(
+      { origin: tunnelOne },
+      PROJECT_ID,
+      bindingFor({ origin: tunnelOne }),
+      tunnelSaved,
+    ),
+  ).toEqual({
+    origin: tunnelOne,
+    project: PROJECT,
+  });
+  expect(
+    codeOf(() =>
+      resolveTarget(
+        { origin: tunnelTwo },
+        PROJECT_ID,
+        bindingFor({ origin: tunnelOne }),
+        [key(tunnelOne), key(tunnelTwo, "other")],
+      ),
+    ),
+  ).toBe("INPUT_CONFLICT");
+  expect(
+    codeOf(() =>
+      resolveTarget({ origin: tunnelOne }, PROJECT_ID, bindingFor(), [
+        key(ORIGIN),
+      ]),
+    ),
+  ).toBe("INPUT_CONFLICT");
+}, 10_000);
+
 test("the credential directory is created only when a credential is saved", async () => {
   const s = sandbox();
   try {
@@ -1633,6 +1739,211 @@ test("logout still removes the credential when the handle store is locked", asyn
     });
     await locked.remove(KEY, noops);
     expect(locked.lookup(KEY, NOW)).toBeUndefined();
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a legacy trailing-dot entry in credentials.json is set aside while other entries stay readable and preserved on write", async () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const valid = entry(NOW);
+    const trailingOrigin = `${OTHER_ORIGIN}.`;
+    const trailing = entry(NOW, {
+      origin: trailingOrigin,
+      identity: OTHER_PROJECT_ID,
+      project: PROJECT,
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", "T".repeat(43)),
+    });
+    const trailingKey = `${trailingOrigin}|${OTHER_PROJECT_ID}|${PROJECT}`;
+    files.write(
+      CREDENTIAL_FILE,
+      `${JSON.stringify(
+        {
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|${PROJECT_ID}|${PROJECT}`]: valid,
+            [trailingKey]: trailing,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const store = credentialStore(files, { wait: noWait });
+    expect(store.lookup(KEY, NOW)?.id).toBe(valid.id);
+    expect(
+      store.lookup(
+        {
+          origin: trailingOrigin,
+          identity: OTHER_PROJECT_ID,
+          project: PROJECT,
+        },
+        NOW,
+      ),
+    ).toBeUndefined();
+    expect(
+      store.lookup(
+        { origin: OTHER_ORIGIN, identity: OTHER_PROJECT_ID, project: PROJECT },
+        NOW,
+      ),
+    ).toBeUndefined();
+    expect(store.associations(OTHER_PROJECT_ID)).toEqual([]);
+    expect(store.boundForOrigin(trailingOrigin)).toEqual([]);
+    expect(store.boundForOrigin(OTHER_ORIGIN)).toEqual([]);
+    const thirdId = "33333333-3333-4333-8333-333333333333";
+    const fresh = entry(NOW, {
+      origin: OTHER_ORIGIN,
+      identity: thirdId,
+      project: "fresh",
+      id: "cccccccccccccccc",
+      token: tokenFor("cccccccccccccccc", "C".repeat(43)),
+    });
+    await store.save(fresh);
+    const afterSave = JSON.parse(fileText(s.credentials)) as {
+      entries: Record<string, unknown>;
+    };
+    expect(afterSave.entries[trailingKey]).toEqual(trailing);
+    expect(store.lookup(KEY, NOW)?.id).toBe(valid.id);
+    expect(
+      store.lookup(
+        { origin: OTHER_ORIGIN, identity: thirdId, project: "fresh" },
+        NOW,
+      )?.id,
+    ).toBe(fresh.id);
+    expect(await asyncCodeOf(() => store.save(trailing))).toBe(
+      "ACCOUNT_INTEGRITY",
+    );
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a trailing-dot credential entry with any other invalid field still fails the whole file", () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const valid = entry(NOW);
+    const badEntries: Record<string, Record<string, unknown>>[] = [
+      {
+        [`${OTHER_ORIGIN}.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}.`,
+            identity: OTHER_PROJECT_ID,
+            token: "not-a-token",
+          }),
+        },
+      },
+      {
+        [`http://public.example.test.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: "http://public.example.test.",
+            identity: OTHER_PROJECT_ID,
+          }),
+        },
+      },
+      {
+        [`${OTHER_ORIGIN}..|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}..`,
+            identity: OTHER_PROJECT_ID,
+          }),
+        },
+      },
+      {
+        [`${OTHER_ORIGIN}.|${OTHER_PROJECT_ID}|${PROJECT}`]: {
+          ...entry(NOW, {
+            origin: `${OTHER_ORIGIN}.`,
+            identity: OTHER_PROJECT_ID,
+          }),
+          extra: true,
+        },
+      },
+    ];
+    const store = credentialStore(files, { wait: noWait });
+    for (const bad of badEntries) {
+      files.write(
+        CREDENTIAL_FILE,
+        JSON.stringify({
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|${PROJECT_ID}|${PROJECT}`]: valid,
+            ...bad,
+          },
+        }),
+      );
+      expect(codeOf(() => store.lookup(KEY, NOW))).toBe("ACCOUNT_INTEGRITY");
+    }
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("a legacy trailing-dot entry in project-credentials.json is set aside while other grants stay readable and preserved on write", async () => {
+  const s = sandbox();
+  try {
+    const files = openCloudFiles(s.home);
+    const trailingOrigin = `${OTHER_ORIGIN}.`;
+    const beta = {
+      origin: ORIGIN,
+      project: "beta",
+      device: "dev-1",
+      id: "bbbbbbbbbbbbbbbb",
+      token: tokenFor("bbbbbbbbbbbbbbbb", BETA_SECRET),
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    };
+    const trailing = {
+      origin: trailingOrigin,
+      project: "gamma",
+      device: "dev-1",
+      id: "cccccccccccccccc",
+      token: tokenFor("cccccccccccccccc", GAMMA_SECRET),
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+    };
+    const trailingKey = `${trailingOrigin}|gamma`;
+    files.write(
+      PROJECT_CREDENTIAL_FILE,
+      `${JSON.stringify(
+        {
+          schema: 1,
+          entries: {
+            [`${ORIGIN}|beta`]: beta,
+            [trailingKey]: trailing,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const store = credentialStore(files, { wait: noWait });
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "beta" }, NOW)?.id,
+    ).toBe(beta.id);
+    expect(
+      store.lookupProject({ origin: trailingOrigin, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    expect(
+      store.lookupProject({ origin: OTHER_ORIGIN, project: "gamma" }, NOW),
+    ).toBeUndefined();
+    await store.saveProjects(ORIGIN, [
+      {
+        project: "delta",
+        device: "dev-1",
+        id: "dddddddddddddddd",
+        token: tokenFor("dddddddddddddddd", "D".repeat(43)),
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      },
+    ]);
+    const path = join(dirname(s.credentials), PROJECT_CREDENTIAL_FILE);
+    const afterWrite = JSON.parse(fileText(path)) as {
+      entries: Record<string, unknown>;
+    };
+    expect(afterWrite.entries[trailingKey]).toEqual(trailing);
+    expect(
+      store.lookupProject({ origin: ORIGIN, project: "delta" }, NOW)?.id,
+    ).toBe("dddddddddddddddd");
   } finally {
     s.close();
   }

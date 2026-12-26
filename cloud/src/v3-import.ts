@@ -201,7 +201,10 @@ export function importV3(
 
 type Image = ReturnType<typeof recoverPortableTranscript>;
 
-function cacheValuesInTranscriptOrder(image: Image): void {
+function cacheValuesInTranscriptOrder(
+  image: Image,
+  pages: readonly string[],
+): void {
   const stored = COLLECTIONS.flatMap((collection) =>
     [...image.entries[collection]].flatMap(([key, slot]) =>
       "sequence" in slot && slot.sequence !== undefined
@@ -210,7 +213,38 @@ function cacheValuesInTranscriptOrder(image: Image): void {
     ),
   ).sort((a, b) => a.sequence - b.sequence);
   image.valueCacheMaxBytes = Infinity;
-  for (const { collection, key } of stored) image.load(collection, key);
+  for (const { collection, key, sequence } of stored) {
+    try {
+      image.load(collection, key);
+    } catch (error) {
+      if (
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "UNAVAILABLE"
+      )
+        throw error;
+      const slot = image.entries[collection].get(key);
+      const page =
+        slot && "transcriptPage" in slot && slot.transcriptPage !== undefined
+          ? pages[slot.transcriptPage]
+          : undefined;
+      if (page === undefined) throw error;
+      const frames: unknown = JSON.parse(page);
+      if (!Array.isArray(frames)) throw error;
+      const frame: unknown = frames.find(
+        (item: unknown) => isObject(item) && item.sequence === sequence,
+      );
+      if (
+        !isObject(frame) ||
+        typeof frame.operation !== "string" ||
+        !OPERATIONS.has(frame.operation)
+      )
+        throw error;
+      throw fail(
+        "UNAVAILABLE",
+        `Cannot load import ${collection} for ${frame.operation}`,
+      );
+    }
+  }
 }
 
 export function v3ImportFit(
@@ -218,7 +252,7 @@ export function v3ImportFit(
   image: Image,
   bundle: Pick<V3ImportBundle, "pages">,
 ) {
-  cacheValuesInTranscriptOrder(image);
+  cacheValuesInTranscriptOrder(image, bundle.pages);
   const items = inventory(image, new Map());
   const transcriptBytes = bundle.pages.reduce(
     (total, page) => total + Buffer.byteLength(page),

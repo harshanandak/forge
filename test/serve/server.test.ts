@@ -957,6 +957,93 @@ const sendRefusedUpload = (
     });
   });
 
+const chunkFrame = (payload: Buffer): Buffer =>
+  Buffer.concat([
+    Buffer.from(`${payload.byteLength.toString(16)}\r\n`, "ascii"),
+    payload,
+    Buffer.from("\r\n", "ascii"),
+  ]);
+
+const writeFrame = (
+  socket: ReturnType<typeof netConnect>,
+  frame: Buffer,
+): Promise<void> =>
+  new Promise((resolve) => {
+    if (socket.destroyed || socket.write(frame)) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      socket.off("drain", finish);
+      socket.off("close", finish);
+      socket.off("error", finish);
+      resolve();
+    };
+    socket.once("drain", finish);
+    socket.once("close", finish);
+    socket.once("error", finish);
+  });
+
+const sendRefusedChunkedUpload = (
+  port: number,
+  path: string,
+  token: string,
+  chunkSize: number,
+  initialChunks: number,
+  extraChunks: number,
+): Promise<{ raw: string; error?: Error }> =>
+  new Promise((resolve) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const received: Buffer[] = [];
+    let settled = false;
+    let socketError: Error | undefined;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      const raw = Buffer.concat(received).toString("utf8");
+      resolve(
+        socketError === undefined ? { raw } : { raw, error: socketError },
+      );
+    };
+    socket.pause();
+    socket.on("data", (chunk: Buffer) => {
+      received.push(chunk);
+      if (hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))) {
+        done();
+      }
+    });
+    socket.on("error", (error: Error) => {
+      socketError = error;
+      done();
+    });
+    socket.on("end", done);
+    socket.on("close", done);
+    socket.once("connect", () => {
+      void (async () => {
+        const head =
+          `POST ${path} HTTP/1.1\r\n` +
+          `host: 127.0.0.1:${port}\r\n` +
+          `authorization: Bearer ${token}\r\n` +
+          "content-type: application/json\r\n" +
+          "transfer-encoding: chunked\r\n" +
+          "\r\n";
+        const frame = chunkFrame(Buffer.alloc(chunkSize, 0x78));
+        socket.write(head);
+        for (let i = 0; i < initialChunks; i += 1) {
+          if (settled || socket.destroyed) return;
+          await writeFrame(socket, frame);
+        }
+        for (let i = 0; i < extraChunks; i += 1) {
+          await Bun.sleep(20);
+          if (settled || socket.destroyed) break;
+          socket.write(frame);
+        }
+        if (!settled && !socket.destroyed) socket.resume();
+      })();
+    });
+  });
+
 const parseHttpReply = (raw: string): { status: number; body: string } => {
   const split = raw.indexOf("\r\n\r\n");
   if (split < 0) return { status: 0, body: "" };
@@ -977,6 +1064,180 @@ test("an oversized upload whose client keeps sending still receives 413 RESTORE_
       4,
     );
     if (result.error !== undefined) throw result.error;
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("an oversized chunked upload whose client keeps sending still receives 413 RESTORE_TOO_LARGE", async () => {
+  const h = await harness();
+  try {
+    const result = await sendRefusedChunkedUpload(
+      h.port,
+      "/p/proj/restore",
+      h.adminToken,
+      64 * 1024,
+      33,
+      4,
+    );
+    if (result.error !== undefined) throw result.error;
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a refused chunked upload that sends endlessly is cut off at the byte limit", async () => {
+  const h = await harness({
+    refusalDiscardMaxBytes: 64 * 1024,
+    refusalDiscardTimeoutMs: 30_000,
+  });
+  try {
+    const started = performance.now();
+    const result = await new Promise<{
+      raw: string;
+      bytesSent: number;
+      closed: boolean;
+    }>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: h.port });
+      const received: Buffer[] = [];
+      let bytesSent = 0;
+      let settled = false;
+      let pumping = false;
+      const fillFrame = chunkFrame(Buffer.alloc(64 * 1024, 0x78));
+      const triggerFrame = chunkFrame(Buffer.alloc(1024, 0x78));
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve({
+          raw: Buffer.concat(received).toString("utf8"),
+          bytesSent,
+          closed: true,
+        });
+      };
+      const pump = () => {
+        while (!settled && !socket.destroyed && bytesSent < 64 * 1024 * 1024) {
+          const ok = socket.write(fillFrame);
+          bytesSent += fillFrame.byteLength;
+          if (!ok) {
+            socket.once("drain", pump);
+            return;
+          }
+        }
+      };
+      socket.on("data", (data: Buffer) => {
+        received.push(data);
+        if (
+          !pumping &&
+          hasCompleteHttpReply(Buffer.concat(received).toString("utf8"))
+        ) {
+          pumping = true;
+          pump();
+        }
+      });
+      socket.on("error", done);
+      socket.on("end", done);
+      socket.on("close", done);
+      socket.once("connect", () => {
+        void (async () => {
+          const head =
+            "POST /p/proj/restore HTTP/1.1\r\n" +
+            `host: 127.0.0.1:${h.port}\r\n` +
+            `authorization: Bearer ${h.adminToken}\r\n` +
+            "content-type: application/json\r\n" +
+            "transfer-encoding: chunked\r\n" +
+            "\r\n";
+          socket.write(head);
+          for (let i = 0; i < 32; i += 1) {
+            if (settled || socket.destroyed) return;
+            await writeFrame(socket, fillFrame);
+          }
+          if (!settled && !socket.destroyed) {
+            await writeFrame(socket, triggerFrame);
+          }
+        })();
+      });
+    });
+    expect(result.closed).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(result.bytesSent).toBeGreaterThan(0);
+    expect(result.bytesSent).toBeLessThan(16 * 1024 * 1024);
+    const reply = parseHttpReply(result.raw);
+    expect(reply.status).toBe(413);
+    expect(JSON.parse(reply.body)).toMatchObject({
+      error: { code: "RESTORE_TOO_LARGE" },
+    });
+    expect(h.calls).toHaveLength(0);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+test("a refused chunked upload that goes quiet is cut off at the time limit", async () => {
+  const timeoutMs = 200;
+  const h = await harness({
+    refusalDiscardMaxBytes: 4 * 1024 * 1024,
+    refusalDiscardTimeoutMs: timeoutMs,
+  });
+  try {
+    const started = performance.now();
+    const result = await new Promise<{ raw: string; closed: boolean }>(
+      (resolve) => {
+        const socket = netConnect({ host: "127.0.0.1", port: h.port });
+        const received: Buffer[] = [];
+        let settled = false;
+        const fillFrame = chunkFrame(Buffer.alloc(64 * 1024, 0x78));
+        const triggerFrame = chunkFrame(Buffer.alloc(1024, 0x78));
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          socket.destroy();
+          resolve({
+            raw: Buffer.concat(received).toString("utf8"),
+            closed: true,
+          });
+        };
+        socket.on("data", (data: Buffer) => {
+          received.push(data);
+        });
+        socket.on("error", done);
+        socket.on("end", done);
+        socket.on("close", done);
+        socket.once("connect", () => {
+          void (async () => {
+            const head =
+              "POST /p/proj/restore HTTP/1.1\r\n" +
+              `host: 127.0.0.1:${h.port}\r\n` +
+              `authorization: Bearer ${h.adminToken}\r\n` +
+              "content-type: application/json\r\n" +
+              "transfer-encoding: chunked\r\n" +
+              "\r\n";
+            socket.write(head);
+            for (let i = 0; i < 32; i += 1) {
+              if (settled || socket.destroyed) return;
+              await writeFrame(socket, fillFrame);
+            }
+            if (!settled && !socket.destroyed) {
+              await writeFrame(socket, triggerFrame);
+            }
+          })();
+        });
+      },
+    );
+    expect(result.closed).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
     const reply = parseHttpReply(result.raw);
     expect(reply.status).toBe(413);
     expect(JSON.parse(reply.body)).toMatchObject({

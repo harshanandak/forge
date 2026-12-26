@@ -3,6 +3,7 @@
 // the HTTP adapter. It never writes a credential, opens local state or retries. Nothing calls it yet.
 import {
   carriesToken,
+  isCloudConnectionFailure,
   INTERNAL_UNAVAILABLE,
   unknownCloudRetry,
   type CloudHttp,
@@ -77,6 +78,9 @@ const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
     "receipt.delivery_mismatch":
       "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
+    "receipt.pr_open": "Pull request is not merged (it is open)",
+    "receipt.pr_closed_unmerged":
+      "Pull request is not merged (it was closed without merging)",
     "store.unregistered_table":
       "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.",
   });
@@ -146,11 +150,19 @@ function cloudExchange(
     send: () => Promise<T>,
     unknownRetry: "safe" | "reconcile_first",
     Refusal: typeof ForgeFailure = ForgeFailure,
+    operation?: string,
+    input?: unknown,
   ): Promise<Extract<T, { kind: "ok" | "approval_required" }>> {
     let result: T;
     try {
       result = await send();
     } catch (error) {
+      if (operation === "memory.search" && isCloudConnectionFailure(error))
+        throw failure(
+          "UNAVAILABLE",
+          "The server could not answer. Retry memory search when connected.",
+          unknownRetry,
+        );
       const stopped =
         error instanceof ForgeFailure &&
         error.error.code === "INVOCATION_CANCELLED";
@@ -174,11 +186,24 @@ function cloudExchange(
     const storage = storageRefusal(bad.code, bad.storage);
     if (storage) throw new Refusal(storage);
     const { code, reasonId, retryAfter } = bad;
+    const pr =
+      typeof input === "object" && input !== null && !Array.isArray(input)
+        ? (input as { pr?: unknown }).pr
+        : undefined;
     const message =
       code === "RATE_LIMITED" && retryAfter !== undefined
         ? `The Forge cloud rate limit was reached. Wait ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"} and try again.`
         : isCloudRefusalReasonId(reasonId)
-          ? reasonMessages[reasonId]
+          ? typeof pr === "number" &&
+            Number.isSafeInteger(pr) &&
+            pr > 0 &&
+            (reasonId === "receipt.pr_open" ||
+              reasonId === "receipt.pr_closed_unmerged")
+            ? reasonMessages[reasonId].replace(
+                "Pull request ",
+                `Pull request #${pr} `,
+              )
+            : reasonMessages[reasonId]
           : Object.hasOwn(refusalMessages, code)
             ? refusalMessages[code as keyof typeof refusalMessages]
             : "The Forge cloud refused the request.";
@@ -265,6 +290,9 @@ export function createCloudLeaseClient(
       const answer = await exchange(
         () => http.command(token, wire, signal),
         unknownRetry,
+        ForgeFailure,
+        call.op,
+        call.input,
       );
       const { result } = answer;
       const valid = await Promise.resolve()

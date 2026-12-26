@@ -26,8 +26,8 @@ const rows: readonly [Phase, string, string, unknown][] = [
   ["observe", "UNAVAILABLE", "state.unavailable", true],
   ["observe", "RECEIPT_INVALID", "state.failingCheck", true],
   ["observe", "INPUT_INVALID", "state.changedPr", true],
-  ["observe", "UNAVAILABLE", "state.prState", "open"],
-  ["observe", "UNAVAILABLE", "state.prState", "closed"],
+  ["observe", "INPUT_CONFLICT", "state.prState", "open"],
+  ["observe", "INPUT_CONFLICT", "state.prState", "closed"],
   ["github-await", "AUTH_REVOKED", "state.auth", "AUTH_REVOKED"],
   ["github-await", "AUTH_EXPIRED", "state.auth", "AUTH_EXPIRED"],
   ["github-await", "LEASE_STALE", "lease", "takeover"],
@@ -247,3 +247,60 @@ for (const mode of ["derived", "partial", "changed"])
       f.dbSource.close();
     }
   }, 30_000);
+
+for (const [label, linkMode, settingMode] of [
+  ["no link, missing policy", "absent", "missing-policy"],
+  ["no link, invalid policy", "absent", "invalid-policy"],
+  ["no link, empty repository", "absent", "empty-repo"],
+  ["wrong PR link, missing policy", "pr", "missing-policy"],
+  ["matching link, empty repository", "keep", "empty-repo"],
+] as const)
+  test(`receipt admission refuses misconfigured settings with UNAVAILABLE: ${label}`, async () => {
+    const f = await admissionFixture();
+    try {
+      if (linkMode !== "keep") change(f, "link", linkMode);
+      if (settingMode === "missing-policy") change(f, "policy", "missing");
+      else if (settingMode === "invalid-policy") change(f, "policy", "invalid");
+      else
+        f.ports = {
+          ...f.ports,
+          repository: { host: "github.com", owner: "", repo: "" },
+        };
+      const before = f.snapshot();
+      await expect(
+        admitReceipt(f.db, f.owner, f.write, f.ports),
+      ).rejects.toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message: "Server merge policy is missing or invalid",
+        },
+      });
+      expect([f.state.calls.length, f.state.credentials]).toEqual([0, 0]);
+      expect(f.snapshot()).toEqual(before);
+    } finally {
+      f.dbSource.close();
+    }
+  }, 30_000);
+
+test("receipt admission still checks auth and lease before missing GitHub settings", async () => {
+  for (const [kind, code] of [
+    ["auth", "AUTH_REVOKED"],
+    ["lease", "LEASE_STALE"],
+  ] as const) {
+    const f = await admissionFixture();
+    try {
+      change(f, "link", "absent");
+      change(f, "policy", "missing");
+      if (kind === "auth") f.state.auth = "AUTH_REVOKED";
+      else change(f, "lease", "released");
+      const before = f.snapshot();
+      await expect(
+        admitReceipt(f.db, f.owner, f.write, f.ports),
+      ).rejects.toHaveProperty("error.code", code);
+      expect([f.state.calls.length, f.state.credentials]).toEqual([0, 0]);
+      expect(f.snapshot()).toEqual(before);
+    } finally {
+      f.dbSource.close();
+    }
+  }
+}, 30_000);

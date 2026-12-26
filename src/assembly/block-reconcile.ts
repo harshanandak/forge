@@ -9,7 +9,7 @@ import type { TrustRecord, TrustStore } from "../core/trust/index.ts";
 import type { BlockInstance, BlockSource } from "../generated/types.ts";
 import { isPackageName } from "./capture.ts";
 import type { UnavailableBlock } from "./index.ts";
-import { writesProjectState } from "./state-namespace.ts";
+import { selectStateNamespace, writesProjectState } from "./state-namespace.ts";
 
 export type ReconcileStatus =
   | "ready"
@@ -32,6 +32,7 @@ export interface ReconcileBlockResult {
   readonly missingEffects: readonly string[];
   readonly next: readonly string[];
   readonly reason?: string;
+  readonly storageApproved?: boolean;
   readonly cloudBlockedOperations?: readonly string[];
 }
 
@@ -50,6 +51,7 @@ export interface ReconcileInput {
   readonly trust: TrustStore;
   readonly readTrust: (digest: string) => TrustRecord | undefined;
   readonly cloudBound: boolean;
+  readonly storageApproved: (namespace: string) => boolean;
 }
 
 const OUTSIDE_PROJECT = "[outside project]";
@@ -186,6 +188,11 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
         status,
         missingEffects,
         next,
+        ...(captured.manifest.distribution?.state?.scope === "project" && {
+          storageApproved: input.storageApproved(
+            selectStateNamespace(captured, instance.source),
+          ),
+        }),
         ...(blocked.length > 0
           ? {
               reason: CLOUD_UNSUPPORTED_PROJECT_STATE_REASON,

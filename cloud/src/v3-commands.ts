@@ -1277,23 +1277,24 @@ export async function prepareCloseProof(
     return undefined;
   }
   const link = newestDelivery(image, id);
-  if (
-    link !== undefined &&
-    (!ports.repository.owner || !ports.repository.repo)
-  ) {
-    const p0 = await ports.mergePolicy();
+  const binding = ports.mergePolicyBinding();
+  const p0 = await ports.mergePolicy();
+  if (!p0.ok || !ports.repository.owner || !ports.repository.repo)
     throw store.fail(
       p0.ok ? "UNAVAILABLE" : p0.code,
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
-  }
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
   const proof = await prepareMergeProof({
     id,
     pr: fields.pr,
     link,
     repository: ports.repository,
-    ports,
+    ports: {
+      ...ports,
+      mergePolicy: () => Promise.resolve(p0),
+      mergePolicyBinding: () => binding,
+    },
   });
   const p1 = await ports.mergePolicy();
   return { proof, p1, repository: ports.repository };

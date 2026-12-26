@@ -92,6 +92,7 @@ const envelope = (op: string, result: unknown) =>
   );
 
 const runtime = {
+  deadline: () => ({ remaining: () => 5000 }),
   preflight: (
     value: InvocationRequest,
     accepted?: (valid: InvocationRequest) => void,

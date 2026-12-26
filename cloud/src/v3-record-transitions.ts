@@ -1,4 +1,8 @@
 import {
+  issueDigest,
+  syncedIssue,
+} from "../../src/blocks/work/v3-issue-digest.ts";
+import {
   canonicalJson,
   digestValue,
   isObject,
@@ -141,7 +145,7 @@ function linksValid(
   });
 }
 
-function created(frame: Frame, number: number, input: unknown) {
+export function createdResult(frame: Frame, number: number, input: unknown) {
   if (!isObject(input) || !frame.outcome) return undefined;
   const { id, prefix, ...item } = input as Record<string, string>;
   const links = input as unknown as Links;
@@ -385,6 +389,111 @@ export const resultMatches = (
   expected: unknown,
 ) => (resultDigest ?? digestValue(result)) === digestValue(expected);
 
+type ReadRecord = (key: string) => { readonly revision?: number } | undefined;
+export function applyEffect(
+  events: readonly unknown[],
+  time: number,
+  floor: number,
+  read: ReadRecord,
+  refuse: () => Error,
+  head?: number,
+) {
+  if (!events.length || events.length > 100) throw refuse();
+  const changes: Change[] = [];
+  const items: { key: string; revision: number; digest: string | null }[] = [];
+  const pending = new Map<string, boolean>();
+  const references: string[] = [];
+  const updatedAt = new Date(time).toISOString();
+  let batchPrefix: string | undefined;
+  for (const event of events) {
+    if (!isObject(event)) throw refuse();
+    const { key, op, prefix, value, digest, revision } = event;
+    if (
+      typeof key !== "string" ||
+      !recordNumber(key) ||
+      pending.has(key) ||
+      !isNat(revision)
+    )
+      throw refuse();
+    const prior = read(key);
+    if (
+      (prior && "deleted" in prior) ||
+      revision !== (prior?.revision ?? 0) + 1
+    )
+      throw refuse();
+    const fields = Object.keys(event).sort().join();
+    pending.set(key, op === "put");
+    if (op === "delete") {
+      if (!prior || fields !== "key,op,revision") throw refuse();
+      changes.push({ key, value: { revision, deleted: true } });
+      items.push({ key, revision, digest: null });
+      continue;
+    }
+    if (
+      op !== "put" ||
+      fields !== "digest,key,op,prefix,revision,value" ||
+      typeof prefix !== "string" ||
+      (batchPrefix !== undefined && batchPrefix !== prefix) ||
+      !isObject(value) ||
+      typeof digest !== "string"
+    )
+      throw refuse();
+    batchPrefix = prefix;
+    const id = "work-" + key.slice(1);
+    try {
+      configured(prefix);
+      if (
+        canonicalJson(syncedIssue(value, prefix)) !== canonicalJson(value) ||
+        issueDigest(value, prefix) !== digest
+      )
+        throw refuse();
+      shownItem(
+        {
+          namespace: "forge/work",
+          key: "issue:" + id,
+          value,
+          revision,
+          updatedAt,
+        },
+        id,
+        undefined,
+        time,
+        prefix,
+      );
+    } catch {
+      throw refuse();
+    }
+    const { dependsOn, parent } = value as unknown as Links;
+    if (
+      !linksValid(
+        { dependsOn, ...(parent === undefined ? {} : { parent }) },
+        recordNumber(key),
+        true,
+      )
+    )
+      throw refuse();
+    references.push(...dependsOn);
+    if (parent !== undefined) references.push(parent);
+    floor = Math.max(floor, recordNumber(key));
+    changes.push({ key, value: { value, revision, updatedAt } });
+    items.push({ key, revision, digest });
+  }
+  for (const id of references) {
+    const key = "r" + id.slice(5);
+    const prior = read(key);
+    if (!(pending.get(key) ?? (prior && !("deleted" in prior)))) throw refuse();
+  }
+  return {
+    floor,
+    changes,
+    result: {
+      applied: items.length,
+      items,
+      ...(head === undefined ? {} : { head }),
+    },
+  };
+}
+
 export function verifyRecordFrame(
   frame: Frame,
   floor: number,
@@ -404,6 +513,25 @@ export function verifyRecordFrame(
 } {
   const changes: { key: string; value: RecordValue }[] = [];
   const comments: CommentWrite[] = [];
+  if (frame.operation === "issue.apply") {
+    if (!frame.outcome) throw refuse();
+    if (frame.outcome.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length) throw refuse();
+      return { floor, changes, comments };
+    }
+    const effect = applyEffect(frame.events, frame.time, floor, read, refuse);
+    if (
+      !frame.changes ||
+      canonicalJson(frame.changes) !== canonicalJson(effect.changes)
+    )
+      throw refuse();
+    if (resultMatches(frame.outcome, effect.result))
+      return { ...effect, comments };
+    if (!("sequence" in frame) || !isNat(frame.sequence)) throw refuse();
+    const result = { ...effect.result, head: frame.sequence };
+    if (!resultMatches(frame.outcome, result)) throw refuse();
+    return { ...effect, result, comments };
+  }
   const create = frame.operation === "issue.create";
   const update = frame.operation === "issue.update";
   if (frame.operation === "issue.comment") {
@@ -983,7 +1111,7 @@ export function verifyRecordFrame(
       throw refuse();
     const number = recordNumber(key);
     const prior = read(key);
-    const shown = create ? created(frame, number, value) : undefined;
+    const shown = create ? createdResult(frame, number, value) : undefined;
     if (
       !number ||
       (create && (prior || number !== floor + 1 || revision !== 1 || !shown)) ||

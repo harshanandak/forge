@@ -121,12 +121,19 @@ export type AsyncPeerLookup =
       readonly candidates: readonly AsyncProjectStore["identity"][];
     };
 
+export interface ProjectStoreOptions {
+  readonly existing?: boolean;
+}
+
 /** forge.project-state@2: lazy project selection and registered, read-only peers. */
 export interface AsyncStoreLevels {
   readonly caller: Caller;
   readonly inProject: boolean;
+  readonly projectKey?: string | undefined;
   readonly defaultScope?: string | undefined;
   readonly warnings?: readonly Warning[];
-  project(): Promise<AsyncProjectStore | undefined>;
+  project(
+    options?: ProjectStoreOptions,
+  ): Promise<AsyncProjectStore | undefined>;
   peer(ref: string): Promise<AsyncPeerLookup>;
 }

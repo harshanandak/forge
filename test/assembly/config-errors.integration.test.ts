@@ -359,7 +359,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
       error: {
         code: "UNKNOWN_COMMAND",
         retry: "never",
-        message: "Unknown operation: check.future",
+        message: "Unknown check command",
         hint: {
           running: {
             version: expect.any(String) as unknown,
@@ -379,7 +379,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
     );
     expect(missing.error.hint.cwd).toContain(realpathSync(privateBuild));
     const text = invokePrivateCli(["check", "future", "--text"], 3);
-    expect(text).toContain("Unknown operation: check.future");
+    expect(text).toContain("Unknown check command");
     expect(
       text.split("\n").filter((line) => line.includes("bun install")),
     ).toHaveLength(1);
@@ -390,7 +390,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     writeFileSync(
       join(root, ".forge/config.yaml"),
       "blocks:\n  check:\n    enabled: false\n",
@@ -402,7 +402,10 @@ test("repo-declared missing operations carry a build hint while unknown names st
     expect(
       (JSON.parse(invokePrivateCli(["check", "list"], 3)) as { error: unknown })
         .error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty(
+      "hint",
+      "Enable the forge/check block in .forge/config.yaml to use check.",
+    );
     writeFileSync(
       join(root, ".forge/config.yaml"),
       "blocks:\n  check:\n    commands: {}\n",
@@ -414,7 +417,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     for (const evidence of [
       futureSkill("check.future", "custom/check"),
       futureSkill("check.future", "forge/check", version),
@@ -427,7 +430,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
             error: unknown;
           }
         ).error,
-      ).not.toHaveProperty("hint");
+      ).toHaveProperty("hint", "Run forge --help to list commands.");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -473,11 +476,14 @@ test("a retained newer skill cannot suggest rebuilding an operation exposed unde
       ok: false,
       error: {
         code: "UNKNOWN_COMMAND",
-        message: "Unknown operation: check.run",
+        message: "Unknown command",
         retry: "never",
       },
     });
-    expect(envelope.error).not.toHaveProperty("hint");
+    expect(envelope.error).toHaveProperty(
+      "hint",
+      "Run forge --help to list commands.",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -522,7 +528,10 @@ test("newer generated skills for disabled builtin and custom blocks do not sugge
         ok: false,
         error: { code: "UNKNOWN_COMMAND" },
       });
-      expect(envelope.error).not.toHaveProperty("hint");
+      expect(envelope.error).toHaveProperty(
+        "hint",
+        "Enable the forge/check block in .forge/config.yaml to use check.",
+      );
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -650,34 +659,32 @@ test("unknown commands retain exit 3 unless configuration hides a declared opera
     expect(result.status, result.stdout + result.stderr).toBe(code);
     return result.stdout;
   };
-  const unknown = (args: string[], suggest?: string) => {
+  const unknown = (args: string[], message: string, suggest?: string) => {
     const result = JSON.parse(cli(args, 3)) as ResultEnvelope;
     expect(result).toMatchObject({
       ok: false,
       error: { code: "UNKNOWN_COMMAND" },
     });
     if (result.ok) throw Error("Expected unknown command");
-    expect(result.error.message).toBe(
-      `Unknown operation: ${args[0]}.${args[1] ?? ""}`,
-    );
+    expect(result.error.message).toBe(message);
     if (suggest) expect(result.error.suggest).toContain(suggest);
   };
   try {
-    unknown(["unknown-command"]);
+    unknown(["unknown-command"], "Unknown command");
     mkdirSync(join(root, ".forge"));
     const file = join(root, ".forge/config.yaml");
     writeFileSync(file, "blocks:\n  check:\n    commands: {}\n");
-    unknown(["check", "lst"], "check.list");
-    unknown(["unknown-command"]);
+    unknown(["check", "lst"], "Unknown check command", "check.list");
+    unknown(["unknown-command"], "Unknown command");
     const text = cli(["check", "lst", "--text"], 3);
-    expect(text).toContain("Unknown operation: check.lst");
+    expect(text).toContain("Unknown check command");
     expect(text).toContain("check.list");
     writeFileSync(
       file,
       "blocks:\n  check:\n    commands: {}\n    timoutMs: 3000\n",
     );
-    unknown(["check", "lst"]);
-    unknown(["unknown-command"]);
+    unknown(["check", "lst"], "Unknown command");
+    unknown(["unknown-command"], "Unknown command");
     const hidden = JSON.parse(cli(["check", "list"], 6)) as ResultEnvelope;
     if (hidden.ok) throw Error("Expected invalid config");
     expect(hidden.error.message).toContain(".forge/config.yaml");
@@ -696,9 +703,9 @@ test("unknown commands retain exit 3 unless configuration hides a declared opera
       error: { code: "INPUT_INVALID" },
     });
     writeFileSync(file, "blocks:\n  memory:\n    typo: true\n");
-    unknown(["check", "list"]);
+    unknown(["check", "list"], "Unknown command");
     writeFileSync(file, "blocks: {}\nmcp: false\n");
-    unknown(["check", "list"]);
+    unknown(["check", "list"], "Unknown command");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

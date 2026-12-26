@@ -1,6 +1,8 @@
 import type { SqlDatabase } from "../../ports/store.ts";
 import { checkpointTables } from "./checkpoint.ts";
+import { escapeDisplayText } from "../../contract/display-text.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import type { ForgeError } from "../../generated/types.ts";
 import { STORE_GENERATION_MIGRATION_ID } from "./generation.ts";
 
 export function assertStoreSchema(
@@ -292,14 +294,35 @@ export function execMigrationStatement(db: SqlDatabase, sql: string): void {
   }
 }
 
+const NEWEST_SCHEMA_VERSION = 0;
+
+function shownMigrationId(id: string): string {
+  const head = /^.{0,100}/su.exec(id)![0];
+  return `${escapeDisplayText(head, "fragment")}${head.length < id.length ? "…" : ""}`;
+}
+
 /** Refuses a schema whose complete applied ledger this binary cannot interpret. */
 export class NewerStoreError extends Error {
+  readonly error: ForgeError;
   readonly newestKnownVersion: string;
   readonly foundVersion: string;
-  constructor(newestKnownVersion: string, foundVersion: string) {
+  constructor(
+    newestKnownVersion: string,
+    foundVersion: string,
+    foundSchema?: number,
+  ) {
     super(
       `Store written by a newer Forge: newest known ${newestKnownVersion}; found ${foundVersion}`,
     );
+    const versions =
+      foundSchema === undefined
+        ? `found ${shownMigrationId(foundVersion)}, this Forge knows up to ${newestKnownVersion}`
+        : `found schema ${foundSchema}, this Forge reads schema ${NEWEST_SCHEMA_VERSION}`;
+    this.error = {
+      code: "STORE_NEWER",
+      message: `This project's data was written by a newer Forge (${versions}). Upgrade Forge, then run the command again.`,
+      retry: "never",
+    };
     this.name = "NewerStoreError";
     this.newestKnownVersion = newestKnownVersion;
     this.foundVersion = foundVersion;
@@ -322,8 +345,12 @@ function compatibilityCheck(
     const schemaVersion = Number(
       db.get("PRAGMA user_version")?.user_version ?? 0,
     );
-    if (schemaVersion > 0)
-      throw new NewerStoreError(newestKnown, `schema:${schemaVersion}`);
+    if (schemaVersion > NEWEST_SCHEMA_VERSION)
+      throw new NewerStoreError(
+        newestKnown,
+        `schema:${schemaVersion}`,
+        schemaVersion,
+      );
     if (
       db.get(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='state_migrations'",
@@ -340,16 +367,43 @@ function compatibilityCheck(
   };
 }
 
+export interface StoreUpgrade {
+  readonly from: string;
+  readonly to: string;
+}
+
+function pendingUpgrade(
+  db: SqlDatabase,
+  migrations: readonly Migration[],
+): StoreUpgrade | undefined {
+  const tables = db
+    .all("SELECT name FROM sqlite_schema WHERE type='table'")
+    .map((row) => row.name);
+  if (tables.length === 0) return undefined;
+  const applied = new Set(
+    tables.includes("state_migrations")
+      ? db.all("SELECT id FROM state_migrations").map((row) => row.id)
+      : [],
+  );
+  const to = migrations.findLast(({ id }) => !applied.has(id))?.id;
+  if (to === undefined) return undefined;
+  const from = migrations.findLast(({ id }) => applied.has(id))?.id ?? "none";
+  return { from, to };
+}
+
 export function migrate(
   db: SqlDatabase,
   migrations: readonly Migration[] = stateMigrations,
   after?: () => void,
   existingOnly = false,
+  beforeUpgrade?: (upgrade: StoreUpgrade) => void,
 ): void {
   const verify = compatibilityCheck(db, migrations);
   db.transaction(() => {
     if (existingOnly) assertStoreSchema(db, migrations);
     else verify();
+    const upgrade = beforeUpgrade && pendingUpgrade(db, migrations);
+    if (upgrade) beforeUpgrade(upgrade);
     db.exec(
       "CREATE TABLE IF NOT EXISTS state_migrations (id TEXT PRIMARY KEY NOT NULL)",
     );

@@ -4,7 +4,7 @@ import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
-import { realpath } from "../adapters/fs/index.ts";
+import { listBoundedEntries, realpath } from "../adapters/fs/index.ts";
 import { envValue } from "../adapters/process/env.ts";
 import {
   createProcessPort,
@@ -45,6 +45,7 @@ import {
   resolveTarget,
   writeTunnelBinding,
 } from "./cloud-profile.ts";
+import { attendedSession, type TerminalSession } from "./approval.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
 import { migrationLocalSwitchFailure } from "./remote-migrate-local.ts";
@@ -151,6 +152,7 @@ export interface RemoteDeps {
   readonly home: string | undefined;
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly terminal?: NonNullable<TerminalSession["terminal"]>;
   readonly signal: AbortSignal;
   readonly fetch?: CloudFetch;
   readonly now?: () => number;
@@ -1106,6 +1108,18 @@ function connectionTunnels(
   });
 }
 
+function heldElsewhere(deps: RemoteDeps, origin: string, bound?: string) {
+  const mine = connectionTunnels(deps, bound).map(({ file }) => file);
+  const listed = listBoundedEntries(deps.home ?? "", ".forge/cloud", 4_096);
+  if (listed.truncated || listed.error !== undefined) return true;
+  return listed.names.some(
+    (name) =>
+      /^remote-tunnel\..*json$/.test(name) &&
+      !mine.includes(name) &&
+      (readTunnelState(deps.home, name)?.origin ?? origin) === origin,
+  );
+}
+
 async function stopTunnel(
   deps: RemoteDeps,
   state: TunnelRecord,
@@ -1290,7 +1304,11 @@ interface RemoteService {
   migrate(input: unknown): Promise<RemoteMigrateResult | RemoteMovePreview>;
 }
 
-function readSecretFile(path: string, label: string, deps: RemoteDeps): string {
+export function readSecretFile(
+  path: string,
+  label: string,
+  deps: RemoteDeps,
+): string {
   const target = isAbsolute(path) ? path : join(deps.root, path);
   let text: string;
   try {
@@ -1398,7 +1416,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         store.associations(manifest.id),
       );
     } else {
-      const associations = store.associations(manifest.id);
+      const associations = store
+        .associations(manifest.id)
+        .filter(
+          (a) => a.project !== project || !isEphemeralTunnelOrigin(a.origin),
+        );
       if (associations.length > 1)
         throw failed(
           "INPUT_CONFLICT",
@@ -1424,6 +1446,12 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       }
     }
     const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
+    const earlier = bindingBefore?.origin;
+    const openedEarlier = connectionTunnels(deps, earlier).some(
+      ({ origin, transport }) =>
+        origin === earlier ||
+        (transport === "cloudflared" && earlier?.startsWith("https:")),
+    );
     const tunnel =
       resolved.tunnel &&
       planTunnel(deps, resolved.tunnel, bindingBefore?.origin);
@@ -1490,6 +1518,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
                 );
               resolveTarget(target, manifest.id, readBinding(deps.root), []);
             }),
+          (old) =>
+            openedEarlier &&
+            old === earlier &&
+            !heldElsewhere(deps, old, earlier),
+          undefined,
+          false,
+          undefined,
+          attendedSession(deps),
         );
       } finally {
         authority.close();
@@ -1655,7 +1691,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           deps,
         );
         if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(identity);
+          const tokenId = await store.removeByIdentity(identity, (origin) =>
+            heldElsewhere(deps, origin),
+          );
           return {
             status: "not-connected",
             tunnelStopped,
@@ -1677,6 +1715,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         };
         const tokenId = await store.remove(binding, {
           checkActive,
+          usedElsewhere: () =>
+            heldElsewhere(deps, binding.origin, binding.origin),
           checkBinding: (id) =>
             step(id, () => checkBindingBytes(deps.root, bytes)),
           removeBinding: (id) =>
@@ -1796,6 +1836,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     try {
       exit = authority.enter(checkSource);
       const migrated = await migrateCloudToServe({
+        device,
         checkout: source,
         source: { ...source, adminToken: sourceAdminToken },
         target: { ...target, adminToken: targetAdminToken },
@@ -1827,6 +1868,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           },
           () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
           () => authority.enter(checkSource),
+          attendedSession(deps),
         )
         .catch(localFailure);
       removeMigrationJournal(deps.root);

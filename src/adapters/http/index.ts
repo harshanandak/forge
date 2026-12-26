@@ -53,6 +53,7 @@ export type CloudFetch = (
 ) => Promise<Response>;
 
 export interface LoginChallenge {
+  readonly scope?: unknown;
   readonly deviceCode: string;
   readonly userCode: string;
   readonly expiresIn: number;
@@ -140,6 +141,7 @@ export interface CloudHttp {
     signal?: AbortSignal,
     session?: string,
     fanout?: boolean,
+    deviceKeyId?: string,
   ): Promise<StartResult>;
   loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
   leaseWrite(
@@ -258,6 +260,9 @@ export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
+const connectionFailures = new WeakSet<ForgeFailure>();
+export const isCloudConnectionFailure = (error: unknown): boolean =>
+  error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
   own.add(failure),
   failure
@@ -334,10 +339,11 @@ async function readBody(
   }
   if (response.body === null) return "";
   const reader = response.body.getReader();
+  let onAbort: () => void = () => undefined;
   const stop = new Promise<never>((_, reject) => {
-    const on = () => reject(new Error("aborted"));
-    if (signal.aborted) on();
-    else signal.addEventListener("abort", on, { once: true });
+    onAbort = () => reject(new Error("aborted"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   stop.catch(() => undefined);
   const chunks: Uint8Array[] = [];
@@ -351,6 +357,7 @@ async function readBody(
       chunks.push(chunk.value);
     }
   } finally {
+    signal.removeEventListener("abort", onAbort);
     void reader.cancel().catch(() => undefined);
   }
   const bytes = new Uint8Array(total);
@@ -598,10 +605,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         throw error.error.code === "UNAVAILABLE"
           ? mine(new ForgeFailure({ ...error.error, retry }))
           : error;
-      throw unavailable(
+      const failure = unavailable(
         deadline.aborted ? "the request timed out" : "the request failed",
         retry,
       );
+      connectionFailures.add(failure);
+      throw failure;
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
@@ -672,13 +681,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
       state<State.StateCommitResult>(token, body, signal),
-    async loginStart(device, signal, session, fanout) {
+    async loginStart(device, signal, session, fanout, deviceKeyId) {
       const body = await post(
         "loginstart",
         {
           device,
           ...(session === undefined ? {} : { session }),
           ...(fanout === true ? { fanout } : {}),
+          ...(deviceKeyId ? { deviceKeyId } : {}),
         },
         signal,
       );
@@ -707,6 +717,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       return {
         kind: "started",
         challenge: {
+          ...(body.scope === undefined ? {} : { scope: body.scope }),
           deviceCode: challenge.deviceCode,
           userCode: challenge.userCode,
           expiresIn: challenge.expiresIn,

@@ -1,7 +1,14 @@
 ﻿import { dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
-import { StateOwner } from "../core/state/index.ts";
-import { assertStoreSchema } from "../core/state/migrations.ts";
+import {
+  StateOwner,
+  type UpgradeStore,
+  type UpgradeBackup,
+} from "../core/state/index.ts";
+import {
+  assertStoreSchema,
+  type StoreUpgrade,
+} from "../core/state/migrations.ts";
 import {
   createSqliteStore,
   holdPrivateDeviceRoot,
@@ -32,7 +39,7 @@ import type { OwnedHandle } from "../ports/lifetime.ts";
 import type { SqlDatabase, StoreGuardExit, StorePort } from "../ports/store.ts";
 import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import type { Unavailable } from "../generated/types.ts";
+import type { Unavailable, Warning } from "../generated/types.ts";
 
 let security: PrivateFileGuard | undefined;
 let deviceSecurity: PrivateFileGuard | undefined;
@@ -92,6 +99,56 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
+const upgradeDeferred = new Error("Store upgrade deferred");
+
+export type UpgradeHandling = "skip" | ((warning: Warning) => void);
+
+const PROJECT_BACKUPS = ".forge/state-backups";
+
+function backUpStore(
+  db: SqlDatabase,
+  to: string,
+  kind: string,
+  projectRoot: string | undefined,
+): UpgradeBackup {
+  try {
+    return (db as UpgradeStore).backupUpgrade(
+      to,
+      projectRoot === undefined
+        ? undefined
+        : resolveIn(projectRoot, PROJECT_BACKUPS, "refuse"),
+    );
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    const reason =
+      typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+        ? ` (${code})`
+        : "";
+    const access =
+      projectRoot === undefined
+        ? "fix access to the device folder"
+        : `make sure ${PROJECT_BACKUPS} is a plain, writable folder whose .gitignore, if it has one, contains * and no ! rule`;
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: `This write must first upgrade the ${kind} store, but Forge could not back it up${reason}. Nothing was changed. Free some disk space or ${access}, then run the command again.`,
+      retry: "safe",
+    });
+  }
+}
+
+function discardUnused(
+  db: SqlDatabase,
+  { to }: StoreUpgrade,
+  backup: UpgradeBackup,
+): void {
+  try {
+    if (!db.get("SELECT 1 FROM state_migrations WHERE id=?", [to]))
+      backup.discard();
+  } catch {
+    return;
+  }
+}
+
 interface Entry {
   readonly authority: AuthorityLock | undefined;
   readonly handle: OwnedHandle<SqlDatabase>;
@@ -117,9 +174,11 @@ export class LocalState {
   #closed = false;
   #deviceRecords = false;
   #strictDeviceRead = false;
+  #upgrade: UpgradeHandling | undefined;
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
   #readAuthority: (() => Promise<() => StoreGuardExit>) | undefined;
+  readonly #keepOutOfGit: (() => Promise<void>) | undefined;
   constructor(
     path: string,
     store: StorePort = sqliteStore,
@@ -129,6 +188,8 @@ export class LocalState {
     beforeWrite?: () => void,
     verifyOwner?: (owner: StateOwner) => void,
     authority?: () => Promise<AuthorityLock>,
+    upgrade?: UpgradeHandling,
+    keepOutOfGit?: () => Promise<void>,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -138,14 +199,21 @@ export class LocalState {
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
     this.#authority = authority;
+    this.#upgrade = upgrade;
+    this.#keepOutOfGit = keepOutOfGit;
   }
-  static deviceRecords(root: string, strictRead = false): LocalState {
+  static deviceRecords(
+    root: string,
+    strictRead = false,
+    upgrade?: UpgradeHandling,
+  ): LocalState {
     const state = new LocalState(join(root, "records.sqlite"));
     state.#deviceRecords = true;
     state.#strictDeviceRead = strictRead;
+    state.#upgrade = upgrade;
     return state;
   }
-  static deviceTrust(root: string): LocalState {
+  static deviceTrust(root: string, upgrade?: UpgradeHandling): LocalState {
     const state = new LocalState(
       join(root, "trust.sqlite"),
       undefined,
@@ -158,6 +226,7 @@ export class LocalState {
         if (!existsSync(root)) ensurePrivateDirectory(root);
         return openAuthorityLock(root, { scope: "device-trust" });
       },
+      upgrade,
     );
     state.#readAuthority = () => openDeviceTrustReadGuard(root);
     return state;
@@ -255,6 +324,7 @@ export class LocalState {
       } finally {
         await pending.state.close();
       }
+      await this.#keepOutOfGit?.();
       const authority = await this.#authority?.();
       using _authority = { [Symbol.dispose]: () => authority?.close() };
       signal?.throwIfAborted();
@@ -300,6 +370,7 @@ export class LocalState {
       await this.#missing?.(write, signal);
       signal?.throwIfAborted();
       if (!write) return undefined;
+      await this.#keepOutOfGit?.();
       this.#beforeWrite?.();
     }
     const authority = write ? await this.#authority?.() : undefined;
@@ -381,7 +452,11 @@ export class LocalState {
         : [];
       signal?.throwIfAborted();
       const owner = new StateOwner(result.handle.value, clock, families);
-      if (write) owner.initialize([], false, verifiedExisting);
+      if (
+        write &&
+        this.#initialize(owner, result.handle.value, verifiedExisting)
+      )
+        await this.#keepOutOfGit?.();
       let finish!: () => void;
       const drained = new Promise<void>((resolve) => {
         finish = resolve;
@@ -400,8 +475,44 @@ export class LocalState {
       return entry;
     } catch (error) {
       await result.handle.close();
+      if (error === upgradeDeferred) return undefined;
       throw error;
     }
+  }
+  #initialize(
+    owner: StateOwner,
+    db: SqlDatabase,
+    verifiedExisting: boolean,
+  ): boolean {
+    const project = this.#projectRoot;
+    const kind =
+      project !== undefined
+        ? "project"
+        : this.#deviceRecords
+          ? "device"
+          : "trust";
+    const done: { upgrade: StoreUpgrade; backup: UpgradeBackup }[] = [];
+    try {
+      owner.initialize([], false, verifiedExisting, (upgrade) => {
+        if (this.#upgrade === "skip") throw upgradeDeferred;
+        done.push({
+          upgrade,
+          backup: backUpStore(db, upgrade.to, kind, project),
+        });
+      });
+    } catch (error) {
+      for (const { upgrade, backup } of done)
+        discardUnused(db, upgrade, backup);
+      throw error;
+    }
+    const upgraded = done.length > 0;
+    if (typeof this.#upgrade !== "function") return upgraded;
+    for (const { upgrade, backup } of done)
+      this.#upgrade({
+        code: "STORE_UPGRADED",
+        message: `Forge upgraded the ${kind} store from ${upgrade.from} to ${upgrade.to}. Older Forge builds can no longer write to it. The previous store is saved ${project === undefined ? `beside it as ${backup.name}` : `as ${PROJECT_BACKUPS}/${backup.name}`}.`,
+      });
+    return upgraded;
   }
   /** Trust retains a pinned reader/writer for its synchronous admission checks. */
   open(
