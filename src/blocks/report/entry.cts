@@ -10,7 +10,7 @@ import type {
 
 declare const fail: (code: string, message: string) => never;
 
-const { recordOccurrence } =
+const { recordOccurrence, DetailLimit } =
   require("./store.ts") as typeof import("./store.ts");
 
 module.exports = {
@@ -23,10 +23,17 @@ module.exports = {
   "report.create": (call: { input: ReportInput; services: ReportServices }) => {
     if (!call.input.message.isWellFormed())
       fail("INPUT_INVALID", "Could not file a device report.");
-    const result = recordOccurrence(
-      { ...call.input, op: "report.create" },
-      call.services,
-    );
+    let result;
+    try {
+      result = recordOccurrence(
+        { ...call.input, op: "report.create" },
+        call.services,
+      );
+    } catch (error) {
+      if (error instanceof DetailLimit)
+        fail("LIMIT_EXCEEDED", "Report detail exceeds its storage limit.");
+      throw error;
+    }
     const kind = call.input.kind ?? "bug";
     if (kind !== "friction")
       call.services.state.host.observe?.(result.fingerprint, kind);
