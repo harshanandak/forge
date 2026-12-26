@@ -1,5 +1,6 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,14 +18,17 @@ import {
   readProjectManifest,
 } from "../../src/assembly/project-manifest.ts";
 import { isUpCommand } from "../../src/assembly/up-command.ts";
-import { buildUpDeps, runUp, type UpDeps } from "../../src/assembly/up.ts";
+import {
+  buildUpDeps,
+  runUp,
+  type UpDeps,
+  type UpResult,
+} from "../../src/assembly/up.ts";
 import {
   ForgeFailure,
   foregroundRequired,
 } from "../../src/contract/failure.ts";
 import { fakeProcess } from "../adapters/process/fake-process.ts";
-
-setDefaultTimeout(30_000);
 
 function tempRepo(): { root: string; close: () => void } {
   const root = mkdtempSync(join(tmpdir(), "forge-up-"));
@@ -106,7 +110,7 @@ test("forge up initializes config, project manifest, and skills in a fresh repo 
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up --dry-run plans setup steps without creating .forge files", async () => {
   const repo = tempRepo();
@@ -123,7 +127,7 @@ test("forge up --dry-run plans setup steps without creating .forge files", async
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up asks approval before writing anything so refusal leaves no files", async () => {
   const repo = tempRepo();
@@ -155,7 +159,7 @@ test("forge up asks approval before writing anything so refusal leaves no files"
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up reports a busy or unreadable store error without suggesting reinit", async () => {
   const repo = tempRepo();
@@ -208,7 +212,7 @@ test("forge up reports a busy or unreadable store error without suggesting reini
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up reports the real block reconcile failure message", async () => {
   const repo = tempRepo();
@@ -234,7 +238,7 @@ test("forge up reports the real block reconcile failure message", async () => {
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up preserves existing config and reports custom blocks needing admission in next", async () => {
   const repo = tempRepo();
@@ -268,7 +272,7 @@ test("forge up preserves existing config and reports custom blocks needing admis
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up refuses to create a local store on a cloud-bound project", async () => {
   const repo = tempRepo();
@@ -295,7 +299,7 @@ test("forge up refuses to create a local store on a cloud-bound project", async 
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("isUpCommand handles plain up, leading flags, --input values, --, and other commands", () => {
   expect(isUpCommand(["up"])).toBe(true);
@@ -316,7 +320,7 @@ test("isUpCommand handles plain up, leading flags, --input values, --, and other
   expect(isUpCommand(["issue", "create", "up"])).toBe(false);
   expect(isUpCommand(["catalog", "describe", "up"])).toBe(false);
   expect(isUpCommand([])).toBe(false);
-});
+}, 30_000);
 
 test("forge up refuses invalid existing config and non-foreground catalog calls", async () => {
   const repo = tempRepo();
@@ -378,4 +382,89 @@ test("forge up refuses invalid existing config and non-foreground catalog calls"
   } finally {
     repo.close();
   }
-});
+}, 30_000);
+
+function invokeUp(root: string, ...args: string[]) {
+  const folder = () => mkdtempSync(join(root, "home-"));
+  const child = Bun.spawnSync({
+    cmd: [
+      "node",
+      join(import.meta.dir, "../../dist/bin/forge.js"),
+      "up",
+      ...args,
+      "--json",
+    ],
+    cwd: root,
+    env: {
+      ...process.env,
+      HOME: folder(),
+      FORGE_HOME: folder(),
+      FORGE_DEVICE_ROOT: folder(),
+    },
+  });
+  return {
+    code: child.exitCode,
+    envelope: JSON.parse(child.stdout.toString()) as { result: UpResult },
+  };
+}
+
+test("forge up installs delivery skills from the template config", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, "package.json"),
+      JSON.stringify({
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node --test" },
+      }),
+    );
+    const { envelope } = invokeUp(repo.root);
+    expect(
+      envelope.result.steps.find((step) => step.id === "skills")?.status,
+    ).toBe("done");
+    expect(
+      existsSync(
+        join(repo.root, ".agents", "skills", "forge-loop", "SKILL.md"),
+      ),
+    ).toBe(true);
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up keeps the admission receipt and exits incomplete", () => {
+  const repo = tempRepo();
+  try {
+    initProjectManifest(repo.root);
+    cpSync(
+      join(import.meta.dir, "../../examples/hello-block"),
+      join(repo.root, "hello"),
+      { recursive: true },
+    );
+    writeFileSync(
+      join(repo.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  hello:\n    source:\n      path: ./hello\n",
+    );
+    for (const args of [["--check"], []]) {
+      const { code, envelope } = invokeUp(repo.root, ...args);
+      expect(
+        envelope.result.next.some((command) => command.includes("admit")),
+      ).toBe(true);
+      expect(
+        envelope.result.steps.find((step) => step.id === "blocks")?.status,
+      ).toBe("needs_action");
+      expect(code).toBe(2);
+      expect(envelope).toMatchObject({
+        ok: false,
+        status: "INCOMPLETE",
+        result: {
+          ready: false,
+          storage: "local",
+        },
+      });
+    }
+  } finally {
+    repo.close();
+  }
+}, 30_000);
