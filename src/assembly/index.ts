@@ -1,4 +1,7 @@
-import { privateLocation } from "../adapters/fs/private-location.ts";
+import {
+  deviceRootOverride,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -5835,7 +5838,7 @@ export async function withLocalCommandAssembly<T>(
   const root = process.cwd();
   const assembly = await createAssembly({
     root,
-    deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
+    deviceRoot: deviceRootOverride(process.env) ?? join(homedir(), ".forge"),
     singleFlight,
   });
   try {

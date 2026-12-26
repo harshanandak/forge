@@ -64,9 +64,12 @@ fn prepare(package: &Path, arguments: &[OsString]) -> Option<Prepared> {
     };
     Some((address, key, request))
 }
+fn nonempty_device_root(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
+}
 #[cfg(unix)]
 fn device_root(environment: &BTreeMap<String, String>, cwd: &str) -> Option<String> {
-    let input = environment.get("FORGE_DEVICE_ROOT").cloned().or_else(|| {
+    let input = nonempty_device_root(environment.get("FORGE_DEVICE_ROOT").cloned()).or_else(|| {
         let home = environment.get("HOME")?;
         Some(format!(
             "{}/.forge",
@@ -93,9 +96,8 @@ fn resolve_path(path: &str, cwd: &str) -> String {
 }
 #[cfg(windows)]
 fn device_root(_environment: &BTreeMap<String, String>, _cwd: &str) -> Option<String> {
-    let path = env::var("FORGE_DEVICE_ROOT")
-        .or_else(|_| env::var("USERPROFILE").map(|home| format!("{home}\\.forge")))
-        .ok()?;
+    let path = nonempty_device_root(env::var("FORGE_DEVICE_ROOT").ok())
+        .or_else(|| env::var("USERPROFILE").ok().map(|home| format!("{home}\\.forge")))?;
     let bytes = path.as_bytes();
     let plain = bytes.len() > 3
         && bytes[0].is_ascii_alphabetic()

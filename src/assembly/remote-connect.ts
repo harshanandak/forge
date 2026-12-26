@@ -1,5 +1,6 @@
 import {
   type PrivateLocation,
+  deviceRootOverride,
   privateLocation,
   privateRoot,
 } from "../adapters/fs/private-location.ts";
@@ -321,8 +322,9 @@ export function tunnelEnvironment(
     const value = envValue(defined, name, platform);
     if (value !== undefined) env[name] = value;
   }
-  if (env.FORGE_DEVICE_ROOT !== undefined)
-    env.FORGE_DEVICE_ROOT = resolvePath(env.FORGE_DEVICE_ROOT);
+  const deviceRoot = deviceRootOverride(env);
+  if (deviceRoot !== undefined) env.FORGE_DEVICE_ROOT = resolvePath(deviceRoot);
+  else delete env.FORGE_DEVICE_ROOT;
   env[REMOTE_TUNNEL_ENV] = JSON.stringify({ schema: 1, ...config });
   return env;
 }

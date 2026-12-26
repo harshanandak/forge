@@ -1,4 +1,7 @@
-import { privateLocation } from "../adapters/fs/private-location.ts";
+import {
+  deviceRootOverride,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -685,7 +688,7 @@ export function createAssemblyProviders(
   suppliedProcess?: ProcessPort,
 ): AssemblyProviders {
   const env = hostEnv(options);
-  const cloudHome = env.HOME ?? env.USERPROFILE ?? env.FORGE_DEVICE_ROOT;
+  const cloudHome = env.HOME ?? env.USERPROFILE ?? deviceRootOverride(env);
   const port =
     suppliedProcess ??
     options.processPort ??

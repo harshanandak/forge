@@ -1,4 +1,5 @@
 import {
+  deviceRootOverride,
   privateLocation,
   privateRoot,
 } from "../adapters/fs/private-location.ts";
@@ -95,8 +96,9 @@ export function cloudReplyRefresherEnvironment(
     const value = source[name];
     if (value !== undefined) env[name] = value;
   }
-  if (source.FORGE_DEVICE_ROOT !== undefined)
+  if (deviceRootOverride(source) !== undefined)
     env.FORGE_DEVICE_ROOT = privateRoot(privateLocation(source)!);
+  else delete env.FORGE_DEVICE_ROOT;
   env[CLOUD_REPLY_REFRESH_ENV] = JSON.stringify({
     schema: 2,
     origin: config.origin,
