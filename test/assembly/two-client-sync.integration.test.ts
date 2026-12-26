@@ -1,3 +1,4 @@
+import { cloudReplyRefresherEnvironment } from "../../src/assembly/cloud-refresher-launch.ts";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -45,8 +46,8 @@ function profile(dir: string, name: string, blocks: string[]) {
     PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot,
     HOME: home,
-    USERPROFILE: home,
-    FORGE_HOME: join(home, "forge"),
+    USERPROFILE: join(dir, name + "-profile"),
+    FORGE_HOME: join(dir, name + "-forge"),
     FORGE_DEVICE_ROOT: join(dir, name + "-device"),
     FORGE_DEVICE_ID: name,
     FORGE_SESSION: name,
@@ -333,3 +334,34 @@ test("two isolated CLI clients share issues and project memory through a restart
     rmSync(dir, { recursive: true, force: true });
   }
 }, 55000);
+
+test("detached refresher keeps both roots outside the decoy home", async () => {
+  const dir = mkdtempSync(join(homedir(), "forge-roots-"));
+  try {
+    const b = profile(dir, "decoy", []);
+    const env = cloudReplyRefresherEnvironment(
+      { origin: "http://127.0.0.1", home: b.home, device: "b", projects: [] },
+      b.env,
+    );
+    const probe = await spawnCapture(
+      "node",
+      [
+        "-e",
+        `
+      const { mkdirSync } = require("node:fs");
+      const { join } = require("node:path");
+      const root = require(process.argv[1]).daemonDeviceRoot(process.env);
+      mkdirSync(join(root, "probe"), {recursive:true});
+    `,
+        resolve(import.meta.dirname, "../../src/assembly/daemon-protocol.ts"),
+      ],
+      { cwd: b.cwd, env, timeout: 3000 },
+    );
+    expect(probe.status).toBe(0);
+    expect(readdirSync(b.home)).toEqual([]);
+    expect(readdirSync(b.env.FORGE_DEVICE_ROOT)).toEqual(["probe"]);
+    expect(env["FORGE_HOME"]).toBe(b.env.FORGE_HOME);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 5000);
