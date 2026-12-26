@@ -44,6 +44,7 @@ const { ForgeFailure } = (await import(
 
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
+  "serve.device-list": registerInput,
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
@@ -380,6 +381,11 @@ test("device-mint and register refuse while a backup holds the exclusive lock an
     await seeded(dataDir);
     const lock = await acquireServeExclusiveLock(dataDir);
     try {
+      expect(
+        await codeOf(() =>
+          invoke("serve.device-list", { dataDir, project: "proj" }),
+        ),
+      ).toBe("INPUT_CONFLICT");
       expect(
         await codeOf(() =>
           invoke("serve.device-mint", {

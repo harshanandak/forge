@@ -1,3 +1,13 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { PROJECT_ID } from "../assembly/cloud-fixture.ts";
+import { spawnCapture } from "../spawn-capture.ts";
+import {
+  ADMIN_ROUTES,
+  DIRECTORY_ROUTES,
+  LEASE_ROUTES,
+} from "../../src/serve/router.ts";
+import backupInput from "../../src/blocks/serve/schemas/backup-input.json" with { type: "json" };
+import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import { generateKeyPairSync, sign } from "node:crypto";
 import { expect, test } from "bun:test";
 import {
@@ -34,6 +44,9 @@ const { ForgeFailure } = (await import(
 
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
+  "serve.device-deny": revokeInput,
+  "serve.backup": backupInput,
+  "serve.restore": restoreInput,
   "serve.register": registerInput,
   "serve.binding-enable": registerInput,
   "serve.binding-disable": registerInput,
@@ -648,6 +661,54 @@ test("local commands approve the first device, list and revoke it and block mint
             devices: { id: string; revokedAt: number | null }[];
           };
         const before = await list();
+        expect((await post({ ...fields, device: "denied" })).status).toBe(403);
+        const idToDeny = (await list()).pending.find(
+          (row) => row.id !== before.pending[0]!.id,
+        )!.id;
+        const cwd = join(dataDir, "cli");
+        mkdirSync(join(cwd, ".forge"), { recursive: true });
+        writeFileSync(
+          join(cwd, ".forge", "config.yaml"),
+          JSON.stringify({
+            schemaVersion: "forge.config/1",
+            blocks: { serve: { source: { builtin: "forge/serve" } } },
+          }),
+        );
+        writeFileSync(
+          join(cwd, ".forge", "project.json"),
+          JSON.stringify({ schema: 1, id: PROJECT_ID }),
+        );
+        const denied = await spawnCapture(
+          "node",
+          [
+            join(import.meta.dirname, "../../dist/bin/forge.js"),
+            "serve",
+            "device",
+            "deny",
+            "--project",
+            "proj",
+            "--data-dir",
+            dataDir,
+            "--id",
+            idToDeny,
+          ],
+          {
+            cwd,
+            env: {
+              ...process.env,
+              FORGE_DAEMON: "0",
+              FORGE_DEVICE_ID: "laptop",
+              FORGE_SESSION: "deny",
+            },
+            timeout: 30000,
+          },
+        );
+        expect(JSON.parse(denied.stdout)).toMatchObject({
+          ok: true,
+          result: { denied: idToDeny },
+        });
+        expect((await list()).pending).toEqual(before.pending);
+        rmSync(cwd, { recursive: true, force: true });
         expect(before.devices).toEqual([]);
         const id = before.pending[0]!.id;
         expect(
@@ -703,6 +764,31 @@ test("local commands approve the first device, list and revoke it and block mint
         controller.abort();
         await started;
       }
+      await withTempDir(async (root) => {
+        const out = join(root, "backup");
+        const restored = join(root, "restored");
+        await invoke("serve.backup", { dataDir, out });
+        await invoke("serve.restore", { dataDir: restored, from: out });
+        const meta = makeDatabase(join(restored, "serve-meta.sqlite"));
+        const db = makeDatabase(join(restored, "proj.sqlite"));
+        try {
+          expect(
+            meta.get("SELECT value FROM serve_meta WHERE key='binding:proj'")
+              ?.value,
+          ).toBe("on");
+          const seal = String(
+            meta.get("SELECT seal FROM serve_seals WHERE project_id='proj'")
+              ?.seal,
+          );
+          const id = String(db.get("SELECT id FROM cloud_v3_tokens")?.id);
+          const { hasApproval } =
+            await import("../../cloud/src/serve-device-login.ts");
+          expect(hasApproval(db, seal, id)).toBeTrue();
+        } finally {
+          db.close();
+          meta.close();
+        }
+      });
     });
   } finally {
     if (previous === undefined) delete process.env.FORGE_BINDING_PROJECTS;
@@ -728,6 +814,9 @@ test("serve refuses untracked directories before listening or creating another p
           db.all("SELECT * FROM domain_cloud_orgs"),
         ];
         const before = snapshot();
+        await expect(
+          invoke("serve.binding-enable", { dataDir, project: "old" }),
+        ).rejects.toThrow("generation tracking");
         const controller = new AbortController();
         const cancel = setTimeout(() => controller.abort(), 1500);
         try {
@@ -851,19 +940,27 @@ test("list leaves a stopped WAL project without lock or SQLite side files", asyn
     expect(readdirSync(dataDir)).toEqual(before);
   });
 });
-test("revoke refuses an absent data directory without creating it", async () => {
-  await withTempDir(async (root) => {
-    const dataDir = join(root, "absent");
-    expect(
-      await codeOf(() =>
-        invoke("serve.device-revoke", { dataDir, project: "proj", id: "abcd" }),
-      ),
-    ).toBe("INPUT_INVALID");
-    expect(existsSync(dataDir)).toBeFalse();
-  });
-});
+for (const op of [
+  "serve.device-approve",
+  "serve.device-deny",
+  "serve.device-revoke",
+])
+  test(
+    op + " refuses an absent data directory without creating it",
+    async () => {
+      await withTempDir(async (root) => {
+        const dataDir = join(root, "absent");
+        expect(
+          await codeOf(() =>
+            invoke(op, { dataDir, project: "proj", id: "abcd" }),
+          ),
+        ).toBe("INPUT_INVALID");
+        expect(existsSync(dataDir)).toBeFalse();
+      });
+    },
+  );
 
-test("MCP and command identify the server owner for pre-binding tokens across restarts", async () => {
+test("all device routes identify the server owner for pre-binding tokens across restarts", async () => {
   const previous = process.env.FORGE_BINDING_PROJECTS;
   try {
     delete process.env.FORGE_BINDING_PROJECTS;
@@ -899,7 +996,26 @@ test("MCP and command identify the server owner for pre-binding tokens across re
               break;
             await Bun.sleep(100);
           }
-          for (const route of ["mcp", "command"]) {
+          const routes = new Set([
+            "mcp",
+            "command",
+            "state/read",
+            "state/commit",
+            ...DIRECTORY_ROUTES,
+            ...LEASE_ROUTES,
+          ]);
+          const bridge = await Bun.file(
+            new URL("../../cloud/src/serve-bridge.ts", import.meta.url),
+          ).text();
+          for (const [, route] of bridge.matchAll(/\broute === "([^"]+)"/g)) {
+            if (
+              route &&
+              !route.startsWith("test-v3") &&
+              !ADMIN_ROUTES.has(route)
+            )
+              expect(routes.has(route), route).toBeTrue();
+          }
+          for (const route of routes) {
             const response = await fetch(base + "/p/proj/" + route, {
               method: "POST",
               headers: {
@@ -970,4 +1086,29 @@ test("two unbound servers share a folder and prevent first-start enablement", as
     if (before === undefined) delete process.env.FORGE_BINDING_PROJECTS;
     else process.env.FORGE_BINDING_PROJECTS = before;
   }
+});
+
+test("a failed rollback preserves the original commit error", async () => {
+  await withTempDir(async (dataDir) => {
+    await invoke("serve.init", { dataDir });
+    const { Database } = await import("bun:sqlite");
+    const original = Object.getOwnPropertyDescriptor(
+      Database.prototype,
+      "exec",
+    )!;
+    try {
+      Database.prototype.exec = function (sql, ...args) {
+        if (sql === "COMMIT") {
+          this.run("ROLLBACK");
+          throw new Error("commit failed first");
+        }
+        return this.run(sql, ...args);
+      };
+      await expect(
+        invoke("serve.register", { dataDir, project: "proj" }),
+      ).rejects.toThrow("commit failed first");
+    } finally {
+      Object.defineProperty(Database.prototype, "exec", original);
+    }
+  });
 });

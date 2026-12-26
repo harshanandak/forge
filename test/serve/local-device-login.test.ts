@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, spyOn } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import * as local from "../../cloud/src/serve-device-login.ts";
@@ -6,8 +6,7 @@ import { makeDatabase } from "./support.ts";
 
 const seal = "A".repeat(43);
 const pair = generateKeyPairSync("ed25519");
-const key = () =>
-  generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+const otherKey = generateKeyPairSync("ed25519");
 const fields = {
   device: "d1",
   session: "s1",
@@ -104,8 +103,16 @@ test("exact local approval binds device and key once and displays safe details",
   local.approve(f.db, seal, row!.id, 1000);
   for (const change of [
     { device: "other" },
-    { publicKey: key() },
+    {
+      publicKey: otherKey.publicKey.export({ format: "jwk" }).x,
+      signature: sign(
+        null,
+        Buffer.from("forge/serve/device/v1:" + claim.deviceCode),
+        otherKey.privateKey,
+      ).toString("base64url"),
+    },
     { signature: "x" },
+    { signature: claim.signature + "==" },
     { signature: "A".repeat(86) },
     { session: "other" },
     { agent: "other" },
@@ -283,6 +290,10 @@ test("altering approval history invalidates a linked token", async () => {
 test("altering a request seal refuses listing", async () => {
   await using f = fixture();
   await f.start();
+  f.db.run("UPDATE serve_device_requests SET mac=?", ["0".repeat(64)]);
+  expect(() => local.pending(f.db, seal, 1000)).toThrow(
+    "Invalid device request store",
+  );
   f.db.run("UPDATE serve_device_requests SET mac=zeroblob(64)");
   expect(() => local.pending(f.db, seal, 1000)).toThrow(
     "Invalid device request store",
@@ -323,7 +334,53 @@ test("failure inserting the first token after root creation permits retry", asyn
   await expect(f.post(claim)).rejects.toThrow("token insert failed");
   f.db.run = run;
   expect(f.host.sync.info(f.db, seal)).toBeUndefined();
-  expect((await f.post(claim)).status).toBe(200);
+  const other = createV3Host({ env: { FORGE_BINDING_PROJECTS: "p" } });
+  const db = { ...f.db };
+  try {
+    const base = {
+      project: "p",
+      state: false,
+      db,
+      seal,
+      now: 1000,
+      method: "POST",
+      search: "",
+    };
+    const issued = await other.handler({
+      ...base,
+      route: "devices",
+      body: JSON.stringify(claim),
+      auth: { kind: "admin" },
+      presented: undefined,
+    });
+    expect(issued.status).toBe(200);
+    const { value } = issued.body as { value: { token: string } };
+    const auth = await other.tokens.authorize(db, seal, value.token, 1001, "p");
+    const created = await other.handler({
+      ...base,
+      route: "command",
+      auth: { kind: "device", ...auth },
+      presented: value.token,
+      body: JSON.stringify({
+        requestId: "after-rollback",
+        op: "issue.create",
+        input: { title: "After rollback" },
+        context: { actor: { kind: "agent", id: "agent-1" } },
+      }),
+    });
+    expect(created.status).toBe(200);
+    const info = other.sync.info(db, seal)!;
+    expect(info.head).toBeGreaterThan(0);
+    expect(f.host.sync.info(f.db, seal)).toEqual(info);
+    expect(
+      f.host.sync.catchUp(f.db, seal, "p", { epoch: info.epoch, head: 0 }),
+    ).toMatchObject({
+      kind: "changed",
+      issues: [(created.body as { result: { id: string } }).result.id],
+    });
+  } finally {
+    await other.close();
+  }
 });
 
 test("each supplied label is nonempty and has no outer spaces", async () => {
@@ -424,5 +481,69 @@ test("a signed claim and copied approval records are project specific", async ()
     throw new Error("expected verified signature");
   expect(() => redeem("token")).toThrow("Invalid or expired");
   const { value } = (await f.post(claim)).body as { value: { id: string } };
-  expect(local.hasApproval(f.db, "B".repeat(43), value.id)).toBeFalse();
+  await using other = fixture();
+  for (const name of [
+    "serve_token_approvals",
+    "serve_device_approvals",
+    "serve_approval_details",
+    "serve_approval_seals",
+  ]) {
+    const schema = f.db.get("SELECT sql FROM sqlite_schema WHERE name=?", [
+      name,
+    ]);
+    other.db.exec(String(schema?.sql));
+    const row = f.db.get("SELECT * FROM " + name)!;
+    const values = Object.values(row);
+    other.db.run(
+      "INSERT INTO " +
+        name +
+        " VALUES(" +
+        values.map(() => "?").join(",") +
+        ")",
+      values,
+    );
+  }
+  expect(local.hasApproval(other.db, seal, value.id)).toBeTrue();
+  expect(local.hasApproval(other.db, "B".repeat(43), value.id)).toBeFalse();
+});
+
+test("a verifier exception is a normal wrong-code refusal", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  const cryptoModule = await import("node:crypto");
+  const verify = spyOn(cryptoModule, "verify").mockImplementation(() => {
+    throw new Error("key rejected by verifier");
+  });
+  try {
+    expect(await f.post(claim)).toMatchObject({
+      status: 403,
+      body: { error: { code: "DEVICE_CODE_INVALID" } },
+    });
+    expect(verify).toHaveBeenCalledTimes(1);
+  } finally {
+    verify.mockRestore();
+  }
+});
+
+test("normal approval refusal after copying history under another request id", async () => {
+  await using f = fixture();
+  const claim = await f.start();
+  const first = local.pending(f.db, seal, 1000)[0]!.id;
+  local.approve(f.db, seal, first, 1000);
+  const { value } = (await f.post(claim)).body as { value: { id: string } };
+  await f.start();
+  const second = local.pending(f.db, seal, 1000)[0]!.id;
+  local.approve(f.db, seal, second, 1000);
+  for (const table of [
+    "serve_approval_details",
+    "serve_approval_seals",
+    "serve_device_approvals",
+  ]) {
+    f.db.run("DELETE FROM " + table + " WHERE request_id=?", [first]);
+    f.db.run("UPDATE " + table + " SET request_id=? WHERE request_id=?", [
+      first,
+      second,
+    ]);
+  }
+  expect(local.hasApproval(f.db, seal, value.id)).toBeFalse();
 });

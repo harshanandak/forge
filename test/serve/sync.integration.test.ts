@@ -1,3 +1,5 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import { approve, pending } from "../../cloud/src/serve-device-login.ts";
 import { request } from "node:http";
 import { connect, Socket } from "node:net";
 import { expect, test } from "bun:test";
@@ -201,6 +203,7 @@ function upgradeStatus(
 }
 
 async function harness(options?: {
+  binding?: boolean;
   events?: string[];
   timers?: ServeTimers;
   syncHeartbeatMs?: number;
@@ -217,7 +220,9 @@ async function harness(options?: {
     events.push("db:close");
     (db as TestDatabase).close();
   });
-  const host = await createServeV3Host();
+  const host = await createServeV3Host(
+    options?.binding ? { env: { FORGE_BINDING_PROJECTS: "proj" } } : undefined,
+  );
   const realPort = createWsServerPort({ maxPayload: 64 * 1024 });
   const sockets: WsServerPort = {
     handleUpgrade(upgrade, onSocket) {
@@ -1356,3 +1361,86 @@ test("a replacement socket stays registered when the old socket closes inline", 
     await server.close().catch(() => undefined);
   }
 }, 30_000);
+
+async function approvedDevice(h: Harness, device: string) {
+  const { db, seal } = await h.projectHandle();
+  const pair = generateKeyPairSync("ed25519");
+  const fields = {
+    device,
+    session: "s1",
+    ttlMs: 600000,
+    publicKey: pair.publicKey.export({ format: "jwk" }).x,
+  };
+  const issue = (extra: object) =>
+    post(h.url, "/p/proj/devices", {
+      token: h.adminToken,
+      body: { ...fields, ...extra },
+    });
+  const { deviceCode } = (await (await issue({})).json()) as {
+    deviceCode: string;
+  };
+  const id = pending(db, seal, Date.now())[0]!.id;
+  approve(db, seal, id, Date.now());
+  const signature = sign(
+    null,
+    Buffer.from("forge/serve/device/v1:" + deviceCode),
+    pair.privateKey,
+  ).toString("base64url");
+  const response = await issue({ deviceCode, signature });
+  expect(response.status).toBe(200);
+  return {
+    id,
+    token: ((await response.json()) as { value: { token: string } }).value
+      .token,
+  };
+}
+
+for (const trigger of ["heartbeat", "message", "push"])
+  test(
+    "altered approval closes live sync on " + trigger + " and refuses upgrade",
+    async () => {
+      let tick = () => {};
+      const h = await harness({
+        binding: true,
+        timers: {
+          setInterval(callback) {
+            tick = callback;
+            return { cancel: () => undefined, unref: () => undefined };
+          },
+          clearInterval(handle) {
+            handle.cancel();
+          },
+        },
+      });
+      try {
+        const reader = await approvedDevice(h, "reader");
+        const writer = await approvedDevice(h, "writer");
+        const client = connectClient(h.wsUrl, reader.token);
+        await client.opened;
+        const { db } = await h.projectHandle();
+        db.run(
+          "UPDATE serve_device_approvals SET device='other' WHERE request_id=?",
+          [reader.id],
+        );
+        expect(
+          await upgradeStatus(h.wsUrl, {
+            authorization: "Bearer " + reader.token,
+          }),
+        ).toBe(403);
+        if (trigger === "heartbeat") tick();
+        else if (trigger === "message") client.send("ping");
+        else await createIssue(h, writer.token, "sync-approval-push");
+        const closed = await client.closed;
+        expect(closed.code).toBe(4401);
+        expect(closed.reason).toContain("server owner");
+        expect(
+          client.messages.some(
+            (text) => text === "pong" || text.includes('"changed"'),
+          ),
+        ).toBeFalse();
+      } finally {
+        await h.close();
+      }
+    },
+    10000,
+  );
