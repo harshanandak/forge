@@ -603,3 +603,29 @@ test("deleting a project row by explicit rowid while its count row is missing is
   ).toThrow(REFUSED);
   expect(everything(db)).toEqual(before);
 });
+
+test("standalone tracking starts with a new directory and survives reopen", () => {
+  const db = emptyDatabase();
+  directory.initializeServeDirectory(db, true);
+  db.run(INSERT, ["p", "org", 1]);
+  directory.initializeServeDirectory(db, true);
+  expect(storedCount(db)?.generation).toBe(1);
+});
+
+test("standalone tracking refuses even an empty existing directory without changing rows or schema", () => {
+  for (const populated of [false, true]) {
+    const db = emptyDatabase();
+    directory.initializeServeDirectory(db, false);
+    if (populated) db.run(INSERT, ["p", "org", 1]);
+    const snapshot = () => [
+      db.all("SELECT * FROM sqlite_schema"),
+      storedRow(db),
+      db.get("SELECT total_changes() AS changes"),
+    ];
+    const before = snapshot();
+    expect(() => directory.initializeServeDirectory(db, true)).toThrow(
+      "generation tracking",
+    );
+    expect(snapshot()).toEqual(before);
+  }
+});

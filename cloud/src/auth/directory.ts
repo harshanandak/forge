@@ -203,6 +203,32 @@ const countsMoves = (db: SqlDatabase): boolean => {
   return true;
 };
 
+export function initializeServeDirectory(
+  db: SqlDatabase,
+  tracking: boolean,
+): void {
+  db.transaction(() => {
+    if (tracking) {
+      if (countsMoves(db)) return;
+      const tables = [MEMBERS, INVITES, ORGS, ORG_MEMBERS, ORG_PROJECTS];
+      if (
+        tables.some(
+          (name) =>
+            db.get("SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE", [
+              name,
+            ]) !== undefined,
+        )
+      )
+        throw failure(
+          "UNAVAILABLE",
+          "Cannot enable binding checks on an existing directory without generation tracking",
+        );
+    }
+    for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+    if (tracking) for (const statement of ZONE_SCHEMA) db.run(statement);
+  });
+}
+
 const installCount = (db: SqlDatabase): void => {
   if (countsMoves(db)) return;
   for (const statement of ZONE_SCHEMA) db.run(statement);

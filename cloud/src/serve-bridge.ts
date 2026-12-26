@@ -1,3 +1,4 @@
+import { needsBinding } from "./binding-socket.ts";
 import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
@@ -13,7 +14,7 @@ import type {
 } from "../../src/serve/tokens.ts";
 import {
   DEFAULT_INVITE_TTL_MS,
-  DIRECTORY_SCHEMA,
+  initializeServeDirectory,
   INVITES,
   admitInviteInput,
   approverRole,
@@ -849,9 +850,7 @@ const prefixFor = (options: V3HostOptions, project: string): string => {
 
 function ensureDirectory(state: HostState): void {
   if (state.directoryReady) return;
-  state.db.transaction(() => {
-    for (const statement of DIRECTORY_SCHEMA) state.db.run(statement);
-  });
+  initializeServeDirectory(state.db, false);
   state.directoryReady = true;
 }
 
@@ -1226,7 +1225,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const value = readV3Hold(db, seal);
       return { status: 200, body: { ok: true, value } };
     }
+    const tracking = needsBinding(env, [call.project]);
+    if (tracking)
+      initializeServeDirectory(savepointTransactions(call.db), true);
     const state = stateFor(call.db);
+    if (tracking) state.directoryReady = true;
     state.project = call.project;
     const db = state.db;
     if (call.state)
