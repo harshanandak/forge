@@ -30,7 +30,6 @@ const IDENTITY_KEY = "identity";
 const REGISTRY_NAMESPACE = "forge/core-projects";
 const REGISTRY_PREFIX = "project/";
 const REGISTRY_END = "project/\u{10FFFF}";
-/** Safety ceilings, not policy: a name lookup reads one page; one call opens few other stores. */
 const REGISTRY_PAGE = 1000;
 const MAX_PEERS = 8;
 const PROJECT_ID = /^[0-9a-f]{16}$/;
@@ -470,18 +469,25 @@ export function openLevels(options: {
           }
         : { status: "not_found", ref };
     }
-    const matches = (
-      device?.listRange(REGISTRY_NAMESPACE, {
-        from: REGISTRY_PREFIX,
+    const matches: { id: string; root: string }[] = [];
+    let from = REGISTRY_PREFIX;
+    while (device) {
+      const page = device.listRange(REGISTRY_NAMESPACE, {
+        from,
         to: REGISTRY_END,
         limit: REGISTRY_PAGE,
-      }) ?? []
-    )
-      .map((record) => ({
-        id: record.key.slice(REGISTRY_PREFIX.length),
-        entry: registered(record.value),
-      }))
-      .filter((match) => match.entry?.name === ref);
+      });
+      for (const record of page) {
+        const entry = registered(record.value);
+        if (entry?.name === ref)
+          matches.push({
+            id: record.key.slice(REGISTRY_PREFIX.length),
+            root: entry.root,
+          });
+      }
+      if (page.length < REGISTRY_PAGE) break;
+      from = `${page.at(-1)!.key}\0`;
+    }
     if (matches.length === 0) return { status: "not_found", ref };
     if (matches.length > 1)
       return {
@@ -493,7 +499,7 @@ export function openLevels(options: {
     return {
       status: "registered",
       identity: { id: match!.id, name: ref },
-      root: match!.entry!.root,
+      root: match!.root,
     };
   }
 
