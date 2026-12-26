@@ -12,7 +12,7 @@ import {
   DIRECTORY_ROUTES,
   LEASE_ROUTES,
 } from "../../src/serve/router.ts";
-import { Registry } from "../../src/serve/registry.ts";
+import { Registry, sha256Hex } from "../../src/serve/registry.ts";
 import {
   createServeServer,
   type ServeCall,
@@ -25,6 +25,7 @@ import {
 import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 
 interface Harness {
+  replaceAdmin(token: string): void;
   readonly projects: ProjectStore;
   readonly url: string;
   readonly port: number;
@@ -66,7 +67,8 @@ async function harness(options?: {
   refusalDiscardMaxBytes?: number;
   refusalDiscardTimeoutMs?: number;
 }): Promise<Harness> {
-  const registry = new Registry(makeDatabase());
+  const registryDb = makeDatabase();
+  const registry = new Registry(registryDb);
   const adminToken = registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   registry.register("other", "/data/other.sqlite", 1);
@@ -134,6 +136,11 @@ async function harness(options?: {
     port,
     projects,
     adminToken,
+    replaceAdmin(token) {
+      registryDb.run("UPDATE serve_meta SET value=? WHERE key='admin_hash'", [
+        sha256Hex(token),
+      ]);
+    },
     deviceToken: issued.token,
     deviceId: issued.id,
     calls,
@@ -196,7 +203,12 @@ test("unknown, login and oauth routes refuse as unknown commands", async () => {
 test("project routes check bearer credentials before opening the store", async () => {
   const opens: string[] = [];
   const h = await harness({ opens, testV3: true });
-  const probe = (route: string, project: string, token?: string) =>
+  const probe = (
+    route: string,
+    project: string,
+    token?: string,
+    authorization = token === undefined ? undefined : `Bearer ${token}`,
+  ) =>
     new Promise<{
       status: number;
       body: string;
@@ -209,9 +221,7 @@ test("project routes check bearer credentials before opening the store", async (
           method: upgrade ? "GET" : "POST",
           headers: {
             ...(upgrade ? { connection: "upgrade", upgrade: "websocket" } : {}),
-            ...(token === undefined
-              ? {}
-              : { authorization: `Bearer ${token}` }),
+            ...(authorization === undefined ? {} : { authorization }),
           },
         },
         (response) => {
@@ -230,6 +240,20 @@ test("project routes check bearer credentials before opening the store", async (
       request.end();
     });
   try {
+    opens.length = 0;
+    for (const header of ["Basic x", "Bearer"]) {
+      for (const project of ["proj", "ghost"]) {
+        for (const route of ["status", "members", "sync", "mcp"]) {
+          const reply = await probe(route, project, undefined, header);
+          const required = route === "status" || route === "members";
+          expect(reply.status).toBe(required ? 401 : 403);
+          expect(JSON.parse(reply.body)).toMatchObject({
+            error: { code: required ? "AUTH_REQUIRED" : "AUTH_FORBIDDEN" },
+          });
+        }
+      }
+    }
+    expect(opens).toEqual([]);
     const other = await localDeviceTokenIssuer.issue(
       (await h.projects.open("other")).db,
       "seal",
@@ -281,6 +305,63 @@ test("project routes check bearer credentials before opening the store", async (
         route === "sync" ? 409 : 200,
       );
     }
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+for (const route of ["command", "mcp"]) {
+  test(`an admin bearer on an existing ${route} route is forbidden`, async () => {
+    const h = await harness();
+    try {
+      const response = await post(h.url, "/p/proj/" + route, {
+        token: h.adminToken,
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: { code: "AUTH_FORBIDDEN" },
+      });
+      expect(h.calls).toHaveLength(0);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+}
+
+for (const route of ["status", "members", "test-v3"]) {
+  test(`${route} rejects a replaced admin bearer after reading the body`, async () => {
+    const h = await harness({
+      testV3: true,
+      onBodyRead: () => h.replaceAdmin("replacement"),
+    });
+    try {
+      const token = route === "status" ? h.deviceToken : h.adminToken;
+      if (route === "status") h.replaceAdmin(token);
+      const response = await post(h.url, "/p/proj/" + route, { token });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({
+        error: { code: "AUTH_INVALID", message: "An admin token is required" },
+      });
+      expect(h.calls).toHaveLength(0);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+}
+
+test("members refuses a device bearer promoted to admin during upload", async () => {
+  const h = await harness({
+    onBodyRead: () => h.replaceAdmin(h.deviceToken),
+  });
+  try {
+    const response = await post(h.url, "/p/proj/members", {
+      token: h.deviceToken,
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: { code: "AUTH_INVALID" },
+    });
+    expect(h.calls).toHaveLength(0);
   } finally {
     await h.close();
   }
