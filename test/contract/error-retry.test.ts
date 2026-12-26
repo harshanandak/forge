@@ -182,6 +182,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   REQUIRED_CHECK_MISSING: ["never"],
   REQUIRED_REVIEW_NOT_COVERED: ["never"],
   RESTORE_INVALID_ROW: ["never"],
+  RESTORE_ROLLBACK: ["never"],
   RESTORE_TARGET_NOT_EMPTY: ["never"],
   RESTORE_TEXT_TOO_LONG: ["never"],
   RESTORE_TOO_LARGE: ["never"],
