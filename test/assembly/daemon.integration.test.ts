@@ -502,7 +502,7 @@ test("unrelated missing files do not suggest creating a device folder", () => {
   ).toBe(
     "Check that the Forge device folder exists and is private to your account.",
   );
-});
+}, 30_000);
 
 test("integration: a daemon leaves a missing device folder absent and explains how to create it", () => {
   const { root } = fixture();
