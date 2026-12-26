@@ -61,7 +61,7 @@
       "title": "Find who set each note's current text",
       "summary": "For each live note in a scope, report the revision, actor and time that set its current text.",
       "examples": [{ "input": { "scope": "general" } }],
-      "description": "Reads only across the device store and this project's store (or the selected level). Filters strictly to the requested scope and skips forgotten and replaced notes. Uses textRevision so metadata writes do not overwrite text attribution, and walks destination history for moved notes with movedFrom. Reports compacted:true and omits unknown actors/times when history is compacted. Pages with limit and after (next)."
+      "description": "Reads only across the device store and this project's store (or the selected level). Filters strictly to the requested scope and skips forgotten and replaced notes. Uses textRevision so metadata writes do not overwrite text attribution, and walks destination history for moved notes with movedFrom. Reports compacted:true and omits unknown actors/times when history is compacted. Each call looks at up to 1000 notes per store, so a page can be short or empty; while truncated is true, call again with after set to next."
     },
     "memory.propose-forget": {
       "title": "Propose forgetting a note",

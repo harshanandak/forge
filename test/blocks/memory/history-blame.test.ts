@@ -311,3 +311,38 @@ test("blame keeps the text author across identical resubmissions with new tags",
   expect(result).toMatchObject({ entries: [{ id, unavailable: true }] });
   expect(JSON.stringify(result)).not.toContain("tagger");
 });
+
+test("one memory blame call looks at a bounded number of notes and next reaches the rest", async () => {
+  const { device, call } = setupHistory();
+  const put = (n: number, scope: string) =>
+    device.state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      {
+        text: `note ${n}`,
+        scope,
+        tags: ["fact"],
+        links: [],
+        previous: [],
+      },
+      { expectRevision: 0 },
+    );
+  put(1, "alpha");
+  for (let n = 2; n <= 2001; n += 1) put(n, "beta");
+  const pages: { entries: { id: string }[]; next?: string }[] = [];
+  let after: string | undefined;
+  do {
+    const page = (await call("memory.blame", {
+      scope: "alpha",
+      limit: 1,
+      ...(after === undefined ? {} : { after }),
+    })) as (typeof pages)[number];
+    pages.push(page);
+    after = page.next;
+  } while (after !== undefined && pages.length < 5);
+  expect(pages.map((page) => page.next)).toEqual(["d:1002", "d:2", undefined]);
+  expect(pages.map((page) => page.entries.map((entry) => entry.id))).toEqual([
+    [],
+    [],
+    ["device/note-1"],
+  ]);
+});

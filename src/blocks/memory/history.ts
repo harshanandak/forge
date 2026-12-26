@@ -454,40 +454,39 @@ export async function memoryBlame(
       if (tag !== startTag) continue;
       started = true;
     }
-    let before = tag === startTag ? startBefore : undefined;
-    for (;;) {
-      const records = deps.notePage(source, {
-        ...(before === undefined ? {} : { before }),
-        limit: deps.searchWindow,
-        descending: true,
-      });
-      const index = deps.readReplacements(source, records);
-      for (const note of records) {
-        if (
-          note.value.deleted === true ||
-          note.value.status !== undefined ||
-          note.value.scope !== input.scope ||
-          deps.replacers(index, note, config).length > 0
-        )
-          continue;
-        if (entries.length >= limit) {
-          truncated = true;
-          break;
-        }
-        const blamed = blameNote(source, note);
-        compacted ||= blamed.compacted;
-        const size = deps.serializedBytes(blamed.row) + 1;
-        if (entries.length > 0 && bytes + size > deps.listBytes) {
-          truncated = true;
-          break;
-        }
-        entries.push(blamed.row);
-        bytes += size;
-        next = `${tag}:${note.number}`;
-      }
-      if (truncated || records.length < deps.searchWindow || !records.length)
+    const before = tag === startTag ? startBefore : undefined;
+    const records = deps.notePage(source, {
+      ...(before === undefined ? {} : { before }),
+      limit: deps.searchWindow,
+      descending: true,
+    });
+    const index = deps.readReplacements(source, records);
+    for (const note of records) {
+      if (
+        note.value.deleted === true ||
+        note.value.status !== undefined ||
+        note.value.scope !== input.scope ||
+        deps.replacers(index, note, config).length > 0
+      )
+        continue;
+      if (entries.length >= limit) {
+        truncated = true;
         break;
-      before = records.at(-1)!.number;
+      }
+      const blamed = blameNote(source, note);
+      compacted ||= blamed.compacted;
+      const size = deps.serializedBytes(blamed.row) + 1;
+      if (entries.length > 0 && bytes + size > deps.listBytes) {
+        truncated = true;
+        break;
+      }
+      entries.push(blamed.row);
+      bytes += size;
+      next = `${tag}:${note.number}`;
+    }
+    if (!truncated && records.length === deps.searchWindow) {
+      truncated = true;
+      next = `${tag}:${records.at(-1)!.number}`;
     }
     if (truncated) break;
   }
