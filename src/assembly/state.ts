@@ -413,12 +413,14 @@ export class LocalState {
       (!write ? this.#entries.get(false) : undefined);
     if (current) return current;
     const readGuard = write ? undefined : await this.#readAuthority?.();
+    let checkedUnderAuthority = false;
     let exists = false;
     if (!this.#deviceRecords) {
       const exit = readGuard?.();
       using _section = { [Symbol.dispose]: () => exit?.() };
       exists = existsSync(this.#path);
       exit?.verify?.();
+      checkedUnderAuthority = exit?.verify !== undefined;
       if (!exists && requireExisting) return undefined;
     }
     if (!this.#deviceRecords && !exists) {
@@ -438,7 +440,7 @@ export class LocalState {
       const guard = authority
         ? () => authority.enter(() => this.#beforeWrite?.())
         : readGuard;
-      if (write && exists && guard) {
+      if (exists && guard && !checkedUnderAuthority) {
         const exit = guard();
         using _publication = { [Symbol.dispose]: exit };
         exit.verify?.();
@@ -490,7 +492,10 @@ export class LocalState {
             undefined,
             verify,
             undefined,
-            () => openAuthorityLock(dirname(path), { scope: "device-records" }),
+            () => {
+              verify();
+              return openAuthorityLock(dirname(path), { scope: "device-records" });
+            },
             this.#upgrade,
           );
           creator.#deviceRecords = true;
