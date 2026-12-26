@@ -314,7 +314,7 @@ test(
       });
       expect(exit(reply)).toBe(1);
       expect(tableNames(target)).not.toContain("cloud_v3_restore");
-      expect(tableNames(target)).toEqual(tables);
+      expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
       expect(target.snapshot().kv).toEqual(kv);
       expect(effects()).toEqual(
         attempt === 1

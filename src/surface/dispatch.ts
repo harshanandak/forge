@@ -237,6 +237,8 @@ function withHint(
     : { ...result, error: { ...result.error, hint } };
 }
 
+const commandHelp = "Run forge --help to list commands.";
+
 export function unknownCommand(
   catalog: SurfaceCatalog,
   op: string,
@@ -247,12 +249,11 @@ export function unknownCommand(
   );
   if (known.includes(op)) return { op, message: `Unknown operation: ${op}` };
   if (known.some((name) => name.split(".")[0] === noun))
-    return { op: noun, message: `Unknown ${noun} command` };
-  const hint = catalog.disabledBlockHint?.(noun);
+    return { op: noun, message: `Unknown ${noun} command`, hint: commandHelp };
   return {
     op: "unknown",
     message: "Unknown command",
-    ...(hint === undefined ? {} : { hint }),
+    hint: catalog.disabledBlockHint?.(noun) ?? commandHelp,
   };
 }
 

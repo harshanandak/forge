@@ -1,3 +1,4 @@
+import * as daemon from "../../src/assembly/daemon-server.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { withDirectory, directoryGuard } from "../fixtures/device-directory.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -374,3 +375,77 @@ for (const childOwner of [user, stranger])
       else expect(prepare).toThrow("Device directory unavailable");
       expect(existsSync(root)).toBe(childOwner === user);
     })());
+
+test(
+  "daemon reports only a verified private folder failure",
+  withDirectory((work) => {
+    const guard = privateFileGuard(
+      {
+        sid: user,
+        owner: () => user,
+        read: () => "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)",
+        protect() {},
+      },
+      { verifyOnly: true, requireOwner: "device" },
+    );
+    expect.assertions(2);
+    try {
+      guard.directory(work);
+    } catch (error) {
+      expect(daemon.daemonStartFailure(error)).toBe(
+        "The device folder does not have a private access list. Choose a new folder under your user folder and let Forge create it with a device write before starting the daemon.",
+      );
+    }
+    expect(daemon.daemonStartFailure(new Error(work))).toBe(
+      "Check that the Forge device folder exists and is private to your account.",
+    );
+  }),
+);
+for (const [rights, reason] of [
+  ["0x1301bf", "modify the folder"],
+  ["0x40", "delete child entries"],
+  ["0x4", "create subfolders"],
+  ["FR", null],
+] as const)
+  test(
+    "existing and missing children retain the Windows policy for " + rights,
+    withDirectory((work) => {
+      const guard = privateFileGuard({
+        sid: user,
+        owner: () => user,
+        read: () => "",
+        protect() {},
+        inspectDirectory(path) {
+          const { dev, ino } = lstatSync(path, { bigint: true });
+          return {
+            dev,
+            ino,
+            realPath: path,
+            owner: user,
+            descriptor:
+              path === work ? "D:P(A;;" + rights + ";;;AU)" : "D:P(A;;FA;;;SY)",
+            close() {},
+          };
+        },
+      });
+      const root = join(work, "device");
+      for (const existing of [false, true]) {
+        if (existing) mkdirSync(root);
+        const open = () => prepareWindowsDevicePath(root, guard, true);
+        if (reason === null) {
+          open().close();
+          continue;
+        }
+        expect(() => open()).toThrow("Other accounts can " + reason);
+        try {
+          open();
+        } catch (error) {
+          expect(daemon.daemonStartFailure(error)).toBe(
+            "Device record store refused an unsafe Windows ancestor: .. (relative to the device root). Other accounts can " +
+              reason +
+              "; Choose a folder outside Git work trees, such as one in your user folder, where only you, Administrators and SYSTEM can change each parent. Check each parent with icacls <folder>",
+          );
+        }
+      }
+    }),
+  );

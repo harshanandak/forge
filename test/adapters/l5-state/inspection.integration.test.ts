@@ -1,3 +1,4 @@
+import { closeWithoutSidecars } from "./closed-wal.fixture.ts";
 import { expect, spyOn, test } from "bun:test";
 import {
   copyFileSync,
@@ -829,7 +830,7 @@ test("inspection detects a same-size closed-WAL commit with restored timestamps 
       "PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own'); CREATE TABLE padding (data BLOB); INSERT INTO padding VALUES (zeroblob(300000))",
     );
   } finally {
-    seed.close();
+    closeWithoutSidecars(path, seed);
   }
   const read = nodeFs.readSync;
   let maxLength = 0;
@@ -882,7 +883,7 @@ test("inspection detects a same-size closed-WAL commit with restored timestamps 
         try {
           writer.exec("UPDATE identity SET id='bad'");
         } finally {
-          writer.close();
+          closeWithoutSidecars(path, writer);
         }
         expect(existsSync(path + "-wal")).toBe(false);
         committed = stamp();
@@ -896,17 +897,7 @@ test("inspection detects a same-size closed-WAL commit with restored timestamps 
     expect(maxLength).toBeLessThan(Number(before.size));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.unavailable.reason).toContain("changed");
-    const live = api.connect(path, true);
-    try {
-      const mode = live.prepare("PRAGMA journal_mode");
-      try {
-        expect(mode.get()).toMatchObject({ journal_mode: "wal" });
-      } finally {
-        mode.finalize?.();
-      }
-    } finally {
-      live.close();
-    }
+    expect([...readFileSync(path).subarray(18, 20)]).toEqual([2, 2]);
   } finally {
     reader.mockRestore();
     rmSync(root, { recursive: true, force: true });
@@ -981,7 +972,7 @@ for (const race of ["short read", "size growth"] as const)
         "PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own')",
       );
     } finally {
-      seed.close();
+      closeWithoutSidecars(path, seed);
     }
     let active = false;
     let injected = false;
