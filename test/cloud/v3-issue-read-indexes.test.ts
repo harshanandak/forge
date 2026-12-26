@@ -417,7 +417,7 @@ test("rolled-back write, stale image, restore, and releaseV3ImageMemory never se
   }
 }, 30_000);
 
-test("multi-project worker cache enforces the 8 MiB issue index budget and preserves exact reads on eviction", () => {
+test("multi-project worker cache enforces the 8 MiB issue index budget, keeps one oversized index and preserves exact reads on eviction", () => {
   const now = 1_800_000_000_000;
   const issueProjects: ReturnType<typeof syntheticIssueImage>[] = [];
   try {
@@ -448,7 +448,9 @@ test("multi-project worker cache enforces the 8 MiB issue index budget and prese
         "work",
       ).items[0]?.id,
     ).toBe("work-1");
-    expect(issueReadIndexCacheStats()).toEqual(issueStats);
+    const oversized = issueReadIndexCacheStats();
+    expect(oversized.count).toBe(1);
+    expect(oversized.bytes).toBeGreaterThan(oversized.budgetBytes);
     const firstIssue = issueProjects[0]!;
     const uncachedIssue = cloneImage(firstIssue.image);
     uncachedIssue.stale = true;
@@ -469,6 +471,9 @@ test("multi-project worker cache enforces the 8 MiB issue index budget and prese
         "work",
       ),
     );
+    const recovered = issueReadIndexCacheStats();
+    expect(recovered.count).toBe(1);
+    expect(recovered.bytes).toBeLessThanOrEqual(recovered.budgetBytes);
   } finally {
     for (const fx of issueProjects) fx.close();
   }
