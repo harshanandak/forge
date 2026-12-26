@@ -6,6 +6,11 @@ already use a different root, run `forge auth login` or `forge remote connect`
 again with that root set. The checkout's `.forge/cloud.json` still binds it
 to the server. Missing credentials never switch it to local storage.
 
+A new root starts without the old root's host pin or tunnel record. Compare the
+host fingerprint again when you log in. If a tunnel is running from the old
+root, run `forge remote disconnect` there first, before you connect from the
+new one: running it later also removes the checkout's new binding.
+
 Forge 0.0.1 supports local project storage. The standard Worker also serves an owner-only v2 pilot on the projects named by `FORGE_V3_PROJECTS`, or `FORGE_CLOUD_PROJECT` when it is empty. Use a fresh, throwaway project on two owner-controlled machines. The pilot has no team access or v2-to-v3 migration. A local store can be imported into v3 with the `tools/import-v3.ts` tool plus the `cloud/src/v3-import.ts` library (unsigned bundle re-sealed by the Worker library and restored stopped into an empty project, with an acknowledgement-gated left-behind report); the admin route that triggers this in production is still pending. Start a fresh project for v3.
 
 `Project.alarm`, `CodeRedemption.alarm` and `GrantState.alarm` can still change existing storage. Those alarms run independently of the Worker fetch handlers.
