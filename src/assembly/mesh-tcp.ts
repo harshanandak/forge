@@ -62,8 +62,10 @@ export async function connectMeshTcp(
   const ms = clampMs(timeoutMs);
   const deadline = performance.now() + ms;
   const socket = await dial(host, port, signal, ms, false);
-  if (!socket) throw new Error("Mesh connection failed");
-  const ready = createMeshSession(socket, signal, deadline - performance.now());
+  const left = deadline - performance.now();
+  if (left <= 0) socket?.destroy();
+  if (!socket || left <= 0) throw new Error("Mesh connection failed");
+  const ready = createMeshSession(socket, signal, left);
   socket.off("error", noop);
   return ready;
 }

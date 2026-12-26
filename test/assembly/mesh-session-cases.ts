@@ -222,10 +222,16 @@ for (const kind of [
   assert(b.destroyed);
   a.destroy();
 }
-for (const kind of ["export", "reuse"]) {
+for (const kind of ["export", "reuse", "certificate"]) {
   const patch =
     kind === "reuse"
       ? replace(TLSSocket.prototype, "isSessionReused", () => true)
+      : kind === "certificate"
+        ? replace(
+            TLSSocket.prototype,
+            "getPeerX509Certificate",
+            () => undefined,
+          )
       : replace(TLSSocket.prototype, "exportKeyingMaterial", () => {
           throw new Error("no exporter");
         });
@@ -447,4 +453,43 @@ for (let i = 0; i < 20; i++) {
   assert.equal(clampMs(Number.NaN), 1);
   assert.equal(clampMs(Number.POSITIVE_INFINITY), 60_000);
   assert.equal(clampMs(250), 250);
+}
+for (const cancelled of [false, true]) {
+  const peer = Promise.withResolvers<TLSSocket>();
+  const pair = fake((socket, challenge) => {
+    socket.write(
+      response(signMeshProof(binding(socket), "hub", privateKey, challenge)),
+    );
+    peer.resolve(socket);
+  });
+  const channel = await createMeshSession(pair.a, signal, 200);
+  const request = new AbortController();
+  await channel.prove(nonce, request.signal);
+  const stalled = replace(pair.a, "_destroy", () => undefined);
+  if (cancelled) request.abort();
+  (await peer.promise).write("x");
+  while (!pair.a.destroyed) await tick();
+  const outcome = Promise.resolve(channel.close()).then(
+    () => "closed",
+    () => "rejected",
+  );
+  assert.equal(
+    await Promise.race([outcome, delay(20, "waiting")]),
+    "waiting",
+  );
+  assert.equal(await Promise.race([outcome, delay(2000, "hung")]), "rejected");
+  stalled();
+  pair.b.destroy();
+}
+{
+  const [a, b] = duplexPair();
+  const done = acceptMeshSession(b, "hub", publicKey, signal, 200);
+  const channel = await createMeshSession(a, signal, ms);
+  const stalled = replace(b, "_destroy", () => undefined);
+  const proving = Promise.resolve(channel.prove(nonce, signal));
+  void proving.catch(() => undefined);
+  await assert.rejects(done);
+  stalled();
+  a.destroy();
+  await assert.rejects(proving);
 }
