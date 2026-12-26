@@ -6,6 +6,14 @@ import {
   mintAssertion,
   PORTAL_HEADER,
 } from "../../cloud/src/auth/project-login.ts";
+import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
+import {
+  DIRECTORY_SCHEMA,
+  addOrgMember,
+  bindOrgProject,
+  createOrg,
+  durableDirectory,
+} from "../../cloud/src/auth/directory.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { DurableState } from "../../cloud/src/store.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -41,7 +49,10 @@ const vars: Record<string, string> = {
   ADMIN_TOKEN: "admin-secret",
 };
 
-function fixture(extra: Record<string, string> = {}) {
+function fixture(
+  extra: Record<string, string> = {},
+  directory?: DeviceBrowserOptions["directory"],
+) {
   const ownerClaims = (now: number): IdentityClaims => ({
     issuer: ISSUER,
     subject: OWNER,
@@ -50,6 +61,7 @@ function fixture(extra: Record<string, string> = {}) {
     authenticatedAt: now - 1_000,
   });
   const browser: DeviceBrowserOptions = {
+    ...(directory ? { directory } : {}),
     upstream: {
       begin: (state: string) =>
         Promise.resolve(`https://clerk.example/authorize?s=${state}`),
@@ -517,4 +529,47 @@ test("revoke-all page reflects all revoked, partly failed and all failed outcome
   expect(allFailed.text).toContain("<code>alpha</code> failed (0)");
   expect(allFailed.text).toContain("<code>beta</code> stale (0)");
   expect(f.revokedAt("alpha", alphaTwo.id)).toBeNull();
+});
+
+test("a portal member sees only their own organization's projects", async () => {
+  const raw = new Database(":memory:");
+  try {
+    const { storage } = browserStorage(raw);
+    const db = writableStore(storage);
+    storage.transactionSync(() => {
+      for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+    });
+    const object = new Directory({ storage });
+    const directory = durableDirectory({
+      idFromName: (name) => name,
+      get: () => object,
+    });
+    const now = Date.now();
+    for (const [project, subject] of [
+      ["alpha", OWNER],
+      ["beta", "user_Other"],
+    ] as const) {
+      const org = createOrg(db, project, now);
+      await addOrgMember(
+        db,
+        org.orgId,
+        { issuer: ISSUER, subject },
+        "member",
+        now,
+      );
+      bindOrgProject(db, org.orgId, project, now);
+    }
+    const f = fixture({ FORGE_OWNER_SUBJECT: "user_Configured" }, directory);
+    await f.provision("alpha");
+    await f.provision("beta");
+    const cookie = await f.signIn();
+    const page = await f.portal(cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("<h2>alpha</h2>");
+    expect(page.text).not.toContain("beta");
+    expect((await f.revokeAll(cookie)).text).not.toContain("beta");
+    expect(f.fetched).not.toContain("beta");
+  } finally {
+    raw.close();
+  }
 });

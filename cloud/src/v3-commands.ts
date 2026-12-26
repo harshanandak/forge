@@ -932,6 +932,8 @@ const commands: Readonly<Record<string, Command>> = {
   },
 };
 
+export const v3WriteNames = Object.freeze(Object.keys(commands));
+
 const reads: Readonly<
   Record<
     string,

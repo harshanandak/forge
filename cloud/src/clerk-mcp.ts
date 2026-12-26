@@ -167,11 +167,7 @@ const PINNED_ALL_TOOLS: readonly McpTool[] = PINNED_ALL_MCP_TOOLS;
 const PINNED_READONLY_TOOLS: readonly McpTool[] = PINNED_ALL_TOOLS.filter(
   (tool) => tool.annotations.readOnlyHint,
 );
-const PINNED_WRITE_NAMES: ReadonlySet<string> = new Set(
-  PINNED_ALL_TOOLS.filter((tool) => !tool.annotations.readOnlyHint).map(
-    (tool) => tool.name,
-  ),
-);
+
 const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
   [
     ...MCP_TOOLS,
@@ -189,11 +185,6 @@ const UNIFIED_TOOLS: readonly McpTool[] = [
 ];
 const UNIFIED_READONLY_TOOLS: readonly McpTool[] = UNIFIED_TOOLS.filter(
   (tool) => tool.annotations.readOnlyHint,
-);
-const UNIFIED_WRITE_NAMES: ReadonlySet<string> = new Set(
-  UNIFIED_TOOLS.filter((tool) => !tool.annotations.readOnlyHint).map(
-    (tool) => tool.name,
-  ),
 );
 
 export function hostedMcpTools(
@@ -404,15 +395,11 @@ const visibleTools = (
     ? tools
     : readOnlyTools(tools);
 
-const writeTool = (
+export const writeTool = (
   tools: readonly McpTool[],
   name: string | undefined,
 ): boolean => {
-  if (name === undefined) return false;
-  if (tools === UNIFIED_TOOLS) return UNIFIED_WRITE_NAMES.has(name);
-  if (tools === PINNED_ALL_TOOLS) return PINNED_WRITE_NAMES.has(name);
-  const tool = tools.find((entry) => entry.name === name);
-  return tool !== undefined && !tool.annotations.readOnlyHint;
+  return !readOnlyTools(tools).some((tool) => tool.name === name);
 };
 
 const viewerWriteRefusal = (): Response =>

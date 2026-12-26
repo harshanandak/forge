@@ -572,3 +572,55 @@ test("hosted initialize returns instructions matched to pinned, viewer and unifi
   expect(hidden.result.instructions).toContain("prompts/get forge");
   expect(hidden.result.instructions).not.toContain("prompts/get orient");
 }, 30_000);
+
+test("viewer refusal covers every hosted write tool and defaults unknown names to write", async () => {
+  const { hostedMcpTools, writeTool } =
+    await import("../../cloud/src/clerk-mcp.ts");
+  const writes = [
+    "issue_create",
+    "issue_comment",
+    "issue_claim",
+    "issue_release",
+    "issue_close",
+    "issue_update",
+    "memory_add",
+    "memory_propose-forget",
+    "decision_propose",
+    "block_register",
+    "head_write",
+    "orient_and_claim",
+    "submit_feedback",
+  ];
+  const f = await setup({
+    members: ["user_viewer"],
+    roles: { user_viewer: "viewer" },
+  });
+  const token = await f.token("a", "user_viewer");
+  for (const surface of ["pinned", "unified"] as const) {
+    const tools = hostedMcpTools(surface);
+    expect(
+      tools
+        .filter((tool) => !tool.annotations.readOnlyHint)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual([...writes].sort());
+  }
+  for (const name of writes) {
+    const reply = await f.call(
+      post("a", token, rpc("tools/call", { name, arguments: {} })),
+    );
+    const body = (await reply.json()) as {
+      result: { content: { text: string }[] };
+    };
+    expect([name, body.result.content[0]?.text]).toEqual([
+      name,
+      "AUTH_FORBIDDEN: Viewer role is read-only",
+    ]);
+  }
+  expect(f.objectCalls).toHaveLength(0);
+  for (const surface of ["pinned", "unified"] as const) {
+    const tools = hostedMcpTools(surface);
+    expect(writeTool(tools, "unknown")).toBe(true);
+    expect(writeTool([...tools], "unknown")).toBe(true);
+  }
+}, 30_000);
