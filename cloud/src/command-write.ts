@@ -1,4 +1,5 @@
 // Shared replay and receipt transaction for synchronous writes at the project authority.
+import { isIntentRequest } from "../../src/contract/retry-key.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
@@ -19,6 +20,10 @@ import {
 } from "./issue-request-id.ts";
 
 class ReceiptIdentity {
+  readonly #intent: boolean;
+  get intent(): boolean {
+    return this.#intent;
+  }
   readonly #bytes: { readonly requestId: string; readonly fingerprint: string };
   constructor(
     family: ReceiptFamily,
@@ -26,6 +31,7 @@ class ReceiptIdentity {
     raw: string,
     input: unknown,
   ) {
+    this.#intent = family === "command" && isIntentRequest(raw);
     this.#bytes = {
       requestId: scopeRequestId(family, principal, raw),
       fingerprint: canonicalJson({
@@ -74,17 +80,17 @@ export function commandWrite<Fields, Result>(
   replayed?: (prior: Result) => void,
 ): Result {
   const {
-    identity: { requestId, fingerprint },
+    identity: { requestId, fingerprint, intent },
     recheck,
     expiresAt,
   } = call;
   recheck();
-  const prior = replay(db, owner, requestId, fingerprint);
+  const prior = replay(db, owner, requestId, fingerprint, intent);
   if (prior !== undefined) {
     replayed?.(prior as Result);
     return prior as Result;
   }
-  if (call.replayOnly) expiredReplay(false);
+  if (call.replayOnly) expiredReplay(false, intent);
   let fields: Fields;
   try {
     fields = check();

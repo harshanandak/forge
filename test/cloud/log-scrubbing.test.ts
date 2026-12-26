@@ -467,17 +467,16 @@ test("Project DO catches unexpected errors and logs scrubbed JSON without canary
   });
 }, 10_000);
 
-test("scrubServeSweepError hashes project id and omits error message text", () => {
+test("scrubServeSweepError omits project id, its hash and error message text", () => {
   const payload = scrubServeSweepError(
-    CANARY_PROJECT,
-    new RangeError(`Sweep crashed on ${CANARY_SECRET}`),
+    new RangeError(`Sweep crashed on ${CANARY_PROJECT}: ${CANARY_SECRET}`),
   );
   const serialized = JSON.stringify(payload);
+  expect(serialized).not.toContain(sha256Hex(CANARY_PROJECT));
   expect(serialized).not.toContain(CANARY_PROJECT);
   expect(serialized).not.toContain(CANARY_SECRET);
   expect(payload).toEqual({
     event: "serve.sync_sweep_failed",
-    projectHash: sha256Hex(CANARY_PROJECT),
     errorName: "RangeError",
   });
 }, 10_000);
