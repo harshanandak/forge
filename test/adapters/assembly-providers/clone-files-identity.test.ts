@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   createCloneFilesLease,
   lockDirectory,
+  trackedFileIdentities,
 } from "../../../src/adapters/fs/clone-files.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 
@@ -160,3 +161,27 @@ for (const [state, code, gone, expected] of [
       fs.rmSync(base, { recursive: true, force: true });
     }
   }, 5_000);
+
+test("a tracked file below a folder replaced by a file counts as missing", () => {
+  const root = fs.realpathSync.native(
+    fs.mkdtempSync(join(tmpdir(), "forge-replaced-folder-")),
+  );
+  try {
+    fs.writeFileSync(join(root, "src"), "now a file");
+    expect(
+      trackedFileIdentities(
+        {
+          projectRoot: root,
+          gitDirectory: root,
+          commonDirectory: root,
+          read: true,
+          write: false,
+          signal: new AbortController().signal,
+        },
+        ["src/main.ts", "gone.ts"],
+      ),
+    ).toEqual({ "src/main.ts": "missing", "gone.ts": "missing" });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 5_000);

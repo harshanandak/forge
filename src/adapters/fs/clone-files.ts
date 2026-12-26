@@ -1520,10 +1520,15 @@ export function trackedFileIdentities(
       active(options);
       if (path.includes("\uFFFD") || path.split("/").includes(".."))
         failure("INPUT_CONFLICT", "Cannot resolve tracked Git path");
-      const stat = lstatSync(join(options.projectRoot, path), {
-        bigint: true,
-        throwIfNoEntry: false,
-      });
+      let stat;
+      try {
+        stat = lstatSync(join(options.projectRoot, path), {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOTDIR") throw error;
+      }
       if (!stat) return [path, "missing"];
       if (stat.isDirectory()) return [path, "directory"];
       return [path, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`];
