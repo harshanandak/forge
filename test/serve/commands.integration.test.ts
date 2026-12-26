@@ -553,7 +553,7 @@ test("local commands approve the first device on a running server, list and revo
           fetch(base + "/p/proj/devices", {
             method: "POST",
             headers: {
-              authorization: `Bearer ${admin}`,
+              authorization: `Bearer ${String(admin)}`,
               "content-type": "application/json",
             },
             body: JSON.stringify(body),
