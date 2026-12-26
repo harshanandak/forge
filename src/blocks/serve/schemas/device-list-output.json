@@ -25,6 +25,18 @@
           },
           "expiresAt": {
             "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          },
+          "agent": {
+            "type": ["string", "null"]
+          },
+          "harness": {
+            "type": ["string", "null"]
+          },
+          "ttlMs": {
+            "type": "integer"
           }
         },
         "required": [
@@ -33,7 +45,11 @@
           "device",
           "requester",
           "fingerprint",
-          "expiresAt"
+          "expiresAt",
+          "session",
+          "agent",
+          "harness",
+          "ttlMs"
         ]
       }
     },

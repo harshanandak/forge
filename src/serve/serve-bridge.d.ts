@@ -131,6 +131,10 @@ interface PendingDevice {
   readonly name: string;
   readonly device: string;
   readonly requester: string;
+  readonly session: string;
+  readonly agent: string | null;
+  readonly harness: string | null;
+  readonly ttlMs: number;
   readonly fingerprint: string;
   readonly expiresAt: number;
 }

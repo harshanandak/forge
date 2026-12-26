@@ -52,16 +52,18 @@ const safe = (s: string) =>
     )
     .slice(0, 100);
 function details(row: ChallengeRecord) {
-  const [device, name, requester] = JSON.parse(row.deviceInfo.label) as [
-    string,
-    string,
-    string,
-  ];
+  const [device, name, requester, , agent, harness, ttlMs] = JSON.parse(
+    row.deviceInfo.label,
+  ) as [string, string, string, string, string | null, string | null, number];
   return {
     id: row.id!,
     device: safe(device),
     name: safe(name),
     requester: safe(requester),
+    session: safe(row.deviceInfo.session ?? ""),
+    agent: agent === null ? null : safe(agent),
+    harness: harness === null ? null : safe(harness),
+    ttlMs,
     fingerprint: row.deviceInfo.deviceKeyId!,
     expiresAt: row.expiresAt,
   };
@@ -107,7 +109,15 @@ export function approve(
       details(row).device,
       now,
     ]);
-    return { ...details(row), approverKind: kind };
+    const result = { ...details(row), approverKind: kind };
+    db.run(
+      "CREATE TABLE IF NOT EXISTS serve_approval_details(request_id TEXT PRIMARY KEY,data TEXT NOT NULL)",
+    );
+    db.run("INSERT INTO serve_approval_details VALUES(?,?)", [
+      id,
+      JSON.stringify(result),
+    ]);
+    return result;
   });
 }
 const refusal = {
@@ -141,12 +151,18 @@ export async function requireLocalApproval(
     ttlMs,
   } = input;
   if (
+    ![device, session, name, requester, agent ?? "", harness ?? ""].every(
+      (v) => typeof v === "string" && /^[ -~]{0,100}$/.test(v),
+    )
+  )
+    throw fail(
+      "INPUT_INVALID",
+      "Device labels must be printable ASCII up to 100 characters",
+    );
+  if (
     typeof publicKey !== "string" ||
     !/^[A-Za-z0-9_-]{43}$/.test(publicKey) ||
-    Buffer.from(publicKey, "base64url").toString("base64url") !== publicKey ||
-    ![device, session, name, requester, agent ?? "", harness ?? ""].every(
-      (v) => typeof v === "string" && v.length <= 512,
-    )
+    Buffer.from(publicKey, "base64url").toString("base64url") !== publicKey
   )
     return denied;
   const label = JSON.stringify([

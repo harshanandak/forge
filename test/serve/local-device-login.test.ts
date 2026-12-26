@@ -13,8 +13,10 @@ const fields = {
   session: "s1",
   ttlMs: 60000,
   publicKey: pair.publicKey.export({ format: "jwk" }).x,
-  name: "a\n\x1b" + "b".repeat(300),
-  requester: "c\r\u202e",
+  name: "a".repeat(100),
+  requester: "owner",
+  agent: "agent",
+  harness: "harness",
 };
 function fixture(enabled = true) {
   const db = makeDatabase();
@@ -86,9 +88,14 @@ test("exact local approval binds device and key once and displays safe details",
   await using f = fixture();
   const claim = await f.start();
   const [row] = local.pending(f.db, seal, 1000);
-  expect(row?.name.length).toBeLessThanOrEqual(100);
-  expect(row?.name).toContain("\\u001b");
-  expect(row?.requester).toBe("c\\u000d\\u202e");
+  expect(row).toMatchObject({
+    name: fields.name,
+    requester: fields.requester,
+    session: fields.session,
+    agent: fields.agent,
+    harness: fields.harness,
+    ttlMs: fields.ttlMs,
+  });
   expect(row?.device).toBe("d1");
   expect(row?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
   expect(() => local.approve(f.db, seal, row!.id.slice(1), 1000)).toThrow();
@@ -162,4 +169,47 @@ test("denial frees a slot but cannot reset the sliding minute start limit", asyn
   expect((await f.post(fields, 61000)).status).toBe(403);
   expect(local.pending(f.db, seal, 61000)).toHaveLength(16);
   expect(() => local.deny(f.db, seal, id, 61000)).toThrow();
+});
+
+test("all six request labels reject controls, Unicode and overlength before queuing", async () => {
+  await using f = fixture();
+  for (const field of [
+    "device",
+    "name",
+    "requester",
+    "session",
+    "agent",
+    "harness",
+  ])
+    for (const value of [
+      "a\n\x1b" + "b".repeat(300),
+      "c\r\u202e",
+      "a".repeat(101),
+      "a\n",
+      "é",
+      "a\x7f",
+    ]) {
+      await expect(f.post({ ...fields, [field]: value })).rejects.toThrow(
+        "printable ASCII",
+      );
+    }
+  expect(local.pending(f.db, seal, 1000)).toEqual([]);
+});
+test("approval displays and retains all request labels and lifetime", async () => {
+  await using f = fixture();
+  await f.start();
+  const row = local.pending(f.db, seal, 1000)[0]!;
+  const result = local.approve(f.db, seal, row.id, 1000);
+  expect(result).toMatchObject({
+    ...row,
+    session: "s1",
+    agent: "agent",
+    harness: "harness",
+    ttlMs: 60000,
+  });
+  expect(
+    JSON.parse(
+      String(f.db.get("SELECT data FROM serve_approval_details")?.data),
+    ),
+  ).toEqual(result);
 });
