@@ -49,7 +49,9 @@ export async function pendingWrite(
   requestId: string,
   now: number,
   warnings: Warning[],
-) {
+): Promise<
+  { requestId: string; recovered: boolean; clear(): Promise<void> } | undefined
+> {
   const key = hash(scope);
   const context = hash(actor);
   const unavailable = () =>
