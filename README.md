@@ -221,6 +221,16 @@ writes under `.forge/`:
 !.forge/cloud.json
 ```
 
+On `main` (unreleased on main), Forge also keeps the project store out of Git
+by itself. When it creates a project store, including with `forge store reinit`,
+or upgrades an existing one, it adds `/.forge/state.sqlite*` to the repository's
+`info/exclude` file inside `.git`, with the project's folder in front when the
+project is in a subfolder. That file is local to the clone and never committed.
+Forge writes nothing if Git already ignores the store, and never changes the
+index. If Git still does not ignore the store, or already tracks it, the
+result's `warnings` say what to do. Projects created by an older build are
+covered at their next store upgrade; until then, add the rules above yourself.
+
 Skills directories are shared rather than Forge-only. `forge skills sync`
 writes into each enabled adapter's skills directory (`.agents/skills` by
 default, plus mirrors such as `.claude/skills`) and preserves hand-written
