@@ -227,7 +227,13 @@ test("the folder contract separates unsupported systems and opaque denials from 
   const adapter: ReadOnlyDeviceFiles = {
     supported: true,
     openChosenFolder(chosenPath, eligible) {
-      if (!eligible({ resolvedPath: chosenPath, filesystem: "local" }))
+      if (
+        !eligible({
+          resolvedPath: chosenPath,
+          filesystem: "local",
+          identity: "1:20",
+        })
+      )
         return Promise.resolve({ ok: false, reason: "denied" } as const);
       return Promise.resolve({
         ok: true,

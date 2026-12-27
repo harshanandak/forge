@@ -39,6 +39,7 @@ export interface OpenDeviceFolder {
 export interface OpenedFolderEvidence {
   readonly resolvedPath: string;
   readonly filesystem: string;
+  readonly identity: string;
 }
 export type ReadOnlyDeviceFiles =
   | { readonly supported: false; readonly reason: "unsupported_system" }
