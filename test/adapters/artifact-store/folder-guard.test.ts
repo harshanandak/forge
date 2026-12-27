@@ -12,6 +12,7 @@ import {
   rmSync,
   unlinkSync,
   writeFileSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -167,6 +168,43 @@ test("a staged name left behind makes the file unavailable and is not removed", 
     linkSync(join(f.root, key), join(f.root, stage));
     await refusedWithoutPath(f.store.get(key, options), f.parent);
     expect(f.names().sort()).toEqual([stage, key].sort());
+  } finally {
+    f.close();
+  }
+});
+
+test("a new upload removes what a stopped upload left behind and nothing else", async () => {
+  const f = guarded();
+  const [published, key] = [randomUUID(), randomUUID()];
+  const gone = 2147483647;
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  const leave = (name: string, time: Date) => {
+    writeFileSync(join(f.root, name), "partial");
+    utimesSync(join(f.root, name), time, time);
+    return name;
+  };
+  try {
+    await f.store.put(published, data, options);
+    leave(`.stage-${gone}-${randomUUID()}`, old);
+    const linked = join(f.root, `.stage-${gone}-${randomUUID()}`);
+    linkSync(join(f.root, published), linked);
+    utimesSync(linked, old, old);
+    const folder = `.stage-${gone}-${randomUUID()}`;
+    mkdirSync(join(f.root, folder));
+    utimesSync(join(f.root, folder), old, old);
+    const kept = [
+      folder,
+      leave(`.stage-${gone}-${randomUUID()}`, new Date()),
+      leave(`.stage-${process.pid}-${randomUUID()}`, old),
+      leave(`.stage-9999999999-${randomUUID()}`, old),
+      leave(`.stage-${gone}-notes`, old),
+      leave("notes.txt", old),
+    ];
+    expect(await f.store.put(key, data, options)).toMatchObject({
+      created: true,
+    });
+    expect(f.names().sort()).toEqual([...kept, published, key].sort());
+    expect((await f.store.get(published, options)).body).toEqual(data);
   } finally {
     f.close();
   }

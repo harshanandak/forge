@@ -73,6 +73,35 @@ function privateFolder(root: string, guard?: ArtifactFolderGuard) {
 const stageName =
   /^\.stage-([1-9]\d{0,9})-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
+const leftoverAgeMs = 3_600_000;
+
+function processGone(pid: number) {
+  if (!(pid <= 0x7fffffff)) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return errorCode(error) === "ESRCH";
+  }
+}
+
+function removeLeftovers(root: string, verify: () => void) {
+  for (const name of privateNames(root)) {
+    const pid = Number(stageName.exec(name)?.[1] ?? NaN);
+    if (!processGone(pid)) continue;
+    try {
+      const path = join(root, name);
+      const info = entryIdentity(path);
+      if (!info?.isFile() || Date.now() - Number(info.mtimeMs) < leftoverAgeMs)
+        continue;
+      verify();
+      removeDurable(path);
+    } catch {
+      continue;
+    }
+  }
+}
+
 function singleEntry(
   path: string,
   info: NonNullable<ReturnType<typeof entryIdentity>>,
@@ -177,6 +206,7 @@ export function folderArtifactStore(
     },
     put(key, input, options) {
       return access(key, undefined, async (path, verify) => {
+        removeLeftovers(root, verify);
         const stage = join(root, `.stage-${process.pid}-${randomUUID()}`);
         let held: ReturnType<typeof entryIdentity>;
         function verifyStage() {
