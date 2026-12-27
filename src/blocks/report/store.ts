@@ -1,7 +1,12 @@
 import type { BatchEntry } from "../../ports/state.ts";
 import { FINGERPRINT_VERSION, reportFingerprint } from "./fingerprint.ts";
 import { redactReport } from "./redact.ts";
-import type { ReportInput, ReportServices } from "./types.ts";
+import {
+  detailKeys,
+  type ReportDetail,
+  type ReportInput,
+  type ReportServices,
+} from "./types.ts";
 
 const SUMMARY_LIMIT = 300;
 const UNKNOWN = "unknown";
@@ -83,19 +88,61 @@ function previousOccurrence(
 }
 
 export interface PreparedOccurrence extends BatchEntry {
-  value: ReturnType<typeof previousOccurrence> & {
-    v: 1;
-    fingerprintVersion: typeof FINGERPRINT_VERSION;
-    fingerprint: string;
-    kind: NonNullable<ReportInput["kind"]>;
-    op: string;
-    code: string;
-    summary: string;
-    context: Record<"forgeVersion" | "os" | "harness", string>;
-  };
+  value: ReturnType<typeof previousOccurrence> &
+    ReportDetail & {
+      v: 1;
+      fingerprintVersion: typeof FINGERPRINT_VERSION;
+      fingerprint: string;
+      kind: NonNullable<ReportInput["kind"]>;
+      op: string;
+      code: string;
+      summary: string;
+      context: Record<"forgeVersion" | "os" | "harness", string>;
+    };
 }
 
 type PreparedCapture = PreparedOccurrence & { readonly capped: boolean };
+
+export class DetailLimit extends Error {}
+
+function privateFields(
+  input: ReportInput,
+  state: ReportServices["state"],
+  fingerprint: string,
+  saved: unknown,
+) {
+  const fields: ReportDetail = {};
+  if (!detailKeys.some((key) => input[key] !== undefined)) {
+    for (const key of detailKeys) {
+      const value = (saved as ReportDetail | null)?.[key];
+      if (typeof value === "string") fields[key] = value;
+    }
+    return fields;
+  }
+  let total = 0;
+  for (const key of detailKeys) {
+    const raw = input[key];
+    if (raw === undefined) continue;
+    if (!raw.isWellFormed() || Array.from(raw).length > 8192)
+      throw new DetailLimit();
+    const masked = redactReport(raw, state.host.labels, true);
+    const size = Math.max(Array.from(raw).length, Array.from(masked).length);
+    total += size;
+    if (size > 8192 || total > 16384) throw new DetailLimit();
+    fields[key] = masked;
+  }
+  if (total) {
+    for (const row of state.list!("fp1:")) {
+      if (row.key === fingerprint) continue;
+      for (const key of detailKeys) {
+        const value = (row.value as ReportDetail | null)?.[key];
+        if (typeof value === "string") total += Array.from(value).length;
+      }
+      if (total > 1_048_576) throw new DetailLimit();
+    }
+  }
+  return fields;
+}
 
 function prepareOccurrence(
   input: ReportInput,
@@ -143,6 +190,7 @@ function prepareOccurrence(
       kind,
       op,
       code,
+      ...privateFields(input, state, fingerprint, validated && previous?.value),
       summary: Array.from(redacted).slice(0, SUMMARY_LIMIT).join(""),
       context: {
         forgeVersion: VERSION.test(forgeVersion) ? forgeVersion : UNKNOWN,

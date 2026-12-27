@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import {
   bunFreeNodeExecutable,
@@ -115,10 +116,18 @@ export function packedReportFixture() {
             );
           }
           const reply = JSON.parse(next.value) as {
+            method?: string;
             id?: number;
             error?: unknown;
             result?: unknown;
           };
+          if (reply.method === "roots/list") {
+            send({
+              id: reply.id,
+              result: { roots: [{ uri: pathToFileURL(f.root).href }] },
+            });
+            continue;
+          }
           if (reply.id !== requestId) continue;
           if (
             reply.error !== undefined &&
@@ -136,7 +145,7 @@ export function packedReportFixture() {
           method: "initialize",
           params: {
             protocolVersion: "2025-11-25",
-            capabilities: {},
+            capabilities: { roots: {} },
             clientInfo: { name: "packed-report", version: "1" },
           },
         });

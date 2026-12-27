@@ -2,7 +2,14 @@ import type { BatchEntry, StateClient } from "../../ports/state.ts";
 import type { ReportKind } from "./fingerprint.ts";
 import type { PreparedOccurrence } from "./store.ts";
 
-export interface ReportInput {
+export const detailKeys = [
+  "intent",
+  "friction",
+  "workaround",
+  "operation",
+] as const;
+export type ReportDetail = Partial<Record<(typeof detailKeys)[number], string>>;
+export interface ReportInput extends ReportDetail {
   readonly message: string;
   readonly kind?: ReportKind;
   readonly op?: string;
@@ -45,6 +52,7 @@ export interface ReportHost {
 
 export interface ReportServices {
   readonly state: Pick<StateClient, "get" | "put"> & {
+    readonly list?: StateClient["list"];
     readonly putMany?: (entries: readonly BatchEntry[]) => unknown;
     readonly host: ReportHost;
   };

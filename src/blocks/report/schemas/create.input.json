@@ -8,6 +8,10 @@
       "maxLength": 4096,
       "pattern": "^(?![\\s\\S]*[\\r\\n\\u000b\\u000c\\u0085\\u2028\\u2029])(?=[\\s\\S]*\\S)"
     },
+    "intent": { "type": "string" },
+    "friction": { "type": "string" },
+    "workaround": { "type": "string" },
+    "operation": { "type": "string" },
     "kind": {
       "enum": ["bug", "wrong", "suggest", "missing"],
       "default": "bug"
