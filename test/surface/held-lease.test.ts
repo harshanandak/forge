@@ -1,15 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import { join } from "node:path";
 import {
   createAssembly,
   localCall,
@@ -21,38 +13,29 @@ import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import type { SurfaceCatalog } from "../../src/surface/catalog.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { relay } from "../fixtures/owner-approval.ts";
+import { serveShipped, stageWork } from "../support/shipped-blocks.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 
-const repo = resolve(import.meta.dirname, "../..");
 let assembly: Assembly;
-const fixtures = new Map<string, { work: string; assembly: Assembly }>();
+interface Fixture {
+  readonly work: string;
+  readonly assembly: Assembly;
+  readonly release: () => void;
+}
+const fixtures = new Map<string, Fixture>();
 
-async function buildFixture(): Promise<{
-  work: string;
-  assembly: Assembly;
-}> {
+async function buildFixture(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), "forge-held-"));
-  const block = join(root, "blocks", "work");
-  cpSync(join(repo, "src/blocks/work"), block, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
+  const release = serveShipped({
+    "forge/work": await stageWork(join(root, "builtins", "work")),
   });
-  const source = readFileSync(join(repo, "src/blocks/work/entry.cts"), "utf8");
-  writeFileSync(
-    join(block, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-      join(repo, "src/blocks/work/record-primitives.ts"),
-    ),
-  );
   mkdirSync(join(root, ".forge"));
   writeFileSync(
     join(root, ".forge", "config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
       blocks: {
-        work: { source: { path: "./blocks/work" }, bind: { state: "core" } },
+        work: { source: { builtin: "forge/work" }, bind: { state: "core" } },
       },
     }),
   );
@@ -61,33 +44,7 @@ async function buildFixture(): Promise<{
     deviceRoot: join(root, "device"),
   });
   assembly = built;
-  try {
-    const digest = (await forge(["block", "check", "./blocks/work"])).result
-      ?.digest as string;
-    const approve = (op: string, input: Record<string, unknown>) =>
-      relay(
-        (op, input) =>
-          dispatch(assembly.catalog, op, input, localCall(assembly)),
-        op,
-        input,
-      );
-    expect((await approve("block.admit", { digest })).ok).toBe(true);
-    const granted = await approve("config.grant", {
-      digest,
-      effects: [
-        "issue:write",
-        "external:process",
-        "external:network",
-        "environment:read",
-      ],
-    });
-    expect(granted.ok).toBe(true);
-  } catch (error) {
-    await built.close();
-    rmSync(root, { recursive: true, force: true });
-    throw error;
-  }
-  return { work: root, assembly: built };
+  return { work: root, assembly: built, release };
 }
 
 async function useFixture(group: string): Promise<void> {
@@ -104,6 +61,7 @@ async function useFixture(group: string): Promise<void> {
 afterAll(async () => {
   for (const built of fixtures.values()) {
     await built.assembly.close();
+    built.release();
     rmSync(built.work, { recursive: true, force: true });
   }
 }, 30_000);
