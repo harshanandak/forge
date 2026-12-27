@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { isDoctorCommand } from "../src/assembly/doctor-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -44,8 +43,11 @@ async function main(): Promise<void> {
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
   if (
-    !isDoctorCommand(argv) &&
     daemonMode !== "0" &&
+    !(
+      (argv.includes("doctor") || argv.includes("doctor.check")) &&
+      (await import("../src/assembly/doctor-command.ts")).isDoctorCommand(argv)
+    ) &&
     !(
       (argv.includes("status") || argv.includes("project.status")) &&
       (await import("../src/assembly/up-command.ts")).isStatusCommand(argv)
