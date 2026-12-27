@@ -37,4 +37,13 @@ Manual IDs cost a lookup but bind tested bytes; tag triggers are out of scope. S
 
 The six published names are `@southbrick/forge` plus the five `@southbrick/forge-<platform>-<arch>` platform packages. Users install only `@southbrick/forge`; npm selects the matching platform package as an optional dependency. `--omit=optional` at install time skips downloading the native packages entirely (pure-Node install); `FORGE_RUNTIME=node` at install time only skips the postinstall copy/repoint and still downloads the platform package. Trusted publishing is configured per package: each of the six gets the same publisher (user `harshanandak`, repo `forge`, workflow `release.yml`, environment `release`, direct publish plus **Allow npm dist-tag**), no stored token. Publish order stays platforms first, main package last, so a failed platform publish leaves nothing half-pinned.
 
+## Internal canary on our own devices
+
+`tools/internal-release/forge-next.mjs` is one file. Copy it to a device with Node 24.15+ and npm; it needs no checkout and no Bun, and it never touches `forge`.
+
+1. Run `node forge-next.mjs install <file.tgz> --sha256 <digest>`. Builds go below `~/.forge-next` (`--root`). The launcher replaces the `forge-next` that PATH finds, or goes to `~/.forge-next/bin` (`--bin`); a hand-written one stays beside it as `forge-next.before-installer`.
+2. Run `node forge-next.mjs status --json` to compare devices. It exits 1 if installed files changed.
+
+npm fetches the dependencies from the registry, without install scripts. The launcher ignores `FORGE_CWD` and always uses the caller's folder. When PowerShell or `cmd /c` starts it, cmd replaces `%NAME%` in arguments if that variable exists; use `--input -` for such text.
+
 Cloud code does not deploy from this workflow. `.github/workflows/cloud.yml` ("Cloud claims") runs the Worker conformance suite against a local `wrangler dev` and a `wrangler deploy --dry-run` bundle whenever `cloud/**`, `src/**`, schemas, generated modules, the lockfile, or the workflow itself change; its path-filter guard also requires that `docs/reference/cloud.md` and `README.md` do **not** trigger it. Live deployment stays the manual, separately authorized runbook in [docs/reference/cloud.md](reference/cloud.md).

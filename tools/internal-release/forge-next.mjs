@@ -1,0 +1,319 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { parseArgs } from "node:util";
+import { gunzipSync } from "node:zlib";
+
+const windows = process.platform === "win32";
+const entry = "node_modules/@southbrick/forge/dist/bin/forge.js";
+const marker = "forge-next launcher made by tools/internal-release";
+const oldLauncher = "hand-written-launcher";
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const json = (file) => JSON.parse(readFileSync(file, "utf8"));
+const lines = (file) =>
+  existsSync(file) ? readFileSync(file, "utf8").split(/\r?\n/) : [];
+const fail = (message) => {
+  throw new Error(message);
+};
+
+function replace(file, text, mode = 0o600) {
+  const next = `${file}.${process.pid}.new`;
+  writeFileSync(next, text, { mode, flush: true });
+  for (let left = 20; ; left--)
+    try {
+      return renameSync(next, file);
+    } catch (error) {
+      if (!left || !["EPERM", "EACCES", "EBUSY"].includes(error.code))
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+}
+
+function run(command, args, options) {
+  const done = spawnSync(command, args, {
+    encoding: "utf8",
+    windowsHide: true,
+    ...options,
+  });
+  if (done.error || done.status !== 0)
+    fail(
+      `${command} ${args[0]} failed (${done.error?.code ?? done.signal ?? done.status}): ${done.stderr ?? ""}`,
+    );
+  return done.stdout;
+}
+
+function npmInstall(cwd) {
+  const options =
+    "install ./forge.tgz --ignore-scripts --global=false --no-audit --no-fund";
+  const args = options.split(" ");
+  if (!windows) return run("npm", args, { cwd });
+  const cli = [dirname(process.execPath), ...searchPath()]
+    .map((folder) => join(folder, "node_modules/npm/bin/npm-cli.js"))
+    .find(existsSync);
+  run(process.execPath, [cli ?? fail("npm was not found"), ...args], { cwd });
+}
+
+function searchPath() {
+  return (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+}
+
+function launchersOnPath() {
+  const names = windows ? [".com", ".exe", ".bat", ".cmd", ".ps1", ""] : [""];
+  return searchPath()
+    .flatMap((folder) => names.map((end) => join(folder, `forge-next${end}`)))
+    .filter((file) => existsSync(file) && !lstatSync(file).isDirectory());
+}
+
+function packedVersion(bytes) {
+  const tar = gunzipSync(bytes);
+  for (let at = 0; tar[at];) {
+    const name = tar.toString("utf8", at, at + 100).split("\0")[0];
+    const size = Number.parseInt(tar.toString("utf8", at + 124, at + 136), 8);
+    if (name === "package/package.json") {
+      const found = JSON.parse(tar.toString("utf8", at + 512, at + 512 + size));
+      if (found.name !== "@southbrick/forge")
+        fail(`Not a Forge package: ${found.name}`);
+      if (!/^\d+\.\d+\.\d+[0-9A-Za-z.+-]*$/.test(found.version))
+        fail("The package has no usable version");
+      return found.version;
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  fail("The package has no package.json");
+}
+
+function fileDigests(folder) {
+  const files = {};
+  for (const item of readdirSync(folder, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    const path = join(item.parentPath, item.name);
+    const name = relative(folder, path).replaceAll("\\", "/");
+    if (item.isDirectory() || name === "install.json") continue;
+    files[name] = item.isSymbolicLink()
+      ? `link:${readlinkSync(path)}`
+      : sha256(readFileSync(path));
+  }
+  return files;
+}
+
+function changedFiles(folder) {
+  const now = fileDigests(folder);
+  const { files } = json(join(folder, "install.json"));
+  return Object.keys({ ...files, ...now }).filter(
+    (name) => files[name] !== now[name],
+  );
+}
+
+function checkBuild(root, folder, version) {
+  const home = join(root, "check");
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home);
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^FORGE_/i.test(name)),
+  );
+  for (const name of ["HOME", "USERPROFILE", "FORGE_HOME"]) env[name] = home;
+  Object.assign(env, { FORGE_DEVICE_ROOT: home, FORGE_DAEMON: "0" });
+  const forge = (...args) =>
+    run(process.execPath, [join(folder, entry), ...args], {
+      cwd: home,
+      env,
+      timeout: 60_000,
+    });
+  const build = JSON.parse(forge("--version", "--json"));
+  if (build.version !== version)
+    fail(`The build says ${build.version}, the package says ${version}`);
+  forge("--help");
+  rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  return build;
+}
+
+function launcherTexts(root, bin) {
+  const sh = (text) =>
+    `'${text.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+  const cmd = (text) => text.replaceAll("/", "\\").replaceAll("%", "%%");
+  const old = join(bin, "forge-next.before-installer");
+  const pointer = cmd(join(root, "active"));
+  const texts = {
+    "forge-next": `#!/bin/sh
+# ${marker}
+_forge_next_node=${sh(process.execPath)}
+[ -x "$_forge_next_node" ] || _forge_next_node=node
+_forge_next=
+[ ! -f ${sh(join(root, "active"))} ] || read -r _forge_next < ${sh(join(root, "active"))}
+case $_forge_next in
+'' | ${oldLauncher}) exec ${sh(old)} "$@" ;;
+esac
+exec "$_forge_next_node" ${sh(`${root}/versions/`)}"$_forge_next"/${entry} "$@"
+`,
+  };
+  if (windows)
+    texts["forge-next.cmd"] = [
+      "@echo off",
+      `rem ${marker}`,
+      "setlocal DisableDelayedExpansion",
+      `set "_N=${cmd(process.execPath)}"`,
+      'if not exist "%_N%" set "_N=node"',
+      'set "_V="',
+      `if exist "${pointer}" for /f "usebackq" %%A in ("${pointer}") do if not defined _V set "_V=%%A"`,
+      `if "%_V%"=="${oldLauncher}" set "_V="`,
+      "if not defined _V goto old",
+      `endlocal & "%_N%" "${cmd(join(root, "versions"))}\\%_V%\\${cmd(entry)}" %*`,
+      "exit /b %ERRORLEVEL%",
+      ":old",
+      `endlocal & "${cmd(old)}.cmd" %*`,
+      "",
+    ].join("\r\n");
+  return texts;
+}
+
+function placeLaunchers(root, bin) {
+  mkdirSync(bin, { recursive: true });
+  let kept = false;
+  for (const [name, text] of Object.entries(launcherTexts(root, bin))) {
+    const file = join(bin, name);
+    const backup = join(bin, name.replace("next", "next.before-installer"));
+    const found = lstatSync(file, { throwIfNoEntry: false });
+    if (found && !readFileSync(file, "utf8").includes(marker)) {
+      if (lstatSync(backup, { throwIfNoEntry: false })) {
+        if (!readFileSync(backup).equals(readFileSync(file)))
+          fail(`Move ${backup} away first: it would be overwritten`);
+      } else if (found.isSymbolicLink())
+        symlinkSync(readlinkSync(file), backup);
+      else {
+        copyFileSync(file, `${backup}.new`);
+        renameSync(`${backup}.new`, backup);
+      }
+      console.log(`Kept the old launcher as ${backup}`);
+    }
+    kept ||= existsSync(backup);
+    replace(file, text, 0o755);
+  }
+  return kept;
+}
+
+function lock(root) {
+  mkdirSync(join(root, "versions"), { recursive: true, mode: 0o700 });
+  const held = new DatabaseSync(join(root, "lock"), { timeout: 0 });
+  try {
+    held.exec("BEGIN EXCLUSIVE");
+  } catch {
+    fail("Another forge-next install or rollback is running; try again later");
+  }
+  return held;
+}
+
+function install(root, bin, tarball, expected = "") {
+  const digest = expected.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(digest))
+    fail("Pass --sha256 with the 64-digit digest that CI printed");
+  const bytes = readFileSync(tarball ?? fail("Name the .tgz file to install"));
+  if (sha256(bytes) !== digest)
+    fail(`Wrong digest: ${tarball} is ${sha256(bytes)}; nothing was installed`);
+  const version = packedVersion(bytes);
+  const name = `${version}-${digest.slice(0, 16)}`;
+  const folder = join(root, "versions", name);
+  const record = join(folder, "install.json");
+  using _held = lock(root);
+  if (existsSync(record)) {
+    if (changedFiles(folder).length)
+      fail(`${folder} was changed after its install; move it away first`);
+    checkBuild(root, folder, version);
+  } else {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    mkdirSync(folder);
+    writeFileSync(join(folder, "package.json"), '{"private":true}\n');
+    writeFileSync(join(folder, "forge.tgz"), bytes);
+    npmInstall(folder);
+    const { commit } = checkBuild(root, folder, version);
+    const files = fileDigests(folder);
+    const installed = { version, commit, sha256: digest, files };
+    replace(record, JSON.stringify(installed));
+  }
+  const pointer = join(root, "active");
+  const [active] = lines(pointer);
+  const kept = placeLaunchers(root, bin);
+  if (active !== name)
+    replace(pointer, `${name}\n${active ?? (kept ? oldLauncher : "")}\n`);
+  console.log(`forge-next is now ${name}`);
+  const [first] = launchersOnPath();
+  if (!first || realpathSync(dirname(first)) !== realpathSync(bin))
+    console.log(`Put ${bin} on PATH first; the shell now finds ${first}`);
+}
+
+function launcherTarget(file, root, active) {
+  const text = readFileSync(file, "latin1");
+  if (text.includes(marker))
+    return active && active !== oldLauncher
+      ? join(root, "versions", active, entry)
+      : join(dirname(file), "forge-next.before-installer");
+  return /[^"'\s]+forge\.js/.exec(text)?.[0] ?? realpathSync(file);
+}
+
+function status(root, asJson) {
+  const [active, previous] = lines(join(root, "active"));
+  const folder = join(root, "versions", active ?? "");
+  const known = active && existsSync(join(folder, "install.json"));
+  const installed = known ? json(join(folder, "install.json")) : {};
+  const report = {
+    active: active || null,
+    ...installed,
+    files: undefined,
+    changed: known ? changedFiles(folder) : null,
+    previous: previous || null,
+    launchers: launchersOnPath().map((path) => ({
+      path,
+      runs: launcherTarget(path, root, active),
+    })),
+  };
+  console.log(JSON.stringify(report, null, asJson ? 0 : 2));
+  if (active !== oldLauncher && (!known || report.changed.length))
+    process.exitCode = 1;
+}
+
+function main() {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (!(major >= 26 || (major === 24 && minor >= 15)))
+    fail("Use Node 24.15 or later in 24.x, or Node 26 and later");
+  const text = { type: "string" };
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { root: text, bin: text, sha256: text, json: { type: "boolean" } },
+  });
+  const [command, input] = positionals;
+  const root = resolve(values.root ?? join(homedir(), ".forge-next"));
+  const [found] = launchersOnPath();
+  const bin = resolve(
+    values.bin ?? (found ? dirname(found) : join(root, "bin")),
+  );
+  if (windows && /[^ -~]/.test(root + bin + process.execPath))
+    fail("cmd cannot run a launcher from a path with accented letters");
+  if (command === "install") install(root, bin, input, values.sha256);
+  else if (command === "status") status(root, values.json);
+  else fail("Usage: install <tgz> --sha256 <digest> | status [--json]");
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`forge-next installer: ${error.message}`);
+  process.exitCode = 1;
+}
