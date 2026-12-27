@@ -54,13 +54,11 @@ describe("template lifecycle", () => {
     const imported = p.templates.importTemplate({ template: file });
     expect(imported.template).toBe(template);
     expect(p.templates.show({ template }).imported?.template).toBe(template);
-    expect(p.templates.list().templates).toContainEqual(
-      expect.objectContaining({
-        id: doc.id,
-        version: doc.version,
-        imported: template,
-      }),
-    );
+    expect(
+      p.templates
+        .list()
+        .templates.find(({ imported }) => imported === template),
+    ).toMatchObject({ id: doc.id, version: doc.version, imported: template });
     expect(failureOf(() => p.templates.show({ template: other }))?.code).toBe(
       "INPUT_INVALID",
     );
