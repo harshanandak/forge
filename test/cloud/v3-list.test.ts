@@ -29,6 +29,7 @@ type Backend = Awaited<ReturnType<typeof open>>;
 type Listed = {
   items: { id: string; dependsOn?: string[] }[];
   truncated: boolean;
+  next?: string;
 };
 type Seed = { n: number; over?: Record<string, unknown> };
 
@@ -268,11 +269,35 @@ test(
       expect(actual.status).toBe(200);
       expect(idsOf(resultOf(actual))).toBe(want);
     }
+    const filters = { kind: "bug", label: ["even"], status: "open" };
+    const list = (input: object) => same(v2, v3, read("issue.list", input));
+    const first = resultOf(await list({ ...filters, limit: 1 }));
+    expect(idsOf(first)).toBe("10+");
+    expect(first.next).toMatch(/^1:[a-f0-9]{64}$/);
+    const second = resultOf(
+      await list({ ...filters, limit: 2, after: first.next }),
+    );
+    expect(idsOf(second)).toBe("2,4+");
+    const third = resultOf(
+      await list({ ...filters, limit: 2, after: second.next }),
+    );
+    expect(idsOf(third)).toBe("6,8");
+    expect(third.next).toBeUndefined();
+    expect(
+      codeOf(await list({ ...filters, label: [], after: first.next })),
+    ).toBe("INPUT_INVALID");
     const page = await same(v2, v3, read("issue.list"));
     expect(page.body).toMatchObject({ ok: true, op: "issue.list" });
     for (const item of resultOf(page).items)
       for (const hidden of ["prefix", "closeReason", "digest"])
         expect(Object.hasOwn(item, hidden)).toBe(false);
+    for (const b of [v2, v3])
+      expect(
+        (await b.run(create(11, { kind: "bug", labels: ["even"] }))).status,
+      ).toBe(200);
+    expect(codeOf(await list({ ...filters, after: first.next }))).toBe(
+      "INPUT_INVALID",
+    );
   },
   timeout,
 );

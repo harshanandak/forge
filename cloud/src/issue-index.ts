@@ -62,3 +62,7 @@ export const ISSUE_INDEX_MIGRATION = {
 
 export const INDEX_PAGE = `SELECT key, ${COLUMNS.join(", ")} FROM ${ISSUE_INDEX} WHERE key>? ORDER BY key LIMIT ?`;
 export const INDEX_STATUS = `SELECT key, ok, status FROM ${ISSUE_INDEX} WHERE key=?`;
+const projection = ["key", ...COLUMNS]
+  .map((name) => `'${name}', ${name}`)
+  .join(", ");
+export const INDEX_BATCH = `SELECT json_group_array(json(CASE WHEN octet_length(entry)<=16384 THEN entry END)) AS entries FROM (SELECT json_object(${projection}) AS entry FROM (${INDEX_PAGE}))`;

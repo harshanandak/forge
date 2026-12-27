@@ -1,7 +1,14 @@
+import { createHash } from "node:crypto";
+import { issueCursor } from "../../src/blocks/work/issue-cursor.ts";
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlRow } from "../../src/ports/store.ts";
-import { INDEX_PAGE, INDEX_STATUS, ISSUE_INDEX } from "./issue-index.ts";
+import {
+  INDEX_BATCH,
+  INDEX_PAGE,
+  INDEX_STATUS,
+  ISSUE_INDEX,
+} from "./issue-index.ts";
 import {
   configured,
   fail,
@@ -18,6 +25,9 @@ import {
 } from "./issue-read.ts";
 
 type Input = {
+  after?: string;
+  blocked?: boolean;
+  stale?: boolean;
   parent?: string;
   kind?: string;
   label?: string[];
@@ -61,8 +71,7 @@ const rank = (order: readonly string[], issue: Stored): number => {
   return at === -1 ? order.length : at;
 };
 
-const MIN_BATCH = 64;
-const MAX_BATCH = 256;
+const BATCH = 64;
 const ISSUE = "issue:";
 
 const names = (text: unknown): string[] => {
@@ -101,6 +110,30 @@ const stored = (row: SqlRow, prefix: string): Stored => {
   };
 };
 
+export function issuePage<T extends { id: string }>(
+  rows: T[],
+  input: Input,
+  mode?: string,
+  order: readonly string[] = [],
+): { page: T[]; truncated: boolean; next?: string } {
+  const { offset, limit, cursor } = issueCursor(
+    input,
+    mode,
+    order,
+    rows.length,
+    () => rows.map((row) => row.id),
+    (text) => createHash("sha256").update(text).digest("hex"),
+    (code, message) => {
+      throw fail(code, message);
+    },
+  );
+  const end = offset + limit;
+  const page = rows.slice(offset, end);
+  return end < rows.length
+    ? { page, truncated: true, next: cursor(end) }
+    : { page, truncated: false };
+}
+
 /** The issues in key order, `limit` at most, and whether more were stored than were returned. */
 export function listIssues(
   views: IssueViews,
@@ -109,21 +142,24 @@ export function listIssues(
   prefix: string,
   ready?: ReadyMode,
   mode?: ListMode,
-): { items: TrackerItem[]; truncated: boolean } {
+): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
-  const unsupportedCursor = (input as { after?: unknown } | null)?.after;
+  const continuation = (input as Input | null)?.after;
   if (
     schemas().validate("#", input).length > 0 ||
-    unsupportedCursor !== undefined
+    (continuation !== undefined &&
+      !/^[1-9]\d*:[a-f0-9]{64}$/.test(continuation))
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  const { limit = 1000, label = [], labels = [], ...by } = input as Input;
+  const { label = [], labels = [], ...by } = input as Input;
   const parent =
     by.parent === undefined || by.parent === "none"
       ? undefined
       : storedId(by.parent, prefix, minted(views.records));
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
+  const statuses = new Map<string, string>();
   const closed = (dep: string) => {
+    if (statuses.has(dep)) return statuses.get(dep) === "closed";
     const row = indexed(() =>
       views.records?.get(INDEX_STATUS, [`${ISSUE}${dep}`]),
     );
@@ -137,9 +173,10 @@ export function listIssues(
   const wanted = [...labels, ...label];
   const onlyReady =
     mode === undefined && (ready !== undefined || by.ready === true);
-  const inMode = (id: string, v: Stored): boolean => {
+  const plain = mode === undefined && ready === undefined;
+  const inMode = (id: string, v: Stored, kind: ListMode): boolean => {
     if (v.status !== "open") return false;
-    if (mode === "blocked") return v.dependsOn.some((dep) => !closed(dep));
+    if (kind === "blocked") return v.dependsOn.some((dep) => !closed(dep));
     const held = lease(id);
     return (
       !holdsLease(held, now) &&
@@ -149,18 +186,22 @@ export function listIssues(
     );
   };
   const order = ready?.labelOrder ?? [];
-  const batch = Math.max(MIN_BATCH, Math.min(limit + 1, MAX_BATCH));
-  const picked: { id: string; v: Stored; size: number }[] = [];
-  let after = ISSUE,
-    full = false;
+  const picked: { id: string; rank: number; size: number }[] = [];
+  let after = ISSUE;
   for (;;) {
-    const rows =
-      indexed(() => views.records?.all(INDEX_PAGE, [after, batch])) ?? [];
+    const rows = indexed(() => {
+      const entries = views.records?.get(INDEX_BATCH, [after, BATCH])?.entries;
+      const group = JSON.parse(String(entries ?? "[]")) as SqlRow[];
+      return group.some((row) => row === null)
+        ? views.records!.all(INDEX_PAGE, [after, BATCH])
+        : group;
+    });
     const checked = rows.map((row) => ({
       id: String(row.key).slice(ISSUE.length),
       v: stored(row, prefix),
       size: Number(row.size),
     }));
+    for (const { id, v } of checked) statuses.set(id, v.status);
     for (const { id, v, size } of checked) {
       const ok =
         (by.parent === undefined || v.parent === parent) &&
@@ -168,26 +209,28 @@ export function listIssues(
         wanted.every((name) => v.labels.includes(name)) &&
         (by.status === undefined || v.status === by.status) &&
         (by.createdSince === undefined || Date.parse(v.createdAt) >= since) &&
-        (mode === undefined || inMode(id, v)) &&
+        (!(mode === "blocked" || (plain && by.blocked)) ||
+          inMode(id, v, "blocked")) &&
+        (!(mode === "stale" || (plain && by.stale)) ||
+          inMode(id, v, "stale")) &&
         (!onlyReady ||
           (v.status === "open" &&
             v.dependsOn.every(closed) &&
             !holdsLease(lease(id), now)));
       if (!ok) continue;
-      picked.push({ id, v, size });
-      if (order.length === 0 && picked.length > limit) {
-        full = true;
-        break;
-      }
+      picked.push({ id, rank: rank(order, v), size });
     }
-    if (full || rows.length < batch) break;
+    if (rows.length < BATCH) break;
     after = String(rows.at(-1)!.key);
   }
   const ranked =
-    order.length === 0
-      ? picked
-      : picked.toSorted((a, b) => rank(order, a.v) - rank(order, b.v));
-  const page = ranked.slice(0, limit);
+    order.length === 0 ? picked : picked.toSorted((a, b) => a.rank - b.rank);
+  const { page, ...paging } = issuePage(
+    ranked,
+    input as Input,
+    ready ? "ready" : mode,
+    order,
+  );
   if (page.reduce((sum, p) => sum + p.size, 0) > MAX_SCAN_BYTES)
     throw fail("UNAVAILABLE", "Issue list is over its read budget");
   return {
@@ -196,6 +239,6 @@ export function listIssues(
       if (full === undefined) throw invalid();
       return shownItem(full, id, lease(id), now, prefix);
     }),
-    truncated: ranked.length > limit,
+    ...paging,
   };
 }

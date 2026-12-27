@@ -145,6 +145,26 @@ test("list, ready, blocked and stale match a direct computation across keyset ba
   expect(page.truncated).toBe(true);
 }, 30_000);
 
+test("a continuation crosses index batches and refuses a change beyond the next page", () => {
+  const f = fixture(600);
+  const filters = { labels: ["b"], status: "open", limit: 60 };
+  const oldClient = f.list(filters);
+  expect(oldClient.ids).toEqual(
+    named(numbers(600).filter((n) => n % 3 === 0 && n % 7 !== 0)).slice(0, 60),
+  );
+  expect(oldClient.truncated).toBe(true);
+  const second = f.list({ ...filters, after: oldClient.next });
+  const last = f.list({ ...filters, after: second.next });
+  expect([...oldClient.ids, ...second.ids, ...last.ids]).toEqual(
+    named(numbers(600).filter((n) => n % 3 === 0 && n % 7 !== 0)),
+  );
+  expect(last.next).toBeUndefined();
+  f.put(999, { labels: ["b"], status: "open" });
+  expect(() => f.list({ ...filters, after: oldClient.next })).toThrow(
+    /Invalid or stale after cursor/,
+  );
+}, 30_000);
+
 test("a page reads rows in proportion to the page, not to the project", () => {
   const f = fixture(600);
   for (const ready of [false, true]) {
