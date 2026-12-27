@@ -25,7 +25,7 @@ for (const second of [
           requires: [{ slot: "tracker", interface: "forge.tracker@1" }, second],
         }),
       ],
-      [manifest.entry, "module.exports = {};"],
+      [manifest.entry!, "module.exports = {};"],
       [manifest.docs, "{}"],
       [manifest.configSchema!, "{}"],
       ...Object.values(manifest.operations).flatMap(
@@ -175,7 +175,7 @@ for (const viaRef of [false, true]) {
           },
         }),
       ],
-      [manifest.entry, "module.exports = {};"],
+      [manifest.entry!, "module.exports = {};"],
       [manifest.docs, "{}"],
       [manifest.configSchema!, "{}"],
       ...ops.flatMap((op): [string, string][] => [
@@ -221,7 +221,7 @@ for (const viaRef of [false, true]) {
             },
           }),
         ],
-        [manifest.entry, "module.exports = {};"],
+        [manifest.entry!, "module.exports = {};"],
         [manifest.docs, "{}"],
         [manifest.configSchema!, "{}"],
         ...ops.flatMap((op): [string, string][] => [
