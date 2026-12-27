@@ -655,6 +655,31 @@ for (const [name, reply, code] of [
     await refusedStatus(work, code, /helper program may still be running/);
     await listener.close();
   });
+check("asking over SSH starts no other command beside the tunnel", async () => {
+  const listener = await listening(deskSettings(), { handle: answerStatus() });
+  const { deps } = standIns(listener.port);
+  const config = laptopSettings({ ssh: listener.port });
+  const started: string[] = [];
+  const status = await askMeshStatus(
+    config,
+    "desk",
+    self,
+    {
+      ...deps,
+      process: {
+        ...deps.process,
+        run(binary, args, options) {
+          started.push(binary.path);
+          return deps.process.run(binary, args, options);
+        },
+      },
+    },
+    signal,
+  );
+  assert.deepEqual(status.load, load);
+  assert.deepEqual(started, ["ssh"]);
+  await listener.close();
+});
 check("each request goes to the answerer named at its start", async () => {
   const answer = answerByStart({
     "forge-artifact/1": (request) => request,
