@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import {
   ensurePrivateDirectory,
+  pathExists,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
@@ -13,7 +14,7 @@ import { bindContext } from "../../contract/context.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
-import { ProjectStore } from "../../serve/project-store.ts";
+import { ProjectStore, type ProjectHandle } from "../../serve/project-store.ts";
 import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import { switchToWal } from "../../serve/wal.ts";
@@ -32,13 +33,13 @@ export type { V3Call, V3Host, V3HostOptions } from "#serve-bridge";
 
 let bridgePromise: Promise<typeof import("#serve-bridge")> | undefined;
 
+const serveBridge = () => (bridgePromise ??= import("#serve-bridge"));
+
 export async function createServeV3Host(options?: {
   readonly prefix?: string;
   readonly env?: unknown;
 }): Promise<V3Host> {
-  bridgePromise ??= import("#serve-bridge");
-  const bridge = await bridgePromise;
-  return bridge.createV3Host(options ?? {});
+  return (await serveBridge()).createV3Host(options ?? {});
 }
 import type { ForegroundHandler } from "../first-party.ts";
 
@@ -255,6 +256,42 @@ type Execute = (
   warnings: Warning[],
 ) => Promise<object> | object;
 
+function registeredProject(meta: OpenMeta, args: Record<string, unknown>) {
+  requireInitialized(meta);
+  const project = requireProjectName(stringArg(args, "project"));
+  const record = meta.registry.project(project);
+  if (record === undefined)
+    refuse("INPUT_INVALID", "Project is not registered");
+  return record;
+}
+
+const projectHandler = (
+  execute: (
+    handle: ProjectHandle,
+    args: Record<string, unknown>,
+  ) => Promise<object>,
+): ForegroundHandler =>
+  handler(async (meta, args, _signal, warnings) => {
+    const { projectId } = registeredProject(meta, args);
+    const stores = await projectStores(meta);
+    let result: object | undefined;
+    let failure: unknown;
+    let failed = false;
+    try {
+      result = await execute(await stores.open(projectId), args);
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    await closeAsWarning(
+      () => stores.closeAll(),
+      failed ? [] : warnings,
+      "Could not close the project database.",
+    );
+    if (failed) throw failure;
+    return result!;
+  });
+
 export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return;
   let stop: (() => void) | undefined;
@@ -287,6 +324,13 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    if (
+      !target.declaration.effects.length &&
+      !["serve-meta.sqlite", "serve.lock.sqlite"].some((name) =>
+        pathExists(join(dataDir, name)),
+      )
+    )
+      refuse("INPUT_INVALID", "Run forge serve init first");
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
@@ -366,83 +410,69 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.device-mint",
-    handler(async (meta, args, _signal, warnings) => {
-      requireInitialized(meta);
-      const project = requireProjectName(stringArg(args, "project"));
-      if (meta.registry.project(project) === undefined)
-        refuse("INPUT_INVALID", "Project is not registered");
-      const stores = await projectStores(meta);
-      let result:
-        | { id: string; token: string; device: string; expiresAt: number }
-        | undefined;
-      let failure: unknown;
-      let failed = false;
-      try {
-        const handle = await stores.open(project);
-        const issued = await (
-          await createServeV3Host()
-        ).tokens.issue(
-          handle.db,
-          handle.seal,
-          {
-            device: stringArg(args, "device"),
-            session: stringArg(args, "session"),
-            agent: typeof args.agent === "string" ? args.agent : null,
-            harness: typeof args.harness === "string" ? args.harness : null,
-            ttlMs: Number(args.ttlMs),
-          },
-          Date.now(),
-        );
-        result = {
-          id: issued.id,
-          token: issued.token,
-          device: issued.device,
-          expiresAt: issued.expiresAt,
-        };
-      } catch (error) {
-        failed = true;
-        failure = error;
-      }
-      await closeAsWarning(
-        () => stores.closeAll(),
-        failed ? [] : warnings,
-        "Could not close the project database.",
+    projectHandler(async ({ db, seal }, args) => {
+      const issued = await (
+        await createServeV3Host()
+      ).tokens.issue(
+        db,
+        seal,
+        {
+          device: stringArg(args, "device"),
+          session: stringArg(args, "session"),
+          agent: typeof args.agent === "string" ? args.agent : null,
+          harness: typeof args.harness === "string" ? args.harness : null,
+          ttlMs: Number(args.ttlMs),
+        },
+        Date.now(),
       );
-      if (failed) throw failure;
-      return result!;
+      return {
+        id: issued.id,
+        token: issued.token,
+        device: issued.device,
+        expiresAt: issued.expiresAt,
+      };
     }),
   ],
   [
     "serve.device-revoke",
-    handler(async (meta, args, _signal, warnings) => {
-      requireInitialized(meta);
-      const project = requireProjectName(stringArg(args, "project"));
-      if (meta.registry.project(project) === undefined)
-        refuse("INPUT_INVALID", "Project is not registered");
-      const stores = await projectStores(meta);
-      let result: { revoked: string } | undefined;
-      let failure: unknown;
-      let failed = false;
+    projectHandler(async ({ db, seal }, args) => {
+      const { tokens } = await createServeV3Host();
+      const id = stringArg(args, "id");
+      return { revoked: tokens.revoke(db, seal, id, Date.now()).id };
+    }),
+  ],
+  [
+    "serve.device-requests",
+    handler(async (meta, args) => {
+      const { projectId, path } = registeredProject(meta, args);
+      const file =
+        path === "" ? join(meta.dataDir, `${projectId}.sqlite`) : path;
+      if (!pathExists(file)) return { requests: [] };
+      const { pendingDevices } = await serveBridge();
+      const db = await openDatabaseAt(file);
       try {
-        const handle = await stores.open(project);
-        const revoked = (await createServeV3Host()).tokens.revoke(
-          handle.db,
-          handle.seal,
-          stringArg(args, "id"),
-          Date.now(),
-        );
-        result = { revoked: revoked.id };
-      } catch (error) {
-        failed = true;
-        failure = error;
+        db.exec("PRAGMA query_only=ON");
+        const seal = meta.registry.sealFor(projectId);
+        return { requests: pendingDevices(db, seal, Date.now()) };
+      } finally {
+        db.close();
       }
-      await closeAsWarning(
-        () => stores.closeAll(),
-        failed ? [] : warnings,
-        "Could not close the project database.",
-      );
-      if (failed) throw failure;
-      return result!;
+    }),
+  ],
+  [
+    "serve.device-approve",
+    projectHandler(async ({ db, seal }, args) => {
+      const { approveDevice } = await serveBridge();
+      const id = stringArg(args, "id");
+      const fingerprint = stringArg(args, "fingerprint");
+      return approveDevice(db, seal, id, fingerprint, Date.now());
+    }),
+  ],
+  [
+    "serve.device-deny",
+    projectHandler(async ({ db, seal }, args) => {
+      const { denyDevice } = await serveBridge();
+      return denyDevice(db, seal, stringArg(args, "id"), Date.now());
     }),
   ],
   [

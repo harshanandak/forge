@@ -115,9 +115,11 @@ const ask = (db: Db, now = start, extra: object = {}) =>
   );
 const redeem = (db: Db, input: unknown, now = start + 2, on = project) =>
   redeemDevice(db, seal, on, input, now, () => prepareServeToken(db, seal));
+const accept = (db: Db, id: string, now: number) =>
+  approve(db, seal, id, String(entryOf(db, id)?.fingerprint), now);
 const approved = (db: Db, now = start) => {
   const { id } = ask(db, now);
-  approve(db, seal, id, now + 1);
+  accept(db, id, now + 1);
   return id;
 };
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -280,7 +282,7 @@ for (const [kind, open] of Object.entries(databases)) {
         .update(Buffer.from(key.publicKey, "base64url"))
         .digest("hex"),
     );
-    approve(db, seal, id, start + 1);
+    accept(db, id, start + 1);
     const { token, id: tokenId } = await redeem(db, proof(id));
     expect(
       await host.tokens.authorize(db, seal, token, start + 3),
@@ -631,10 +633,10 @@ for (const [kind, open] of Object.entries(databases)) {
   check("one key used for two requests needs two approvals", async (db) => {
     const [first, second] = [ask(db).id, ask(db).id] as const;
     expect(first).not.toBe(second);
-    approve(db, seal, first, start + 1);
+    accept(db, first, start + 1);
     const one = await redeem(db, proof(first));
     expect(await failure(() => redeem(db, proof(second)))).toEqual(refused);
-    approve(db, seal, second, start + 3);
+    accept(db, second, start + 3);
     const two = await redeem(db, proof(second), start + 4);
     expect(two.id).not.toBe(one.id);
     host.tokens.revoke(db, seal, one.id, start + 5);
@@ -654,7 +656,7 @@ for (const [kind, open] of Object.entries(databases)) {
         { ...labels, id, fingerprint, project, expiresAt: start + minute },
         start,
       );
-      approve(db, seal, id, start + 1);
+      accept(db, id, start + 1);
       const signature = forgery.toString("base64url");
       expect([
         name,
@@ -771,7 +773,7 @@ test("an approval for another device label can't be linked", async () => {
     { ...labels, id: "x", fingerprint: "f", project, expiresAt: start + 9 },
     start,
   );
-  approve(db, seal, "x", start);
+  accept(db, "x", start);
   const link = () =>
     linkApproval(db, seal, "fct_a.b", "x", start, {
       device: "other",
