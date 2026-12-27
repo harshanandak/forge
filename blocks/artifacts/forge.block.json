@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/artifacts",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "index.cjs",
+  "docs": "docs.json",
+  "requires": [
+    { "slot": "state", "interface": "forge.device-project-state@1" },
+    { "slot": "store", "interface": "forge.artifact-store@1" },
+    { "slot": "crypto", "interface": "forge.crypto@1" }
+  ],
+  "operations": {
+    "artifact.put": {
+      "input": "put.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 120000,
+      "effects": [
+        "artifact:write",
+        "artifact-store:read",
+        "artifact-store:write",
+        "files:read"
+      ],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["path"]
+    },
+    "artifact.list": {
+      "input": "list.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "artifact.get": {
+      "input": "get.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 60000,
+      "effects": ["artifact-store:read", "files:write"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["id", "output"]
+    },
+    "artifact.delete": {
+      "input": "delete.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 60000,
+      "effects": ["artifact:write", "artifact-store:write"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["id"],
+      "destructive": true
+    }
+  }
+}
