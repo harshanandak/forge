@@ -6,7 +6,7 @@ import {
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { createMemorySearchIndex } from "../adapters/store-sqlite/memory-fts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import {
   existsSync,
@@ -1145,7 +1145,22 @@ async function assemble(
       ...files,
       read(path, limits) {
         recordProjectPath(path);
-        return files.read(path, limits);
+        try {
+          return files.read(path, limits);
+        } catch (error) {
+          if (
+            path !== ".forge/config.yaml" ||
+            !(error instanceof Error) ||
+            !("syscall" in error) ||
+            !("code" in error)
+          )
+            throw error;
+          throw new ForgeFailure(
+            configError([
+              `${path}: cannot read configuration (${String(error.code)})`,
+            ]),
+          );
+        }
       },
       list(directory, limits) {
         recordProjectPath(directory);
@@ -1548,7 +1563,7 @@ async function assemble(
     if (excluded !== undefined || (!show.valid && show.excluded.length === 0))
       refuse(
         "INPUT_INVALID",
-        (excluded?.problems ?? show.problems).join("\n"),
+        configError(excluded?.problems ?? show.problems).message,
         repair,
       );
     return show;
@@ -2380,7 +2395,13 @@ async function assemble(
     }
     return result;
   }
-  function deviceHold(call: CallScope, show: ShowResult, required: boolean) {
+  const deviceRemote = new Set([
+    "cloud.remote-hold",
+    "cloud.remote-provision",
+    "cloud.remote-revoke",
+  ]);
+  const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
     const source = { builtin: "forge/cloud" };
     const isolated = {
       ...show,
@@ -2389,13 +2410,10 @@ async function assemble(
       effective: { blocks: { cloud: { source } } },
     };
     const cloud = buildSnapshot(call, false, false, isolated, "configured");
-    if (
-      required &&
-      !cloud.candidates.some(({ op }) => op === "cloud.remote-hold")
-    )
+    if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
-        "Remote hold requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
+        "Remote administration requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
       );
     return cloud;
   }
@@ -2424,7 +2442,7 @@ async function assemble(
       message: problems
         .map((problem) =>
           problem.startsWith(".forge/config.yaml")
-            ? `Project ${root}: ${problem}`
+            ? `Project ${basename(root)}: ${problem}`
             : problem,
         )
         .join("\n"),
@@ -2722,20 +2740,24 @@ async function assemble(
       }
       const current = snapshot(call, true);
       const candidates = [...current.candidates];
-      if (
-        !candidates.some(
-          (entry) =>
-            entry.op === "cloud.remote-hold" ||
-            cliOperation(entry) === "remote.hold",
-        ) &&
-        !current.fallback
-      ) {
-        const required = requestedOp === "remote.hold";
-        const cloud = deviceHold(call, current.show, required);
-        const hold = cloud.candidates.find(
-          ({ op }) => op === "cloud.remote-hold",
+      if (!current.fallback) {
+        const missing = [...deviceRemote].filter(
+          (op) =>
+            !candidates.some(
+              (entry) =>
+                entry.op === op || cliOperation(entry) === remoteCli(op),
+            ),
         );
-        if (hold) candidates.push(hold);
+        if (missing.length) {
+          const cloud = deviceRemotes(
+            call,
+            current.show,
+            missing.some((op) => requestedOp === remoteCli(op)),
+          );
+          candidates.push(
+            ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
+          );
+        }
       }
       if (
         call.warnings.some(
@@ -3981,16 +4003,16 @@ async function assemble(
           !current.show.configured &&
           request.op.startsWith("cloud.")
         ) {
-          if (request.op !== "cloud.remote-hold")
+          if (!deviceRemote.has(request.op))
             refuse("INPUT_INVALID", "This operation requires a Forge project.");
         }
         if (
           !mcp &&
-          request.op === "cloud.remote-hold" &&
+          deviceRemote.has(request.op) &&
           !current.fallback &&
           !current.candidates.some(({ op }) => op === request.op)
         ) {
-          current = deviceHold(call, current.show, true);
+          current = deviceRemotes(call, current.show, true);
         }
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
@@ -4071,7 +4093,7 @@ async function assemble(
                   if (owner !== undefined && !existsSync(projectPath))
                     throw new StateUnavailable({
                       kind: "unavailable",
-                      reason: `Project ${stateRoot}: ${missingStore(projectPath) ?? `Missing Forge store at ${projectPath}. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
+                      reason: `Project ${basename(stateRoot)}: ${missingStore(".forge/state.sqlite") ?? `Missing Forge store at .forge/state.sqlite. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
                       remedy:
                         "Restore the project store before serving Board requests",
                     });

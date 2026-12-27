@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssembly, localCall } from "../../src/assembly/index.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
@@ -837,7 +837,9 @@ test("a project store that cannot open refuses without writing another project's
         error: { code: "UNAVAILABLE" },
       });
       if (result.ok) throw new Error("Blocked project unexpectedly wrote");
-      expect(result.error.message).toContain(`Project ${blocked.root}:`);
+      expect(result.error.message).toContain(
+        `Project ${basename(blocked.root)}: `,
+      );
       expect(readFileSync(path)).toEqual(before);
       expect(done(await other.invoke("issue.list"))).toMatchObject({
         items: [{ id: "forge-1", title: "Other project's issue" }],

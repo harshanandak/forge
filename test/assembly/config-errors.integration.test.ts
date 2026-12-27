@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type {
   FailureEnvelope,
   ResultEnvelope,
@@ -71,7 +71,7 @@ for (const [name, text, fields, pointers] of [
     ["/template"],
   ],
 ] as const) {
-  test(`${name} names all invalid fields and the project root`, () => {
+  test(`${name} names all invalid fields and only the project folder`, () => {
     const root = mkdtempSync(join(tmpdir(), "forge-old-config-"));
     const file = join(root, ".forge/config.yaml");
     mkdirSync(join(root, ".forge"));
@@ -113,7 +113,14 @@ for (const [name, text, fields, pointers] of [
             reconcileWith: "config.show",
           },
         });
-        expect(envelope.error.message).toContain(realpathSync(root));
+        const project = realpathSync(root);
+        expect(envelope.error.message).toContain(
+          `Project ${basename(project)}: .forge/config.yaml`,
+        );
+        for (const spelling of [project, project.replaceAll("\\", "/")])
+          expect(JSON.stringify(envelope.error)).not.toContain(
+            JSON.stringify(spelling).slice(1, -1),
+          );
         if (name === "current config with stray template") {
           expect(envelope.error.message).toContain("template: unknown field");
           expect(envelope.error.message).not.toContain("old adoption-template");
