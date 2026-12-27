@@ -185,7 +185,8 @@ block offers them to another one, and nothing is sent to the cloud. The store re
 `offer` lets the named devices download one stored artifact of up to 16 MiB. Each device must be a peer in this
 device's settings, and at most 64 can share one artifact. Offering again adds devices. `withdraw` stops one device, or
 all when none is named. A block can offer, list and withdraw only its own artifacts in the current project. Deleting an
-artifact withdraws its offers. This effect is separate because it lets bytes leave the device.
+artifact withdraws its offers. A cancelled delete changes nothing or does both. If the disk fails after the offers are
+withdrawn, the error says that sharing ended. This effect is separate because it lets bytes leave the device.
 
 ## Verified receipts
 

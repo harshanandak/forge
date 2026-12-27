@@ -153,7 +153,7 @@ test("withdrawing by key keeps an offer that has moved to another key", async ()
     return this.put(...args, value, actor, { expectRevision: row.revision });
   });
   try {
-    await mine().withdrawKey(key);
+    await mine().whileHeld((withdrawKey) => Promise.resolve(withdrawKey(key)));
   } finally {
     listed.mockRestore();
   }
@@ -178,6 +178,23 @@ for (const [name, stat] of [
     expect(await code(offer)).toBe("UNAVAILABLE");
     expect(await mine().list()).toEqual([]);
   }, 5000);
+
+test("an offer cancelled after its bytes were deleted leaves no offer", async () => {
+  const cancel = new AbortController();
+  const racing = createArtifactOffers(state, () => ({
+    get: (at, options) => held.store.get(at, options),
+    async stat(at) {
+      cancel.abort();
+      await held.store.delete(at);
+      return held.store.stat(at);
+    },
+  }));
+  const offer = racing
+    .forBlock(owner, cancel.signal)
+    .offer(asked.digest, key, ["laptop"]);
+  expect(await code(offer)).toBe("UNAVAILABLE");
+  expect(await mine().list()).toEqual([]);
+}, 5000);
 
 test("at most 64 devices share one offer", async () => {
   const many = Array.from({ length: 64 }, (_, n) => `device-${n}`);

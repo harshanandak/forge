@@ -1,18 +1,18 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   blockArtifactStore,
   createArtifactStoreService,
-  deviceArtifactOffers,
   SHARE_EFFECT,
   type ArtifactStoreService,
 } from "../../../src/assembly/artifact-store-service.ts";
 import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { StateOwner } from "../../../src/core/state/index.ts";
 import { digest } from "../../../src/core/trust/index.ts";
 
 const effects = [SHARE_EFFECT, "artifact-store:write"];
@@ -31,7 +31,9 @@ let deviceRoot: string;
 let state: LocalState;
 
 beforeEach(async () => {
-  base = realpathSync.native(mkdtempSync(join(tmpdir(), "artifact-share-")));
+  base = fs.realpathSync.native(
+    fs.mkdtempSync(join(tmpdir(), "artifact-share-")),
+  );
   deviceRoot = join(base, "device");
   writeMeshNodeConfig(deviceRoot, {
     v: 1,
@@ -46,7 +48,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await state.close();
-  rmSync(base, { recursive: true, force: true });
+  fs.rmSync(base, { recursive: true, force: true });
 });
 const store = () => blockArtifactStore(deviceRoot, mine);
 function service(
@@ -142,43 +144,181 @@ test("deleting an artifact withdraws its offers without the sharing effect", asy
   expect(await service().offers()).toMatchObject([{ key: kept }]);
 }, 20_000);
 
-test("offers are withdrawn while the bytes still exist, so a failed removal leaves none", async () => {
+type Hooks = Record<"withdrawn" | "unlinking" | "unlinked", () => void>;
+async function hooked<T>(
+  hooks: Partial<Hooks>,
+  work: () => Promise<T>,
+): Promise<T> {
+  const removeRecord = Reflect.get(StateOwner.prototype, "delete");
+  const unlink = fs.unlinkSync;
+  const spies = [
+    spyOn(StateOwner.prototype, "delete").mockImplementation(function (
+      this: StateOwner,
+      ...args
+    ) {
+      const done = removeRecord.apply(this, args);
+      hooks.withdrawn?.();
+      return done;
+    }),
+    spyOn(fs, "unlinkSync").mockImplementation((path) => {
+      const mine = basename(String(path)) === key;
+      if (mine) hooks.unlinking?.();
+      unlink(path);
+      if (mine) hooks.unlinked?.();
+    }),
+  ];
+  try {
+    return await work();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+const records = `~copy/artifact-offers/${createHash("sha256")
+  .update(JSON.stringify([mine.namespace, mine.project]))
+  .digest("hex")}`;
+const offerRows = () => state.current!.list(records);
+const offerAgain = (row: ReturnType<typeof offerRows>[number]) =>
+  void state.current!.put(
+    records,
+    row.key,
+    row.value,
+    { kind: "agent", id: "other" },
+    { expectRevision: 0 },
+  );
+const disk = (): never => {
+  throw Object.assign(new Error("disk"), { code: "EIO" });
+};
+async function savedOffer() {
   await service().offer(key, of, ["laptop"]);
-  let held: unknown;
-  const block = service({
-    state: {
-      async acquire(write, signal) {
-        if (write) held = await store().stat(key);
-        return state.acquire(write, signal);
-      },
-    },
-  });
-  expect(await block.delete(key)).toBe(true);
-  expect(held).toMatchObject({ size: bytes.length });
+  const lease = await state.acquire(false);
+  try {
+    return offerRows()[0]!;
+  } finally {
+    await lease.close();
+  }
+}
+function stoppable(stop: "cancel" | "deadline") {
+  const cancel = new AbortController();
+  let now = 0;
+  return {
+    now: () => (stop === "cancel" ? cancel.abort() : void (now = 2)),
+    code: stop === "cancel" ? "SERVICE_EXPIRED" : "INVOCATION_TIMEOUT",
+    scope: { signal: cancel.signal, deadline: 1, deadlineNow: () => now },
+  };
+}
+async function expectGoneAndNotSharedWhenStoredAgain() {
+  expect(await store().stat(key)).toBeUndefined();
+  await store().put(key, bytes, { expectedDigest: of, maxBytes: 100 });
   expect(await service().offers()).toEqual([]);
+}
+
+for (const stop of ["cancel", "deadline"] as const) {
+  test(`a ${stop} before the offers are withdrawn keeps the file and its offers`, async () => {
+    await savedOffer();
+    const stopped = stoppable(stop);
+    const block = service(
+      {
+        state: {
+          async acquire(write, signal) {
+            const lease = await state.acquire(write, signal);
+            stopped.now();
+            return lease;
+          },
+        },
+      },
+      stopped.scope,
+    );
+    expect(await failure(block.delete(key))).toMatchObject({
+      code: stopped.code,
+    });
+    expect(await store().stat(key)).toMatchObject({ size: bytes.length });
+    expect(await service().offers()).toHaveLength(1);
+  }, 20_000);
+
+  test(`a ${stop} after the offers are withdrawn still deletes the file`, async () => {
+    await savedOffer();
+    const stopped = stoppable(stop);
+    const block = service({}, stopped.scope);
+    expect(
+      await hooked({ withdrawn: stopped.now }, () => block.delete(key)),
+    ).toBe(true);
+    await expectGoneAndNotSharedWhenStoredAgain();
+  }, 20_000);
+
+  test(`a ${stop} after the file is deleted still withdraws an offer made meanwhile`, async () => {
+    const row = await savedOffer();
+    const stopped = stoppable(stop);
+    const block = service({}, stopped.scope);
+    const unlinked = () => {
+      offerAgain(row);
+      stopped.now();
+    };
+    expect(await hooked({ unlinked }, () => block.delete(key))).toBe(true);
+    await expectGoneAndNotSharedWhenStoredAgain();
+  }, 20_000);
+
+  test(`a disk error during a delete reports the ended sharing, also after a ${stop}`, async () => {
+    await savedOffer();
+    const stopped = stoppable(stop);
+    const block = service({}, stopped.scope);
+    const unlinking = () => {
+      stopped.now();
+      disk();
+    };
+    expect(
+      await failure(hooked({ unlinking }, () => block.delete(key))),
+    ).toMatchObject({
+      code: "UNAVAILABLE",
+      message: expect.stringContaining(
+        "no longer offered to other devices",
+      ) as string,
+    });
+    expect(await store().stat(key)).toMatchObject({ size: bytes.length });
+    expect(await service().offers()).toEqual([]);
+  }, 20_000);
+}
+
+test("the offers are gone before the file is, so a crash in between shares nothing", async () => {
+  await savedOffer();
+  let left: number | undefined;
+  const unlinking = () => {
+    left = offerRows().length;
+  };
+  expect(await hooked({ unlinking }, () => service().delete(key))).toBe(true);
+  expect(left).toBe(0);
 }, 20_000);
 
-test("an offer made while the artifact is being deleted does not stay behind", async () => {
-  let raced = false;
-  const block = service({
-    state: {
-      async acquire(write, signal) {
-        const lease = await state.acquire(write, signal);
-        const close = async () => {
-          await lease.close();
-          if (raced) return;
-          raced = true;
-          await deviceArtifactOffers(deviceRoot, state)
-            .forBlock(mine, new AbortController().signal)
-            .offer(of, key, ["laptop"]);
-        };
-        return { ...lease, close };
-      },
-    },
+test("a disk error after the file is gone still withdraws an offer made meanwhile", async () => {
+  const row = await savedOffer();
+  const unlinked = () => {
+    offerAgain(row);
+    disk();
+  };
+  expect(
+    await failure(hooked({ unlinked }, () => service().delete(key))),
+  ).toMatchObject({ code: "UNAVAILABLE" });
+  await expectGoneAndNotSharedWhenStoredAgain();
+}, 20_000);
+
+test("a disk error while deleting a file that was never offered does not mention offers", async () => {
+  expect(
+    await failure(hooked({ unlinking: disk }, () => service().delete(key))),
+  ).toMatchObject({
+    code: "UNAVAILABLE",
+    message: "The artifact store on this device failed",
   });
-  expect(await block.delete(key)).toBe(true);
-  expect(raced).toBe(true);
-  expect(await service().offers()).toEqual([]);
+}, 20_000);
+
+test("closing the device records waits for a delete that has started", async () => {
+  await savedOffer();
+  let closing: Promise<void> | undefined;
+  const withdrawn = () => {
+    closing = state.close();
+  };
+  expect(await hooked({ withdrawn }, () => service().delete(key))).toBe(true);
+  await closing;
+  state = LocalState.deviceRecords(deviceRoot);
+  await expectGoneAndNotSharedWhenStoredAgain();
 }, 20_000);
 
 test("a cancelled invocation changes no offer", async () => {
