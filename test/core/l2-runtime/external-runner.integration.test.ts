@@ -285,6 +285,17 @@ test.each([
     "not the approved one",
   ],
   [
+    "a copy that cannot be written leaves no folder behind",
+    {
+      host: (host) => ({
+        ...host,
+        copy: (name, text) => host.copy(`\0${name}`, text),
+      }),
+    },
+    "BLOCK_EXECUTION_FAILED",
+    "",
+  ],
+  [
     "a host without Node says so",
     { host: (host) => ({ ...host, node: undefined }) },
     "UNAVAILABLE",
