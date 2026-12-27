@@ -720,6 +720,27 @@ function cleanupHeld(state: LeaseStateClient, id: string): string | undefined {
     ? value.expiresAt
     : undefined;
 }
+function reserveCleanup(
+  state: LeaseStateClient,
+  id: string,
+  issue: StateRecord | undefined,
+  deadline: number,
+  cleanupBudget: number,
+) {
+  const previous = state.get(cleanupKey(id));
+  const held = cleanupHeld(state, id);
+  if (held) cleanupConflict(held);
+  const expiresAt = new Date(deadline + cleanupBudget + 1000).toISOString();
+  const reservation = persist(
+    state,
+    cleanupKey(id),
+    { expiresAt },
+    previous?.revision ?? 0,
+    undefined,
+    [{ key: key(id), expectRevision: issue?.revision ?? 0 }],
+  );
+  return { reservation, expiresAt };
+}
 function cleanupConflict(expiresAt: string): never {
   fail(
     "INPUT_CONFLICT",
@@ -5671,20 +5692,15 @@ const laneOperations = {
           );
       };
       eligible();
-      const issue = get(state, id),
-        previous = state.get(cleanupKey(id));
-      const held = cleanupHeld(state, id);
-      if (held) cleanupConflict(held);
-      // Cancellation starts adapter cleanup; keep fencing until its bound plus a margin.
-      const expiresAt = new Date(deadline + cleanupBudget + 1000).toISOString();
-      reservation = persist(
+      const reserved = reserveCleanup(
         state,
-        cleanupKey(id),
-        { expiresAt },
-        previous?.revision ?? 0,
-        undefined,
-        [{ key: issue.key, expectRevision: issue.revision }],
+        id,
+        get(state, id),
+        deadline,
+        cleanupBudget,
       );
+      reservation = reserved.reservation;
+      const { expiresAt } = reserved;
       (
         boundState as LeaseStateClient & {
           finalizeDelete(
@@ -5696,6 +5712,7 @@ const laneOperations = {
       ).finalizeDelete(reservation.key, reservation.revision, {
         readSet: [frozen],
       });
+
       const busy = heldRunLock(files, new Set([input.id, lane.issue, id]));
       if (busy) fail("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
       runLock = files.lock([`forge-lane-${lane.issue}.lock`], {
@@ -6134,7 +6151,11 @@ const cleanup = {
         return windows ? normalized.toLowerCase() : normalized;
       };
     let next: string[][] = [];
-    let redactDiagnostic = (text: string) => text;
+    let checkout = files.root;
+    let diagnosticPath = "worktree" in input ? input.worktree : "";
+    let redactDiagnostic = (text: string) =>
+      redactLanePathText(text, diagnosticPath, checkout, windows);
+    let releaseReservation: (() => void) | undefined;
     const observedNext = () =>
       next.map((command) =>
         command[0] === "forge" &&
@@ -6163,7 +6184,15 @@ const cleanup = {
             : {}),
         };
       try {
-        if ("worktree" in input) message = `${input.worktree}: ${message}`;
+        if ("worktree" in input) {
+          const normalized = slash(diagnosticPath).replace(/\/+$/, "");
+          const label = pathKey(normalized).startsWith(
+            pathKey(checkout) + "/.worktrees/",
+          )
+            ? normalized.slice(checkout.length + 1)
+            : normalized.split("/").pop() || "[lane path]";
+          message = `${label}: ${redactDiagnostic(message)}`;
+        }
         fail(code, message, { observed });
       } catch (error) {
         const failure = error as { error?: Record<string, unknown> };
@@ -6171,7 +6200,6 @@ const cleanup = {
         throw error;
       }
     };
-    let checkout = files.root;
     const clock = laneClock(services);
     const execute = async (
       args: string[],
@@ -6262,6 +6290,7 @@ const cleanup = {
           : requested.startsWith(".worktrees/")
             ? slash(checkout) + "/" + requested
             : requested;
+        diagnosticPath = worktree;
         const matches = (fields: string[]) =>
           pathKey(porcelain(fields, "worktree") ?? "") === pathKey(worktree);
         const tree = trees.find(matches);
@@ -6276,12 +6305,13 @@ const cleanup = {
             .some((part) => !part || part === "." || part === "..")
         )
           return refuse("INPUT_CONFLICT", "Worktree outside .worktrees");
+        const relative = slash(worktree).slice(checkout.length + 1);
         const repeat = [
           "forge",
           "lane",
           "release",
           "--worktree",
-          input.worktree,
+          relative,
           "--pr",
           String(input.pr),
           ...(input.discardIgnored ? ["--discard-ignored"] : []),
@@ -6295,9 +6325,13 @@ const cleanup = {
             );
           }
           next = [repeat];
+          const quoted = /^[a-z0-9_./-]+$/i.test(relative)
+            ? relative
+            : "'" + relative.replaceAll("'", windows ? "''" : `'"'"'`) + "'";
+          const retry = repeat.map((arg) => (arg === relative ? quoted : arg));
           return refuse(
             "INPUT_CONFLICT",
-            `Worktree removal incomplete. Retry ${repeat.join(" ")}`,
+            `Worktree removal incomplete. Retry ${retry.join(" ")}`,
           );
         };
         const found = files.lane(worktree, root);
@@ -6327,6 +6361,34 @@ const cleanup = {
         const [, number, attempt] =
           /-(\d+)(?:-(attempt-\d+))?$/.exec(name) ?? [];
         const issue = STORED + number;
+        if (number) {
+          const budget = executor.cleanupBudgetMs;
+          if (
+            typeof budget !== "number" ||
+            !Number.isSafeInteger(budget) ||
+            budget < 0
+          )
+            return refuse(
+              "UNAVAILABLE",
+              "Lane release needs the process cleanup budget",
+            );
+          const guarded = pinFreeze(state);
+          const { reservation } = reserveCleanup(
+            guarded,
+            issue,
+            state.get(key(issue)),
+            deadline,
+            budget,
+          );
+          releaseReservation = () => {
+            persist(
+              guarded,
+              reservation.key,
+              { expiresAt: stamp(guarded) },
+              reservation.revision,
+            );
+          };
+        }
         if (
           (number && live(state, issue)) ||
           (attempt && live(state, `attempt:${issue}:${attempt}`)) ||
@@ -6368,7 +6430,16 @@ const cleanup = {
           if (!missing)
             await checkClean(worktree, branch, pr.headRefOid, repeat);
           next = [repeat];
-          if ((await execute(["worktree", "remove", worktree])).exitCode !== 0)
+          if (
+            (
+              await execute(
+                ["worktree", "remove", worktree],
+                checkout,
+                false,
+                worktree,
+              )
+            ).exitCode !== 0
+          )
             return incomplete(
               (await list()).some(matches),
               files.lane(worktree, root),
@@ -7247,7 +7318,11 @@ const cleanup = {
           : {}),
       };
     } finally {
-      releaseLocks(runLock, lock);
+      try {
+        releaseReservation?.();
+      } finally {
+        releaseLocks(runLock, lock);
+      }
     }
   },
 };

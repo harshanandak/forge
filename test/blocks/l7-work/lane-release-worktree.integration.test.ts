@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import {
   createProcessPort,
   laneCommands,
@@ -67,6 +67,10 @@ async function withRelease(
   check: (
     fixture: ReturnType<typeof mergedFixture> & {
       sandbox: string;
+      call: Commands["call"];
+      observe: (
+        fn: (arg: string, leave?: string) => void | Promise<void>,
+      ) => void;
       good: Commands["good"];
       release: (
         path?: string,
@@ -92,10 +96,13 @@ async function withRelease(
         maxConcurrent: 1,
       },
     });
+    let observer:
+      ((arg: string, leave?: string) => void | Promise<void>) | undefined;
     let failure = "";
     commands = await laneCommands(sandbox, repo, undefined, {
       ...port,
       async run(executable, args, options) {
+        await observer?.(args.slice(0, 2).join(" "), options?.leaveDirectory);
         if (failure && args[0] === "worktree" && args[1] === "remove") {
           if (failure === "unregister") {
             rmSync(join(worktree, ".git"));
@@ -113,12 +120,19 @@ async function withRelease(
     const refused = async (reason: RegExp, path = worktree) => {
       const reply = await release(path);
       expect(reply.ok, JSON.stringify(reply)).toBe(false);
-      expect(reply.error?.message, JSON.stringify(reply)).toContain(path);
+      expect(reply.error?.message, JSON.stringify(reply)).toContain(
+        basename(path),
+      );
+      expect(JSON.stringify(reply)).not.toContain(basename(sandbox));
       expect(reply.error?.message).toMatch(reason);
       expect(existsSync(path)).toBe(true);
     };
     await check({
       ...fixture,
+      call: commands.call,
+      observe: (fn) => {
+        observer = fn;
+      },
       sandbox,
       good,
       release,
@@ -376,5 +390,67 @@ test("release suggests a complete command for discarded ignored files", async ()
         "--discard-ignored",
       ]),
     );
+  });
+}, 30000);
+
+test("release regression keeps absolute paths out of retries", async () => {
+  await withRelease(
+    async ({ release, failRemoval, sandbox, repo, worktree, git }) => {
+      const target = join(repo, ".worktrees", "two words");
+      git("worktree", "move", worktree, target);
+      failRemoval("registered");
+      const reply = await release(target);
+      expect(reply.ok).toBe(false);
+      expect(JSON.stringify(reply)).not.toContain(basename(sandbox));
+      expect(JSON.stringify(reply.error)).toContain(
+        '"--worktree",".worktrees/two words"',
+      );
+      expect(reply.error?.message).toContain(
+        "--worktree '.worktrees/two words' --pr 42",
+      );
+      failRemoval("");
+      expect((await release(".worktrees/two words")).ok).toBe(true);
+    },
+  );
+}, 30000);
+
+test("release regression fences claims during lookup and removal", async () => {
+  await withRelease(
+    async ({ good, call, observe, repo, git, worktree, release, pull }) => {
+      const { id } = await good("issue.create", { title: "Race" });
+      const target = join(repo, ".worktrees", String(id));
+      git("worktree", "move", worktree, target);
+      const claims: string[] = [];
+      observe(async (arg) => {
+        if (arg === "pr view" || arg === "worktree remove") {
+          const claim = await call("issue.claim", { id }, "other");
+          claims.push(claim.error?.message ?? "claimed");
+        }
+      });
+      pull("OPEN");
+      const failed = await release(target);
+      expect(failed.error?.message, JSON.stringify(failed)).toContain("MERGED");
+      expect(claims).toHaveLength(1);
+      expect(claims[0]).toContain("cleanup");
+      await good("issue.claim", { id }, "other");
+      await good("issue.release", { id }, "other");
+      pull();
+      const result = await release(target);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(claims).toHaveLength(3);
+      for (const message of claims) expect(message).toContain("cleanup");
+      await good("issue.claim", { id }, "other");
+    },
+  );
+}, 30000);
+
+test("release regression tells the process port to leave the target", async () => {
+  await withRelease(async ({ observe, release, worktree }) => {
+    let directory: string | undefined;
+    observe((arg, leave) => {
+      if (arg === "worktree remove") directory = leave;
+    });
+    expect((await release()).ok).toBe(true);
+    expect(directory?.split(sep).join("/")).toBe(worktree.split(sep).join("/"));
   });
 }, 30000);
