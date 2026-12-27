@@ -179,8 +179,9 @@ test("disk report skill retains CLI guidance and states the MCP prerequisite", a
     expect(skill).toContain(
       "For exposed operations omitted from the tool list",
     );
-    expect(skill).toContain("`mcp.expose`");
-    expect(skill).toContain("`mcp.readOnly`");
+    expect(skill).toContain(
+      "Under `mcp`, set `expose` for experimental operations and turn off `readOnly` for writes.",
+    );
   });
 }, 30_000);
 
