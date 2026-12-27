@@ -2,6 +2,7 @@ import type { McpCandidate } from "../../contract/mcp.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { inputError } from "../../contract/input-error.ts";
+import { reservedPublisherRefusal } from "../../contract/naming.ts";
 import { SchemaRegistry } from "../../contract/schema.ts";
 import { discoveryOperations } from "../../generated/core-discovery.ts";
 import {
@@ -181,6 +182,10 @@ export class BlockCatalog {
       }
       const root = input.path!;
       const block = captureBlock(root, this.#capture);
+      const reserved = reservedPublisherRefusal(block.manifest.id, {
+        path: root,
+      });
+      if (reserved) throw new ForgeFailure(reserved);
       this.#docs(block);
       const candidates = new Map(this.#candidates);
       const blockName = block.manifest.id.split("/").at(-1)!;

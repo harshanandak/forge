@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { PACKAGE_NAME } from "../contract/naming.ts";
+import { PACKAGE_NAME, reservedPublisherRefusal } from "../contract/naming.ts";
 import {
   captureBlock,
   capturePackedBlock,
@@ -12,7 +12,7 @@ import {
   type FileCapturePort,
   type PackedBlock,
 } from "../core/catalog/index.ts";
-import type { BlockSource } from "../generated/types.ts";
+import type { BlockSource, ForgeError } from "../generated/types.ts";
 import { refuse } from "../core/trust/index.ts";
 import { fileURLToPath } from "node:url";
 import { firstPartyBlocks } from "./first-party.ts";
@@ -163,6 +163,36 @@ export function resolveConfiguredBlock(
       `Block source ${shown(source.path)} resolves outside the project`,
     );
   return folder;
+}
+
+export function captureOutsideBlock(
+  root: string,
+  source: BlockSource,
+  folder: string = resolveConfiguredBlock(root, source),
+): CapturedBlock {
+  const captured = captureBlock(folder, blockCapture);
+  const error = reservedPublisherRefusal(captured.manifest.id, source);
+  if (error) throw new ForgeFailure(error);
+  return captured;
+}
+
+export function refusedDigest(
+  root: string,
+  unavailable: readonly {
+    readonly source: BlockSource;
+    readonly error: ForgeError;
+  }[],
+  digest: string,
+): ForgeError | undefined {
+  return unavailable.find(({ source, error }) => {
+    if (error.code !== "NAME_RESERVED") return false;
+    try {
+      const folder = resolveConfiguredBlock(root, source);
+      return captureBlock(folder, blockCapture).digest === digest;
+    } catch {
+      return false;
+    }
+  })?.error;
 }
 
 export function blockSourceMissing(root: string, source: BlockSource): boolean {

@@ -39,11 +39,7 @@ import { describeConfigFormat } from "./config-format.ts";
 import { parsePointer } from "../core/config/pointer.ts";
 import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
-import {
-  Catalog,
-  captureBlock,
-  type CapturedBlock,
-} from "../core/catalog/index.ts";
+import { Catalog, type CapturedBlock } from "../core/catalog/index.ts";
 import {
   DEFAULT_RUNTIME_LIMITS,
   Runtime,
@@ -164,7 +160,9 @@ import {
 import {
   blockCapture,
   blockSourceMissing,
+  captureOutsideBlock,
   captureShippedBlock,
+  refusedDigest,
   resolveBlock,
   resolveConfiguredBlock,
   sourceFor,
@@ -1314,10 +1312,7 @@ async function assemble(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   )
-                : captureBlock(
-                    resolveConfiguredBlock(root, source),
-                    blockCapture,
-                  );
+                : captureOutsideBlock(root, source);
             reusable?.set(key, found);
           } catch (error) {
             found = {
@@ -2081,6 +2076,7 @@ async function assemble(
       }
     };
     let unreadableBlock: string | undefined;
+    const refused = new Set<string>();
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
       try {
@@ -2103,7 +2099,14 @@ async function assemble(
           if (!names.includes(name))
             nounOwners.set(exposed, [...names, name].sort());
         }
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "NAME_RESERVED"
+        ) {
+          refused.add(name);
+          continue;
+        }
         const manifest = readDeclaredManifest(root, instance.source);
         if (manifest) {
           registerPaths(
@@ -2141,7 +2144,8 @@ async function assemble(
       };
     for (const [noun, reserved] of reportReservations) {
       const names = [...reserved].filter(
-        (name) => document.blocks[name]?.enabled !== false,
+        (name) =>
+          document.blocks[name]?.enabled !== false && !refused.has(name),
       );
       if (names.length)
         nounOwners.set(noun, [
@@ -3761,7 +3765,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureBlock(folder, blockCapture);
+                : captureOutsideBlock(root, source, folder);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -3948,9 +3952,12 @@ async function assemble(
           if (request.op === "block.admit" || request.op === "config.grant") {
             await ensureTrust(false);
             const digest = String(input.digest);
-            const candidates = [...snapshot(call).blocks.values()].filter(
+            const current = snapshot(call);
+            const candidates = [...current.blocks.values()].filter(
               (block) => block.digest === digest,
             );
+            const refused = refusedDigest(root, current.unavailable, digest);
+            if (refused) throw new ForgeFailure(refused);
             if (!candidates.length)
               refuse(
                 "NOT_FOUND",
