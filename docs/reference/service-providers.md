@@ -157,15 +157,16 @@ cloud allows them; the records are never synced, enrolled or sent to a server.
 `forge.artifact-store@1` keeps copies of project files on this device. File bytes never pass through the block.
 Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
 
-| Method                                             | Returns                                            | Effects                                 |
-| -------------------------------------------------- | -------------------------------------------------- | --------------------------------------- |
-| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read`    |
-| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write`    |
-| `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                   |
-| `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`                  |
-| `offer(key, digest, devices)`                      | `{ digest, key, size, devices }`                   | `external:share-artifacts-with-devices` |
-| `withdraw(digest, device?)`                        | whether an offer changed                           | `external:share-artifacts-with-devices` |
-| `offers()`                                         | the block's own offers                             | `external:share-artifacts-with-devices` |
+| Method                                             | Returns                                            | Effects                                                         |
+| -------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------- |
+| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read`                            |
+| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write`                            |
+| `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                                           |
+| `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`                                          |
+| `offer(key, digest, devices)`                      | `{ digest, key, size, devices }`                   | `external:share-artifacts-with-devices`                         |
+| `withdraw(digest, device?)`                        | whether an offer changed                           | `external:share-artifacts-with-devices`                         |
+| `offers()`                                         | the block's own offers                             | `external:share-artifacts-with-devices`                         |
+| `fetch(digest, device, { maxBytes })`              | `{ key, digest, size, scanned, personalData }`     | `external:fetch-artifacts-from-devices`, `artifact-store:write` |
 
 `key` is a lowercase version 4 UUID. `path` follows the `forge.files@1` rules: relative to the project, a regular file,
 no `..` and no links. Git's and Forge's own folders are refused. `getFile` only creates a new file, and a failed or
@@ -186,6 +187,10 @@ block offers them to another one, and nothing is sent to the cloud. The store re
 device's settings, and at most 64 can share one artifact. Offering again adds devices. `withdraw` stops one device, or
 all when none is named. A block can offer, list and withdraw only its own artifacts in the current project. Deleting an
 artifact withdraws its offers. This effect is separate because it lets bytes leave the device.
+
+`fetch` downloads an artifact that the same block offered on another device, in the same project, and stores it under a
+new key. `maxBytes` can lower the 16 MiB cap. The bytes must match `digest` and pass the same secret check as `putFile`.
+A failed download stores nothing. While device connections are off, `fetch` is refused.
 
 ## Verified receipts
 
