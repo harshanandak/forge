@@ -248,7 +248,7 @@ export function shareDoctor(
   } catch {
     refuse(
       "DOCTOR_SHARE_FAILED",
-      "Could not create a private report. Choose a new file in a private folder.",
+      "Could not finish saving a private report. If the file is there, check it before sharing; otherwise choose a new file in a private folder.",
     );
   }
   return {

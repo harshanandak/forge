@@ -237,7 +237,7 @@ for (const [scenario, expected] of [
 }
 
 test("doctor --share saves a local copy and names it only in the CLI response", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "doctor-share-"));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "doctor-share-")));
   try {
     if (process.platform === "win32")
       privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
