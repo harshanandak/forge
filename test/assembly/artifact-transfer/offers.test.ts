@@ -142,6 +142,43 @@ test("an offer whose artifact was deleted serves nothing", async () => {
   );
 }, 5000);
 
+test("withdrawing by key keeps an offer that has moved to another key", async () => {
+  await mine().offer(asked.digest, key, ["laptop"]);
+  const moved = await put(bytes);
+  const listed = spyOn(StateOwner.prototype, "get");
+  listed.mockImplementationOnce(function (this: StateOwner, ...args) {
+    const row = this.list(...args)[0]!;
+    const value = { ...(row.value as object), key: moved };
+    const actor = { kind: "agent", id: "other" } as const;
+    return this.put(...args, value, actor, { expectRevision: row.revision });
+  });
+  try {
+    await mine().withdrawKey(key);
+  } finally {
+    listed.mockRestore();
+  }
+  expect(await mine().list()).toMatchObject([{ key: moved }]);
+}, 5000);
+
+for (const [name, stat] of [
+  [
+    "deleted",
+    (at: string) => held.store.delete(at).then(() => held.store.stat(at)),
+  ],
+  ["unreadable", () => Promise.reject(new Error("disk"))],
+] as const)
+  test(`bytes that are ${name} right after the offer was saved leave no offer`, async () => {
+    const racing = createArtifactOffers(state, () => ({
+      get: (at, options) => held.store.get(at, options),
+      stat,
+    }));
+    const offer = racing
+      .forBlock(owner, signal)
+      .offer(asked.digest, key, ["laptop"]);
+    expect(await code(offer)).toBe("UNAVAILABLE");
+    expect(await mine().list()).toEqual([]);
+  }, 5000);
+
 test("at most 64 devices share one offer", async () => {
   const many = Array.from({ length: 64 }, (_, n) => `device-${n}`);
   await mine().offer(asked.digest, key, many);

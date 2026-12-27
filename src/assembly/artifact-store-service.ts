@@ -9,13 +9,23 @@ import {
 import { classify } from "../core/classify/classify.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { refuse } from "../core/trust/index.ts";
-import { BlobError } from "../ports/artifact-store.ts";
+import { BlobError, type ArtifactStore } from "../ports/artifact-store.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import { privateArtifactStore } from "./artifact-folder.ts";
+import type { ArtifactRequest } from "./artifact-transfer/format.ts";
+import {
+  createArtifactOffers,
+  type ArtifactOffer,
+  type ArtifactOffers,
+  type BlockOffers,
+} from "./artifact-transfer/offers.ts";
+import { readMeshNodeConfig } from "./mesh-config.ts";
 import { scanLong } from "./mirror-filter-repeats.ts";
 import type { FilesService } from "./providers.ts";
+import type { LocalState } from "./state.ts";
 
 export const MAX_ARTIFACT_BYTES: number = MAX_PROJECT_FILE_BYTES;
+export const SHARE_EFFECT = "external:share-artifacts-with-devices";
 
 export interface ArtifactLimits {
   readonly maxBytes: number;
@@ -30,6 +40,10 @@ export interface StoredArtifact {
   readonly scanned: boolean;
   readonly personalData: boolean;
 }
+export type SharedArtifact = Pick<
+  ArtifactOffer,
+  "digest" | "key" | "size" | "devices"
+>;
 export interface ArtifactStoreService {
   putFile(
     key: string,
@@ -43,14 +57,60 @@ export interface ArtifactStoreService {
   ): Promise<{ size: number }>;
   stat(key: string): Promise<{ size: number } | undefined>;
   delete(key: string): Promise<boolean>;
+  offer(
+    key: string,
+    digest: string,
+    devices: readonly string[],
+  ): Promise<SharedArtifact>;
+  withdraw(digest: string, device?: string): Promise<boolean>;
+  offers(): Promise<readonly SharedArtifact[]>;
 }
 
+type BlockProject = Pick<ArtifactRequest, "namespace" | "project">;
+type DeviceRecords = Pick<LocalState, "acquire">;
 interface Owner {
   readonly deviceRoot: string;
   readonly namespace: string;
   readonly project: string | undefined;
+  readonly state: DeviceRecords;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
+
+export function blockArtifactStore(
+  deviceRoot: string,
+  { namespace, project }: BlockProject,
+): ArtifactStore {
+  const folder = createHash("sha256")
+    .update(JSON.stringify([namespace, project]))
+    .digest("hex");
+  return privateArtifactStore(join(deviceRoot, `artifact-store-${folder}`));
+}
+
+export function deviceArtifactOffers(
+  deviceRoot: string,
+  state: DeviceRecords,
+): ArtifactOffers {
+  return createArtifactOffers(state, (owner) =>
+    blockArtifactStore(deviceRoot, owner),
+  );
+}
+
+function requireKnownDevices(deviceRoot: string, devices: readonly string[]) {
+  const { peers } = readMeshNodeConfig(deviceRoot);
+  const unknown = devices.find((id) => !peers.some((p) => p.nodeId === id));
+  if (unknown !== undefined)
+    refuse(
+      "INPUT_INVALID",
+      `This device does not know a device named ${JSON.stringify(unknown)}, so nothing was offered`,
+    );
+}
+
+const shared = ({ digest, key, size, devices }: ArtifactOffer) => ({
+  digest,
+  key,
+  size,
+  devices,
+});
 
 const capped = (limits: ArtifactLimits) =>
   Math.min(limits.maxBytes, MAX_ARTIFACT_BYTES);
@@ -75,7 +135,10 @@ function classified(text: string) {
   }
 }
 
-async function refuseSecrets(bytes: Uint8Array, checkActive: () => void) {
+export async function refuseSecrets(
+  bytes: Uint8Array,
+  checkActive: () => void,
+): Promise<{ scanned: boolean; personalData: boolean }> {
   const text = utf8Text(bytes);
   if (text === undefined) return { scanned: false, personalData: false };
   let personalData = false;
@@ -126,19 +189,30 @@ export function createArtifactStoreService(
     if ((scope.deadlineNow ?? Date.now)() >= scope.deadline)
       refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
   };
-  const open = (access: "read" | "write") => {
+  const allow = (effect: string): BlockProject => {
     checkActive();
-    if (!scope.effects.includes(`artifact-store:${access}`))
+    if (!scope.effects.includes(effect))
       refuse(
         "EFFECT_UNDECLARED",
-        `This artifact store method requires artifact-store:${access}`,
+        `This artifact store method requires ${effect}`,
       );
     if (!project)
       refuse("CONTEXT_MISSING", "The artifact store needs a Forge project");
-    const folder = createHash("sha256")
-      .update(JSON.stringify([namespace, project]))
-      .digest("hex");
-    return privateArtifactStore(join(deviceRoot, `artifact-store-${folder}`));
+    return { namespace, project };
+  };
+  const open = (access: "read" | "write") =>
+    blockArtifactStore(deviceRoot, allow(`artifact-store:${access}`));
+  const withOffers = async <T>(
+    effect: string,
+    use: (offers: BlockOffers) => Promise<T>,
+  ): Promise<T> => {
+    const offers = deviceArtifactOffers(deviceRoot, owner.state);
+    try {
+      return await use(offers.forBlock(allow(effect), scope.signal));
+    } catch (error) {
+      checkActive();
+      throw error;
+    }
   };
   const withFiles = async <T>(
     use: (files: ProjectFileBytes) => T | Promise<T>,
@@ -207,12 +281,28 @@ export function createArtifactStoreService(
     },
     async delete(key) {
       const store = open("write");
-      try {
-        return await store.delete(key, checkActive);
-      } catch (error) {
-        checkActive();
-        return translate(error);
-      }
+      return await withOffers("artifact-store:write", async (offers) => {
+        await offers.withdrawKey(key);
+        const deleted = await store.delete(key, checkActive).catch(translate);
+        await offers.withdrawKey(key);
+        return deleted;
+      });
+    },
+    async offer(key, digest, devices) {
+      return await withOffers(SHARE_EFFECT, async (offers) => {
+        requireKnownDevices(deviceRoot, devices);
+        return shared(await offers.offer(digest, key, devices));
+      });
+    },
+    async withdraw(digest, device) {
+      return await withOffers(SHARE_EFFECT, (offers) =>
+        offers.withdraw(digest, device),
+      );
+    },
+    async offers() {
+      return await withOffers(SHARE_EFFECT, async (offers) =>
+        (await offers.list()).map(shared),
+      );
     },
   };
 }

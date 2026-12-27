@@ -157,12 +157,15 @@ cloud allows them; the records are never synced, enrolled or sent to a server.
 `forge.artifact-store@1` keeps copies of project files on this device. File bytes never pass through the block.
 Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
 
-| Method                                             | Returns                                            | Effects                              |
-| -------------------------------------------------- | -------------------------------------------------- | ------------------------------------ |
-| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read` |
-| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write` |
-| `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                |
-| `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`               |
+| Method                                             | Returns                                            | Effects                                 |
+| -------------------------------------------------- | -------------------------------------------------- | --------------------------------------- |
+| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read`    |
+| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write`    |
+| `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                   |
+| `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`                  |
+| `offer(key, digest, devices)`                      | `{ digest, key, size, devices }`                   | `external:share-artifacts-with-devices` |
+| `withdraw(digest, device?)`                        | whether an offer changed                           | `external:share-artifacts-with-devices` |
+| `offers()`                                         | the block's own offers                             | `external:share-artifacts-with-devices` |
 
 `key` is a lowercase version 4 UUID. `path` follows the `forge.files@1` rules: relative to the project, a regular file,
 no `..` and no links. Git's and Forge's own folders are refused. `getFile` only creates a new file, and a failed or
@@ -176,8 +179,13 @@ UTF-8 without a NUL byte; anything else is stored unchecked with `scanned: false
 runs out the call fails and stores nothing.
 
 Each block id sees only its own bytes in the current project. A missing key and a key that belongs to another block or
-project look the same. A project connected to Forge cloud works the same: the bytes stay on this device and nothing is
-sent. The store records no names: the block owns those.
+project look the same. A project connected to Forge cloud works the same: the bytes stay on this device unless the
+block offers them to another one, and nothing is sent to the cloud. The store records no names: the block owns those.
+
+`offer` lets the named devices download one stored artifact of up to 16 MiB. Each device must be a peer in this
+device's settings, and at most 64 can share one artifact. Offering again adds devices. `withdraw` stops one device, or
+all when none is named. A block can offer, list and withdraw only its own artifacts in the current project. Deleting an
+artifact withdraws its offers. This effect is separate because it lets bytes leave the device.
 
 ## Verified receipts
 
