@@ -8,7 +8,7 @@ import {
   WORKER_FORMAT_VERSION,
 } from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { digestValue } from "../../src/core/config/pointer.ts";
+import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
 import { fail, statusOf, type ServeReply } from "../../src/serve/errors.ts";
 import type {
@@ -94,6 +94,7 @@ import {
 } from "./v3-authority.ts";
 import {
   COMMITS,
+  ROOT,
   hasV3Root,
   leaseV3,
   provisionV3,
@@ -340,14 +341,29 @@ function epochFor(state: HostState, image: V3Image): string {
   return `sha256:${createHash("sha256").update(`${base}:${salt}`, "utf8").digest("hex")}`;
 }
 
-function durableHeadOf(db: SqlDatabase, image: V3Image): number | undefined {
+const rootBodies = new WeakMap<V3Image["root"], string>();
+
+function rootBodyOf({ root }: V3Image): string {
+  let body = rootBodies.get(root);
+  if (body === undefined) {
+    body = canonicalJson(root);
+    rootBodies.set(root, body);
+  }
+  return body;
+}
+
+function isDurable(db: SqlDatabase, image: V3Image): boolean {
   try {
     const row = db.get(
-      `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
+      `SELECT (SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1) AS sequence FROM ${ROOT} WHERE id=1 AND body=?`,
+      [rootBodyOf(image)],
     );
-    return Math.max(image.root.coveredHead, Number(row?.sequence ?? 0));
+    return (
+      row !== undefined &&
+      Math.max(image.root.coveredHead, Number(row.sequence ?? 0)) === image.head
+    );
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -628,7 +644,7 @@ function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
   if (
     state.image === undefined ||
     state.image.stale ||
-    durableHeadOf(db, state.image) !== state.image.head
+    !isDurable(db, state.image)
   )
     return adoptRecoveredImage(state, recoverV3(db, seal, checkFor(db)));
   return state.image;
@@ -668,6 +684,10 @@ async function checkpointDb(
   minimumBuckets?: number,
 ) {
   const beforeHead = state.image?.head;
+  if (state.image !== undefined && !isDurable(db, state.image)) {
+    state.clearedHead = beforeHead;
+    state.image = undefined;
+  }
   return guardedCheckpoint(state.storage, () =>
     checkpointV3(
       db,
@@ -1154,29 +1174,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const seal = sealFor(sealText);
       const state = stateFor(db);
       state.project = project;
-      let image = imageFor(state.db, seal, state);
+      const image = imageFor(state.db, seal, state);
       let epoch: string;
       try {
         epoch = epochFor(state, image);
       } catch {
         return { kind: "restored" };
-      }
-      const durableHead = durableHeadOf(state.db, image);
-      if (durableHead === undefined || durableHead !== image.head) {
-        let durable: V3Image;
-        try {
-          durable = recoverV3(state.db, seal, checkFor(state.db));
-        } catch {
-          return { kind: "restored" };
-        }
-        if (durable.head !== image.head) {
-          image = adoptRecoveredImage(state, durable);
-          try {
-            epoch = epochFor(state, image);
-          } catch {
-            return { kind: "restored" };
-          }
-        }
       }
       if (hello.epoch !== "" && hello.epoch !== epoch)
         return { kind: "restored" };
