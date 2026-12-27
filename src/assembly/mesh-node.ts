@@ -79,18 +79,57 @@ export interface MeshListener {
 export async function listenMesh(
   config: MeshNodeConfig,
   { privateKey, handle }: Pick<MeshAnswer, "privateKey" | "handle">,
-  deps: { port: number; timeoutMs?: number; limits?: MeshLimits },
+  deps: {
+    current?: () => MeshNodeConfig;
+    port: number;
+    timeoutMs?: number;
+    limits?: MeshLimits;
+  },
   signal: AbortSignal,
 ): Promise<MeshListener> {
   const { role } = config;
   if (!config.enabled || role === "off") throw refused("Mesh is off");
   signal.throwIfAborted();
-  const lookup = (nodeId: string) => activePeer(config, nodeId);
-  const answer = { role, privateKey, lookup, handle };
+  const current = deps.current ?? (() => config);
   const ended = new AbortController();
   const closed = Promise.withResolvers<void>();
   const server = createServer((socket) => {
     const { timeoutMs = 1500, limits } = deps;
+    let pinned: ReturnType<typeof activePeer>;
+    function checkTrust() {
+      if (!pinned) throw refused("Unknown device");
+      const peer = activePeer(current(), pinned.nodeId);
+      if (
+        peer?.role !== pinned.role ||
+        peer.publicKeyPem !== pinned.publicKeyPem
+      )
+        throw refused("Device trust changed");
+    }
+    function lookup(nodeId: string) {
+      pinned = activePeer(current(), nodeId);
+      if (pinned && deps.current) {
+        const monitor = setInterval(() => {
+          try {
+            checkTrust();
+          } catch {
+            socket.destroy();
+          }
+        }, 100);
+        socket.once("close", () => clearInterval(monitor));
+      }
+      return pinned;
+    }
+    const answer: MeshAnswer = {
+      role,
+      privateKey,
+      lookup,
+      async handle(...args) {
+        checkTrust();
+        const reply = await handle(...args);
+        checkTrust();
+        return reply;
+      },
+    };
     void acceptMeshExchange(
       socket,
       answer,

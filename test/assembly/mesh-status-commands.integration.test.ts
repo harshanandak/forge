@@ -273,3 +273,94 @@ test("a device that trusts nobody cannot ask", async () => {
     error: { code: "INPUT_INVALID" },
   });
 });
+
+const removeLaptop = ["mesh", "untrust", "laptop"];
+test("mesh untrust leaves settings intact for an unknown name", async () => {
+  await trustBothWays(4820);
+  const before = settings();
+  expect(await desk.run("mesh", "untrust", "missing")).toMatchObject({
+    error: {
+      code: "INPUT_INVALID",
+      message: "No trusted device is named missing.",
+    },
+  });
+  expect(settings()).toBe(before);
+});
+
+test.if(posix)(
+  "mesh untrust needs confirmation and repeating it changes nothing",
+  async () => {
+    await trustBothWays(4820);
+    const before = settings();
+    expect(await desk.typed(removeLaptop, "refuse")).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(settings()).toBe(before);
+    expect(await desk.typed(removeLaptop)).toMatchObject({
+      ok: true,
+      result: { name: "laptop" },
+    });
+    const removed = settings();
+    expect(readMeshNodeConfig(desk.root).peers).toEqual([]);
+    expect(await desk.typed(removeLaptop)).toMatchObject({
+      error: { code: "INPUT_INVALID" },
+    });
+    expect(settings()).toBe(removed);
+  },
+);
+
+test.if(posix)(
+  "two simultaneous removals preserve unrelated trust",
+  async () => {
+    await trustBothWays(4820);
+    for (const name of ["tablet", "phone"]) {
+      const text = await key(fleet.device(name), name, "worker");
+      expect(
+        await desk.typed(trust().with(2, name).with(6, text)),
+      ).toMatchObject({ ok: true });
+    }
+    const results = await Promise.all([
+      desk.typed(removeLaptop),
+      desk.typed(["mesh", "untrust", "tablet"]),
+    ]);
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(readMeshNodeConfig(desk.root).peers.map((p) => p.nodeId)).toEqual([
+      "phone",
+    ]);
+  },
+);
+
+test.if(posix)(
+  "one listener refuses the removed key and accepts only the new key for that name",
+  async () => {
+    const port = await pickFreePort();
+    const { deskKey } = await trustBothWays(port);
+    const replacement = fleet.device("replacement");
+    const replacementKey = await key(replacement, "laptop", "worker");
+    save(
+      replacement,
+      {
+        nodeId: "desk",
+        role: "hub",
+        publicKeyPem: pem(deskKey),
+        lan: { host: "127.0.0.1", port },
+      },
+      true,
+    );
+    const listener = await desk.listen("--port", String(port));
+    const ask = (device: Device) => device.run("mesh", "status", "desk");
+    expect(await ask(laptop)).toMatchObject({ ok: true });
+    expect(await desk.typed(removeLaptop)).toMatchObject({ ok: true });
+    expect(await ask(laptop)).toMatchObject({
+      error: { code: "AUTH_FORBIDDEN" },
+    });
+    expect(await desk.typed(trust().with(6, replacementKey))).toMatchObject({
+      ok: true,
+    });
+    expect(await ask(replacement)).toMatchObject({ ok: true });
+    expect(await ask(laptop)).toMatchObject({
+      error: { code: "AUTH_FORBIDDEN" },
+    });
+    await listener.stop();
+  },
+);

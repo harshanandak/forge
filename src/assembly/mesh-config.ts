@@ -46,6 +46,13 @@ function checkDeviceDirectory(deviceRoot: string, created = false): void {
   )
     invalidMeshConfig();
 }
+export function hasMeshNodeConfig(deviceRoot: string): boolean {
+  try {
+    return !!inspect(join(deviceRoot, file));
+  } catch {
+    return invalidMeshConfig();
+  }
+}
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {

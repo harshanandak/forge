@@ -17,7 +17,11 @@ import type { Warning } from "../generated/types.ts";
 import { agentSession, consumeOwnerApproval } from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
 import { answerByStart } from "./mesh-answer.ts";
-import { readMeshNodeConfig, writeMeshNodeConfig } from "./mesh-config.ts";
+import {
+  hasMeshNodeConfig,
+  readMeshNodeConfig,
+  writeMeshNodeConfig,
+} from "./mesh-config.ts";
 import { meshIdentity, type MeshKey, withMeshLock } from "./mesh-identity.ts";
 import { listenMesh, type MeshNodeDeps, peerRoutes } from "./mesh-node.ts";
 import {
@@ -212,6 +216,41 @@ const trust: Run = async (args, { request, paths }) => {
   return { ...result, saved: before ? "replaced" : "added" };
 };
 
+const untrust: Run = async ({ name }, { request, paths }) => {
+  const { deviceRoot } = paths;
+  const find = (config: MeshNodeConfig) =>
+    config.peers.find((peer) => peer.nodeId === name);
+  const before = hasMeshNodeConfig(deviceRoot)
+    ? await withMeshLock(deviceRoot, () => find(readMeshNodeConfig(deviceRoot)))
+    : undefined;
+  if (!before)
+    refuse("INPUT_INVALID", `No trusted device is named ${String(name)}.`);
+  const ask = `Stop trusting ${before.nodeId} and close its connections on this device.`;
+  const approval = await paths.attendedApproval?.(ask, ask);
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person can remove a trusted device. Nothing was changed.",
+      {
+        repair: "Run forge mesh untrust yourself in a terminal and confirm it.",
+      },
+    );
+  await withMeshLock(deviceRoot, () => {
+    const current = readMeshNodeConfig(deviceRoot);
+    const peer = find(current);
+    if (!isDeepStrictEqual(peer, before))
+      refuse(
+        "INPUT_CONFLICT",
+        "The trusted device changed while you were confirming. Run it again.",
+      );
+    writeMeshNodeConfig(deviceRoot, {
+      ...current,
+      peers: current.peers.filter((entry) => entry !== peer),
+    });
+  });
+  return { name };
+};
+
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 async function untilStopped<T>(
   parent: AbortSignal | undefined,
@@ -262,7 +301,11 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
     const listener = await listenMesh(
       config,
       { privateKey, handle },
-      { port: Number(port), limits: meshStatusLimits },
+      {
+        port: Number(port),
+        limits: meshStatusLimits,
+        current: () => readMeshNodeConfig(deviceRoot),
+      },
       signal,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE") throw error;
@@ -308,6 +351,7 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
+  ["mesh.untrust", handler(untrust)],
   ["mesh.listen", handler(listen)],
   ["mesh.status", handler(status)],
 ]);
