@@ -1,26 +1,45 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
 import { folderArtifactStore } from "../adapters/fs/artifact-fs/index.ts";
+import {
+  MAX_PROJECT_FILE_BYTES,
+  openProjectFileBytes,
+  type ProjectFileBytes,
+} from "../adapters/fs/clone-files.ts";
+import { classify } from "../core/classify/classify.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { BlobError } from "../ports/artifact-store.ts";
+import type { OwnedHandle } from "../ports/lifetime.ts";
+import { scanLong } from "./mirror-filter-repeats.ts";
+import type { FilesService } from "./providers.ts";
 
-export const MAX_ARTIFACT_BYTES: number = 32 * 1024 * 1024;
+export const MAX_ARTIFACT_BYTES: number = MAX_PROJECT_FILE_BYTES;
 
 export interface ArtifactLimits {
-  readonly expectedDigest: string;
   readonly maxBytes: number;
 }
+export interface ArtifactReadLimits extends ArtifactLimits {
+  readonly expectedDigest: string;
+}
+export interface StoredArtifact {
+  readonly digest: string;
+  readonly size: number;
+  readonly created: boolean;
+  readonly scanned: boolean;
+}
 export interface ArtifactStoreService {
-  put(
+  putFile(
     key: string,
-    data: string,
+    path: string,
     limits: ArtifactLimits,
-  ): Promise<{ digest: string; size: number; created: boolean }>;
-  get(
+  ): Promise<StoredArtifact>;
+  getFile(
     key: string,
-    limits: ArtifactLimits,
-  ): Promise<{ size: number; data: string }>;
+    path: string,
+    limits: ArtifactReadLimits,
+  ): Promise<{ size: number }>;
   stat(key: string): Promise<{ size: number } | undefined>;
   delete(key: string): Promise<boolean>;
 }
@@ -31,28 +50,37 @@ interface Owner {
   readonly project: string | undefined;
   readonly cloudBound: boolean;
   readonly platform?: NodeJS.Platform;
+  openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
 
-function enforced(limits: ArtifactLimits, signal: AbortSignal) {
-  const { expectedDigest, maxBytes } = limits;
-  if (!/^sha256:[a-f0-9]{64}$/.test(expectedDigest))
-    refuse("INPUT_INVALID", "Artifact bytes need their expected sha256 digest");
-  return {
-    expectedDigest,
-    maxBytes: Math.min(maxBytes, MAX_ARTIFACT_BYTES),
-    signal,
-  };
+const capped = (limits: ArtifactLimits) =>
+  Math.min(limits.maxBytes, MAX_ARTIFACT_BYTES);
+
+function utf8Text(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
-function decode(data: string, maxBytes: number): Buffer {
-  if (typeof data !== "string")
-    refuse("INPUT_INVALID", "Artifact bytes must be base64 text");
-  if (data.length > Math.ceil(maxBytes / 3) * 4)
-    refuse("LIMIT_EXCEEDED", "Artifact is larger than its size limit");
-  const bytes = Buffer.from(data, "base64");
-  if (bytes.toString("base64") !== data)
-    refuse("INPUT_INVALID", "Artifact bytes must be base64 text");
-  return bytes;
+async function secretFree(bytes: Uint8Array, checkActive: () => void) {
+  const text = utf8Text(bytes);
+  if (text === undefined) return false;
+  const windows: string[] = [];
+  scanLong(text, (window) => windows.push(window));
+  for (const window of windows) {
+    checkActive();
+    if (classify(window).label === "secret-denied")
+      refuse(
+        "SECRET_FOUND",
+        "This file looks like it contains a secret or personal data, so it was not stored",
+      );
+    await turn();
+  }
+  checkActive();
+  return true;
 }
 
 function translate(error: unknown): never {
@@ -77,9 +105,14 @@ export function createArtifactStoreService(
   owner: Owner,
 ): ArtifactStoreService {
   const { deviceRoot, namespace, project, platform = process.platform } = owner;
-  const open = (access: "read" | "write") => {
+  const checkActive = () => {
     if (scope.signal.aborted)
       refuse("SERVICE_EXPIRED", "Invocation was cancelled");
+    if ((scope.deadlineNow ?? Date.now)() >= scope.deadline)
+      refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
+  };
+  const open = (access: "read" | "write") => {
+    checkActive();
     if (!scope.effects.includes(`artifact-store:${access}`))
       refuse(
         "EFFECT_UNDECLARED",
@@ -99,19 +132,61 @@ export function createArtifactStoreService(
       .digest("hex");
     return folderArtifactStore(join(deviceRoot, `artifact-store-${folder}`));
   };
+  const withFiles = async <T>(
+    use: (files: ProjectFileBytes) => T | Promise<T>,
+  ): Promise<T> => {
+    const lease = await owner.openFiles();
+    try {
+      const { project: root, git, common } = lease.value.roots;
+      const files = openProjectFileBytes(
+        {
+          projectRoot: root,
+          gitDirectory: git,
+          commonDirectory: common,
+          read: scope.effects.includes("files:read"),
+          write: scope.effects.includes("files:write"),
+          signal: scope.signal,
+          get deadline() {
+            return scope.deadline;
+          },
+          ...(scope.deadlineNow && { deadlineNow: scope.deadlineNow }),
+        },
+        [deviceRoot],
+      );
+      return await use(files);
+    } catch (error) {
+      checkActive();
+      return translate(error);
+    } finally {
+      await lease.close();
+    }
+  };
   return {
-    async put(key, data, limits) {
+    async putFile(key, path, limits) {
       const store = open("write");
-      const options = enforced(limits, scope.signal);
-      const bytes = decode(data, options.maxBytes);
-      return await store.put(key, bytes, options).catch(translate);
+      return await withFiles(async (files) => {
+        const maxBytes = capped(limits);
+        const bytes = files.read(path, maxBytes);
+        if (!bytes) refuse("NOT_FOUND", "Project file not found");
+        const scanned = await secretFree(bytes, checkActive);
+        const expectedDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+        const { signal } = scope;
+        const options = { expectedDigest, maxBytes, signal };
+        return { ...(await store.put(key, bytes, options)), scanned };
+      });
     },
-    async get(key, limits) {
+    async getFile(key, path, limits) {
       const store = open("read");
-      const { size, body } = await store
-        .get(key, enforced(limits, scope.signal))
-        .catch(translate);
-      return { size, data: Buffer.from(body).toString("base64") };
+      const { expectedDigest } = limits;
+      if (!/^sha256:[a-f0-9]{64}$/.test(expectedDigest))
+        refuse("INPUT_INVALID", "An artifact copy needs its sha256 digest");
+      return await withFiles(async (files) => {
+        const { signal } = scope;
+        const options = { expectedDigest, maxBytes: capped(limits), signal };
+        const { size, body } = await store.get(key, options);
+        files.create(path, body);
+        return { size };
+      });
     },
     async stat(key) {
       const found = await open("read").stat(key).catch(translate);

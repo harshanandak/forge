@@ -5068,6 +5068,7 @@ async function assemble(
                     cloudBound:
                       cloudBinding(root, location, undefined, stateRoot)
                         .kind === "bound",
+                    openFiles: () => providers.openFiles(scope),
                   });
                   continue;
                 }

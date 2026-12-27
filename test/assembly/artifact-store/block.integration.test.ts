@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -15,16 +17,15 @@ import { createAssembly, localContext } from "../../../src/assembly/index.ts";
 import { relay } from "../../fixtures/owner-approval.ts";
 
 const posixTest = process.platform === "win32" ? test.skip : test;
-const effects = ["artifact-store:read", "artifact-store:write"];
+const effects = [
+  "artifact-store:read",
+  "artifact-store:write",
+  "files:read",
+  "files:write",
+];
 const bytes = Buffer.from([0, 255, 137, 80, 78, 71]);
-const input = {
-  key: randomUUID(),
-  data: bytes.toString("base64"),
-  limits: {
-    expectedDigest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
-    maxBytes: 100,
-  },
-};
+const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const input = { key: randomUUID(), output: "first.png" };
 
 function writeBlock(root: string, name: string) {
   const folder = join(root, name);
@@ -62,8 +63,11 @@ function writeBlock(root: string, name: string) {
     join(folder, "entry.cjs"),
     `module.exports = { "${op}": async ({ input, services: { store } }) => {
       const before = await store.stat(input.key);
-      const put = await store.put(input.key, input.data, input.limits);
-      const got = await store.get(input.key, input.limits);
+      const put = await store.putFile(input.key, "shot.png", { maxBytes: 100 });
+      const got = await store.getFile(input.key, input.output, {
+        expectedDigest: put.digest,
+        maxBytes: 100,
+      });
       return { before: before ?? null, put, got };
     } };`,
   );
@@ -72,6 +76,8 @@ function writeBlock(root: string, name: string) {
 async function project(bound = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "artifact-block-")));
   const id = randomUUID();
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(join(root, "shot.png"), bytes);
   mkdirSync(join(root, ".forge"));
   writeFileSync(
     join(root, ".forge/project.json"),
@@ -121,6 +127,7 @@ async function project(bound = false) {
   const stored = () =>
     readdirSync(deviceRoot).filter((name) => name.startsWith("artifact-store"));
   return {
+    root,
     assembly,
     invoke,
     install,
@@ -145,15 +152,17 @@ posixTest(
       ok: true,
       result: {
         before: null,
-        put: { size: bytes.length, created: true },
-        got: { size: bytes.length, data: input.data },
+        put: { digest, size: bytes.length, created: true, scanned: false },
+        got: { size: bytes.length },
       },
     };
     expect(await f.invoke("first.trip", input)).toMatchObject(trip);
+    expect(readFileSync(join(f.root, "first.png"))).toEqual(bytes);
     await (
       await f.install("second")
     )();
-    expect(await f.invoke("second.trip", input)).toMatchObject(trip);
+    const other = { ...input, output: "second.png" };
+    expect(await f.invoke("second.trip", other)).toMatchObject(trip);
     expect(f.stored()).toHaveLength(2);
   },
   30_000,

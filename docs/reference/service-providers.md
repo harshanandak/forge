@@ -144,18 +144,28 @@ selected bytes, not an atomic repository-wide snapshot; callers recheck before a
 
 ## Artifact store
 
-`forge.artifact-store@1` keeps a block's binary bytes on this device. Its methods are `put(key, data, limits)`,
-`get(key, limits)`, `stat(key)` and `delete(key)`. `key` is a lowercase version 4 UUID and `data` is base64 text,
-because byte arrays do not cross the captured VM boundary. `put` and `delete` require `artifact-store:write`; `get` and
-`stat` require `artifact-store:read`. The owner grants both with `forge config grant`.
+`forge.artifact-store@1` keeps copies of project files on this device. File bytes never pass through the block.
+Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
 
-`limits` is `{ expectedDigest, maxBytes }` and is always required. `expectedDigest` is `sha256:` plus lowercase hex and is
-checked on every write and read. `maxBytes` can lower the 32 MiB cap but not raise it. `put` with an existing key returns
-`created: false` when the bytes match and refuses different bytes.
+| Method                                             | Returns                              | Effects                              |
+| -------------------------------------------------- | ------------------------------------ | ------------------------------------ |
+| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned }` | `artifact-store:write`, `files:read` |
+| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                           | `artifact-store:read`, `files:write` |
+| `stat(key)`                                        | `{ size }` or `undefined`            | `artifact-store:read`                |
+| `delete(key)`                                      | whether bytes were removed           | `artifact-store:write`               |
+
+`key` is a lowercase version 4 UUID. `path` follows the `forge.files@1` rules: relative to the project, a regular file,
+no `..` and no links. Git's and Forge's own folders are refused. `getFile` only creates a new file, and a failed or
+cancelled copy leaves none. `maxBytes` can lower the 32 MiB cap but not raise it. `putFile` with an existing key returns
+`created: false` when the bytes match and refuses different bytes. Digests are `sha256:` plus lowercase hex.
+
+`putFile` checks text for secrets before it stores anything and refuses a match with `SECRET_FOUND`. The same rules
+refuse email addresses and phone numbers. Text means valid UTF-8 without a NUL byte; anything else is stored unchecked
+with `scanned: false`. Checking 32 MiB of text took 4 to 26 seconds in a local measurement, so give an operation that
+accepts full-size text a `timeoutMs` of 120000. When time runs out the call fails and stores nothing.
 
 Each block id sees only its own bytes in the current project. A missing key and a key that belongs to another block or
-project look the same. The store refuses cloud-bound projects and Windows. Hosted and self-hosted servers run no
-installed blocks, so they cannot reach it. The service scans nothing for secrets and records no names: the block owns those rules.
+project look the same. The store refuses cloud-bound projects and Windows. It records no names: the block owns those.
 
 ## Verified receipts
 
