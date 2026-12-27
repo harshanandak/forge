@@ -1,11 +1,10 @@
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
-import { captureBlock } from "../../core/catalog/index.ts";
 import { createConfig } from "../../core/config/index.ts";
 import type { StateOwner } from "../../core/state/index.ts";
 import { TRUST_NAMESPACE, type TrustRecord } from "../../core/trust/index.ts";
 import type { BlockSource } from "../../generated/types.ts";
-import { blockCapture, resolveConfiguredBlock } from "../capture.ts";
+import { captureOutsideBlock } from "../capture.ts";
 import { firstPartyBlocks } from "../first-party.ts";
 import { readProjectManifest } from "../project-manifest.ts";
 import { projectManifestRoot } from "../providers.ts";
@@ -55,8 +54,7 @@ function installed({ namespace, project }: Owner, from: OfferSource): boolean {
       return block === SHIPPED && source.builtin === namespace;
     if (block === SHIPPED) return false;
     try {
-      const folder = resolveConfiguredBlock(root, source);
-      const captured = captureBlock(folder, blockCapture);
+      const captured = captureOutsideBlock(root, source);
       return (
         captured.digest === block &&
         selectStateNamespace(captured, source) === namespace
