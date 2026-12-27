@@ -5158,6 +5158,7 @@ async function assemble(
                       current.document.blocks[instance]!.source,
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
+                    state: deviceState,
                     openFiles: () => providers.openFiles(scope),
                   });
                   continue;
