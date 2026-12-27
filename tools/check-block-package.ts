@@ -8,8 +8,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
 import { packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
@@ -41,10 +41,12 @@ const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
 const PACKAGE_ROOT =
   /^(?:(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/)?package\.json$/;
 const FREE_REQUIRE = "__forge_free_require__";
+const IMPORT_TEXT = "__forge_import_text__";
+const IMPORT_CALL = "__forge_import_call__";
 const entryScanner = new Bun.Transpiler({
   loader: "js",
   deadCodeElimination: false,
-  define: { require: FREE_REQUIRE },
+  define: { require: FREE_REQUIRE, [IMPORT_TEXT]: IMPORT_CALL },
 });
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -102,12 +104,15 @@ function pack(folder: string, args: readonly string[]): Packed {
 }
 
 function importProblems(entry: string, source: string): string[] {
-  const code = entryScanner.transformSync(source);
+  const marked = entryScanner
+    .transformSync(source)
+    .replace(/(?<![\w$.])import(?=\s*\()/g, IMPORT_TEXT);
+  const code = entryScanner.transformSync(marked);
   const named = entryScanner.scan(source).imports.map(({ path }) => path);
   const loaded = [
     ...code.matchAll(
       new RegExp(
-        `(?:${FREE_REQUIRE}|(?<![\\w$.])import(?=\\s*\\())\\s*(?:\\(\\s*["'\`]([^"'\`]*))?`,
+        `(?:${FREE_REQUIRE}|${IMPORT_CALL})\\s*(?:\\(\\s*["'\`]([^"'\`]*))?`,
         "g",
       ),
     ),
@@ -275,6 +280,33 @@ export function runBlockPackage(
   }
 }
 
+function withoutPaths(text: string, block: string): string {
+  const labels: readonly (readonly [string, string])[] = [
+    [block, "[block]"],
+    [resolve(import.meta.dirname, ".."), "[forge]"],
+    [tmpdir(), "[temporary folder]"],
+    [homedir(), "[home]"],
+  ];
+  const spellings = labels.flatMap(([path, label]) =>
+    [path, existsSync(path) ? realpathSync.native(path) : path].flatMap(
+      (root) =>
+        [
+          JSON.stringify(root).slice(1, -1),
+          root,
+          root.replaceAll("\\", "/"),
+          encodeURI(root.replaceAll("\\", "/")),
+        ].map((spelling) => ({ spelling, label })),
+    ),
+  );
+  return spellings
+    .toSorted((a, b) => b.spelling.length - a.spelling.length)
+    .reduce(
+      (safe, { spelling, label }) =>
+        safe.replace(new RegExp(RegExp.escape(spelling), "gi"), () => label),
+      text,
+    );
+}
+
 if (import.meta.main) {
   const [folder] = process.argv.slice(2);
   try {
@@ -284,9 +316,9 @@ if (import.meta.main) {
     const problems = blockPackageProblems(root);
     if (problems.length > 0) throw new Error(problems.join("\n"));
     runBlockPackage(root, resolve(import.meta.dirname, "../dist/bin/forge.js"));
-    console.log(`${folder} works as an installed package`);
+    console.log(`${basename(root)} works as an installed package`);
   } catch (error) {
-    console.error(messageOf(error));
+    console.error(withoutPaths(messageOf(error), resolve(folder ?? ".")));
     process.exitCode = 1;
   }
 }

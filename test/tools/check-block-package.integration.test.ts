@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -54,6 +56,36 @@ test("a comment, a string or an own name that says require is not an import", ()
   ).toEqual([]);
 }, 30_000);
 
+test("text, a template or a pattern that says import( is not an import", () => {
+  expect(
+    fixture((block) =>
+      prepend(
+        block,
+        'const a = "import("; const b = `import(${1})`; const c = /import\\(x\\)/; const d = "import(\\"yaml\\")";',
+      ),
+    ),
+  ).toEqual([]);
+}, 30_000);
+
+test("the command prints no absolute path of the block or its parent folders", () => {
+  const folder = mkdtempSync(join(tmpdir(), "forge block fixture-"));
+  work.push(folder);
+  const { status, stderr, stdout } = spawnSync(
+    process.execPath,
+    [
+      resolve(import.meta.dirname, "../../tools/check-block-package.ts"),
+      folder,
+    ],
+    { encoding: "utf8", windowsHide: true, timeout: 20_000 },
+  );
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toContain("[block]");
+  for (const path of [folder, realpathSync.native(folder), tmpdir()])
+    for (const spelling of [path, path.replaceAll("\\", "/")])
+      expect(stderr).not.toContain(spelling);
+}, 30_000);
+
 for (const [name, code, shown] of [
   ["a file outside the folder", 'require("../outside.cjs");', "../outside.cjs"],
   ["a package that is not bundled", 'require("yaml");', "yaml"],
@@ -62,6 +94,11 @@ for (const [name, code, shown] of [
   ["a renamed require", 'const load = require; load("yaml");', "a computed"],
   ["a computed require", "require(String(1));", "a computed name"],
   ["a computed dynamic import", "() => import(String(1));", "a computed name"],
+  [
+    "a computed dynamic import inside a template",
+    "() => `${import(String(1))}`;",
+    "a computed name",
+  ],
   ["a literal dynamic import", '() => import("yaml");', "yaml"],
 ] as const)
   test(`an entry that imports ${name} is refused`, () => {
