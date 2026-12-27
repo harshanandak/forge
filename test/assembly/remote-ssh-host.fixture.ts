@@ -64,8 +64,9 @@ function liveProcesses(): Map<number, LiveProcess> {
   return live;
 }
 
-function mentions(pid: number, text: string): boolean {
-  return ["cmdline", "environ"].some((part) => {
+function mentions(pid: number, text: string, sshOnly: boolean): boolean {
+  const parts = sshOnly ? ["cmdline"] : ["cmdline", "environ"];
+  return parts.some((part) => {
     try {
       return readFileSync(`/proc/${pid}/${part}`, "utf8").includes(text);
     } catch {
@@ -208,9 +209,11 @@ class Host {
     return readFileSync(`${path}.pub`, "utf8");
   }
 
-  async start(): Promise<void> {
+  private sshOnly = false;
+
+  async startSsh(): Promise<void> {
+    this.sshOnly = true;
     const sshd = tool("sshd");
-    this.servePort = await freePort();
     this.sshPort = await freePort();
     const hostKey = await this.key("host-key");
     this.file("authorized_keys", await this.key("known-key"));
@@ -250,7 +253,12 @@ class Host {
         Number(readFileSync(pidFile, "utf8")) === listener.pid
       );
     });
+  }
 
+  async start(): Promise<void> {
+    this.servePort = await freePort();
+    await this.startSsh();
+    this.sshOnly = false;
     const root = this.checkout("host", ["serve"], PROJECT_ID);
     await this.admin("init");
     await this.admin("register", "--project", PROJECT);
@@ -383,13 +391,16 @@ class Host {
 
   left(): number[] {
     return [...liveProcesses()].flatMap(([pid, { started }]) =>
-      this.owns(pid, started) || mentions(pid, this.dir) ? [pid] : [],
+      this.owns(pid, started) || mentions(pid, this.dir, this.sshOnly)
+        ? [pid]
+        : [],
     );
   }
 
   private kill(pid: number): void {
     const started = processStartTime(pid);
-    if (!mentions(pid, this.dir)) killOwned(pid, this.owned.get(pid));
+    if (!mentions(pid, this.dir, this.sshOnly))
+      killOwned(pid, this.owned.get(pid));
     else if (started === undefined) this.unread.add(pid);
     else killOwned(pid, started);
   }
