@@ -281,6 +281,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for journey exit coverage.",
   "test/core/async-handlers/windows-job.integration.test.ts":
     "Launches selected Node for windows job coverage.",
+  "test/core/l2-runtime/external-runner.integration.test.ts":
+    "Launches selected Node to run an external program block.",
   "test/core/l4-config/empty-invocation.test.ts":
     "Conservatively retains Node command/configuration literals.",
   "test/core/l4-config/node-journey.integration.test.ts":
