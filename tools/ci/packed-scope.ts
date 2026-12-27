@@ -23,7 +23,7 @@ const referenceRoots = [
 ];
 const followed = /^(?:test|tools|field-reports|cloud)\//;
 const relativeFile = /["'`](\.{1,2}\/[^"'`\s]+\.\w+)["'`]/g;
-const quotedPath = /["'`]([^"'`\s$]+?)(\/\$\{[^`\n]*)?["'`]/g;
+const quotedPath = /["'`]([^"'`\s$]{1,200}?)(\/\$\{[^`\n]*)?["'`]/g;
 
 const tracked = (pattern: string) =>
   [...new Bun.Glob(pattern).scanSync(root)].map((path) =>
