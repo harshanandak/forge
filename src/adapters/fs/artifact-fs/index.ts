@@ -85,8 +85,16 @@ function processGone(pid: number) {
   }
 }
 
+function listed(root: string) {
+  try {
+    return privateNames(root);
+  } catch {
+    return [];
+  }
+}
+
 function removeLeftovers(root: string, verify: () => void) {
-  for (const name of privateNames(root)) {
+  for (const name of listed(root)) {
     const pid = Number(stageName.exec(name)?.[1] ?? NaN);
     if (!processGone(pid)) continue;
     try {

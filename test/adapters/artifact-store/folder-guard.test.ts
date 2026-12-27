@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, test, spyOn } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -14,6 +14,7 @@ import {
   writeFileSync,
   utimesSync,
 } from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -206,6 +207,23 @@ test("a new upload removes what a stopped upload left behind and nothing else", 
     expect(f.names().sort()).toEqual([...kept, published, key].sort());
     expect((await f.store.get(published, options)).body).toEqual(data);
   } finally {
+    f.close();
+  }
+});
+
+test("an upload succeeds when the folder's names can't be listed", async () => {
+  const f = guarded();
+  const key = randomUUID();
+  const listing = spyOn(fs, "readdirSync").mockImplementation(() => {
+    throw Object.assign(new Error("refused"), { code: "EACCES" });
+  });
+  try {
+    expect(await f.store.put(key, data, options)).toMatchObject({
+      created: true,
+    });
+    expect(listing).toHaveBeenCalled();
+  } finally {
+    listing.mockRestore();
     f.close();
   }
 });
