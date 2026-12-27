@@ -48,7 +48,9 @@ node canary.ts offer --forge forge-next --project . --to laptop --machine window
 ```
 
 `--to` is the other device's Forge name. `offer` prints the `pair` command to
-type on the machine that asks. Press Enter in `offer` when `pair` is done.
+type on the machine that asks. Replace `FORGE_LAUNCHER` in the printed commands
+with the local Forge command on each machine. Press Enter in `offer` when `pair`
+is done.
 
 Both use the real Forge device folder and remove their own files, named
 `forge-canary-…`, and offers at the end or on Ctrl-C.
@@ -84,8 +86,13 @@ Today the answer is never `PASS`, because some proofs below can't run yet.
 | `no-cloud`            | The project has no Forge server or saved login. Can't see network traffic, other projects or reports.                                                                                 |
 | `device-status`       | The other device answered directly and runs the given commit.                                                                                                                         |
 | `artifact-round-trip` | A text file, a binary file and one of exactly 16 MiB arrived with the same bytes.                                                                                                     |
-| `revocation`          | A file never offered and a withdrawn one were refused. A 16 MiB copy killed halfway left no bytes or entry.                                                                           |
+| `revocation`          | A file never offered and a withdrawn one were refused. An interrupted 16 MiB copy left no entry and no extra bytes after retry.                                                       |
 | `trust-removal`       | Always not executed: removing trust needs a person. The result says what to do.                                                                                                       |
+
+`revocation` stops a fetch only if it sees a new, partially written staging file
+for that process with the expected bytes. Forge buffers the download in memory
+before staging it. This checks interruption of local storage only. If the partial
+write cannot be observed and stopped, the proof reports `NOT_EXECUTED`.
 
 `external-block` adds a block from another publisher, checks that Forge refuses
 to run it before approval and refuses to approve it without a person, then

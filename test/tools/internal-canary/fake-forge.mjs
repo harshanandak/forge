@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { hash } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { basename, join } from "node:path";
@@ -108,27 +108,47 @@ const operations = {
         "UNAVAILABLE",
         "The other device does not offer this artifact to this device. Nothing was stored.",
       );
-    const bytes = fs.readFileSync(join(store(desk), held.id));
-    if (bytes.length === LARGE) {
-      const partial = join(store(device), `.stage-${process.pid}`);
+    const source = join(store(desk), held.id);
+    if (fs.statSync(source).size === LARGE) {
+      const partial = join(
+        store(device),
+        `.stage-${process.pid}-${randomUUID()}`,
+      );
       for (const name of fs.readdirSync(store(device)))
         if (name.startsWith(".stage-") && fault !== "leaves-bytes")
           fs.rmSync(join(store(device), name));
-      fs.writeFileSync(partial, bytes.subarray(0, LARGE / 2));
       const wait = `setTimeout(() => {}, 60_000)`;
       const options = { detached: true, stdio: "ignore", windowsHide: true };
       const helper = spawn(process.execPath, ["-e", wait], options);
       const helpers = join(device, "helpers");
       fs.appendFileSync(helpers, `${helper.pid}\n`);
       const attempts = fs.readFileSync(helpers, "utf8").trim().split("\n");
-      if (attempts.length === INTERRUPTED_ATTEMPT) await once(helper, "exit");
+      const interrupt = attempts.length === INTERRUPTED_ATTEMPT;
+      const sample = join(device, "previous-prefix");
+      if (fault === "slow-start" && !interrupt)
+        fs.writeFileSync(sample, fs.readFileSync(source).subarray(0, 1024));
+      if (interrupt && fault === "slow-start") {
+        const unrelated = join(
+          store(device),
+          `.stage-${helper.pid}-${randomUUID()}`,
+        );
+        fs.renameSync(sample, unrelated);
+        fs.writeFileSync(partial, Buffer.alloc(1024));
+        await delay(2 * COPY_MS);
+        fs.rmSync(unrelated);
+        fs.rmSync(partial);
+        helper.kill("SIGKILL");
+        return keep(name, fs.readFileSync(source));
+      }
+      fs.writeFileSync(partial, fs.readFileSync(source).subarray(0, LARGE / 2));
+      if (interrupt) await once(helper, "exit");
       else {
         await delay(COPY_MS);
         helper.kill("SIGKILL");
       }
       fs.rmSync(partial);
     }
-    return keep(name, bytes);
+    return keep(name, fs.readFileSync(source));
   },
 };
 

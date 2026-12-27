@@ -129,10 +129,12 @@ test(
 const PAIR_TIMEOUT = 180_000;
 const node = Bun.which("node")!;
 const commit = "a".repeat(40);
-const pairRoot = mkdtempSync(join(tmpdir(), "canary-pair-"));
+const sandbox = mkdtempSync(join(tmpdir(), "canary-pair-"));
+const pairRoot = join(sandbox, "private launcher 493", "nested install");
+mkdirSync(pairRoot, { recursive: true });
 const fake = join(pairRoot, "fake-forge.mjs");
 copyFileSync(join(import.meta.dirname, "fake-forge.mjs"), fake);
-afterAll(() => rmSync(pairRoot, { recursive: true, force: true }));
+afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
 function command(action: string, device: string, fault = "", args = {}) {
   const root = join(pairRoot, device);
@@ -169,6 +171,45 @@ const asking = (device: string, fault = "", code = "0123456789ab") => {
   return { ...started, out, result };
 };
 
+function helperRunning(pid: number) {
+  try {
+    process.kill(pid, 0);
+    if (process.platform !== "linux") return true;
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat[stat.lastIndexOf(")") + 2] !== "Z";
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH" || code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+test.if(process.platform === "linux")(
+  "a helper awaiting reaping has exited while its parent is still running",
+  async () => {
+    const hold = `
+      const child = require("node:child_process").spawn(process.execPath, ["-e", ""]);
+      require("node:fs").writeSync(1, String(child.pid));
+      require("node:fs").readSync(0, Buffer.alloc(1));
+    `;
+    const parent = spawn(node, ["-e", hold]);
+    const closed = once(parent, "close");
+    try {
+      const message: unknown = (await once(parent.stdout, "data"))[0];
+      const pid = Number(message);
+      await until(() =>
+        readFileSync(`/proc/${pid}/stat`, "utf8").includes(") Z "),
+      );
+      expect(helperRunning(parent.pid!)).toBe(true);
+      expect(helperRunning(pid)).toBe(false);
+    } finally {
+      parent.stdin.end();
+      await closed;
+    }
+  },
+  TIMEOUT,
+);
+
 test(
   "a pair passes only when every copy, refusal and cleanup holds, and leaves nothing on either device",
   async () => {
@@ -180,6 +221,7 @@ test(
     expect(offer.seen.text).toContain('--peer desk --peer-machine "offer box"');
 
     const good = asking("laptop", "", code);
+    const slow = asking("laptop-slow", "slow-start", code);
     const expected = {
       "changed-bytes": ["artifact-round-trip", "small.txt arrived changed"],
       "never-offered": ["revocation", "answered OK, not NOT_OFFERED"],
@@ -211,7 +253,7 @@ test(
     const helpers = readFileSync(join(good.root, "helpers"), "utf8");
     expect(helpers.trim().split("\n")).toHaveLength(3);
     for (const pid of helpers.trim().split("\n"))
-      expect(() => process.kill(Number(pid), 0)).toThrow();
+      expect(helperRunning(Number(pid))).toBe(false);
 
     for (const [at, [id, sentence]] of Object.values(expected).entries()) {
       const { ended, result, seen } = bad[at]!;
@@ -223,10 +265,28 @@ test(
       });
       expect(JSON.stringify(result())).not.toMatch(/someone|desk|laptop/);
     }
+    const exit = await slow.ended;
     offer.child.stdin.write("\n");
     expect(await offer.ended, offer.seen.text).toBe(0);
     expect(offer.left()).toEqual([]);
     expect(readFileSync(join(offer.root, "offers.json"), "utf8")).toBe("[]");
+    expect(exit, slow.seen.text).toBe(2);
+    expect(
+      slow.result().proofs.find(({ id }) => id === "revocation"),
+    ).toMatchObject({
+      status: "NOT_EXECUTED",
+    });
+    const attempts = readFileSync(join(slow.root, "helpers"), "utf8")
+      .trim()
+      .split("\n");
+    expect(attempts).toHaveLength(2);
+    for (const pid of attempts) expect(helperRunning(Number(pid))).toBe(false);
+    expect(slow.left()).toEqual([]);
+    expect(offer.seen.text).not.toMatch(
+      /private launcher 493|nested install|fake-forge/,
+    );
+    expect(offer.seen.text).toContain("FORGE_LAUNCHER mesh listen");
+    expect(offer.seen.text).toContain("pair --forge FORGE_LAUNCHER --project");
   },
   PAIR_TIMEOUT,
 );
@@ -253,6 +313,10 @@ test(
       const { ended, seen, out, left } = asking(`unready-${fault}`, fault);
       expect(await ended).toBe(2);
       for (const word of words) expect(seen.text).toContain(word);
+      expect(seen.text).not.toMatch(
+        /private launcher 493|nested install|fake-forge/,
+      );
+      expect(seen.text).toContain("FORGE_LAUNCHER ");
       expect(existsSync(out)).toBe(false);
       expect(left()).toEqual([]);
     }

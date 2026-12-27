@@ -45,12 +45,33 @@ function parse(text: string): unknown {
   }
 }
 const REPLACED = /^(?:GIT_|FORGE_(?!AGENT$|HARNESS$|SESSION$))/i;
-function killTree(pid?: number) {
-  const args = ["-c", `kill -9 ${pid} $(pgrep -P ${pid})`];
-  if (process.platform !== "win32") execFile("sh", args, () => undefined);
-  else execFile("taskkill", ["/pid", `${pid}`, "/t", "/f"], () => undefined);
+async function killTree(pid: number, stillCopying: () => boolean) {
+  const run = promisify(execFile);
+  try {
+    if (process.platform === "win32")
+      await run("taskkill", ["/pid", String(pid), "/t", "/f"]);
+    else {
+      const children = await run("pgrep", ["-P", String(pid)]).catch(
+        (error: unknown) => {
+          if (field(error, "code") === 1) return { stdout: "" };
+          throw error;
+        },
+      );
+      const ids = children.stdout.match(/^[1-9]\d*$/gm) ?? [];
+      if (!stillCopying()) return false;
+      process.kill(pid, "SIGKILL");
+      for (const id of ids) process.kill(Number(id), "SIGKILL");
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
-type Own = { env: NodeJS.ProcessEnv; input?: string; killAfter?: number };
+type Own = {
+  env: NodeJS.ProcessEnv;
+  input?: string;
+  interrupt?: (pid: number) => boolean;
+};
 type Start = [cwd: string, name: string, args: string[], who?: string | Own];
 async function start(...[cwd, name, args, who = ""]: Start) {
   const script = /\.[cm]?js$/i.test(name);
@@ -71,12 +92,29 @@ async function start(...[cwd, name, args, who = ""]: Start) {
   const running = promisify(execFile)(file, [...before, ...args], options);
   const { child } = running;
   child.stdin?.on("error", () => undefined).end(real?.input);
-  const kill = () => child.exitCode === null && killTree(child.pid);
-  if (real?.killAfter) setTimeout(kill, real.killAfter);
-  return running.then(
+  const interrupt = real?.interrupt;
+  let killed: Promise<boolean> | undefined;
+  const { pid } = child;
+  const copying = () =>
+    child.exitCode === null &&
+    child.signalCode === null &&
+    !!pid &&
+    !!interrupt?.(pid);
+  const watch =
+    interrupt &&
+    setInterval(() => {
+      if (!pid || !copying()) return;
+      clearInterval(watch);
+      killed = killTree(pid, copying);
+    }, 25);
+  const result = await running.then(
     ({ stdout }) => ({ ok: true, reply: parse(stdout) }),
     (error) => ({ ok: false, reply: parse(String(field(error, "stdout"))) }),
   );
+  clearInterval(watch);
+  const stopped =
+    process.platform === "win32" || child.signalCode === "SIGKILL";
+  return { ...result, interrupted: !!(await killed) && stopped };
 }
 async function builtFrom(cwd: string, launcher: string, own?: Own) {
   const { reply } = await start(cwd, launcher, ["--version", "--json"], own);
@@ -263,10 +301,16 @@ function content(code: string, file: string) {
   return createHash("shake256", { outputLength }).update(text).digest();
 }
 async function openDevice(options: Options, code: string) {
-  const { commit = "", project = ".", machine = "", forge = "" } = options;
+  const {
+    commit = "",
+    project = ".",
+    machine = "",
+    forge: launcher = "",
+  } = options;
   must(LABEL.test(machine), "Give a short --machine label.");
-  must(!!forge && fs.existsSync(project), "Give --forge and --project.");
-  const name = /[\\/]/.test(forge) ? resolve(forge) : forge;
+  must(!!launcher && fs.existsSync(project), "Give --forge and --project.");
+  const name = /[\\/]/.test(launcher) ? resolve(launcher) : launcher;
+  const forge = "FORGE_LAUNCHER";
   const cwd = fs.realpathSync.native(project);
   const env = { ...process.env, FORGE_DAEMON: "0", FORGE_CWD: "" };
   const stop = new AbortController();
@@ -351,7 +395,7 @@ async function offer(options: Options) {
       id = field(field(result, "artifact"), "id");
       if (file !== "never-offered.txt") await share(id);
     }
-    const text = `Keep this running here in another terminal:\n  ${forge} mesh listen --port 4820\nOn the other device, in its project folder, type this with your own LABEL and RESULT.json:\n  node canary.ts pair --forge ${forge} --project . --peer ${self} --peer-machine "${device.machine}" --commit ${device.commit} --code ${code} --machine LABEL --out RESULT.json\nWhen it is done, press Enter here to remove the test files.`;
+    const text = `Replace FORGE_LAUNCHER with the Forge command on each device. Keep this running here in another terminal:\n  ${forge} mesh listen --port 4820\nOn the other device, in its project folder, type this with your own LABEL and RESULT.json:\n  node canary.ts pair --forge ${forge} --project . --peer ${self} --peer-machine "${device.machine}" --commit ${device.commit} --code ${code} --machine LABEL --out RESULT.json\nWhen it is done, press Enter here to remove the test files.`;
     console.log(text);
     process.stdin.once("data", () => stop.abort());
     setTimeout(() => stop.abort(), 360 * TURN_MS).unref();
@@ -363,25 +407,53 @@ async function offer(options: Options) {
   }
   console.log("The test files and offers are gone.");
 }
-type Asking = Device & { peer: string; times: Record<string, number> };
+type Asking = Device & { peer: string; copiedLarge?: boolean };
 const wish = ({ code, label, peer }: Asking, file: string) => ({
   digest: `sha256:${sha256(content(code, file))}`,
   device: encodeURIComponent(peer),
   name: label(file),
 });
+const deviceRoot = () =>
+  process.env.FORGE_DEVICE_ROOT || join(homedir(), ".forge");
+function watchCopy(bytes: Buffer) {
+  const cwd = deviceRoot();
+  const stages = (pid: string) =>
+    fs.globSync(`artifact-store-*/.stage-${pid}-*`, { cwd });
+  const previous = new Set(stages("*"));
+  return (pid: number) => {
+    try {
+      return stages(String(pid)).some((path) => {
+        if (previous.has(path)) return false;
+        const file = join(cwd, path);
+        const info = fs.lstatSync(file);
+        if (!info.isFile() || info.size < 64 || info.size >= bytes.length)
+          return false;
+        const partial = fs.readFileSync(file);
+        return (
+          partial.length >= 64 &&
+          partial.length < bytes.length &&
+          partial.equals(bytes.subarray(0, partial.length))
+        );
+      });
+    } catch {
+      return false;
+    }
+  };
+}
 function stored(bytes: Buffer) {
-  const root = process.env.FORGE_DEVICE_ROOT || join(homedir(), ".forge");
+  const root = deviceRoot();
   return fs
     .globSync("artifact-store-*/{*,.*}", { cwd: root })
     .map((path) => fs.readFileSync(join(root, path)).subarray(0, 64))
     .filter((first) => first.equals(bytes.subarray(0, 64))).length;
 }
 async function copy(asking: Asking, file: string) {
-  const { ask, code, cwd, label, times } = asking;
+  const { result } = await asking.ask("artifact fetch", wish(asking, file));
+  await verifyCopy(asking, file, result);
+}
+async function verifyCopy(asking: Asking, file: string, result: unknown) {
+  const { ask, code, cwd, label } = asking;
   const bytes = content(code, file);
-  const started = performance.now();
-  const { result } = await ask("artifact fetch", wish(asking, file));
-  times[file] = performance.now() - started;
   must(field(result, "created") === true, "The file was here already.");
   const id = field(field(result, "artifact"), "id");
   await ask("artifact get", { id, output: label("copy") });
@@ -401,12 +473,12 @@ async function deviceStatus({ ask, commit, peer }: Asking) {
 }
 async function roundTrip(asking: Asking) {
   for (const file of FILES) await copy(asking, file);
+  asking.copiedLarge = true;
   return "A small text file, a binary file and one of exactly 16777216 bytes arrived unchanged.";
 }
 async function revocation(asking: Asking) {
-  const { ask, clear, cwd, env, kept, name, times } = asking;
-  const { "small.txt": least, "large.bin": most } = times;
-  if (!least || !most) skip("The 16 MiB file did not arrive before.");
+  const { ask, clear, cwd, env, kept, name } = asking;
+  if (!asking.copiedLarge) skip("The 16 MiB file did not arrive before.");
   const fetch = (file: string, want: string) =>
     ask("artifact fetch", wish(asking, file), want);
   await fetch("never-offered.txt", "NOT_OFFERED");
@@ -420,16 +492,26 @@ async function revocation(asking: Asking) {
     }
   await copy(asking, "small.txt");
   const input = JSON.stringify(wish(asking, "large.bin"));
-  const own = { env, input, killAfter: (least + most) / 2 };
+  const own = {
+    env,
+    input,
+    interrupt: watchCopy(content(asking.code, "large.bin")),
+  };
   const args = ["artifact", "fetch", "--input", "-"];
-  const { reply } = await start(cwd, name, args, own);
-  if (reply) skip("Refusals work, but the copy was too quick to stop.");
+  const { ok, reply, interrupted } = await start(cwd, name, args, own);
+  if (ok) {
+    await verifyCopy(asking, "large.bin", field(reply, "result"));
+    skip("Refusals work, but no partial copy was observed and stopped.");
+  }
+  must(!reply, "The large copy failed before it could be stopped.");
   must(!(await kept()).length, "A stopped copy is in the list.");
   await copy(asking, "large.bin");
-  return "A file never offered and a withdrawn one were refused. A 16 MiB copy killed halfway left nothing after the next copy.";
+  if (!interrupted)
+    skip("The interruption of a partial copy could not be confirmed.");
+  return "A file never offered and a withdrawn one were refused. A 16 MiB copy stopped during staging left nothing after the next copy.";
 }
 const REMOVAL =
-  "Needs a person: on the other device, delete this device from mesh-node.json and restart forge mesh listen. Then forge mesh status PEER must answer AUTH_FORBIDDEN here.";
+  "Needs a person: on the other device, delete this device from mesh-node.json and restart FORGE_LAUNCHER mesh listen. Then FORGE_LAUNCHER mesh status PEER must answer AUTH_FORBIDDEN here.";
 export const pairProofs: readonly Proof<Asking>[] = [
   ["no-cloud", "The project uses no Forge server.", cloudOff],
   ["device-status", "The other device runs the approved build.", deviceStatus],
@@ -446,7 +528,7 @@ async function pair(options: Options) {
   const { ask, clear, commit, machine, steps } = device;
   const { code: state } = await ask("mesh status", { name: peer }, "ANY");
   must(state === "OK", steps[state] ?? `forge mesh status answered ${state}.`);
-  const asking = { ...device, peer, times: {} };
+  const asking = { ...device, peer };
   const results = await runProofs(pairProofs, asking).finally(clear);
   must(!device.stop.signal.aborted, "Stopped. No result was saved.");
   const report = { machine, peer: other, commit, proofs: results };
