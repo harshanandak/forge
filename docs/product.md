@@ -265,6 +265,7 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `block.enroll` · CLI `forge block enroll` · MCP human-only
 - `forge/core` / `block.new` · CLI `forge block new` · MCP conditional `block_new`
 - `forge/core` / `block.reconcile` · CLI `forge block reconcile` · MCP human-only
+- `forge/core` / `block.remove` · CLI `forge block remove` · MCP conditional `block_remove`
 - `forge/core` / `block.revoke` · CLI `forge block revoke` · MCP human-only
 - `forge/core` / `block.withdraw` · CLI `forge block withdraw` · MCP human-only
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/block-remove.input.json",
+  "type": "object",
+  "required": ["name"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "dryRun": { "type": "boolean" },
+    "expectRevision": {
+      "$ref": "../../../../schemas/common.json#/$defs/Digest"
+    }
+  },
+  "additionalProperties": false
+}

@@ -205,10 +205,11 @@ export function encodeDocument(
   before: JsonObject = emptyDocument(),
   warn?: (message: string) => void,
   limits: ParseLimits = DEFAULT_PARSE_LIMITS,
+  keepFile = false,
 ): Uint8Array | null {
   if (original !== undefined && jsonEqual(before, document))
     return new TextEncoder().encode(original);
-  if (configuresNothing(document)) return null;
+  if (!keepFile && configuresNothing(document)) return null;
   const valid = (text: string): boolean => {
     const parsed = codec.decode(text, limits);
     return (

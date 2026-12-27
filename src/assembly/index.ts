@@ -25,6 +25,7 @@ import {
   type Enforcer,
   type LawsReport,
   schemaDeclares,
+  type RemoveBlockResult,
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
@@ -1548,6 +1549,16 @@ async function assemble(
       }),
       values: show.effective.values,
     };
+  }
+  async function removeBlock(
+    call: CallScope,
+    handler: (input: unknown) => unknown,
+    input: Record<string, unknown>,
+  ) {
+    const { keptAfterRemoval } = await import("./block-remove.ts");
+    const removed = handler(input) as RemoveBlockResult;
+    const capture = (source: BlockSource) => call.captured(source);
+    return { ...removed, kept: keptAfterRemoval(removed.source, capture) };
   }
   function mcpConfig(call: CallScope): ShowResult {
     let show: ShowResult;
@@ -3139,7 +3150,8 @@ async function assemble(
           if (
             request.dryRun &&
             entry.declaration.effects.length &&
-            request.op !== "project.up"
+            request.op !== "project.up" &&
+            request.op !== "block.remove"
           )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
@@ -3415,7 +3427,13 @@ async function assemble(
             if (request.op === "config.show" || request.op === "laws.check")
               await ensureTrust(false);
             checkCancellation(signal);
-            const handled = configHandler(request.input);
+            const handled =
+              request.op === "block.remove"
+                ? await removeBlock(call, configHandler, {
+                    ...input,
+                    dryRun: request.dryRun === true || input.dryRun === true,
+                  })
+                : configHandler(request.input);
             const deviceOnly = !call.inProject && !record(handled)?.configured;
             const current =
               request.op === "config.show" && !(input.invocation && deviceOnly)

@@ -228,6 +228,14 @@ The folder needs a `package.json` with a `name`, the manifest's `version`,
 Install scripts are refused, and so is any `require` or `import` left in `entry`.
 `docs.json` needs an example for one operation that runs in that project.
 
+## Remove a block
+
+`npx forge block remove <name>` takes the custom block under that key out of
+`.forge/config.yaml`, even when its files are missing. It is refused while another
+block, a value or a law names it. `--dry-run` shows the change; pass its
+`previousRevision` as `--expect-revision` to refuse a file edited in between. Files,
+records and approvals stay; `kept` lists them. Over MCP, set `mcp.expose: [block.remove]`.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
