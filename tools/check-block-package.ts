@@ -51,7 +51,7 @@ const entryScanner = new Bun.Transpiler({
   define: { require: FREE_REQUIRE, [IMPORT_TEXT]: IMPORT_CALL },
 });
 const packageName = (id: string): string =>
-  `@${id}`.replace(FOREIGN_SCOPE, "@southbrick/forge-block-");
+  `@${id}`.replace(/^@(?:forge|southbrick)\//, "@southbrick/forge-block-");
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const readJson = <T>(path: string): T =>

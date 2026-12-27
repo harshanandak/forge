@@ -198,6 +198,14 @@ test("a package name in the npm scope of another company is refused", () => {
   expect(missing.join()).toContain('"name":"@southbrick/forge-block-hello"');
 }, 30_000);
 
+test("a block of ours without a package.json is told our package name", () => {
+  const missing = fixture((block) => {
+    edit(block, "forge.block.json", { id: "southbrick/hello" });
+    rmSync(join(block, "package.json"));
+  });
+  expect(missing.join()).toContain('"name":"@southbrick/forge-block-hello"');
+}, 30_000);
+
 test("a block without a package.json is refused with one to add", () => {
   const [problem, ...more] = fixture((block) =>
     rmSync(join(block, "package.json")),
