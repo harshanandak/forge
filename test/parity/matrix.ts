@@ -483,7 +483,7 @@ export const MATRIX: readonly Step[] = [
   },
 ];
 
-export const HUMAN_REMOTE = ["status", "provision", "revoke", "hold"];
+export const HUMAN_REMOTE = ["dump", "status", "provision", "revoke", "hold"];
 
 export const ONLY: Readonly<
   Record<Group, readonly { reason: string; tools: readonly string[] }[]>

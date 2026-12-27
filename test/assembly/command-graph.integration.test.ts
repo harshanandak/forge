@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "beb5a4b5383ec0d8839435f3dbb19750088f80c18044df435f6f6cb0304a083b",
+      "0668285cf8ff613954aa0371b53f49ed1bc17f9a605df46156e6c0b5fdc0dd42",
     );
   } finally {
     removeQuietly(root);
@@ -217,7 +217,7 @@ test("root JSON help preserves the full catalog contract apart from block code d
     expect(
       sha(help.replace(digest, '"sha256:block"')),
       "Full JSON help contract",
-    ).toBe("353f478cafa5a77709d67d5fe439b88f4d2c7ed3d25864c6f72c8e2c131bf83b");
+    ).toBe("1f866c4f79f107e71a30998566f5d1d595b4ffaad08da4d7a78101d66c8079ed");
   } finally {
     removeQuietly(root);
   }

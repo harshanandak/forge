@@ -753,6 +753,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-dump",
+          "cli": "forge remote dump",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-provision",
           "cli": "forge remote provision",
           "mcp": { "exposure": "human-only" }

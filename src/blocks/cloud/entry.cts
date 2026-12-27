@@ -10,7 +10,7 @@ interface CloudCall {
       remoteStatus(input: unknown): Promise<unknown>;
       remoteDisconnect(input: unknown): Promise<unknown>;
       remoteAdmin(
-        route: "devices" | "revoke" | "status",
+        route: "devices" | "revoke" | "status" | "dump",
         input: unknown,
       ): Promise<unknown>;
       remoteHold(input: unknown): Promise<unknown>;
@@ -30,6 +30,8 @@ module.exports = {
       : call.services.cloud.remoteStatus(call.input),
   "cloud.remote-disconnect": (call: CloudCall) =>
     call.services.cloud.remoteDisconnect(call.input),
+  "cloud.remote-dump": (call: CloudCall) =>
+    call.services.cloud.remoteAdmin("dump", call.input),
   "cloud.remote-provision": (call: CloudCall) =>
     call.services.cloud.remoteAdmin("devices", call.input),
   "cloud.remote-revoke": (call: CloudCall) =>
