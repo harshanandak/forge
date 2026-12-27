@@ -6,7 +6,11 @@ import {
 import type {
   BoardHttpListener,
   BoardHttpResponse,
+  BoardHttpServer,
+  ManagedBoardHttpListener,
 } from "../../ports/board-http.ts";
+
+type Connection = IncomingMessage["socket"];
 
 const bodyLimit = 1024 * 1024;
 const rawHeaderLimit = 1000 * 2;
@@ -44,7 +48,7 @@ async function readBody(input: IncomingMessage): Promise<Buffer | undefined> {
   return Buffer.concat(chunks, length);
 }
 
-function write(
+function send(
   output: ServerResponse,
   { status, body }: BoardHttpResponse,
 ): void {
@@ -58,31 +62,47 @@ function write(
     .end(json);
 }
 
-function reject(
-  output: ServerResponse,
+function rejection(
   status: number,
   code: string,
   message: string,
-): void {
-  write(output, { status, body: { error: { code, message } } });
+): BoardHttpResponse {
+  return { status, body: { error: { code, message } } };
 }
 
-export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
+export const listenBoardHttpManaged: ManagedBoardHttpListener = (
+  port,
+  route,
+  options,
+) =>
   new Promise((resolve, rejectListen) => {
     const { bind = "127.0.0.1", beforeBody } = options ?? {};
     let hosts = options?.hosts?.map((host) => host.toLowerCase());
     let origin = "";
-    const sockets = new WeakMap<IncomingMessage["socket"], AbortSignal>();
-    function signalFor(socket: IncomingMessage["socket"]): AbortSignal {
-      const existing = sockets.get(socket);
-      if (existing) return existing;
+    let stopping = false;
+    let shutdown: Promise<void> | undefined;
+    const connections = new Set<Connection>();
+    const controllers = new Map<Connection, AbortController>();
+    const active = new Set<Promise<void>>();
+    const reply = (output: ServerResponse, response: BoardHttpResponse) => {
+      if (!stopping && !output.destroyed) send(output, response);
+    };
+    function signalFor(socket: Connection): AbortSignal {
+      const existing = controllers.get(socket);
+      if (existing) return existing.signal;
       const controller = new AbortController();
-      sockets.set(socket, controller.signal);
+      controllers.set(socket, controller);
       socket.once("close", () => {
-        sockets.delete(socket);
+        controllers.delete(socket);
         controller.abort();
       });
       return controller.signal;
+    }
+    function track(work: Promise<void>): void {
+      const tracked: Promise<void> = work
+        .catch(() => undefined)
+        .finally(() => active.delete(tracked));
+      active.add(tracked);
     }
     async function serve(
       input: IncomingMessage,
@@ -90,15 +110,13 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
       expectation?: "continue" | "unsupported",
     ) {
       const socket = input.socket;
-      if (socket.destroyed) return;
+      if (stopping || socket.destroyed) return;
       const signal = signalFor(socket);
       try {
         if (input.rawHeaders.length > rawHeaderLimit)
-          return reject(
+          return reply(
             output,
-            431,
-            "too_many_headers",
-            "Too many request headers.",
+            rejection(431, "too_many_headers", "Too many request headers."),
           );
         const { host, origin: origins } = input.headersDistinct;
         if (
@@ -106,27 +124,38 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
           !hosts?.includes(host[0]?.toLowerCase() ?? "") ||
           origins !== undefined
         )
-          return reject(output, 403, "forbidden", "Untrusted Host or Origin.");
+          return reply(
+            output,
+            rejection(403, "forbidden", "Untrusted Host or Origin."),
+          );
         const target = input.url ?? "";
         const path = targetPath(target);
         if (path === undefined)
-          return reject(output, 400, "invalid_request", "Invalid target.");
+          return reply(
+            output,
+            rejection(400, "invalid_request", "Invalid target."),
+          );
         const headers = requestHeaders(input.rawHeaders);
         const refusal = beforeBody?.(input.method ?? "", path, headers);
-        if (refusal) return write(output, refusal);
+        if (refusal) return reply(output, refusal);
         if (Number(input.headers["content-length"]) > bodyLimit)
-          return reject(output, 413, "too_large", "Body too large.");
-        if (expectation === "unsupported")
-          return reject(
+          return reply(
             output,
-            417,
-            "expectation_failed",
-            "Unsupported Expect.",
+            rejection(413, "too_large", "Body too large."),
           );
-        if (expectation === "continue") output.writeContinue();
+        if (expectation === "unsupported")
+          return reply(
+            output,
+            rejection(417, "expectation_failed", "Unsupported Expect."),
+          );
+        if (expectation === "continue" && !stopping) output.writeContinue();
         const body = await readBody(input);
         if (socket.destroyed || signal.aborted) return;
-        if (!body) return reject(output, 413, "too_large", "Body too large.");
+        if (!body)
+          return reply(
+            output,
+            rejection(413, "too_large", "Body too large."),
+          );
         const result = await route({
           method: input.method ?? "",
           target,
@@ -136,25 +165,45 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
           body,
           signal,
         });
-        if (!socket.destroyed && !signal.aborted) write(output, result);
+        if (!socket.destroyed && !signal.aborted) reply(output, result);
       } catch {
         if (!socket.destroyed && !signal.aborted && !output.destroyed)
-          reject(output, 500, "internal_error", "Board request failed.");
+          reply(
+            output,
+            rejection(500, "internal_error", "Board request failed."),
+          );
       }
     }
     const server = createServer(
       { requireHostHeader: false, headersTimeout: 10_000 },
-      (input, output) => void serve(input, output),
+      (input, output) => track(serve(input, output)),
     );
     server.maxHeadersCount = 0;
-    server.on(
-      "checkContinue",
-      (input, output) => void serve(input, output, "continue"),
+    server.on("connection", (socket: Connection) => {
+      connections.add(socket);
+      socket.once("close", () => connections.delete(socket));
+    });
+    server.on("checkContinue", (input, output) =>
+      track(serve(input, output, "continue")),
     );
-    server.on(
-      "checkExpectation",
-      (input, output) => void serve(input, output, "unsupported"),
+    server.on("checkExpectation", (input, output) =>
+      track(serve(input, output, "unsupported")),
     );
+    const closed = new Promise<void>((resolveClosed) =>
+      server.once("close", resolveClosed),
+    );
+    const close = (): Promise<void> => {
+      shutdown ??= (async () => {
+        stopping = true;
+        if (server.listening) server.close();
+        server.closeIdleConnections();
+        for (const controller of controllers.values()) controller.abort();
+        for (const socket of connections) socket.destroy();
+        await closed;
+        while (active.size > 0) await Promise.all(active);
+      })();
+      return shutdown;
+    };
     server.once("error", rejectListen);
     const signal = options?.startupSignal;
     signal?.throwIfAborted();
@@ -172,6 +221,13 @@ export const listenBoardHttp: BoardHttpListener = (port, route, options) =>
       const host = `${hostname}:${address.port}`;
       hosts ??= [host];
       origin = `http://${host}`;
-      resolve(origin);
+      const managed: BoardHttpServer = { origin, close };
+      resolve(managed);
     });
   });
+
+export const listenBoardHttp: BoardHttpListener = async (
+  port,
+  route,
+  options,
+) => (await listenBoardHttpManaged(port, route, options)).origin;
