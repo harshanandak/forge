@@ -353,7 +353,9 @@ test("a cancelled fetch removes a file it had already saved", async () => {
   });
   try {
     const block = service(holding(bytes), { signal: cancel.signal });
-    expect(await failure(block.fetch(of, "hub", limits))).toMatchObject({
+    expect(
+      await failure(block.fetch(randomUUID(), of, "hub", limits)),
+    ).toMatchObject({
       code: "SERVICE_EXPIRED",
     });
   } finally {
