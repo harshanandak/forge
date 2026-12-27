@@ -191,7 +191,7 @@
     },
     "decision.supersede": {
       "title": "Supersede a decision",
-      "summary": "Atomically supersede an adopted decision and record pending doc-sync obligations.",
+      "summary": "Replace an adopted decision. Atomically supersedes it and records pending doc-sync obligations.",
       "description": "Takes an adopted decision id and expectRevision, successor content, approval using the same policy as decision.adopt, and optional repo-relative docTargets. Marks the predecessor superseded, writes the approved successor with backlinks, and writes one pending doc-sync record per target in one atomic batch. Carries predecessor pending docTargets forward. Supports intent_id for idempotent replay.",
       "examples": [
         {
@@ -206,7 +206,7 @@
     },
     "decision.doc-sync": {
       "title": "Clear doc-sync obligations from a merged PR",
-      "summary": "Verify a pull request's merge evidence and clear the matching pending doc-sync obligations.",
+      "summary": "Clear doc-sync obligations met by a merged pull request. Verifies its merge evidence and clears only the matching pending obligations.",
       "description": "Takes a decision id, expectRevision and a pull request number or URL. Reads the project's remote and default branch from git, verifies the pull request from provider evidence (merged, authorized repository and base, real merge SHA, merged after the decision was recorded, complete changed-file list), writes one immutable doc-receipt per matched documentation target, and clears only matched obligations in one conditional write. A deleted file never satisfies its target; a renamed file satisfies only its post-rename path. Replaying the same pull request returns the existing receipt. Unmatched targets stay open.",
       "examples": [{ "input": { "id": "D-002", "expectRevision": 1, "pr": 7 } }]
     },

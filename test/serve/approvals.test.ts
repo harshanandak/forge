@@ -33,7 +33,7 @@ const request = {
 function linked() {
   const db = makeDatabase();
   addPending(db, seal, request, 1);
-  approve(db, seal, id, 2);
+  approve(db, seal, id, request.fingerprint, 2);
   linkApproval(db, seal, token, id, 3, request);
   expect(hasApproval(db, seal, token, request)).toBe(true);
   return db;
@@ -99,7 +99,9 @@ test("reads and failed decisions create nothing and recording leaves reader meta
   const db = makeDatabase();
   expect(pending(db, seal, 1)).toEqual([]);
   expect(hasApproval(db, seal, token, request)).toBe(false);
-  expect(() => approve(db, seal, id, 1)).toThrow("Device request unavailable");
+  expect(() => approve(db, seal, id, request.fingerprint, 1)).toThrow(
+    "List the device requests again",
+  );
   expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
   addPending(db, seal, request, 1);
   expect(db.all("SELECT name FROM sqlite_schema WHERE type='table'")).toEqual([
@@ -110,12 +112,12 @@ test("expiry and denial remove pending authority", () => {
   const db = makeDatabase();
   addPending(db, seal, request, 1);
   expect(pending(db, seal, 20)).toEqual([]);
-  expect(() => approve(db, seal, id, 20)).toThrow();
+  expect(() => approve(db, seal, id, request.fingerprint, 20)).toThrow();
   deny(db, seal, id, 2);
   expect(pending(db, seal, 3)).toEqual([]);
   refused(() => addPending(db, seal, request, 3));
   expect(history(db)[0]?.[1]).toEqual({ id, expiresAt: 20, status: "denied" });
-  expect(() => approve(db, seal, id, 3)).toThrow();
+  expect(() => approve(db, seal, id, request.fingerprint, 3)).toThrow();
 }, 5000);
 test("owner text escapes controls and invisible characters", () => {
   const db = makeDatabase();
@@ -137,7 +139,7 @@ test("one approval per token and one token per final approval", () => {
   expect(() => addPending(db, seal, request, 4)).toThrow();
   expect(() => linkApproval(db, seal, "other", id, 4, request)).toThrow();
   addPending(db, seal, { ...request, id: "two" }, 4);
-  approve(db, seal, "two", 5);
+  approve(db, seal, "two", request.fingerprint, 5);
   expect(() => linkApproval(db, seal, token, "two", 6, request)).toThrow();
 }, 5000);
 test("failure after writing rolls back and leaves no cached decision", () => {
@@ -145,7 +147,7 @@ test("failure after writing rolls back and leaves no cached decision", () => {
   addPending(db, seal, request, 1);
   expect(() =>
     db.transaction(() => {
-      approve(db, seal, id, 2);
+      approve(db, seal, id, request.fingerprint, 2);
       linkApproval(db, seal, token, id, 3, request);
       throw Error("abort");
     }),
@@ -172,10 +174,10 @@ test("16 live requests refuse without changing file and concurrent approvals hav
     expect(() => addPending(db, seal, request, 1)).toThrow();
     expect(readFileSync(path)).toEqual(before);
     db.transaction(() => {
-      approve(db, seal, "0", 2);
-      expect(() => approve(other, seal, "0", 2)).toThrow();
+      approve(db, seal, "0", request.fingerprint, 2);
+      expect(() => approve(other, seal, "0", request.fingerprint, 2)).toThrow();
     });
-    expect(() => approve(other, seal, "0", 3)).toThrow();
+    expect(() => approve(other, seal, "0", request.fingerprint, 3)).toThrow();
     addPending(db, seal, { ...request, expiresAt: 40 }, 21);
   } finally {
     db.close();
@@ -278,7 +280,7 @@ for (const [name, patch] of Object.entries({
 test("decision refuses fractional time", () => {
   const db = makeDatabase();
   addPending(db, seal, request, 1);
-  expect(() => approve(db, seal, id, 1.5)).toThrow(
+  expect(() => approve(db, seal, id, request.fingerprint, 1.5)).toThrow(
     "Device request unavailable",
   );
 }, 5000);
@@ -293,7 +295,7 @@ for (const [name, value, now] of [
     () => {
       const db = makeDatabase();
       addPending(db, seal, request, 1);
-      approve(db, seal, id, 2);
+      approve(db, seal, id, request.fingerprint, 2);
       expect(() => linkApproval(db, seal, value, id, now, request)).toThrow(
         "Device request unavailable",
       );
@@ -309,7 +311,7 @@ test("signed denial cannot authorize or receive a token", () => {
   expect(() => pending(db, seal, 3)).toThrow("Invalid approval store");
   signed(db, id, { id, expiresAt: 20, status: "denied" });
   addPending(db, seal, { ...request, id: "two" }, 3);
-  approve(db, seal, "two", 3);
+  approve(db, seal, "two", request.fingerprint, 3);
   linkApproval(db, seal, token, "two", 3, request);
   expect(hasApproval(db, seal, token, request)).toBe(true);
   signed(db, id, { id, expiresAt: 20, status: "denied" });
@@ -330,7 +332,7 @@ test("two unlinked approvals do not share a token", () => {
   const db = makeDatabase();
   for (const key of [id, "two"]) {
     addPending(db, seal, { ...request, id: key }, 1);
-    approve(db, seal, key, 2);
+    approve(db, seal, key, request.fingerprint, 2);
   }
   expect(pending(db, seal, 3)).toEqual([]);
 }, 5000);
@@ -350,7 +352,7 @@ for (const field of ["device", "fingerprint", "project"]) {
     () => {
       const db = makeDatabase();
       addPending(db, seal, request, 1);
-      approve(db, seal, id, 2);
+      approve(db, seal, id, request.fingerprint, 2);
       refused(() => linkApproval(db, seal, token, id, 3, wrong));
       linkApproval(db, seal, token, id, 3, request);
     },
@@ -411,10 +413,10 @@ test("all timed operations refuse unsafe clocks", () => {
   ]) {
     refused(() => pending(db, seal, now));
     refused(() => addPending(db, seal, { ...request, id: "two" }, now));
-    refused(() => approve(db, seal, id, now));
+    refused(() => approve(db, seal, id, request.fingerprint, now));
     refused(() => deny(db, seal, id, now));
   }
-  approve(db, seal, id, 2);
+  approve(db, seal, id, request.fingerprint, 2);
   for (const now of [
     2.5,
     Infinity,
@@ -509,7 +511,7 @@ test("full store retains links and reserves denied ids until expiry", () => {
   for (let i = 0; i < 127; i++) {
     const key = String(i);
     addPending(db, seal, { ...request, id: key }, 4);
-    if (i === 0) approve(db, seal, key, 5);
+    if (i === 0) approve(db, seal, key, request.fingerprint, 5);
     else deny(db, seal, key, 5);
   }
   refused(() => addPending(db, seal, { ...request, id: "new" }, 6));
@@ -527,7 +529,7 @@ test("128 linked approvals block admission until one expired request loses its l
   for (let i = 1; i < 128; i++) {
     const key = String(i);
     addPending(db, seal, { ...request, id: key }, 4);
-    approve(db, seal, key, 5);
+    approve(db, seal, key, request.fingerprint, 5);
     linkApproval(db, seal, key, key, 6, request);
   }
   const admit = () =>
@@ -546,7 +548,7 @@ test("retirement reserves the original id through request expiry", () => {
   db.transaction(() => approvals.forgetApprovals(db, seal, [hash(token)], 4));
   expect(history(db)).toEqual([[id, { id, expiresAt: 20, status: "denied" }]]);
   refused(() => addPending(db, seal, request, 5));
-  refused(() => approve(db, seal, id, 6));
+  refused(() => approve(db, seal, id, request.fingerprint, 6));
   refused(() => addPending(db, seal, request, 20));
   addPending(db, seal, { ...request, expiresAt: 30 }, 20);
 }, 5000);
@@ -578,7 +580,9 @@ test("failed insert after delete preserves signed history across reopen", () => 
       db.exec(
         "CREATE TRIGGER stop_insert BEFORE INSERT ON serve_approvals WHEN (SELECT count(*) FROM serve_approvals)=0 BEGIN SELECT RAISE(ABORT,'after delete'); END",
       );
-      expect(() => approve(db, seal, id, 2)).toThrow("after delete");
+      expect(() => approve(db, seal, id, request.fingerprint, 2)).toThrow(
+        "after delete",
+      );
     } finally {
       db.close();
     }
@@ -610,7 +614,7 @@ test("approval works when the server database returns integers as bigint", () =>
     },
   };
   addPending(db, seal, request, 1);
-  approve(db, seal, id, 2);
+  approve(db, seal, id, request.fingerprint, 2);
   linkApproval(db, seal, token, id, 3, request);
   expect(hasApproval(db, seal, token, request)).toBe(true);
 }, 5000);

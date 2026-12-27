@@ -48,7 +48,8 @@ class DamagedApprovals extends ForgeFailure {}
 function damaged(): never {
   throw new DamagedApprovals({
     code: "UNAVAILABLE",
-    message: "Invalid approval store",
+    message:
+      "Invalid approval store: this project's device approvals are damaged. Nothing was changed.",
     retry: "never",
   });
 }
@@ -311,19 +312,28 @@ function decide(
   seal: string,
   id: string,
   now: number,
-  allow: boolean,
+  approval?: { readonly fingerprint: string },
 ) {
   checkTime(now);
   return db.transaction(() => {
     const entries = read(db, seal);
     const entry = entries.get(id);
-    if (!entry || !live(entry, now)) refuse();
+    if (!entry || !live(entry, now))
+      throw fail(
+        "INPUT_INVALID",
+        "No waiting device request has this id. List the device requests again.",
+      );
+    if (approval && approval.fingerprint !== entry.fingerprint)
+      throw fail(
+        "INPUT_INVALID",
+        "The fingerprint does not match this device request. Nothing was approved.",
+      );
     write(
       db,
       seal,
       entries,
       now,
-      allow
+      approval
         ? {
             ...entry,
             status: "approved",
@@ -340,12 +350,13 @@ export function approve(
   db: SqlDatabase,
   seal: string,
   id: string,
+  fingerprint: string,
   now: number,
 ) {
-  return decide(db, seal, id, now, true);
+  return decide(db, seal, id, now, { fingerprint });
 }
 export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
-  return decide(db, seal, id, now, false);
+  return decide(db, seal, id, now);
 }
 const redeemable = (
   entry: Entry | undefined,

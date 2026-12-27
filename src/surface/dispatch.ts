@@ -15,6 +15,7 @@ import type {
   Caller,
   FailureEnvelope,
   ForgeError,
+  InvocationRequest,
   ResultEnvelope,
   OperationDeclaration,
 } from "../generated/types.ts";
@@ -721,7 +722,12 @@ async function heldContext(
   readonly leaseMissing?: boolean;
 }> {
   const context = options.context ?? {};
-  const declaration = catalog.list().find((c) => c.op === op)?.declaration;
+  const entries = catalog.list();
+  const declaration = entries.find((c) => c.op === op)?.declaration;
+  const lookup = async (request: InvocationRequest) =>
+    entries.some((c) => c.op === request.op && c.declaration.foregroundOnly)
+      ? failure(foregroundRequired.code, foregroundRequired.message)
+      : catalog.invoke(request, options.signal);
   const id = record(input)?.id;
   const show = `${op.split(".")[0] ?? ""}.show`;
   if (
@@ -748,15 +754,17 @@ async function heldContext(
       caller: options.caller,
       context,
     } as const;
-    shown = await catalog.invoke(request, options.signal);
+    shown = await lookup(request);
     if (!shown.ok) {
       const acquire = acquireById(catalog, op);
       const source = `${acquire?.op.split(".")[0]}.show`;
       if (!acquire || source === show) return { context };
-      const subject = await catalog.invoke(
-        { ...request, requestId: randomUUID(), op: source, input: { id } },
-        options.signal,
-      );
+      const subject = await lookup({
+        ...request,
+        requestId: randomUUID(),
+        op: source,
+        input: { id },
+      });
       return subject.ok && !record(subject.result)?.lease
         ? { context, leaseMissing: true }
         : { context };

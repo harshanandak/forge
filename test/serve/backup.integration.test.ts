@@ -30,6 +30,9 @@ import initInput from "../../src/blocks/serve/schemas/init-input.json" with { ty
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
 import mintInput from "../../src/blocks/serve/schemas/device-mint-input.json" with { type: "json" };
 import revokeInput from "../../src/blocks/serve/schemas/device-revoke-input.json" with { type: "json" };
+import requestsInput from "../../src/blocks/serve/schemas/device-requests-input.json" with { type: "json" };
+import approveInput from "../../src/blocks/serve/schemas/device-approve-input.json" with { type: "json" };
+import denyInput from "../../src/blocks/serve/schemas/device-deny-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
 import { freePort } from "./support.ts";
@@ -51,6 +54,9 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
+  "serve.device-requests": requestsInput,
+  "serve.device-approve": approveInput,
+  "serve.device-deny": denyInput,
   "serve.backup": backupInput,
   "serve.restore": restoreInput,
   "serve.start": startInput,
@@ -669,6 +675,14 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
         ttlMs: 60_000,
       },
       "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.device-requests": { dataDir, project },
+      "serve.device-approve": {
+        dataDir,
+        project,
+        id: "example",
+        fingerprint: "example",
+      },
+      "serve.device-deny": { dataDir, project, id: "example" },
       "serve.backup": { dataDir, out },
       "serve.restore": { dataDir: restored, from: dataDir },
     };
@@ -816,6 +830,12 @@ syncBuiltinESMExports();
           { project: "proj", device: "laptop", session: "s3", ttlMs: 3600000 },
         ],
         ["serve.device-revoke", { project: "proj", id: "one" }],
+        ["serve.device-requests", { project: "proj" }],
+        [
+          "serve.device-approve",
+          { project: "proj", id: "one", fingerprint: "one" },
+        ],
+        ["serve.device-deny", { project: "proj", id: "one" }],
         ["serve.backup", { out: join(root, "other") }],
         ["serve.restore", { from }],
       ];
