@@ -1,4 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { V3_TOKENS } from "./v3-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
@@ -234,6 +235,26 @@ export function addPending(
   db.transaction(() => {
     const entries = read(db, seal);
     prune(entries, now);
+    if (
+      entries.size &&
+      db.get("SELECT 1 FROM sqlite_schema WHERE name=?", [V3_TOKENS])
+    ) {
+      const current = new Set(
+        db
+          .all(`SELECT hash FROM ${V3_TOKENS} WHERE expires_at>?`, [now])
+          .map((row) => row.hash),
+      );
+      for (const [id, e] of entries)
+        if (
+          e.status === "approved" &&
+          e.tokenHash !== null &&
+          !current.has(e.tokenHash)
+        ) {
+          if (e.expiresAt <= now) entries.delete(id);
+          else
+            entries.set(id, { id, expiresAt: e.expiresAt, status: "denied" });
+        }
+    }
     const {
       id,
       device,
@@ -415,21 +436,43 @@ export function linkApproval(
     write(db, seal, entries, now, { ...entry, tokenHash });
   });
 }
+export function approvedHash(
+  db: SqlDatabase,
+  seal: string,
+  hash: string,
+  device: string,
+  project: string,
+  fingerprint?: string,
+): boolean {
+  try {
+    return Array.from(read(db, seal).values()).some(
+      (entry) =>
+        entry.status === "approved" &&
+        entry.tokenHash === hash &&
+        entry.device === device &&
+        entry.project === project &&
+        (fingerprint === undefined || entry.fingerprint === fingerprint),
+    );
+  } catch {
+    console.error(
+      "Device approvals are damaged. Restore a trusted backup before allowing devices.",
+    );
+    return false;
+  }
+}
 export function hasApproval(
   db: SqlDatabase,
   seal: string,
   token: string,
   expected: Identity,
-) {
-  try {
-    const hash = linkedHash(token);
-    return Array.from(read(db, seal).values()).some(
-      (entry) =>
-        entry.status === "approved" &&
-        entry.tokenHash === hash &&
-        matches(entry, expected),
-    );
-  } catch {
-    return false;
-  }
+): boolean {
+  if (typeof expected?.fingerprint !== "string") return false;
+  return approvedHash(
+    db,
+    seal,
+    linkedHash(token),
+    expected.device,
+    expected.project,
+    expected.fingerprint,
+  );
 }

@@ -88,7 +88,7 @@ import {
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { requestDevice, redeemDevice } from "./serve-device-requests.ts";
-import { forgetApprovals } from "./serve-approvals.ts";
+import { approvedHash, forgetApprovals } from "./serve-approvals.ts";
 export {
   approve as approveDevice,
   deny as denyDevice,
@@ -1136,6 +1136,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     };
   };
   const tokens: DeviceTokenIssuer = {
+    approved: approvedHash,
     wellFormed: (presented) => wellFormed(presented),
     async issue(db, sealText, input, now) {
       if (

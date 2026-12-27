@@ -618,3 +618,22 @@ test("approval works when the server database returns integers as bigint", () =>
   linkApproval(db, seal, token, id, 3, request);
   expect(hasApproval(db, seal, token, request)).toBe(true);
 }, 5000);
+
+test("request admission frees expired tokens but preserves a live link", () => {
+  const db = linked();
+  db.exec("CREATE TABLE cloud_v3_tokens(hash TEXT,expires_at INTEGER)");
+  const add = (value: string, expiry: number) =>
+    db.run("INSERT INTO cloud_v3_tokens VALUES (?,?)", [
+      createHash("sha256").update(value).digest("hex"),
+      expiry,
+    ]);
+  add(token, 21);
+  addPending(db, seal, { ...request, id: "two" }, 2);
+  approve(db, seal, "two", request.fingerprint, 3);
+  linkApproval(db, seal, "second", "two", 4, request);
+  add("second", 22);
+  addPending(db, seal, { ...request, id: "three", expiresAt: 40 }, 21);
+  expect(hasApproval(db, seal, token, request)).toBeFalse();
+  expect(hasApproval(db, seal, "second", request)).toBeTrue();
+  db.close();
+}, 5000);

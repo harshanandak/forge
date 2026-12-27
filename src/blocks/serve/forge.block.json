@@ -31,6 +31,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.device-policy": {
+      "cli": "serve.device.policy",
+      "input": "schemas/device-policy-input.json",
+      "output": "schemas/device-policy-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.device-mint": {
       "cli": "serve.device.mint",
       "input": "schemas/device-mint-input.json",

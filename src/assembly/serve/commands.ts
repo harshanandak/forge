@@ -25,6 +25,7 @@ import { createWsServerPort } from "../../adapters/ws-server/index.ts";
 import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
+  acquireServeExclusiveLock,
   acquireServeSharedLock,
   backupServeData,
   restoreServeData,
@@ -354,7 +355,7 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
 
 const handler =
   (execute: Execute): ForegroundHandler =>
-  async ({ op, input, context, dryRun }, target, _paths, signal) => {
+  async ({ op, input, context, dryRun, caller }, target, _paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
     if (bound.context.variant !== "stateless")
@@ -373,7 +374,15 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    const lock = await acquireServeSharedLock(dataDir);
+    const policy = op === "serve.device-policy";
+    if (policy && (caller !== "human" || agentSession(process.env)))
+      refuse(
+        "HUMAN_REQUIRED",
+        "Run this command yourself outside an agent session.",
+      );
+    const lock = await (
+      policy ? acquireServeExclusiveLock : acquireServeSharedLock
+    )(dataDir);
     let meta: OpenMeta;
     try {
       if (readOnly && !registryExists()) refuseUninitialized();
@@ -388,6 +397,11 @@ const handler =
       let failure: unknown;
       let failed = false;
       try {
+        if (op === "serve.device-mint" && meta.registry.approvalRequired)
+          refuse(
+            "AUTH_FORBIDDEN",
+            "Minting is disabled. Use forge serve device approve for a device request.",
+          );
         result = await execute(meta, args, signal, warnings);
       } catch (error) {
         failed = true;
@@ -449,6 +463,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const path = join(meta.dataDir, `${project}.sqlite`);
       const record = meta.registry.register(project, path, Date.now());
       return { project: record.projectId, path: record.path };
+    }),
+  ],
+  [
+    "serve.device-policy",
+    handler((meta, args) => {
+      requireInitialized(meta);
+      const mode = stringArg(args, "mode");
+      if (mode === "on")
+        console.error(
+          "Older builds will refuse this folder even after you turn device approval off.",
+        );
+      meta.registry.setDevicePolicy(mode);
+      return { mode };
     }),
   ],
   [
@@ -612,15 +639,16 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     offlineHandler(async (args, warnings) => {
       const host = await createServeV3Host();
       try {
-        const { backupTime, ...result } = await restoreServeData({
-          fromDir: stringArg(args, "from"),
-          dataDir: stringArg(args, "dataDir"),
-          openDatabase: openDatabaseAt,
-          rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
-        });
+        const { backupTime, approvalRequired, ...result } =
+          await restoreServeData({
+            fromDir: stringArg(args, "from"),
+            dataDir: stringArg(args, "dataDir"),
+            openDatabase: openDatabaseAt,
+            rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
+          });
         warnings.push({
           code: "RESTORE_ROLLBACK",
-          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.`,
+          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again. Device approval is ${approvalRequired ? "on" : "off"}.`,
         });
         return result;
       } finally {

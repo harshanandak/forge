@@ -1,3 +1,8 @@
+import {
+  ADMIN_ROUTES,
+  DIRECTORY_ROUTES,
+  LEASE_ROUTES,
+} from "../../src/serve/router.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
@@ -28,6 +33,7 @@ import type {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { withoutAgentEnv } from "../support/agent-env.ts";
+import { requireCompatibleReader } from "../../src/serve/registry.ts";
 import { freePort } from "./support.ts";
 
 const built = (path: string) =>
@@ -87,6 +93,7 @@ const invoke = async (
   op: string,
   input: Record<string, unknown>,
   signal?: AbortSignal,
+  caller: "human" | "agent" = "human",
 ): Promise<ResultEnvelope> => {
   const handler = foreground.get(op);
   if (!handler) throw new Error(`No handler for ${op}`);
@@ -97,7 +104,7 @@ const invoke = async (
         requestId: op,
         op,
         input,
-        caller: "human",
+        caller,
         context: {},
       },
       targetFor(op),
@@ -145,6 +152,7 @@ function server() {
         timeout: 15_000,
       },
     );
+  const credentials = { admin: "", old: "" };
   const device = (verb: string, args: Record<string, unknown>, on = project) =>
     invoke(`serve.device-${verb}`, { dataDir, project: on, ...args });
   const list = async () => {
@@ -201,6 +209,7 @@ function server() {
     store((db) => db.all("SELECT data,signature FROM serve_approvals"));
   return {
     root,
+    credentials,
     dataDir,
     cli,
     device,
@@ -221,9 +230,13 @@ const check = (
       withoutAgentEnv(async () => {
         const forge = server();
         try {
-          expect(
-            await invoke("serve.init", { dataDir: forge.dataDir }),
-          ).toMatchObject({ ok: true });
+          const initialized = await invoke("serve.init", {
+            dataDir: forge.dataDir,
+          });
+          expect(initialized).toMatchObject({ ok: true });
+          forge.credentials.admin = (
+            initialized.result as { adminToken: string }
+          ).adminToken;
           for (const name of [project, "other"])
             expect(
               await invoke("serve.register", {
@@ -231,13 +244,13 @@ const check = (
                 project: name,
               }),
             ).toMatchObject({ ok: true });
-          expect(
-            await forge.device("mint", {
-              device: "first",
-              session: "first",
-              ttlMs: minute,
-            }),
-          ).toMatchObject({ ok: true });
+          const minted = await forge.device("mint", {
+            device: "first",
+            session: "first",
+            ttlMs: minute,
+          });
+          expect(minted).toMatchObject({ ok: true });
+          forge.credentials.old = (minted.result as { token: string }).token;
           await body(forge);
         } finally {
           rmSync(forge.root, { recursive: true, force: true });
@@ -560,6 +573,7 @@ check("agents and MCP clients can't list or decide requests", async (forge) => {
   const call = localCall(assembly);
   const where = { dataDir: forge.dataDir, project };
   const inputs = {
+    "serve.device-policy": { dataDir: forge.dataDir, mode: "off" },
     "serve.device-requests": where,
     "serve.device-approve": { ...where, id, fingerprint },
     "serve.device-deny": { ...where, id },
@@ -611,7 +625,7 @@ function applicant() {
 async function network(
   forge: ReturnType<typeof server>,
   selected: string | undefined,
-  run: (post: typeof send) => Promise<void>,
+  run: (post: typeof send, base: string) => Promise<void>,
 ) {
   const port = await freePort();
   const stop = new AbortController();
@@ -620,6 +634,7 @@ async function network(
     {
       dataDir: forge.dataDir,
       port,
+      testV3: true,
       ...(selected === undefined ? {} : { deviceRequests: selected }),
     },
     stop.signal,
@@ -668,7 +683,7 @@ async function network(
         }),
       ]);
     }
-    await run(send);
+    await run(send, base);
   } finally {
     stop.abort();
     await running;
@@ -885,6 +900,343 @@ check(
       try {
         await fileRequest(post, client);
         expect(await forge.list()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  },
+);
+
+type Fixture = ReturnType<typeof server>;
+const policy = (forge: Fixture, mode = "on") =>
+  invoke("serve.device-policy", { dataDir: forge.dataDir, mode });
+const bearer = (token: string) => ({ authorization: "Bearer " + token });
+async function approved(forge: Fixture, post: PostDevice) {
+  const client = applicant();
+  const request = await fileRequest(post, client);
+  expect((await forge.device("approve", request)).ok).toBeTrue();
+  const reply = await post(redeemPath, client.proof(request.id));
+  expect(reply.status).toBe(200);
+  return (JSON.parse(reply.text) as { token: string }).token;
+}
+function socketFor(base: string, token: string) {
+  const socket = new WebSocket(base.replace("http:", "ws:") + "/p/proj/sync", {
+    headers: bearer(token),
+  });
+  const opened = new Promise<boolean>((resolveOpen) => {
+    socket.onopen = () => resolveOpen(true);
+    socket.onerror = () => resolveOpen(false);
+    socket.addEventListener("close", () => resolveOpen(false));
+  });
+  const closed = new Promise<number>((resolveClose) => {
+    socket.onclose = (e) => resolveClose(e.code);
+    socket.onmessage = () => resolveClose(0);
+  });
+  return { socket, opened, closed };
+}
+
+check(
+  "policy requires an offline human and permanently excludes version two",
+  async (forge) => {
+    const { dataDir } = forge;
+    const version = async () => {
+      const db = await openDatabaseAt(join(dataDir, "serve-meta.sqlite"));
+      try {
+        const value = db.get(
+          "SELECT value FROM serve_meta WHERE key='min_reader_version'",
+        )?.value;
+        if (value === "3")
+          expect(() => requireCompatibleReader(db, 2)).toThrow("newer Forge");
+        return value;
+      } finally {
+        db.close();
+      }
+    };
+    expect(await version()).toBeUndefined();
+    expect(targetFor("serve.device-policy").declaration).toMatchObject({
+      callers: ["human"],
+      foregroundOnly: true,
+    });
+    await network(forge, undefined, async () => {
+      expect(await policy(forge)).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+    });
+    expect(await version()).toBeUndefined();
+    const help = JSON.parse(
+      readFileSync(join(blockDir, "docs.json"), "utf8"),
+    ) as { operations: Record<string, { summary: string }> };
+    expect(help.operations["serve.device-policy"]?.summary).toContain(
+      "Older builds",
+    );
+    const warning = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await policy(forge)).ok).toBeTrue();
+      expect(warning.mock.calls.flat().join(" ")).toContain("Older builds");
+    } finally {
+      warning.mockRestore();
+    }
+    expect(await version()).toBe("3");
+    expect(
+      await invoke(
+        "serve.device-policy",
+        { dataDir, mode: "off" },
+        undefined,
+        "agent",
+      ),
+    ).toMatchObject({ ok: false, error: { code: "HUMAN_REQUIRED" } });
+    process.env.CLAUDECODE = "1";
+    expect(await policy(forge, "off")).toMatchObject({
+      ok: false,
+      error: { code: "HUMAN_REQUIRED" },
+    });
+    delete process.env.CLAUDECODE;
+    await network(forge, project, async () => {
+      expect(await policy(forge, "off")).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+    });
+    expect((await policy(forge, "off")).ok).toBeTrue();
+    expect(await version()).toBe("3");
+  },
+);
+
+check(
+  "policy blocks every project route for admin and unapproved devices",
+  async (forge) => {
+    expect((await policy(forge)).ok).toBeTrue();
+    const admin =
+      "devices revoke status dump export restore restore/verify restore/promote restore/resume upgrade provision hold".split(
+        " ",
+      );
+    const directory =
+      "invites members invites/redeem invites/revoke members/revoke".split(" ");
+    const leases = "claim renew release holder sync".split(" ");
+    expect([...ADMIN_ROUTES].sort()).toEqual(admin.sort());
+    expect([...DIRECTORY_ROUTES].sort()).toEqual(directory.sort());
+    expect([...LEASE_ROUTES].sort()).toEqual(leases.sort());
+    const device = [
+      ...leases,
+      ...directory,
+      "command",
+      "mcp",
+      "state/read",
+      "state/commit",
+    ];
+    await network(forge, project, async (post, base) => {
+      const { old, admin: owner } = forge.credentials;
+      const routes = [
+        ...admin,
+        ...device,
+        "test-v3",
+        "test-v3/presence",
+        "test-v3/checkpoint",
+      ];
+      const named = new Set([...routes, "/healthz", askPath, redeemPath]);
+      for (const file of [
+        "cloud/src/serve-bridge.ts",
+        "src/serve/server.ts",
+        "src/serve/router.ts",
+      ]) {
+        const source = readFileSync(
+          resolve(import.meta.dirname, "../..", file),
+          "utf8",
+        );
+        for (const match of source.matchAll(
+          /(?:route|pathname|rawUrl) === "([^"]+)"/g,
+        ))
+          expect(named.has(match[1]!)).toBeTrue();
+      }
+      expect(
+        (await post("/healthz", undefined, bearer(owner), "GET")).status,
+      ).toBe(200);
+      for (const route of routes) {
+        for (const method of ["GET", "POST"]) {
+          if (route === "invites/redeem" && method === "GET") continue;
+          const reply = await post(
+            "/p/proj/" + route,
+            method === "GET" ? undefined : {},
+            bearer(owner),
+            method,
+          );
+          expect([route, method, reply.status]).toEqual([
+            route,
+            method,
+            route === "mcp" ? 401 : 403,
+          ]);
+        }
+      }
+      for (const route of device) {
+        const reply = await post("/p/proj/" + route, {}, bearer(old));
+        expect(reply.status).toBe(403);
+        expect(reply.text).toContain(
+          route.startsWith("invites")
+            ? "Invites"
+            : "forge serve device approve",
+        );
+      }
+      for (const token of [old, owner])
+        expect(await socketFor(base, token).opened).toBeFalse();
+      const token = await approved(forge, post);
+      const client = applicant();
+      const submitted = await post(askPath, client.input, bearer(owner));
+      expect(submitted.status).toBe(200);
+      const { id } = JSON.parse(submitted.text) as { id: string };
+      expect(
+        (await post(redeemPath, client.proof(id), bearer(owner))).status,
+      ).toBe(404);
+      for (const route of directory.filter((r) => r.startsWith("invites")))
+        expect(
+          (await post("/p/proj/" + route, {}, bearer(token))).text,
+        ).toContain("Invites");
+      expect(await forge.device("mint", labelsForMint)).toMatchObject({
+        ok: false,
+        error: {
+          code: "AUTH_FORBIDDEN",
+          message: expect.stringContaining("approve") as string,
+        },
+      });
+    });
+  },
+);
+const labelsForMint = {
+  device: labels.device,
+  session: labels.session,
+  ttlMs: labels.ttlMs,
+};
+
+check(
+  "policy binds the exact token and closes live sync on local revocation",
+  async (forge) => {
+    const twin = (
+      (await forge.device("mint", labelsForMint)).result as { token: string }
+    ).token;
+    expect((await policy(forge)).ok).toBeTrue();
+    await network(forge, project, async (post, base) => {
+      const token = await approved(forge, post);
+      const read = await exercise(post, token);
+      expect((await post("/p/proj/command", {}, bearer(twin))).status).toBe(
+        403,
+      );
+      const { socket, opened, closed } = socketFor(base, token);
+      expect(await opened).toBeTrue();
+      expect(
+        (await forge.device("revoke", { id: token.slice(4, 20) })).ok,
+      ).toBeTrue();
+      socket.send("ping");
+      expect(await closed).toBe(4401);
+      expect((await read()).status).toBe(401);
+    });
+  },
+);
+
+check(
+  "policy rechecks damaged approvals on live sync and HTTP while revoke still works",
+  async (forge) => {
+    expect((await policy(forge)).ok).toBeTrue();
+    await network(forge, project, async (post, base) => {
+      const token = await approved(forge, post);
+      const read = await exercise(post, token);
+      const { socket, opened, closed } = socketFor(base, token);
+      expect(await opened).toBeTrue();
+      await forge.store((db) =>
+        db.exec("UPDATE serve_approvals SET signature='broken'"),
+      );
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect((await read()).status).toBe(403);
+        expect(log.mock.calls.flat().join(" ")).toContain(
+          "approvals are damaged",
+        );
+      } finally {
+        log.mockRestore();
+      }
+      expect(await forge.device("requests", {})).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("damaged") as string },
+      });
+      socket.send("ping");
+      expect(await closed).toBe(4401);
+      expect(
+        (await forge.device("revoke", { id: token.slice(4, 20) })).ok,
+      ).toBeTrue();
+      expect((await read()).status).toBe(401);
+    });
+  },
+);
+
+check(
+  "policy survives restore and switching off restores earlier tokens",
+  async (forge) => {
+    const { dataDir, root, credentials } = forge;
+    const before = join(root, "before"),
+      after = join(root, "after");
+    expect(
+      (await invoke("serve.backup", { dataDir, out: before })).ok,
+    ).toBeTrue();
+    expect((await policy(forge)).ok).toBeTrue();
+    let approvedToken = "";
+    await network(forge, project, async (post) => {
+      approvedToken = await approved(forge, post);
+    });
+    expect(
+      (await invoke("serve.backup", { dataDir, out: after })).ok,
+    ).toBeTrue();
+    expect(
+      await invoke("serve.restore", { dataDir, from: before }),
+    ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
+    for (const from of [before, after]) {
+      const restored = { ...forge, dataDir: from + "-restored" };
+      const result = await invoke("serve.restore", {
+        dataDir: restored.dataDir,
+        from,
+      });
+      expect(result.ok).toBeTrue();
+      expect(JSON.stringify(result.warnings)).toContain(
+        "Device approval is " + (from === before ? "off" : "on"),
+      );
+      await network(restored, undefined, async (post) => {
+        const use = (token: string) =>
+          post("/p/proj/holder?subject=one", {}, bearer(token));
+        expect((await use(credentials.old)).status).toBe(
+          from === before ? 200 : 403,
+        );
+        if (from === after) expect((await use(approvedToken)).status).toBe(200);
+      });
+    }
+    expect((await policy(forge, "off")).ok).toBeTrue();
+    await network(forge, undefined, async (post) => {
+      for (const token of [credentials.old, approvedToken])
+        expect(
+          (await post("/p/proj/holder?subject=one", {}, bearer(token))).status,
+        ).toBe(200);
+    });
+  },
+);
+
+check(
+  "policy reclaims expired links during admission and leaves live devices connected",
+  async (forge) => {
+    expect((await policy(forge)).ok).toBeTrue();
+    await network(forge, project, async (post) => {
+      const first = await approved(forge, post);
+      const now = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(now + 30 * minute);
+      try {
+        const second = await approved(forge, post);
+        clock.mockReturnValue(now + 61 * minute);
+        await fileRequest(post, applicant());
+        const saved = JSON.stringify(await forge.saved());
+        const hashOf = (token: string) =>
+          createHash("sha256").update(token.slice(21)).digest("hex");
+        expect(saved).not.toContain(hashOf(first));
+        expect(saved).toContain(hashOf(second));
+        expect((await post("/p/proj/sync", {}, bearer(first))).status).toBe(
+          401,
+        );
+        await exercise(post, second);
       } finally {
         clock.mockRestore();
       }

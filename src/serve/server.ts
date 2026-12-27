@@ -20,7 +20,7 @@ import {
 } from "./errors.ts";
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
-import type { Registry } from "./registry.ts";
+import { sha256Hex, type Registry } from "./registry.ts";
 import {
   MAX_LEASE_BODY,
   INVITE_REDEEM_ROUTE,
@@ -399,6 +399,14 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
   const uploads = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
+  const restricted = options.registry.approvalRequired;
+  const digest = (token: string) =>
+    sha256Hex(token.slice(token.indexOf(".") + 1));
+  const approvalMessage =
+    "Ask the server owner to approve this device with forge serve device approve.";
+  const hideMcpError = (error: ForgeFailure) =>
+    error.error.code.startsWith("AUTH_") &&
+    error.error.message !== approvalMessage;
   const nowOf = options.now ?? (() => Date.now());
   const inFlight = new Set<Promise<void>>();
   let closePromise: Promise<void> | undefined;
@@ -412,6 +420,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     readonly db: SqlDatabase;
     readonly seal: string;
     readonly tokenId: string;
+    readonly hash: string;
     readonly device: string;
     readonly session: string | null;
     readonly expiresAt: number;
@@ -542,6 +551,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const tokenStateOf = (record: SyncRecord, now: number): string => {
     if (options.sync === undefined)
       return record.expiresAt <= now ? "expired" : "live";
+    if (
+      restricted &&
+      !tokens.approved?.(
+        record.db,
+        record.seal,
+        record.hash,
+        record.device,
+        record.project,
+      )
+    )
+      return "revoked";
     return options.sync.tokenState(record.db, record.seal, record.tokenId, now);
   };
 
@@ -678,13 +698,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
     }
   };
 
-  const checkToken = (
+  const checkToken = async (
     route: Extract<Route, { kind: "project" }>,
     db: SqlDatabase,
     seal: string,
     presented: string,
-  ): Promise<DeviceIdentity> =>
-    tokens.authorize(
+  ): Promise<DeviceIdentity> => {
+    const identity = await tokens.authorize(
       db,
       seal,
       presented,
@@ -693,6 +713,19 @@ export function createServeServer(options: ServeOptions): ServeServer {
         ? undefined
         : route.project,
     );
+    if (
+      restricted &&
+      !tokens.approved?.(
+        db,
+        seal,
+        digest(presented),
+        identity.device,
+        route.project,
+      )
+    )
+      throw fail("AUTH_FORBIDDEN", approvalMessage);
+    return identity;
+  };
 
   const openProject = async (
     route: Extract<Route, { kind: "project" | "test-v3" }>,
@@ -707,6 +740,20 @@ export function createServeServer(options: ServeOptions): ServeServer {
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     }
     const admin = options.registry.isAdmin(presented);
+    if (
+      restricted &&
+      route.kind === "project" &&
+      route.route.startsWith("invites")
+    )
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Invites are disabled. Ask the server owner to use forge serve device approve.",
+      );
+    if (restricted && admin)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Run administrative commands on the server.",
+      );
     if (!admin && (adminOnly || !tokens.wellFormed(presented))) {
       if (adminOnly || route.directory)
         throw fail("AUTH_INVALID", "An admin token is required");
@@ -886,6 +933,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     socket: WsServerSocket;
     project: string;
     handle: ProjectHandle;
+    hash: string;
     auth: Extract<ServeAuth, { kind: "device" }>;
   }): void => {
     let resolveClosed: () => void = () => undefined;
@@ -897,6 +945,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       project: args.project,
       db: args.handle.db,
       seal: args.handle.seal,
+      hash: args.hash,
       tokenId: args.auth.tokenId,
       device: args.auth.device,
       session: args.auth.session,
@@ -1009,6 +1058,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         );
       socketsPort.handleUpgrade({ request, socket, head }, (wsSocket) => {
         registerSyncSocket({
+          hash: digest(presented),
           socket: wsSocket,
           project: projectId,
           handle,
@@ -1191,10 +1241,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         try {
           return await authorize(route, handle, presented, accepted);
         } catch (error) {
-          if (
-            error instanceof ForgeFailure &&
-            error.error.code.startsWith("AUTH_")
-          )
+          if (error instanceof ForgeFailure && hideMcpError(error))
             throw fail("AUTH_INVALID", "Token is not valid");
           throw error;
         }
@@ -1255,7 +1302,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
         const failure =
-          mcp && error.error.code.startsWith("AUTH_")
+          mcp && hideMcpError(error)
             ? fail("AUTH_INVALID", "Token is not valid")
             : error;
         send(request, response, fromFailure(failure, state), discard);

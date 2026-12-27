@@ -6,6 +6,9 @@ data directory. Enable the builtin `forge/serve` block, then:
 - `forge serve init --data-dir <dir>` creates the registry and prints the
   admin token once.
 - `forge serve register --data-dir <dir> --project <id>` registers a project.
+- `forge serve device policy --data-dir <dir> --mode on` requires a separate
+  approval for each token. Stop the server first. Older builds will refuse the
+  folder permanently. Use `--mode off` to allow earlier unapproved tokens again.
 - `forge serve device mint --data-dir <dir> --project <id> --device <name> --session <name> --ttl-ms <ms>`
   issues a device token.
 - `forge serve device revoke --data-dir <dir> --project <id> --id <token-id>`
@@ -25,8 +28,9 @@ data directory. Enable the builtin `forge/serve` block, then:
 ## Request access from a new device
 
 Start with `--device-requests <project>` to accept requests for one registered
-project. Omit the flag to disable both endpoints. Existing tokens and local
-minting keep working. Use a trusted private network or a loopback tunnel.
+project. Omit the flag to disable both endpoints. With the default policy, existing tokens and local
+minting keep working. A copied token gives full access. This server is not
+yet safe to expose to the internet. Use a trusted private network or a loopback tunnel.
 Direct HTTP requires private or loopback peers and a private Host. Browser
 requests with an Origin header are refused.
 

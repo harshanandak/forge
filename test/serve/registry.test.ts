@@ -318,3 +318,21 @@ test("even very large positive versions require a newer Forge before schema writ
     db.close();
   }
 }, 30_000);
+
+test("policy and reader floor commit together or neither changes", () => {
+  const db = makeDatabase();
+  try {
+    const registry = new Registry(db);
+    registry.init();
+    db.exec(
+      "CREATE TRIGGER reject_policy BEFORE INSERT ON serve_meta WHEN NEW.key='device_policy' BEGIN SELECT RAISE(ABORT,'policy failed'); END",
+    );
+    expect(() => registry.setDevicePolicy("on")).toThrow("policy failed");
+    expect(registry.approvalRequired).toBeFalse();
+    expect(
+      db.get("SELECT value FROM serve_meta WHERE key='min_reader_version'"),
+    ).toBeUndefined();
+  } finally {
+    db.close();
+  }
+}, 5000);

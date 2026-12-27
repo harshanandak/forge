@@ -34,9 +34,12 @@ export interface ProjectRecord {
   readonly createdAt: number;
 }
 
-const SUPPORTED_READER_VERSION = 2;
+const SUPPORTED_READER_VERSION = 3;
 
-export function requireCompatibleReader(db: SqlDatabase): void {
+export function requireCompatibleReader(
+  db: SqlDatabase,
+  supported: number = SUPPORTED_READER_VERSION,
+): void {
   if (
     !db.get(
       "SELECT 1 FROM sqlite_schema WHERE name='serve_meta' COLLATE NOCASE",
@@ -57,7 +60,7 @@ export function requireCompatibleReader(db: SqlDatabase): void {
       "UNAVAILABLE",
       "The minimum reader version in this data folder is not valid.",
     );
-  if (Number(value) > SUPPORTED_READER_VERSION)
+  if (Number(value) > Math.min(supported, SUPPORTED_READER_VERSION))
     throw fail(
       "UNAVAILABLE",
       "This Serve data directory requires a newer Forge. Upgrade Forge before opening it.",
@@ -79,6 +82,26 @@ export class Registry {
     db.exec(
       "CREATE TABLE IF NOT EXISTS serve_seals (project_id TEXT PRIMARY KEY, seal TEXT NOT NULL)",
     );
+  }
+
+  get approvalRequired(): boolean {
+    return (
+      this.#db.get("SELECT value FROM serve_meta WHERE key='device_policy'")
+        ?.value === "on"
+    );
+  }
+
+  setDevicePolicy(mode: string): void {
+    this.#db.transaction(() => {
+      if (mode === "on")
+        this.#db.run(
+          "INSERT OR REPLACE INTO serve_meta VALUES ('min_reader_version','3')",
+        );
+      this.#db.run(
+        "INSERT OR REPLACE INTO serve_meta VALUES ('device_policy',?)",
+        [mode],
+      );
+    });
   }
 
   get initialized(): boolean {

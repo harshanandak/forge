@@ -28,6 +28,7 @@ import manifest from "../../src/blocks/serve/forge.block.json" with { type: "jso
 import backupInput from "../../src/blocks/serve/schemas/backup-input.json" with { type: "json" };
 import initInput from "../../src/blocks/serve/schemas/init-input.json" with { type: "json" };
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
+import policyInput from "../../src/blocks/serve/schemas/device-policy-input.json" with { type: "json" };
 import mintInput from "../../src/blocks/serve/schemas/device-mint-input.json" with { type: "json" };
 import revokeInput from "../../src/blocks/serve/schemas/device-revoke-input.json" with { type: "json" };
 import requestsInput from "../../src/blocks/serve/schemas/device-requests-input.json" with { type: "json" };
@@ -35,6 +36,7 @@ import approveInput from "../../src/blocks/serve/schemas/device-approve-input.js
 import denyInput from "../../src/blocks/serve/schemas/device-deny-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
+import { withoutAgentEnv } from "../support/agent-env.ts";
 import { freePort } from "./support.ts";
 
 const { foreground } = (await import(
@@ -52,6 +54,7 @@ const { ForgeFailure } = (await import(
 const schemas: Readonly<Record<string, unknown>> = {
   "serve.init": initInput,
   "serve.register": registerInput,
+  "serve.device-policy": policyInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
   "serve.device-requests": requestsInput,
@@ -627,7 +630,7 @@ test("a newer reader is refused before switching DELETE journaling to WAL", asyn
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     await invoke("serve.init", { dataDir });
-    setReader(dataDir, "3");
+    setReader(dataDir, "4");
     const path = join(dataDir, registryFile);
     const db = new DatabaseSync(path);
     db.exec("PRAGMA journal_mode=DELETE");
@@ -651,7 +654,7 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
     const out = join(root, "backup");
     const restored = join(root, "restored");
     await invoke("serve.init", { dataDir });
-    setReader(dataDir, "3");
+    setReader(dataDir, "4");
     const bytes = readFileSync(join(dataDir, registryFile));
     const before = directoryHashes(dataDir);
     const files = [
@@ -675,6 +678,7 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
         ttlMs: 60_000,
       },
       "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.device-policy": { dataDir, mode: "on" },
       "serve.device-requests": { dataDir, project },
       "serve.device-approve": {
         dataDir,
@@ -689,7 +693,9 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
     expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
     for (const [op, input] of Object.entries(cases)) {
       await expect(
-        invoke(op, input, { signal: AbortSignal.abort() }),
+        withoutAgentEnv(() =>
+          invoke(op, input, { signal: AbortSignal.abort() }),
+        ),
       ).rejects.toThrow("newer Forge");
       expect(registryContents(dataDir)).toEqual(snapshot);
       expect(existsSync(out)).toBeFalse();
@@ -707,13 +713,13 @@ test("a minimum reader committed only in the WAL is seen with the writer open", 
     const db = new DatabaseSync(path);
     try {
       db.exec("PRAGMA wal_autocheckpoint=0");
-      db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '3')");
+      db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '4')");
       const wal = readFileSync(path + "-wal");
       expect(wal.length).toBeGreaterThan(0);
       await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
         "newer Forge",
       );
-      expect(db.prepare(readerQuery).get()?.value).toBe("3");
+      expect(db.prepare(readerQuery).get()?.value).toBe("4");
     } finally {
       db.close();
     }
@@ -830,6 +836,7 @@ syncBuiltinESMExports();
           { project: "proj", device: "laptop", session: "s3", ttlMs: 3600000 },
         ],
         ["serve.device-revoke", { project: "proj", id: "one" }],
+        ["serve.device-policy", { mode: "off" }],
         ["serve.device-requests", { project: "proj" }],
         [
           "serve.device-approve",
@@ -841,7 +848,9 @@ syncBuiltinESMExports();
       ];
       for (const [op, args] of commands) {
         await expect(
-          invoke(op, { dataDir, ...args }, { signal: AbortSignal.abort() }),
+          withoutAgentEnv(() =>
+            invoke(op, { dataDir, ...args }, { signal: AbortSignal.abort() }),
+          ),
         ).rejects.toThrow(retryMessage);
       }
       expect(published.includes("serve-meta.sqlite")).toBe(count === 3);
@@ -882,7 +891,7 @@ for (const mode of ["--text", "--json"]) {
         "serve-meta.sqlite",
         "serve.lock.sqlite",
       ]);
-      const message = `Restored the backup from ${new Date(createdAt).toISOString()}. ${consequences}`;
+      const message = `Restored the backup from ${new Date(createdAt).toISOString()}. ${consequences} Device approval is off.`;
       if (mode === "--json")
         expect(
           (JSON.parse(result.stdout) as ResultEnvelope).warnings,

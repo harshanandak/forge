@@ -23,6 +23,11 @@
         }
       ]
     },
+    "serve.device-policy": {
+      "title": "Require approved devices",
+      "summary": "Stop the server and set device approval on or off for this folder. Older builds will refuse this folder after you turn it on, even if you later turn it off.",
+      "examples": [{ "input": { "dataDir": "/tmp/forge-serve", "mode": "on" } }]
+    },
     "serve.device-mint": {
       "title": "Mint a serve device token",
       "summary": "Issue a device token for a registered project. The token text is shown once; only its SHA-256 hash is stored.",

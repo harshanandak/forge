@@ -52,6 +52,13 @@ export interface DeviceTokenIssuer {
     project?: string,
   ): Promise<DeviceIdentity>;
   wellFormed(presented: string): boolean;
+  approved?(
+    db: SqlDatabase,
+    seal: string,
+    hash: string,
+    device: string,
+    project: string,
+  ): boolean;
   checkFormat?(db: SqlDatabase): void;
 }
 

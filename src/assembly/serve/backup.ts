@@ -40,6 +40,7 @@ export interface ServeBackupResult {
 }
 
 export interface ServeRestoreResult {
+  readonly approvalRequired: boolean;
   readonly backupTime: string;
   readonly dataDir: string;
   readonly files: readonly string[];
@@ -126,8 +127,8 @@ async function acquireServeLock(
     throw fail(
       "INPUT_CONFLICT",
       mode === "exclusive"
-        ? "Serve data directory is in use by a running server or another Serve command; stop it before backup or restore"
-        : "Serve data directory is in use by a backup or restore; try again after it finishes",
+        ? "Serve data directory is in use by a running server or another Serve command; stop it before backup, restore or changing device policy"
+        : "Serve data directory is in use by a backup, restore or device policy change; try again after it finishes",
     );
   }
 }
@@ -385,6 +386,7 @@ export async function restoreServeData(input: {
     const registry = new Registry(registryHandle);
     if (!registry.initialized)
       throw fail("INPUT_INVALID", "Backup registry is not initialized");
+    const approvalRequired = registry.approvalRequired;
     const projects = registry.projects();
     const projectIds: string[] = [];
     for (const project of projects) {
@@ -429,6 +431,7 @@ export async function restoreServeData(input: {
     removeDurable(staging, { recursive: true, force: true });
     return {
       dataDir,
+      approvalRequired,
       backupTime,
       files: files.map((entry) => entry.name),
       projects: projectIds,

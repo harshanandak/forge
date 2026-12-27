@@ -34,7 +34,38 @@ and writes nothing. Before approving one, compare its fingerprint with the
 one shown on the new device: the requester picks every other label.
 `serve device approve` refuses a fingerprint that doesn't match. These
 commands work while the server runs. Agents can't use them over MCP, and
-approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
+approve and deny refuse to run in an agent session.
+
+## Require approved devices
+
+The default is off. Stop all servers using the folder, then run this locally
+outside an agent session. **Older builds will refuse the folder permanently**
+once you turn it on, even if you turn it off later.
+
+```sh
+forge serve device policy --data-dir /srv/forge-serve --mode on
+forge serve start --data-dir /srv/forge-serve --device-requests my-project
+```
+
+The setting covers every project in this folder. The start flag only chooses
+which project accepts new requests. Each token needs its own recorded approval.
+Earlier unapproved tokens stop working, including on sync. Invites and local
+minting are disabled. The admin token gives no network access to projects.
+Use local commands on the server for backup, restore and revocation.
+If approvals are damaged, devices cannot use the affected project. You can
+still revoke tokens locally.
+
+A copied approved token gives full access until it expires or you revoke it.
+This server is not yet safe to expose to the internet. Use a private network.
+
+Stop the server and repeat the policy command with `--mode off` to let
+earlier unapproved tokens work again. Approved tokens keep working.
+Expiration and revocation still apply to both.
+
+Restore only accepts an empty destination. It reports the policy saved in
+the backup. An older backup without a policy restores with approval off.
+Turn it on before starting the restored server. Check for tokens revoked
+since the backup and revoke them again.
 
 ## Backup and restore
 
@@ -46,9 +77,9 @@ You can't undo the upgrade.
 `serve backup` and `serve restore` are offline operations. Locking is
 SQLite-file based on a dedicated `serve.lock.sqlite` in the data
 directory (`journal_mode=DELETE`): `serve start`, `serve init`,
-`serve register` and the `serve device` commands each
+`serve register` and the `serve device` commands except `policy` each
 hold a shared read transaction for the command or server lifetime, so
-they coexist with a running server. Backup and restore take
+they coexist with a running server. Backup, restore and device policy take
 `BEGIN EXCLUSIVE` instead and refuse with `INPUT_CONFLICT` while any
 shared holder exists; while backup or restore holds the exclusive
 lock, the commands above refuse the same way (`busy_timeout=0`). The
