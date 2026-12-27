@@ -55,7 +55,7 @@ export function formerTarget(
 export function warnFormer(
   result: ResultEnvelope,
   target?: McpCandidate,
-  name = target?.op,
+  name: string | undefined = target?.op,
 ): ResultEnvelope {
   if (!target) return result;
   return {
