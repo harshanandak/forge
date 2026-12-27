@@ -396,7 +396,10 @@ export function createOAuthAdapter(options: OAuthOptions): OAuthAdapter {
                 400,
               );
           }
-        } else return failure("invalid_request", 400);
+        } else {
+          void request.body?.cancel().catch(() => undefined);
+          return failure("invalid_request", 400);
+        }
         const tasks: Promise<unknown>[] = [];
         const response = await server.fetch(request, env, {
           waitUntil: (task: Promise<unknown>) => {

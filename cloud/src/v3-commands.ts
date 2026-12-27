@@ -41,6 +41,7 @@ import {
   QUALIFIED,
   shownId,
   UNKNOWN_PREFIX,
+  gone,
   storedId,
   validateCloseInput,
 } from "./issue-read.ts";
@@ -321,7 +322,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw store.fail("NOT_FOUND", "Issue was not found");
+        throw gone(input.id);
       const key = headSlotKey(number);
       const stored = image.load("issuehead", key);
       if (stored !== undefined && !headSlotValid(key, stored))
@@ -423,10 +424,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw new CommandRefusal(
-          store.fail("NOT_FOUND", "Issue was not found").error,
-          basis,
-        );
+        throw new CommandRefusal(gone(given).error, basis);
       const storedFloor = image.load("comment", `c${number}`) as
         { floor?: unknown } | undefined;
       const floor =
@@ -1272,6 +1270,7 @@ export function commandV3(
   if (requestId === "resume" || requestId === "promotion")
     throw store.fail("INPUT_INVALID", "requestId is reserved");
   if (call.replayOnly) expiredReplay(false, intent);
+  if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {
@@ -1321,6 +1320,11 @@ export function commandV3(
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
+}
+
+function checkCloseCancellation(host: Host) {
+  if (host.evidence?.signal.aborted)
+    throw store.fail("UNAVAILABLE", "Issue close was cancelled before commit.");
 }
 
 export async function prepareCloseProof(
@@ -1402,17 +1406,22 @@ export async function prepareCloseProof(
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
-  const proof = await prepareMergeProof({
-    id,
-    pr: fields.pr,
-    link,
-    repository: ports.repository,
-    ports: {
-      ...ports,
-      mergePolicy: () => Promise.resolve(p0),
-      mergePolicyBinding: () => binding,
-    },
-  });
-  const p1 = await ports.mergePolicy();
-  return { proof, p1, repository: ports.repository };
+  try {
+    const proof = await prepareMergeProof({
+      id,
+      pr: fields.pr,
+      link,
+      repository: ports.repository,
+      ports: {
+        ...ports,
+        mergePolicy: () => Promise.resolve(p0),
+        mergePolicyBinding: () => binding,
+      },
+    });
+    const p1 = await ports.mergePolicy();
+    return { proof, p1, repository: ports.repository };
+  } catch (error) {
+    checkCloseCancellation(host);
+    throw error;
+  }
 }

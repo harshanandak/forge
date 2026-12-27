@@ -387,6 +387,9 @@ const withRetryKey = (
 function privateInput(entry: McpCandidate, input: unknown): boolean {
   return (
     (entry.builtin === true &&
+      entry.blockId === "forge/cloud" &&
+      entry.declaredOp === "cloud.login") ||
+    (entry.builtin === true &&
       entry.blockId === "forge/report" &&
       entry.declaredOp === "report.configure") ||
     Object.hasOwn(

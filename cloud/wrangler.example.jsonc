@@ -6,7 +6,7 @@
   "account_id": "<account-id>",
   "main": "entry.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": true,
   "preview_urls": false,
   // The id of an existing namespace, so a deploy never provisions or inherits another one.
