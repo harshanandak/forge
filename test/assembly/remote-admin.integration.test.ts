@@ -326,7 +326,7 @@ blocks:
       result: { released: [] },
     });
     deny = true;
-    const refused = await provision("other");
+    const refused = await provision("denied-device");
     expect(refused.error.message).not.toContain("may have been created");
     for (const result of [refused, await run("revoke", "--id", id)])
       expect(result.code).not.toBe(0);
