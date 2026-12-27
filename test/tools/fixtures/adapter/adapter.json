@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "forge.adapter/1",
+  "kind": "cli",
+  "source": {
+    "name": "example-tracker",
+    "version": "1.4.0",
+    "integrity": "sha256:abababababababababababababababababababababababababababababababab"
+  },
+  "endpoints": [
+    {
+      "name": "item list",
+      "description": "List items.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/$defs/State",
+            "description": "Which items to list."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": ["state"],
+        "additionalProperties": false,
+        "$defs": {
+          "State": {
+            "enum": ["open", "closed"]
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "effects": ["external:example-tracker"],
+      "effectsComplete": true,
+      "operation": "tracker-item.list",
+      "args": [
+        "item",
+        "list",
+        "--state",
+        {
+          "input": "state"
+        },
+        "--limit",
+        {
+          "input": "limit"
+        }
+      ],
+      "callers": ["agent", "human"],
+      "timeoutMs": 10000,
+      "fingerprint": "sha256:87e7eb237ae38fd426e92ecab3dce54ecbfe6fc13ad07ed2c7bcd38a6575d49c"
+    },
+    {
+      "name": "item close",
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"]
+      },
+      "output": "unknown",
+      "effects": ["external:example-tracker"],
+      "effectsComplete": true,
+      "operation": "tracker-item.close",
+      "args": [
+        "item",
+        "close",
+        "--",
+        {
+          "input": "id"
+        }
+      ],
+      "callers": ["human"],
+      "timeoutMs": 10000,
+      "fingerprint": "sha256:3f4bac6c1a997f89ca92135a4eb8bfbc0724f72b4ffea56d1c8f369531ac992e"
+    }
+  ]
+}
