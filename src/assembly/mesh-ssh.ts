@@ -3,10 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { MeshChannel, TransportAdapter } from "../ports/node-mesh.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import { sshTunnelArgs, tunnelEnvironment } from "./remote-connect.ts";
-import { probeTcp, connectMeshTcp } from "./mesh-tcp.ts";
+import { probeTcp, connectMeshTcp, type OpenChannel } from "./mesh-tcp.ts";
 import { clampMs } from "./mesh-session.ts";
 
-type Options = {
+export type SshOptions = {
   enabled?: boolean;
   destination: string;
   sshPort: number;
@@ -31,7 +31,7 @@ function destinationParts(destination: string) {
   if ((parts[2].startsWith("[") || host.includes(":")) && !isIPv6(host)) return;
   return { host, destination: parts[1] ? parts[1] + "@" + host : host };
 }
-function argumentsFor(options: Options, destination: string) {
+function argumentsFor(options: SshOptions, destination: string) {
   const { sshPort, localPort, servePort, knownHostsFile } = options;
   const flags = [
     "StrictHostKeyChecking=yes",
@@ -80,7 +80,15 @@ async function boundedProbe(
     signal.removeEventListener("abort", stop);
   }
 }
-export function meshSsh(options: Options): TransportAdapter | undefined {
+export function meshSsh(options: SshOptions): TransportAdapter | undefined;
+export function meshSsh<C extends MeshChannel>(
+  options: SshOptions,
+  open: OpenChannel<C>,
+): TransportAdapter<C> | undefined;
+export function meshSsh(
+  options: SshOptions,
+  open?: OpenChannel,
+): TransportAdapter | undefined {
   if (options.enabled !== true) return;
   const {
     sshPort,
@@ -192,6 +200,7 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
               localPort,
               signal,
               remaining(),
+              open,
             );
             signal.throwIfAborted();
             return { ...session, close };
