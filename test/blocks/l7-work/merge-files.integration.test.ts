@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readMergeFiles } from "../../../src/blocks/work/merge-files.ts";
 import type { ProcessResult } from "../../../src/ports/process.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   advisoryProject,
@@ -35,10 +36,98 @@ const files = (item: Record<string, unknown>) => ({
   filesAt: item.filesAt,
 });
 
+function pushMain(repo: string, origin: string) {
+  const git = (args: string[], timeout: number) => {
+    try {
+      return childStdoutSync(
+        "git",
+        [...NO_BACKGROUND_WORKTREE_PRUNE, ...args],
+        {
+          cwd: repo,
+          env: { ...process.env, GIT_ALLOW_PROTOCOL: "file" },
+          timeout,
+        },
+      );
+    } catch {
+      return { status: null, signal: null, error: true, stdout: "" };
+    }
+  };
+  const { status, signal, error } = git(["push", "origin", "main"], 10_000);
+  if (status === 0 && !signal && !error) return;
+
+  const main = "refs/heads/main";
+  const tracking = "refs/remotes/origin/main";
+  const local = join(repo, ".git");
+  const ref = (dir: string, name: string) => {
+    const result = git(["--git-dir", dir, "rev-parse", "--verify", name], 2000);
+    const oid = result.stdout.trim();
+    return result.status === 0 &&
+      !result.error &&
+      /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(oid)
+      ? oid
+      : "unavailable";
+  };
+  const bareLock = existsSync(join(origin, main + ".lock"));
+  const trackingLock = existsSync(join(local, tracking + ".lock"));
+  throw new Error(
+    `git push origin main failed: status=${status} signal=${signal ?? null} childError=${Boolean(error)} ` +
+      `local=${ref(local, main)} tracking=${ref(local, tracking)} bare=${ref(origin, main)} ` +
+      `bareLock=${bareLock} trackingLock=${trackingLock}`,
+  );
+}
+
+for (const outcome of [
+  "failure after publication",
+  "rejection",
+  "success",
+] as const)
+  test(`merge fixture push preserves ${outcome}`, () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "forge-push-")));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const { repo, origin } = laneRepository(dir, brief);
+    const before = laneGit(["rev-parse", "main"], repo);
+    laneGit(["commit", "--allow-empty", "-m", "delivery"], repo);
+    const local = laneGit(["rev-parse", "main"], repo);
+    if (outcome === "failure after publication") {
+      writeFileSync(
+        join(repo, "receive-pack"),
+        '#!/bin/sh\ngit receive-pack "$@" || exit 2\necho private-marker >&2\nexit 1\n',
+        { mode: 0o755 },
+      );
+      laneGit(["config", "remote.origin.receivepack", "./receive-pack"], repo);
+    } else if (outcome === "rejection") {
+      writeFileSync(join(origin, "refs/heads/main.lock"), "held");
+    }
+    let failure: unknown;
+    try {
+      pushMain(repo, origin);
+    } catch (error) {
+      failure = error;
+    }
+    const bare = laneGit(["rev-parse", "main"], origin);
+    const tracking = laneGit(["rev-parse", "origin/main"], repo);
+    expect(bare).toBe(outcome === "rejection" ? before : local);
+    if (outcome === "success") {
+      expect(failure).toBeUndefined();
+      expect(tracking).toBe(local);
+    } else {
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        `git push origin main failed: status=1 signal=null childError=false local=${local} tracking=${tracking} bare=${bare} bareLock=${outcome === "rejection"} trackingLock=false`,
+      );
+    }
+  }, 30_000);
+
 type Project = Awaited<ReturnType<typeof laneCommands>>;
-function fixture(commands: Project, repo: string, root: string) {
+function fixture(
+  commands: Project,
+  repo: string,
+  root: string,
+  origin: string,
+) {
   const { call, good } = commands;
   const git = (args: string[], cwd = repo) => laneGit(args, cwd);
+  const push = () => pushMain(repo, origin);
   const start = async (id: string, pr: number) => {
     const branch = `feat/delivery-${pr}`;
     const lane = await good("lane.start", { id, branch, brief });
@@ -90,11 +179,11 @@ function fixture(commands: Project, repo: string, root: string) {
       git(["commit", "-m", "Deliver files"]);
     } else git(["merge", "--no-ff", "-m", "Deliver files", branch]);
     const merge = git(["rev-parse", "HEAD"]);
-    git(["push", "origin", "main"]);
+    push();
     pull(pr, branch, head, merge);
     return { merge, head, worktree, branch, receipt: await receipt() };
   };
-  return { call, good, git, start, pull, deliver, commit, repo, receipt };
+  return { call, good, git, push, start, pull, deliver, commit, repo, receipt };
 }
 
 async function project(
@@ -109,16 +198,16 @@ async function project(
       .finally(() => rmSync(dir, { recursive: true, force: true })));
   onTestFinished(dispose);
   try {
-    const { repo } = laneRepository(dir, brief, {
+    const { repo, origin } = laneRepository(dir, brief, {
       ignore: ".forge/\n.worktrees/\n",
       base: "main",
       checkExit: 0,
     });
     pullFiles(dir);
     const commands = await (opening = laneCommands(dir, repo));
-    const f = fixture(commands, repo, dir);
+    const f = fixture(commands, repo, dir, origin);
     f.commit(repo, "deleted");
-    f.git(["push", "origin", "main"]);
+    f.push();
     const id = String(
       (
         await f.good("issue.create", {
@@ -648,14 +737,14 @@ for (const [scenario, proven] of [
 ] as const)
   test(`local close ${proven ? "learns" : "refuses"} ${scenario}`, async () => {
     await project(
-      async ({ repo, git, good, call, start, pull, receipt }, id) => {
+      async ({ repo, git, push, good, call, start, pull, receipt }, id) => {
         const edit = (cwd: string, text: string) => {
           writeFileSync(join(cwd, "tracked"), text);
           git(["commit", "-am", "edit tracked"], cwd);
         };
         const base = "top\na\nb\nc\nd\ne\nbottom\n";
         edit(repo, base);
-        git(["push", "origin", "main"]);
+        push();
         const { worktree, branch } = await start(id, 1);
         const change = base.replace("top", "feature");
         edit(
@@ -681,7 +770,7 @@ for (const [scenario, proven] of [
           git(["commit", "-am", "delivery"]);
         }
         const merge = git(["rev-parse", "HEAD"]);
-        git(["push", "origin", "main"]);
+        push();
         pull(1, branch, head, merge);
         const input = { id, pr: 1, receipt: await receipt() };
         const before = await good("issue.show", { id });
