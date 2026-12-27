@@ -140,6 +140,24 @@ test("a reader and a repeated put wait for a publisher to drop its staged name",
   }
 });
 
+for (const [name, run] of Object.entries(operations))
+  test(`${name} refuses a folder that stops being private while it waits for a publisher`, async () => {
+    const f = guarded();
+    const key = randomUUID();
+    try {
+      await f.store.put(key, data, options);
+      const stage = join(f.root, `.stage-${process.pid}-${randomUUID()}`);
+      linkSync(join(f.root, key), stage);
+      const waiting = refusedWithoutPath(run(f, key), f.parent);
+      f.refuse("open");
+      unlinkSync(stage);
+      await waiting;
+      expect(f.names()).toEqual([key]);
+    } finally {
+      f.close();
+    }
+  });
+
 test("a staged name left behind makes the file unavailable and is not removed", async () => {
   const f = guarded();
   const key = randomUUID();

@@ -144,13 +144,12 @@ export function folderArtifactStore(
         directory(dirname(root));
         if (!entryIdentity(root)) return missing();
       }
+      const path = join(root, key);
+      if (guard) await publicationSettled(path);
       const info = privateFolder(root, guard);
       const verify = () => {
         if (!sameFile(info, directory(root))) unavailable();
       };
-
-      const path = join(root, key);
-      if (guard) await publicationSettled(path);
       return await operation(path, verify);
     } catch (error) {
       if (error instanceof BlobError) throw error;
@@ -207,6 +206,7 @@ export function folderArtifactStore(
           } catch (error) {
             if (errorCode(error) !== "EEXIST") throw error;
             if (guard) await publicationSettled(path);
+            verify();
             if (trusted(path, guard).size !== BigInt(result.size))
               throw new BlobError("BLOB_DIGEST_MISMATCH");
             checkedBody(read(path, options), options);
