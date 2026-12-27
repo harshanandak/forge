@@ -25,9 +25,8 @@ import {
   createCloudHttp,
   validateOrigin,
   validateProject,
-  type CloudFetch,
-  type LoginChallenge,
 } from "../adapters/http/index.ts";
+import type { CloudFetch, LoginChallenge } from "../ports/cloud-http.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
