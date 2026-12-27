@@ -31,7 +31,7 @@ function metadataPath(base, path, owner) {
   return direct;
 }
 
-function gitLayout(repo, owner) {
+export function gitLayout(repo, owner) {
   const dotGit = join(repo, ".git");
   const readPointer = (file) =>
     io.readText(file, (entry) => io.trusted(entry, owner));
@@ -40,8 +40,10 @@ function gitLayout(repo, owner) {
   if (!pointer.startsWith("gitdir: ")) throw new Error("Invalid Git pointer");
   const gitDir = metadataPath(repo, pointer.slice(8), owner);
   const shared = join(gitDir, "commondir");
-  if (!io.readPath(shared) && (directory || basename(gitDir) !== ".git"))
+  if (!io.readPath(shared)) {
+    if (!directory && basename(gitDir) === ".git") return null;
     return { gitDir, common: gitDir };
+  }
   const common = metadataPath(gitDir, readPointer(shared), owner);
   const backlink = readPointer(join(gitDir, "gitdir"));
   if (
@@ -171,7 +173,14 @@ export function inspectGit(repo, identity, findings) {
   if (!entry) return undefined;
   if (!entry.isDirectory() || !io.trustedDirectPath(repo, entry))
     throw new Error("Untrusted checkout");
-  const layout = { ...gitLayout(repo, entry.uid), owner: entry.uid };
+  const pathsOnDisk = gitLayout(repo, entry.uid);
+  if (!pathsOnDisk)
+    return recordFinding(
+      findings,
+      "git:SEPARATE_DOT_GIT_UNSUPPORTED",
+      "[checkout]",
+    );
+  const layout = { ...pathsOnDisk, owner: entry.uid };
   scanGit(layout, findings);
   if (findings.length) return undefined;
 

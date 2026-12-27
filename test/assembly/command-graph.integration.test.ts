@@ -201,19 +201,23 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "57c937672824bc9dbad05fcefe4c6e87c73e3fc3db1388ba983bbd1babb62b8b",
+      "1caf49b4a351511d730a1af05eff3c9baa8aaa4c3191955945ddd7be8c9d5af1",
     );
   } finally {
     removeQuietly(root);
   }
 }, 30_000);
 
-test("root JSON help preserves the full catalog contract", () => {
+test("root JSON help preserves the full catalog contract apart from block code digests", () => {
   const { root, cli } = project(boardConfig);
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "41bf7169e28b5ca7d317e47a932f5b5772b41a473c8a24bf246940668ab47853",
-    );
+    const digest = /"sha256:[0-9a-f]{64}"/g;
+    const help = cli(["--help", "--json"]);
+    expect(help).toMatch(digest);
+    expect(
+      sha(help.replace(digest, '"sha256:block"')),
+      "Full JSON help contract",
+    ).toBe("e83c90f90f9a66d600afdddce6501d954f7cfd249fcac574a796ceca7550c1e9");
   } finally {
     removeQuietly(root);
   }
@@ -462,9 +466,65 @@ test("the shipped orient prompt body stays inside its recorded budget", () => {
   }
 }, 30_000);
 
+function expandedSchema(schema: Record<string, unknown>) {
+  const { $defs, ...root } = schema;
+  const definitions = new Map(Object.entries($defs ?? {}));
+  function expand(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(expand);
+    if (!value || typeof value !== "object") return value;
+    if ("$ref" in value && typeof value.$ref === "string") {
+      const name = value.$ref.slice("#/$defs/".length);
+      expect(definitions.has(name)).toBe(true);
+      const target = expand(definitions.get(name));
+      return Object.keys(value).length === 1
+        ? target
+        : { ...value, $ref: target };
+    }
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, expand(child)]),
+    );
+  }
+  return expand(root);
+}
+
+test.each([
+  [
+    "legacy",
+    "5cb46e756f7b2f4ab6ea7d7ed8462b2305fc14728807b61c43fa2f022c9f6777",
+  ],
+  [
+    "compact",
+    "b38d85bfc7c2923334943c302491adcbaa5bcd9c6565c8384b8be1e98666034e",
+  ],
+] as const)(
+  "inlining preserves every %s tool, field, required list, enum and limit",
+  async (profile, baseline) => {
+    const { root, env } = project(
+      profile === "legacy" ? config : `${config}mcp:\n  profile: compact\n`,
+    );
+    try {
+      const { result } = JSON.parse(await mcpTools(root, env)) as {
+        result: { tools: Record<string, unknown>[] };
+      };
+      for (const tool of result.tools) {
+        for (const key of ["inputSchema", "outputSchema"]) {
+          const schema = tool[key];
+          if (schema)
+            tool[key] = expandedSchema(schema as Record<string, unknown>);
+        }
+      }
+      expect(sha(JSON.stringify(result))).toBe(baseline);
+    } finally {
+      removeQuietly(root);
+    }
+  },
+  30_000,
+);
+
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
   "block_check",
+  "block_new",
   "catalog_call",
   "catalog_describe",
   "catalog_list",
@@ -476,10 +536,13 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_accept",
   "memory_add",
   "memory_attach",
+  "memory_blame",
+  "memory_diff",
   "memory_export",
   "memory_forget",
   "memory_list",
   "memory_move",
+  "memory_projects",
   "memory_proposals",
   "memory_propose-forget",
   "memory_reject",
@@ -597,7 +660,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "ca8807e927f2f470b249faafadae79f4ce51b87570edec4928ec836fecdc5a59",
+      "4cf670b10e975516bfcdd6c074dbb88af9309cd44f1d463d36df8265006f2238",
     );
 
     const listed = (json: string) =>
@@ -883,3 +946,45 @@ test("forge why reads decisions when the memory block renames its nouns", () => 
     removeQuietly(device);
   }
 }, 60_000);
+
+test("unfinished scope moves suggest the configured memory noun", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes",
+    ),
+  );
+  const device = mkdtempSync(join(tmpdir(), "forge-move-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    for (const text of ["first", "second"])
+      cli([
+        "notes",
+        "add",
+        "--input",
+        JSON.stringify({ text, scope: "alpha", level: "device" }),
+      ]);
+    expect(
+      JSON.parse(
+        cli([
+          "notes",
+          "move",
+          "--input",
+          '{"scope":"alpha","to":"project","limit":1}',
+        ]),
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: {
+        complete: false,
+        next: "forge notes move --scope alpha --to project --limit 1",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 30_000);

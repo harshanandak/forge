@@ -54,6 +54,12 @@ function historyFullOf(
   buckets = store.MINIMUM_SNAPSHOT_BUCKETS,
   fillBytes = TEST_BUCKET_FILL_BYTES,
 ): ForgeError {
+  const guidance =
+    dimension === "transcript" ||
+    dimension === "snapshot" ||
+    (dimension === "directory" && limitBytes < store.DIRECTORY_BYTES)
+      ? " Ask the person running the server to check the storage limit."
+      : "";
   const named =
     dimension === "snapshot"
       ? `snapshot ${groupedBytes(usedBytes)} of ${groupedBytes(limitBytes)} bytes (${buckets} buckets x ${groupedBytes(fillBytes)} bytes)`
@@ -62,8 +68,11 @@ function historyFullOf(
         : `${dimension} ${groupedBytes(usedBytes)} of ${groupedBytes(limitBytes)} bytes`;
   return {
     code: "STORAGE_LIMIT_EXCEEDED",
-    message: `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
-    retry: "never",
+    message:
+      dimension === "leases"
+        ? `Too many live claims (limit ${limitBytes}). Release one with forge issue release <id> and retry.`
+        : `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.${guidance}`,
+    retry: dimension === "leases" ? "reconcile_first" : "never",
     observed: { dimension, usedBytes, limitBytes, buckets, fillBytes },
   };
 }

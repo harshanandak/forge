@@ -12,6 +12,8 @@ import {
 import { absolutePath } from "./manifest.mjs";
 import { scanEntries } from "./preflight.mjs";
 
+export const scratchPattern =
+  /^forge-sandbox-seal-([1-9]\d{0,8})-[a-zA-Z0-9]{6}$/;
 const shellFiles = new Set([".bashrc", ".bash_logout", ".profile", ".zshrc"]);
 
 export function sandboxUser(user) {
@@ -77,15 +79,24 @@ export function scanHomes(invokingHome, manifestHome, findings, skeletonDir) {
         for (const [index, root] of homes.entries()) {
           inspecting = index === 0 ? "[home]" : "[manifest home]";
           if (!readPath(root)) continue;
-          scanEntries(
-            root,
-            inspecting,
-            findings,
-            (entry) =>
+          scanEntries(root, inspecting, findings, (entry) => {
+            if (
+              index === 0 &&
+              entry.isDirectory() &&
+              scratchPattern.test(entry.name) &&
+              !readPath(join(root, entry.name, ".seal-owner"))
+            ) {
+              const path = `[home]/${entry.name}`;
+              const hint = "remove by hand once no seal is running";
+              recordFinding(findings, "sandbox:state", `${path} (${hint})`);
+              return true;
+            }
+            return (
               entry.isFile() &&
               shellFiles.has(entry.name) &&
-              matchesSkeleton(root, entry.name, skeleton),
-          );
+              matchesSkeleton(root, entry.name, skeleton)
+            );
+          });
         }
         inspecting = "[skeleton]";
       },

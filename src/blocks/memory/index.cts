@@ -17,6 +17,10 @@ import type {
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
 import type {
+  MemorySearchIndex,
+  FtsHit,
+} from "../../ports/memory-search-index.ts";
+import type {
   DocSyncEnvironment,
   DocSyncProcess,
   PrEvidence,
@@ -35,6 +39,8 @@ declare const fail: (
 
 const { CLEARING_STATUSES, pullReference, verifyMergedPr } =
   require("./pr-evidence.ts") as typeof import("./pr-evidence.ts");
+const { memoryDiff, memoryBlame } =
+  require("./history.ts") as typeof import("./history.ts");
 const {
   SNAPSHOT_REV_INVALID_MESSAGE,
   SNAPSHOT_REV_PATTERN,
@@ -42,9 +48,12 @@ const {
   computeSnapshotRev,
 } =
   require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
+const { VALID_TO_ERROR, isExpired, validUtcIso } =
+  require("./validity.ts") as typeof import("./validity.ts");
 
 type Level = "device" | "project";
 interface Services {
+  readonly commandsFor?: (declaredOp: string) => readonly string[];
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
@@ -52,6 +61,7 @@ interface Services {
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
   readonly process?: DocSyncProcess;
   readonly environment?: DocSyncEnvironment;
+  readonly searchIndex?: MemorySearchIndex;
 }
 interface Untrusted {
   kind: "untrusted";
@@ -73,6 +83,7 @@ interface NoteValue {
   readonly textAt?: string;
   readonly versionApproval?: Approval & { readonly at: string };
   readonly scope?: string;
+  readonly validTo?: string;
   readonly kind?: "note" | "brainstorm";
   readonly date?: string;
   readonly rawTrail?: readonly string[];
@@ -109,6 +120,7 @@ interface NoteValue {
 interface RestoredProposal {
   readonly text: { readonly text: string };
   readonly scope?: string;
+  readonly validTo?: string | null;
   readonly kind?: "note" | "brainstorm";
   readonly date?: string;
   readonly rawTrail?: readonly string[];
@@ -124,6 +136,7 @@ interface RestoredProposal {
 interface Proposal {
   readonly text: string;
   readonly scope?: string;
+  readonly validTo?: string | null;
   readonly kind?: "note" | "brainstorm";
   readonly date?: string;
   readonly rawTrail?: readonly string[];
@@ -142,9 +155,10 @@ type Approval =
   | { readonly by: "agent"; readonly reason: string };
 type Trust = "owner" | "agent" | "unreviewed";
 interface NoteFields {
-  readonly text: string;
+  readonly text?: string;
   /** On an edit, null clears the scope and absent keeps it. */
   readonly scope?: string | null;
+  readonly validTo?: string | null;
   readonly kind?: "note" | "brainstorm";
   readonly date?: string;
   readonly rawTrail?: readonly string[];
@@ -355,6 +369,7 @@ function twinsOf(
   text: string,
   scope: string | undefined,
   config: MemoryConfig,
+  nowMs: number,
   except?: number,
 ): Twins {
   const similar: string[] = [];
@@ -375,14 +390,28 @@ function twinsOf(
         tags: readonly string[];
         state: "active" | "proposed";
       }[] = [];
-      if (value.status === undefined || value.status === "proposed")
+      if (
+        !isExpired(value, nowMs) &&
+        (value.status === undefined || value.status === "proposed")
+      )
         candidates.push({
           text: value.text,
           scope: value.scope,
           tags: value.tags,
           state: value.status === undefined ? "active" : "proposed",
         });
-      if (value.proposal !== undefined)
+      if (
+        value.proposal !== undefined &&
+        !isExpired(
+          {
+            validTo:
+              value.proposal.validTo === undefined
+                ? value.validTo
+                : (value.proposal.validTo ?? undefined),
+          },
+          nowMs,
+        )
+      )
         candidates.push({
           text: value.proposal.text,
           scope: value.proposal.scope,
@@ -596,6 +625,7 @@ function moveCopy(
       ? { versionApproval: value.versionApproval }
       : {}),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
     ...(value.date === undefined ? {} : { date: value.date }),
     ...(value.rawTrail === undefined ? {} : { rawTrail: value.rawTrail }),
@@ -1073,6 +1103,7 @@ function present(
     revision: record.revision,
     trust: trustOf(record, value, servedRevision),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
     ...(value.date === undefined ? {} : { date: value.date }),
     ...(value.rawTrail === undefined ? {} : { rawTrail: [...value.rawTrail] }),
@@ -1107,6 +1138,7 @@ function row(source: Source, { id, record, value }: Note) {
     revision: record.revision,
     trust: trustOf(record, value),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
+    ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     tags: [...value.tags],
     ...(value.proposedForget === true ? { proposedForget: true as const } : {}),
     ...(value.status === undefined ? {} : { status: value.status }),
@@ -1119,6 +1151,7 @@ function shownProposal(proposal: Proposal, id: string) {
   return {
     text: fence(proposal.text, `memory:${id}:proposal`, proposal.at),
     ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+    ...(proposal.validTo === undefined ? {} : { validTo: proposal.validTo }),
     ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
     ...(proposal.date === undefined ? {} : { date: proposal.date }),
     ...(proposal.rawTrail === undefined
@@ -1197,13 +1230,16 @@ function contentTime(
   return changed;
 }
 const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
+const TERM_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}+#]*/gu;
 function terms(text: string): string[] {
-  return text
+  const out: string[] = [];
+  for (const match of text
     .normalize("NFKC")
     .toLowerCase()
     .replace(CONTRACTION_ENDING, "")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((term) => term.length > 0 && !STOPWORDS.has(term));
+    .matchAll(TERM_TOKEN))
+    if (!STOPWORDS.has(match[0])) out.push(match[0]);
+  return out;
 }
 function stem(term: string): string {
   return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
@@ -1249,6 +1285,104 @@ function scoreDocuments<T extends DocumentTerms>(
     })
     .filter((entry) => entry.score > 0);
 }
+async function ftsQuerySources(
+  searchIndex: MemorySearchIndex,
+  sources: readonly Source[],
+  bounds: readonly number[],
+  rawTerms: readonly string[],
+  limit: number,
+  offset: number,
+) {
+  const read = (source: Source, after: number, limit: number) => {
+    const page = notePage(source, { after, limit, descending: false });
+    const docs = page
+      .filter((n) => n.value.deleted !== true)
+      .map((n) => ({
+        number: n.number,
+        text: n.value.text,
+        tags: n.value.tags,
+        ...(n.value.proposal === undefined
+          ? {}
+          : {
+              proposalText: n.value.proposal.text,
+              proposalTags: n.value.proposal.tags,
+            }),
+      }));
+    return {
+      docs,
+      lastNumber: page.at(-1)?.number ?? after,
+      done: page.length < limit,
+    };
+  };
+  const pinned: number[] = [];
+  const records: Note[][] = [];
+  let scanned = 0;
+  const matches = new Map<string, FtsHit>();
+  let hasMore = false;
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index]!;
+    const bound = bounds[index]!;
+    if (bound === -1) {
+      pinned.push(-1);
+      records.push([]);
+      continue;
+    }
+    const req = {
+      terms: rawTerms,
+      limit,
+      offset,
+      ...(bound > 0 ? { maxNumberExclusive: bound } : {}),
+    };
+    let outcome = await searchIndex.query(source.prefix, req);
+    if (outcome.status === "stale") {
+      if (
+        !(await searchIndex.sync(source.prefix, (a, l) => read(source, a, l)))
+      )
+        return undefined;
+      outcome = await searchIndex.query(source.prefix, req);
+    }
+    if (outcome.status !== "ok") return undefined;
+    scanned += outcome.scanned;
+    hasMore ||= outcome.hasMore;
+    pinned.push(
+      bound !== 0 ? bound : outcome.maxNumber > 0 ? outcome.maxNumber + 1 : -1,
+    );
+    const live: Note[] = [];
+    let purged = false;
+    const numbers = outcome.hits.map((hit) => hit.number);
+    const first = Math.min(...numbers);
+    const last = Math.max(...numbers);
+    const range =
+      numbers.length > 1 && last - first + 1 === numbers.length
+        ? new Map(
+            notePage(source, {
+              after: first - 1,
+              limit: numbers.length,
+              descending: false,
+            }).map((note) => [note.number, note.record]),
+          )
+        : undefined;
+    for (const hit of outcome.hits) {
+      const record = range
+        ? range.get(hit.number)
+        : source.state.get(noteKey(hit.number));
+      if (!record) continue;
+      const note = noteOf(source, record);
+      if (note.value.deleted === true) {
+        if (!purged) {
+          purged = true;
+          await searchIndex.purge(source.prefix);
+        }
+        continue;
+      }
+      matches.set(note.id, hit);
+      live.push(note);
+    }
+    records.push(live);
+  }
+  return { records, scanned, matches, pinned, hasMore };
+}
+
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
   const { id, value } = noteOf(source, record);
   const tag = ownerTag(value.tags, config);
@@ -1272,6 +1406,7 @@ function checkNewNote(
     coexistsWith?: readonly string[];
     reason?: string;
   },
+  nowMs = Date.now(),
 ) {
   const folded = foldedText(value.text);
   const tokens = new Set(words(value.text));
@@ -1296,6 +1431,11 @@ function checkNewNote(
       for (const candidate of [old, old.proposal]) {
         if (candidate === undefined || candidate.scope !== value.scope)
           continue;
+        const validTo =
+          candidate.validTo === undefined
+            ? old.validTo
+            : (candidate.validTo ?? undefined);
+        if (isExpired({ validTo }, nowMs)) continue;
         if (foldedText(candidate.text) === folded)
           fail(
             "INPUT_INVALID",
@@ -1529,12 +1669,19 @@ function resolvedScope(config: MemoryConfig, services: Services): string {
   );
 }
 
+function expiryChange(value: NoteValue) {
+  const next = value.proposal?.validTo;
+  return next !== undefined && (next ?? undefined) !== value.validTo
+    ? next
+    : undefined;
+}
 interface DecideItem {
   readonly id: string;
   readonly revision: number;
   readonly text?: string;
   readonly removedOwnerTags?: readonly string[];
   readonly changedScope?: string | null;
+  readonly changedValidTo?: string | null;
 }
 interface DecideArgs {
   input: { items: DecideItem[]; approval?: Approval };
@@ -1632,6 +1779,11 @@ async function decide(
           ? `${id} does not change its scope; ${outcome}. Retry without changedScope.`
           : `${id} changes its scope to ${JSON.stringify(expectedScope)}; ${outcome}. Retry with changedScope set to ${JSON.stringify(expectedScope)}.`,
       );
+    if (decision === "accept" && item.changedValidTo !== expiryChange(old))
+      fail(
+        "PROPOSAL_CHANGED",
+        `${id} expiry differs; ${outcome}. Copy changedValidTo from memory.proposals.`,
+      );
     if (written.has(id)) continue;
     written.add(id);
     planned.push({ id, source, key, existing, old });
@@ -1667,11 +1819,21 @@ async function decide(
       value = { ...base, approval, versionApproval: approval };
     else {
       const stamps = shown(source.state, existing, old);
-      const { textRevision: _revision, scope: _scope, ...rest } = base;
+      const {
+        textRevision: _revision,
+        scope: _scope,
+        validTo: _validTo,
+        ...rest
+      } = base;
+      const nextValidTo =
+        proposal.validTo === undefined
+          ? old.validTo
+          : (proposal.validTo ?? undefined);
       value = {
         ...rest,
         text: proposal.text,
         ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+        ...(nextValidTo === undefined ? {} : { validTo: nextValidTo }),
         ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
         ...(proposal.date === undefined ? {} : { date: proposal.date }),
         ...(proposal.rawTrail === undefined
@@ -1711,7 +1873,39 @@ async function decide(
   return { results };
 }
 
+async function listProjects({
+  input = {},
+  services: { levels },
+}: {
+  input?: { limit?: number; cursor?: string };
+  services: Services;
+}) {
+  const all = await levels.projects();
+  const key = ({ name, id }: { name: string; id: string }) => `${name}!${id}`;
+  all.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  const start = all.findIndex((project) => key(project) > (input.cursor ?? ""));
+  if (start < 0) return { projects: [] };
+  const end = start + (input.limit ?? 8);
+  const projects = [];
+  for (let i = start; i < Math.min(end, all.length); i++) {
+    const { id, name, current } = all[i]!;
+    const duplicate = all[i - 1]?.name === name || all[i + 1]?.name === name;
+    const peer = await levels.peer(id, true);
+    projects.push({
+      id,
+      name,
+      current,
+      reachable: peer.status === "found",
+      ...(duplicate && {
+        hint: "Multiple projects share this name. Use the project id.",
+      }),
+    });
+  }
+  return { projects, ...(end < all.length && { next: key(all[end - 1]!) }) };
+}
+
 module.exports = {
+  "memory.projects": listProjects,
   "memory.scope": ({
     config = {},
     services,
@@ -1736,6 +1930,7 @@ module.exports = {
       : undefined;
     if (project) sources.push(project);
     const scope = resolvedScope(config, services);
+    const nowMs = Date.now();
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
@@ -1748,6 +1943,7 @@ module.exports = {
       updated: string;
       source: number;
       number: number;
+      groupKey: string;
     }[] = [];
     for (const [sourceIndex, source] of sources.entries()) {
       const replacements: Replacements = new Map();
@@ -1764,7 +1960,8 @@ module.exports = {
           if (
             !value ||
             typeof value.text !== "string" ||
-            value.deleted === true
+            value.deleted === true ||
+            isExpired(value, nowMs)
           )
             continue;
           // Proposed notes and revisions wait for the owner: they are counted, never served.
@@ -1794,6 +1991,13 @@ module.exports = {
               id: note.id,
               revision: note.record.revision,
               updated: contentTime(source.state, note.record, note.value),
+              groupKey: JSON.stringify([
+                noteScope,
+                value.text,
+                trustOf(note.record, note.value),
+                value.kind ?? "note",
+                [...value.tags].sort(),
+              ]),
               source: sourceIndex,
               number: note.number,
             });
@@ -1830,6 +2034,7 @@ module.exports = {
         a.source - b.source ||
         a.number - b.number,
     );
+    const groups = new Map<string, { index: number; sources: string }>();
     for (const rule of rules) {
       const identity = {
         id: rule.id,
@@ -1837,8 +2042,16 @@ module.exports = {
         scope: rule.scope,
       };
       const note = rule.text.replace(/[\s\u0085]+/gu, " ").trim();
-      const line = `- [${rule.scope}] ${rule.id} (created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`}) ${note}`;
-      const size = line.length + (lines.length ? 1 : 0);
+      const key = rule.groupKey;
+      const group = groups.get(key);
+      const datesLabel = `(created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`})`;
+      const source = `${rule.id}@${rule.revision} ${datesLabel}`;
+      const sources = group ? `${group.sources}, ${source}` : source;
+      const label = group ? sources : `${rule.id} ${datesLabel}`;
+      const line = `- [${rule.scope}] ${label} ${note}`;
+      const size = group
+        ? line.length - lines[group.index]!.length
+        : line.length + (lines.length ? 1 : 0);
       if (used + size > 6000) {
         omittedCount++;
         if (omitted.length < 50)
@@ -1846,7 +2059,9 @@ module.exports = {
         continue;
       }
       used += size;
-      lines.push(line);
+      const index = group?.index ?? lines.length;
+      lines[index] = line;
+      groups.set(key, { index, sources });
       selected.push(identity);
     }
     if (omittedCount)
@@ -1955,6 +2170,7 @@ module.exports = {
       : undefined;
     if (project) sources.push(project);
     const scope = resolvedScope(config, services);
+    const nowMs = Date.now();
     type Selection = {
       id: string;
       movedFrom?: string;
@@ -2018,11 +2234,13 @@ module.exports = {
             continue;
           const reasons = [
             ...(ids.has(note.id) ? ["asked"] : []),
-            ...(value.tags ?? []).filter(
-              (tag) =>
-                tag.toLowerCase().startsWith("on:") &&
-                words.has(tag.slice(3).toLowerCase()),
-            ),
+            ...(isExpired(value, nowMs)
+              ? []
+              : (value.tags ?? []).filter(
+                  (tag) =>
+                    tag.toLowerCase().startsWith("on:") &&
+                    words.has(tag.slice(3).toLowerCase()),
+                )),
           ];
           if (!reasons.length) continue;
           const existing = byId.get(note.id);
@@ -2197,6 +2415,16 @@ module.exports = {
         "INPUT_INVALID",
         "date must be a real calendar date in YYYY-MM-DD form",
       );
+    if (typeof input.validTo === "string" && !validUtcIso(input.validTo))
+      fail("INPUT_INVALID", VALID_TO_ERROR);
+    if (input.id === undefined && input.text === undefined)
+      fail("INPUT_INVALID", "text is required when adding a new note");
+    if (
+      input.id !== undefined &&
+      input.text === undefined &&
+      input.validTo === undefined
+    )
+      fail("INPUT_INVALID", "text or validTo is required when editing a note");
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
     if (input.id !== undefined && retrying(services.state).keyed)
@@ -2226,25 +2454,43 @@ module.exports = {
             ? newScope
             : kept.scope
           : (input.scope ?? undefined);
+      const validTo =
+        input.validTo === undefined
+          ? kept?.validTo
+          : (input.validTo ?? undefined);
+      const text = input.text ?? kept?.text ?? "";
+      const metadataOnly = kept !== undefined && input.text === undefined;
       const tags = input.tags ?? kept?.tags ?? [];
       const kind = input.kind ?? kept?.kind;
       const date = input.date ?? kept?.date;
       const rawTrail = input.rawTrail ?? kept?.rawTrail;
       const changed =
         !kept ||
-        input.text !== kept.text ||
+        text !== kept.text ||
         scope !== kept.scope ||
+        validTo !== kept.validTo ||
         kind !== kept.kind ||
         date !== kept.date ||
         canonical(rawTrail ?? []) !== canonical(kept.rawTrail ?? []) ||
         canonical(tags) !== canonical(kept.tags);
       return {
-        text: input.text,
+        text,
         createdAt: kept?.createdAt ?? at,
         ...(kept?.createdAtApprox ? { createdAtApprox: true as const } : {}),
         changedAt: changed ? at : (kept?.changedAt ?? kept?.createdAt ?? at),
-        textAt: at,
+        ...(metadataOnly
+          ? {
+              ...(kept.textAt === undefined ? {} : { textAt: kept.textAt }),
+              ...(kept.textRevision === undefined
+                ? {}
+                : { textRevision: kept.textRevision }),
+              ...(kept.versionApproval === undefined
+                ? {}
+                : { versionApproval: kept.versionApproval }),
+            }
+          : { textAt: at }),
         ...(scope === undefined ? {} : { scope }),
+        ...(validTo === undefined ? {} : { validTo }),
         ...(kind === undefined ? {} : { kind }),
         ...(date === undefined ? {} : { date }),
         ...(rawTrail === undefined ? {} : { rawTrail }),
@@ -2290,17 +2536,26 @@ module.exports = {
       );
       const scope =
         input.scope === undefined ? old.scope : (input.scope ?? undefined);
+      const nextText = input.text ?? old.text;
+      const nextValidTo =
+        input.validTo === undefined
+          ? old.validTo
+          : (input.validTo ?? undefined);
+      const proposalValidTo =
+        input.validTo === undefined ? old.validTo : input.validTo;
       if (
         old.status === undefined &&
         (taggedNow !== undefined ||
           removed !== undefined ||
           (ownerTag(old.tags, config) !== undefined &&
-            (input.text !== old.text || scope !== old.scope)))
+            (nextText !== old.text ||
+              scope !== old.scope ||
+              nextValidTo !== old.validTo)))
       ) {
         const twins =
           ownerTag(newTags, config) === undefined
             ? undefined
-            : twinsOf(source, input.text, scope, config, number);
+            : twinsOf(source, nextText, scope, config, Date.parse(at), number);
         if (twins?.exact)
           return {
             status: "exists" as const,
@@ -2312,8 +2567,11 @@ module.exports = {
           ...old,
           textRevision: old.textRevision ?? existing.revision,
           proposal: {
-            text: input.text,
+            text: nextText,
             ...(scope === undefined ? {} : { scope }),
+            ...(proposalValidTo === undefined
+              ? {}
+              : { validTo: proposalValidTo }),
             ...((input.kind ?? old.kind) === undefined
               ? {}
               : { kind: input.kind ?? old.kind }),
@@ -2335,6 +2593,9 @@ module.exports = {
           ...(removed === undefined
             ? []
             : [`removedOwnerTags [${dropped.join(", ")}]`]),
+          ...(nextValidTo !== old.validTo
+            ? [`changedValidTo ${JSON.stringify(nextValidTo ?? null)}`]
+            : []),
           ...(scope !== old.scope
             ? [`changedScope ${JSON.stringify(scope ?? null)}`]
             : []),
@@ -2351,17 +2612,25 @@ module.exports = {
       }
       const stamps = shown(source.state, existing, old);
       const value = fields(
-        versionsOf(existing, old)
-          .map((version, i) => ({
-            ...version,
-            text: old.previous[i]?.text ?? old.text,
-            at: stamps[i]!.at,
-          }))
-          .slice(-MAX_VERSIONS),
+        input.text === undefined
+          ? old.previous
+          : versionsOf(existing, old)
+              .map((version, i) => ({
+                ...version,
+                text: old.previous[i]?.text ?? old.text,
+                at: stamps[i]!.at,
+              }))
+              .slice(-MAX_VERSIONS),
         {
           ...(removed === undefined ? old : withoutProposal(old)),
           ...dates(source.state, existing, old),
           changedAt: contentTime(source.state, existing, old),
+          ...(input.text === undefined
+            ? {
+                textRevision: old.textRevision ?? existing.revision,
+                textAt: old.textAt ?? stamps.at(-1)!.at,
+              }
+            : {}),
         },
       );
       if (approval !== undefined) Object.assign(value, { approval });
@@ -2377,8 +2646,15 @@ module.exports = {
       const twins =
         (old.status === "proposed" || resubmitted) &&
         ownerTag(value.tags, config) !== undefined &&
-        (resubmitted || input.text !== old.text || value.scope !== old.scope)
-          ? twinsOf(source, input.text, value.scope, config, number)
+        (resubmitted || nextText !== old.text || value.scope !== old.scope)
+          ? twinsOf(
+              source,
+              nextText,
+              value.scope,
+              config,
+              Date.parse(at),
+              number,
+            )
           : undefined;
       if (twins?.exact)
         return {
@@ -2388,7 +2664,10 @@ module.exports = {
         };
       const hint = similarity(twins?.similar ?? []);
       // Moves keep text version numbers while the destination store starts at revision one.
-      if ((old.textRevision ?? 0) > existing.revision)
+      if (
+        input.text !== undefined &&
+        (old.textRevision ?? 0) > existing.revision
+      )
         Object.assign(value, { textRevision: old.textRevision! + 1 });
       const expected = canonical(value);
       const record = source.state.put(key, value, {
@@ -2411,7 +2690,7 @@ module.exports = {
           editing,
           record,
           record.value as NoteValue,
-          input.text,
+          nextText,
         ),
         ...(resubmitted || hint.notice !== undefined
           ? {
@@ -2457,7 +2736,7 @@ module.exports = {
       // and only the owner's relayed memory.accept activates it, whatever approval the add carries.
       let readSet: ReturnType<typeof checkNewNote>;
       try {
-        readSet = checkNewNote(target, value, config, input);
+        readSet = checkNewNote(target, value, config, input, Date.parse(at));
       } catch (error) {
         const concurrent = retrying(target.state).prior?.(NOTE_PREFIX);
         if (concurrent) return addedNote(target, concurrent, config);
@@ -2525,25 +2804,29 @@ module.exports = {
     });
   },
 
-  "memory.search": async ({
-    input,
-    config = {},
-    services,
-  }: {
-    input: {
-      source?: "all";
-      query: string;
-      level?: Level;
-      projects?: readonly string[];
-      scope?: string;
-      tag?: string;
-      trust?: Trust;
-      limit?: number;
-      cursor?: string;
-    };
-    config?: MemoryConfig;
-    services: Services;
-  }) => {
+  "memory.search": async function search(
+    {
+      input,
+      config = {},
+      services,
+    }: {
+      input: {
+        source?: "all";
+        query: string;
+        level?: Level;
+        projects?: readonly string[];
+        scope?: string;
+        tag?: string;
+        trust?: Trust;
+        includeExpired?: boolean;
+        limit?: number;
+        cursor?: string;
+      };
+      config?: MemoryConfig;
+      services: Services;
+    },
+    attempt = 0,
+  ): Promise<unknown> {
     if (input.source !== undefined)
       fail("UNAVAILABLE", "Connect this project before using source=all.");
     // Inside a project a search covers that project and the device. Another project is searched
@@ -2565,36 +2848,51 @@ module.exports = {
       else if (!sources.some((source) => source.prefix === other.prefix))
         sources.push(other);
     }
-    const wanted = [...new Set(terms(input.query).map(stem))];
+    const rawTerms = [...new Set(terms(input.query))];
+    const wanted = [...new Set(rawTerms.map(stem))];
     // Each source keeps its own bound: a page looks at the newest notes of each source below its
     // bound, and the sources share one window of SEARCH_WINDOW records. The cursor continues inside
     // the window (skip) and then on to each source's next older window, so every note can be
     // reached; a source with nothing older is marked x.
-    const digestOf = (covered: readonly Source[], ownEmpty: boolean) =>
+    const digestOf = (
+      covered: readonly Source[],
+      ownEmpty: boolean,
+      useIndex: boolean,
+    ) =>
       services.crypto
         .sha256(
           JSON.stringify([
             input.level ?? null,
-            wanted,
+            useIndex ? { rawTerms } : wanted,
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
-            ...covered.map((source) => source.prefix),
+            ...covered.map(({ prefix, state }) =>
+              state.namespaceRevision === undefined
+                ? prefix
+                : [prefix, state.namespaceRevision()],
+            ),
             ...(ownEmpty
               ? [{ emptyProject: services.levels.projectKey ?? null }]
+              : []),
+            ...(input.includeExpired === true
+              ? [{ includeExpired: true }]
               : []),
           ]),
         )
         .slice(0, 16);
-    let cursorDigest = digestOf(sources, wantsOwn && !own);
+    let ownEmpty = wantsOwn && !own;
+    const indexed = input.cursor?.endsWith("i") === true;
+    let cursorDigest = digestOf(sources, ownEmpty, indexed);
     const cursorMismatch =
       "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
     const parts = input.cursor === undefined ? [] : input.cursor.split(":");
     if (own && input.cursor !== undefined && parts[0] !== cursorDigest) {
       const withoutOwn = sources.filter((source) => source !== own);
-      const emptyAtStart = digestOf(withoutOwn, true);
+      const emptyAtStart = digestOf(withoutOwn, true, indexed);
       if (parts[0] === emptyAtStart) {
         sources = withoutOwn;
+        ownEmpty = true;
         cursorDigest = emptyAtStart;
       }
     }
@@ -2604,7 +2902,15 @@ module.exports = {
     )
       fail("INPUT_INVALID", cursorMismatch);
     const boundText = parts[1] ?? "";
-    const skipText = parts[2] ?? "0";
+    const [skipText, deadline] = (parts[2] ?? "0")
+      .replace(/i$/u, "")
+      .split("~");
+    let expires = deadline === undefined ? Infinity : Number(deadline);
+    if (Date.now() >= expires)
+      fail(
+        "INPUT_INVALID",
+        "A note expired. Restart the search without a cursor.",
+      );
     const bounds =
       input.cursor === undefined
         ? sources.map(() => 0)
@@ -2617,10 +2923,31 @@ module.exports = {
       1,
       Math.floor(SEARCH_WINDOW / Math.max(1, sources.length)),
     );
+    const indexDigest = indexed
+      ? cursorDigest
+      : digestOf(sources, ownEmpty, true);
+    const batch = Math.floor(skip / SEARCH_WINDOW);
+    const fts =
+      (input.cursor === undefined || indexed) &&
+      services.searchIndex !== undefined &&
+      rawTerms.length > 0 &&
+      sources.some((source) => source.state.namespaceRevision?.() !== 0)
+        ? await ftsQuerySources(
+            services.searchIndex,
+            sources,
+            bounds,
+            rawTerms,
+            window,
+            batch * window,
+          )
+        : undefined;
+    if (fts) cursorDigest = indexDigest;
+    if (indexed && !fts) fail("INPUT_INVALID", cursorMismatch);
     const pages = sources.map((source, index) => {
       const bound = bounds[index]!;
-      const records =
-        bound === -1
+      const records = fts
+        ? fts.records[index]!
+        : bound === -1
           ? []
           : notePage(source, {
               ...(bound === 0 ? {} : { before: bound }),
@@ -2632,10 +2959,12 @@ module.exports = {
         index,
         bound,
         records,
-        older: records.length === window,
+        older: !fts && records.length === window,
       };
     });
     const wantedSet = new Set(wanted);
+    const nowMs = Date.now();
+    const pendingNotices = new Set<Note>();
     const candidates: {
       note: Note;
       source: Source;
@@ -2643,22 +2972,69 @@ module.exports = {
       served?: { text: string; trust: Trust };
     }[] = [];
     for (const page of pages) {
-      for (const note of page.records) {
-        if (note.value.deleted === true) continue;
-        if (
-          input.scope !== undefined &&
-          note.value.scope !== input.scope &&
-          note.value.proposal?.scope !== input.scope
-        )
-          continue;
-        if (
-          input.tag !== undefined &&
-          !note.value.tags.includes(input.tag) &&
-          note.value.proposal?.tags.includes(input.tag) !== true
-        )
-          continue;
+      for (const original of page.records) {
+        if (original.value.deleted === true) continue;
+        const { proposal: revision, ...accepted } = original.value;
+        const proposal =
+          revision !== undefined &&
+          revision.validTo === undefined &&
+          accepted.validTo !== undefined
+            ? { ...revision, validTo: accepted.validTo }
+            : revision;
+        const eligible = (version: NoteValue | Proposal) =>
+          (input.scope === undefined || version.scope === input.scope) &&
+          (input.tag === undefined || version.tags.includes(input.tag)) &&
+          (input.includeExpired === true ||
+            typeof version.validTo !== "string" ||
+            Date.parse(version.validTo) > nowMs);
+        if (input.includeExpired !== true)
+          for (const end of [accepted.validTo, proposal?.validTo]) {
+            if (end && Date.parse(end) > nowMs)
+              expires = Math.min(expires, Date.parse(end));
+          }
+        const hit = fts?.matches.get(original.id);
+        const live =
+          eligible(accepted) &&
+          hit?.current !== false &&
+          (input.trust === undefined ||
+            input.trust === trustOf(original.record, accepted));
+        const pending =
+          proposal !== undefined &&
+          eligible(proposal) &&
+          hit?.pending !== false &&
+          (input.trust === undefined || input.trust === "unreviewed");
+        if (!live && !pending) continue;
+        let note = original;
+        let served: { text: string; trust: Trust } | undefined;
+        if (live && proposal !== undefined) {
+          if (hit && eligible(proposal))
+            served = {
+              text: accepted.text,
+              trust: trustOf(original.record, accepted),
+            };
+          else if (!pending || hit) {
+            note = { ...original, value: accepted };
+            pendingNotices.add(note);
+          }
+        }
+        if (!live && proposal) {
+          const { scope: _scope, validTo: _expiry, ...base } = accepted;
+          note = {
+            ...original,
+            value: {
+              ...base,
+              text: proposal.text,
+              tags: proposal.tags,
+              status: "proposed",
+              ...(proposal.scope === undefined
+                ? {}
+                : { scope: proposal.scope }),
+              ...(proposal.validTo ? { validTo: proposal.validTo } : {}),
+            },
+          };
+        }
         if (input.trust !== undefined) {
-          const served = searchText(note, wanted);
+          served ??= searchText(note, wanted);
           if (served.trust !== input.trust) continue;
           candidates.push({
             note,
@@ -2668,11 +3044,16 @@ module.exports = {
           });
           continue;
         }
-        candidates.push({ note, source: page.source, order: page.index });
+        candidates.push({
+          note,
+          source: page.source,
+          order: page.index,
+          ...(served ? { served } : {}),
+        });
       }
     }
     const documents =
-      wanted.length === 0
+      (fts && input.scope === undefined) || wanted.length === 0
         ? []
         : candidates.map((candidate) => ({
             ...candidate,
@@ -2693,7 +3074,25 @@ module.exports = {
       }
       return time;
     };
-    const scored = scoreDocuments(documents, wanted).sort((a, b) => {
+    const scopedScores =
+      fts && input.scope !== undefined
+        ? new Map(
+            scoreDocuments(documents, wanted).map(({ document, score }) => [
+              document.note,
+              score,
+            ]),
+          )
+        : undefined;
+    const scored = (
+      fts
+        ? candidates.map((document) => ({
+            document,
+            score: scopedScores
+              ? (scopedScores.get(document.note) ?? 0)
+              : fts.matches.get(document.note.id)!.score,
+          }))
+        : scoreDocuments(documents, wanted)
+    ).sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;
@@ -2714,7 +3113,7 @@ module.exports = {
       }
       if (!targets.length) continue;
       const replacements =
-        page.bound === 0
+        page.bound === 0 && !fts
           ? indexNotes(page.records)
           : readReplacements(page.source, targets, page.records);
       for (const target of targets) {
@@ -2727,31 +3126,37 @@ module.exports = {
     // just above its newest note then, so notes written during the walk are never in a later page
     // and ranks below the bound cannot shift under it.
     const pinned = pages.map((page) => {
+      if (fts) return fts.pinned[page.index]!;
       if (page.bound !== 0) return page.bound;
       const first = page.records[0];
       return first ? first.number + 1 : -1;
     });
     const encode = (values: readonly number[], at: number) =>
-      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}`;
+      `${cursorDigest}:${values.map((value) => (value === -1 ? "x" : String(value))).join(".")}:${at}${Number.isFinite(expires) ? `~${expires}` : ""}${fts ? "i" : ""}`;
     const olderBounds = pages.map((page) => {
+      if (fts) return -1;
       const oldest = page.records[page.records.length - 1];
       return page.older && oldest ? oldest.number : -1;
     });
+    const localSkip = fts ? skip - batch * SEARCH_WINDOW : skip;
     const next =
-      skip + limit < scored.length
+      localSkip + limit < scored.length
         ? encode(pinned, skip + limit)
-        : olderBounds.some((bound) => bound !== -1)
-          ? encode(olderBounds, 0)
-          : undefined;
+        : fts?.hasMore
+          ? encode(pinned, (batch + 1) * SEARCH_WINDOW)
+          : olderBounds.some((bound) => bound !== -1)
+            ? encode(olderBounds, 0)
+            : undefined;
     const visible = (entry: (typeof scored)[number]) =>
       !hidden.has(entry.document.note);
-    const hits = scored.slice(skip, skip + limit).filter(visible);
-    return {
+    const hits = scored.slice(localSkip, localSkip + limit).filter(visible);
+    const result = {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
           trust: served.trust,
           snippet: fence(
@@ -2762,11 +3167,23 @@ module.exports = {
         };
       }),
       matched: scored.filter(visible).length,
-      scanned: candidates.length,
+      scanned: fts?.scanned ?? candidates.length,
       ...(unreachable.length === 0 ? {} : { unreachable }),
       truncated: next !== undefined,
       ...(next === undefined ? {} : { next }),
     };
+    if (
+      cursorDigest === digestOf(sources, ownEmpty, !!fts) &&
+      Date.now() < expires
+    )
+      return result;
+    if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
+    if (attempt === 0) return search({ input, config, services }, 1);
+    if (attempt === 1 && services.searchIndex) {
+      const { searchIndex: _index, ...plain } = services;
+      return search({ input, config, services: plain }, 2);
+    }
+    fail("UNAVAILABLE", "Notes changed during search. Search again.");
   },
 
   "memory.list": async ({
@@ -2779,6 +3196,7 @@ module.exports = {
       kind?: "note" | "brainstorm";
       scope?: string;
       tag?: string;
+      includeExpired?: boolean;
       after?: string;
       limit?: number;
     };
@@ -2801,6 +3219,7 @@ module.exports = {
       descending: true,
     });
     const index = readReplacements(source, records);
+    const nowMs = Date.now();
     const limit = input.limit ?? NOTES_DEFAULT;
     const notes: object[] = [];
     let bytes = 64;
@@ -2810,6 +3229,7 @@ module.exports = {
       const { value } = note;
       if (
         value.deleted !== true &&
+        (input.includeExpired === true || !isExpired(value, nowMs)) &&
         (input.kind === undefined || (value.kind ?? "note") === input.kind) &&
         (input.scope === undefined || value.scope === input.scope) &&
         (input.tag === undefined || value.tags.includes(input.tag)) &&
@@ -3028,6 +3448,7 @@ module.exports = {
         expectRevision: input.expectRevision ?? existing.revision,
       },
     );
+    await services.searchIndex?.purge(source.prefix);
     return { status: "forgotten" as const, id: qualified(input.id) };
   },
 
@@ -3264,6 +3685,7 @@ module.exports = {
               } else if (tombstones.length > 1)
                 source.state.putMany(tombstones);
               retired = tombstones.length;
+              if (retired > 0) await services.searchIndex?.purge(source.prefix);
             } catch (error) {
               if (!conflict(error)) throw error;
               // Reconcile every destination again through single-note moves after a failed batch.
@@ -3314,6 +3736,7 @@ module.exports = {
               !value ||
               value.deleted === true ||
               value.scope !== input.scope ||
+              value.validTo !== note.value.validTo ||
               value.text !== note.value.text ||
               canonical(value.tags) !== canonical(note.value.tags) ||
               canonical(value.links) !==
@@ -3354,7 +3777,7 @@ module.exports = {
         ...(stopped ? { stopped } : {}),
         ...(!complete
           ? {
-              next: `forge memory move --scope ${input.scope} --to project --limit ${limit}`,
+              next: `${services.commandsFor?.("memory.move")[0] ?? "forge memory move"} --scope ${input.scope} --to project --limit ${limit}`,
             }
           : {}),
       };
@@ -3469,6 +3892,7 @@ module.exports = {
       { ...TOMBSTONE, movedTo: to },
       { expectRevision: existing.revision },
     );
+    await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
       id: qualified(input.id),
@@ -3587,6 +4011,7 @@ module.exports = {
         text: proposal.text,
       },
       ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
+      ...(proposal.validTo === undefined ? {} : { validTo: proposal.validTo }),
       ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
       ...(proposal.date === undefined ? {} : { date: proposal.date }),
       ...(proposal.rawTrail === undefined
@@ -3622,6 +4047,9 @@ module.exports = {
         id: note.id,
         revision: note.record.revision,
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
+        ...(note.value.validTo === undefined
+          ? {}
+          : { validTo: note.value.validTo }),
         ...(note.value.kind === undefined ? {} : { kind: note.value.kind }),
         ...(note.value.date === undefined ? {} : { date: note.value.date }),
         ...(note.value.rawTrail === undefined
@@ -3671,6 +4099,7 @@ module.exports = {
       notes: readonly {
         id: string;
         scope?: string;
+        validTo?: string;
         kind?: "note" | "brainstorm";
         date?: string;
         rawTrail?: readonly string[];
@@ -3698,6 +4127,19 @@ module.exports = {
         fail(
           "INPUT_INVALID",
           `Note ${note.id} carries an invalid date: ${note.date}`,
+        );
+      if (
+        (note.validTo !== undefined && !validUtcIso(note.validTo)) ||
+        (typeof note.proposal?.validTo === "string" &&
+          !validUtcIso(note.proposal.validTo)) ||
+        note.rejectedProposals?.some(
+          (entry) =>
+            typeof entry.validTo === "string" && !validUtcIso(entry.validTo),
+        )
+      )
+        fail(
+          "INPUT_INVALID",
+          `Note ${note.id} carries an invalid validTo: ${VALID_TO_ERROR}`,
         );
       if (note.from !== undefined && !parseRef(note.from)?.number)
         fail("INPUT_INVALID", `Note ${note.id} carries an invalid origin`);
@@ -3851,6 +4293,7 @@ module.exports = {
       ): Proposal => ({
         text: entry.text.text,
         ...(entry.scope === undefined ? {} : { scope: entry.scope }),
+        ...(entry.validTo === undefined ? {} : { validTo: entry.validTo }),
         ...(entry.kind === undefined ? {} : { kind: entry.kind }),
         ...(entry.date === undefined ? {} : { date: entry.date }),
         ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
@@ -3935,6 +4378,7 @@ module.exports = {
               ? { versionApproval: approval, approval }
               : { status }),
             ...(note.scope === undefined ? {} : { scope: note.scope }),
+            ...(note.validTo === undefined ? {} : { validTo: note.validTo }),
             ...(note.kind === undefined ? {} : { kind: note.kind }),
             ...(note.date === undefined ? {} : { date: note.date }),
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
@@ -4113,6 +4557,7 @@ module.exports = {
         const closed: Proposal = proposal ?? {
           text: old.text,
           ...(old.scope === undefined ? {} : { scope: old.scope }),
+          ...(old.validTo === undefined ? {} : { validTo: old.validTo }),
           tags: old.tags,
           links: old.links,
           at: old.changedAt ?? old.createdAt ?? at,
@@ -4162,6 +4607,7 @@ module.exports = {
       tags: readonly string[];
       removedOwnerTags: string[];
       changedScope?: string | null;
+      changedValidTo?: string | null;
       text: string;
       proposedBy: { kind: string; id: string };
       value: NoteValue;
@@ -4181,6 +4627,7 @@ module.exports = {
           const waiting = value.proposal;
           if (waiting === undefined && value.status !== "proposed") continue;
           const scope = waiting === undefined ? value.scope : waiting.scope;
+          const changedValidTo = expiryChange(value);
           entries.push({
             id,
             revision: record.revision,
@@ -4198,6 +4645,7 @@ module.exports = {
             waiting.scope !== value.scope
               ? { changedScope: waiting.scope ?? null }
               : {}),
+            ...(changedValidTo === undefined ? {} : { changedValidTo }),
             text: waiting === undefined ? value.text : waiting.text,
             value,
             proposedBy: {
@@ -4806,4 +5254,35 @@ module.exports = {
       decisions,
     };
   },
+  "memory.diff": (args: Parameters<typeof memoryDiff>[0]) =>
+    memoryDiff(args, historyDeps),
+  "memory.blame": (args: Parameters<typeof memoryBlame>[0]) =>
+    memoryBlame(args, historyDeps),
+};
+
+const historyDeps: import("./history.ts").HistoryDeps = {
+  searchWindow: SEARCH_WINDOW,
+  listBytes: LIST_BYTES,
+  notesDefault: NOTES_DEFAULT,
+  deviceSource,
+  ownProject: (services) => ownProject(services as Services),
+  requireProject: (services) => requireProject(services as Services),
+  notePage: (source, options) => notePage(source, options),
+  readReplacements: (source, notes) =>
+    readReplacements(source, notes as readonly Note[]),
+  replacers: (index, note, config) =>
+    replacers(index as Replacements, note as Target, config as MemoryConfig),
+  serializedBytes,
+  fail,
+  sourceFor: (services, id) => sourceFor(services as Services, id),
+  followMoved: (source, record, project) =>
+    followMoved(source, record, project),
+  noteKey,
+  label: (source) => label(source),
+  fence: (text, source, at) => fence(text, source, at),
+  proposal: (value, id) => shownProposal(value as Proposal, id),
+  audit: (approval, source) => audit(approval as NoteValue["approval"], source),
+  qualified,
+  qualifiedLinks,
+  canonical,
 };

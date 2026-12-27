@@ -112,7 +112,7 @@ Both operations refuse when this device is bound to a different profile, and ref
 
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.
 
-A stdio MCP server whose environment uses declared references is started through a secret provider. Doppler is the default and needs its project and config:
+A stdio MCP server whose environment uses declared references is started through a secret provider. Choose a provider explicitly in `secretBlock`. Doppler requires both project and config:
 
 ```yaml
 secretBlock:
@@ -140,3 +140,5 @@ Enable the work and agent-config blocks. Send the session JSON with an absolute 
 Send tool events to `forge --hook hook.pre-tool-use`. Check `result.decision` for allow or deny and show `result.message` on denial. The exit code reports invocation success. Each destination needs its own project and session stamp in the device orientation directory. Reads need none.
 
 Send completed tool events to `forge --hook hook.post-tool-use` with the Forge JSON result in tool_response.stdout or tool_response.structuredContent. Run `forge --hook hook.stop` before stopping. A block decision at Stop or deny before git push names an issue that needs a successful comment or close for its latest claim generation. Use the same session and project for all events. Only JSON results carrying the current generation count. Comments report the live generation and closes include it in the lease. Push checks follow Git?s -C directory changes.
+
+Snapshot pools can use any configured pool name, provider/model pair or provider, in that order of precedence. Missing usage, usage older than six hours and usage past reset produce `state: "unknown"` unless a live cooldown excludes the pool. `quota.chosenWithoutUsage` flags an unknown primary.

@@ -110,3 +110,22 @@ test("scanner stops iterating at the first match", async () => {
     iterator.mockRestore();
   }
 });
+
+for (const key of ["SESSION_COOKIE", "sessionCookie", "accessToken"]) {
+  const value = "Invented7".repeat(4);
+  for (const [form, text, field] of [
+    ["field", value, key],
+    ["text", `${key}=${value}`, undefined],
+    ["quoted JSON", JSON.stringify({ [key]: value }), undefined],
+  ] as const)
+    test(`scanner warns for ${key} as ${form}`, async () => {
+      expect((await scanner())(text, field)).toBe(true);
+    }, 30_000);
+}
+
+test("scanner ignores cookie settings and short values", async () => {
+  const scan = await scanner();
+  expect(scan("COOKIE_DOMAIN=example")).toBe(false);
+  expect(scan("COOKIE_BANNER=" + "Invented7".repeat(4))).toBe(false);
+  expect(scan("SESSION_COOKIE=short")).toBe(false);
+}, 30_000);

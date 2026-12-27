@@ -47,7 +47,11 @@ async function main(): Promise<void> {
     !isDoctorCommand(argv) &&
     daemonMode !== "0" &&
     argv[0] !== "--mcp" &&
-    argv[0] !== "--hook"
+    argv[0] !== "--hook" &&
+    !(
+      (argv.includes("up") || argv.includes("project.up")) &&
+      (await import("../src/assembly/up-command.ts")).isUpCommand(argv)
+    )
   ) {
     const { daemonCliCall } = await import("../src/assembly/daemon-client.ts");
     const outcome = await daemonCliCall(argv, process.env, process.cwd());

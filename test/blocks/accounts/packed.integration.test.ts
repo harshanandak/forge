@@ -121,7 +121,7 @@ function setup() {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
     FORGE_DAEMON: "0",
-    FORGE_DEVICE_ROOT: join(home, "device"),
+    FORGE_DEVICE_ROOT: join(home, ".forge"),
     FORGE_SESSION: "accounts-fixture",
   };
   for (const name of ["SystemRoot", "SYSTEMROOT", "PATHEXT", "COMSPEC"])

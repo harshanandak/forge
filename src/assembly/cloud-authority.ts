@@ -6,6 +6,7 @@ import {
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -54,7 +55,7 @@ import {
   type CloudReplyRefresherLaunchOptions,
 } from "./cloud-refresher-launch.ts";
 
-export { combinedSearch } from "./cloud-memory.ts";
+export { checkSharedForget, combinedSearch } from "./cloud-memory.ts";
 export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
@@ -437,6 +438,23 @@ export async function selectCloud(
     handles,
   } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
+  const labelOrder =
+    declared === "issue.ready"
+      ? (flight.config as { labelOrder?: readonly string[] } | undefined)
+          ?.labelOrder
+      : undefined;
+  const ranked = !!labelOrder?.length;
+  const cacheInput = ranked ? [request.input, labelOrder] : request.input;
+  const orderWarnings =
+    ranked && !(await loadHttp()).readyOrderHeader(labelOrder)
+      ? [
+          {
+            code: "LABEL_ORDER_TOO_LONG",
+            message:
+              "The configured label order is too long, so the server uses its stored order.",
+          },
+        ]
+      : [];
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
@@ -518,7 +536,7 @@ export async function selectCloud(
       const readAt = clockNow();
       const hit = session.hit(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         valid,
         readAt,
       );
@@ -540,6 +558,7 @@ export async function selectCloud(
               code: "CLOUD_REPLY_CACHED",
               message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
             },
+            ...orderWarnings,
             ...cacheWarnings.map((warning) => ({
               ...warning,
               message:
@@ -564,6 +583,8 @@ export async function selectCloud(
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
     const key = { origin, identity, project };
+    const issueWrite =
+      declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
@@ -581,8 +602,9 @@ export async function selectCloud(
     });
     try {
       const credential =
-        memory &&
-        (declared === "memory.add" || declared === "decision.propose") &&
+        (issueWrite ||
+          (memory &&
+            (declared === "memory.add" || declared === "decision.propose"))) &&
         !request.dryRun &&
         !isIntentRequest(request.requestId)
           ? await Promise.race([
@@ -595,17 +617,30 @@ export async function selectCloud(
         ? await Promise.race([
             pendingWrite(
               openCloudFiles(location, security),
-              [key, declared, request.input],
+              issueWrite
+                ? [key, declared, request.input, request.context.session?.id]
+                : [key, declared, request.input],
               request.context,
               credential,
               request.requestId,
               clockNow(),
               cacheWarnings,
               signal,
+              issueWrite,
             ),
             expired,
           ])
         : undefined;
+      if (issueWrite && credential && !pending) {
+        signal.throwIfAborted();
+        budget.remaining();
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          retry: "never",
+          message:
+            "Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check forge issue list or forge issue comments --id <id>. A new intent_id in --input runs the command without the recovery record.",
+        });
+      }
       const client = createCloudLeaseClient({
         key: { origin, identity, project },
         credentials: credential ? { lookup: () => credential } : credentials,
@@ -624,8 +659,12 @@ export async function selectCloud(
       result = await Promise.race([
         client.command(
           {
+            ...(issueWrite && pending?.recovered
+              ? { replayOnly: true as const }
+              : {}),
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
+            ...(ranked ? { labelOrder } : {}),
             input: memory ? memory.input : request.input,
             ...(request.dryRun === true ? { dryRun: true } : {}),
             context: {
@@ -642,11 +681,31 @@ export async function selectCloud(
       budget.remaining();
     } catch (error) {
       if (
+        issueWrite &&
+        pending?.recovered &&
+        error instanceof ForgeFailure &&
+        ["INPUT_CONFLICT", "INPUT_INVALID"].includes(error.error.code)
+      )
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "reconcile_first",
+          message:
+            "The earlier write outcome is unknown. Check forge issue list or forge issue comments --id <id> before using a new intent_id.",
+        });
+      if (
         pending &&
         !pending.recovered &&
         (!sent ||
           (error instanceof ForgeFailure &&
             [
+              ...(issueWrite
+                ? [
+                    "INPUT_CONFLICT",
+                    "NOT_FOUND",
+                    "QUOTA_EXHAUSTED",
+                    "STORAGE_LIMIT_EXCEEDED",
+                  ]
+                : []),
               "RATE_LIMITED",
               "AUTH_REQUIRED",
               "AUTH_INVALID",
@@ -655,7 +714,7 @@ export async function selectCloud(
               "INPUT_INVALID",
             ].includes(error.error.code)))
       )
-        await pending.clear("unconfirmed");
+        await pending.clear(issueWrite && sent ? undefined : "unconfirmed");
       if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(
@@ -685,16 +744,20 @@ export async function selectCloud(
         };
       throw timeout;
     }
-    await pending?.clear();
-    if (pending?.recovered)
+    cacheWarnings.push(...orderWarnings);
+    const saved = pending;
+    if (saved) await confirmWrite((outcome) => saved.clear(outcome));
+    if (saved?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
-        message: "Recovered an earlier unconfirmed write.",
+        message: !issueWrite
+          ? "Recovered an earlier unconfirmed write."
+          : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
     if (cacheable && session !== undefined) {
       session.store(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         result,
         startedAt,
         clockNow(),

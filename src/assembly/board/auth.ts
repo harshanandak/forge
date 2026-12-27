@@ -68,8 +68,12 @@ export function boardTokens(
   const prefix = `token/${project}/`;
   const rows = () =>
     (owner?.list(namespace, prefix) ?? [])
-      .map(({ value }) => value as StoredToken)
-      .filter(safeMetadata);
+      .map(({ key, revision, value }) => ({
+        key,
+        revision,
+        info: value as StoredToken,
+      }))
+      .filter(({ info }) => safeMetadata(info));
   return {
     create(
       name: string,
@@ -109,7 +113,7 @@ export function boardTokens(
       }
       return { ...info, durability: file.durability };
     },
-    list: (): TokenInfo[] => rows().map(metadata),
+    list: (): TokenInfo[] => rows().map(({ info }) => metadata(info)),
     revoke(id: string, actor: Actor): boolean {
       const row = owner?.get(namespace, prefix + id);
       const info = row?.value as StoredToken;
@@ -137,14 +141,27 @@ export function boardTokens(
       const records = rows();
       const time = now();
       const match = records.find(
-        ({ hash, revoked, expiresAt }) =>
+        ({ info: { hash, revoked } }) =>
           !revoked &&
-          Date.parse(expiresAt) > time &&
           typeof hash === "string" &&
           /^[a-f0-9]{64}$/.test(hash) &&
           crypto.timingSafeEqual(candidate, Buffer.from(hash, "hex")),
       );
-      return match && metadata(match);
+      if (!match) return undefined;
+      const { info, key, revision } = match;
+      if (Date.parse(info.expiresAt) > time) return metadata(info);
+      try {
+        owner?.put(
+          namespace,
+          key,
+          { ...info, revoked: true },
+          { kind: "agent", id: "board-expiry" },
+          { expectRevision: revision },
+        );
+      } catch {
+        return undefined;
+      }
+      return undefined;
     },
   };
 }

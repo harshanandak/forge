@@ -1117,8 +1117,9 @@ test(
           ok: false,
           error: {
             ...capacityError,
+            retry: "reconcile_first",
             message:
-              "This project's history is full: leases 17 of 16. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+              "Too many live claims (limit 16). Release one with forge issue release <id> and retry.",
             observed: {
               dimension: "leases",
               usedBytes: 17,
@@ -1142,7 +1143,7 @@ test(
 const capacityError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore. Ask the person running the server to check the storage limit.",
   retry: "never",
   observed: {
     dimension: "transcript",

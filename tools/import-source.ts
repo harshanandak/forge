@@ -570,6 +570,7 @@ export function currentState(
       },
       transactionSync: (body) => scratch.transaction(body),
       get: () => invalid(),
+      kv: { put: () => invalid() },
       put: () => invalid(),
       delete: () => invalid(),
     });

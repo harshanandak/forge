@@ -106,6 +106,17 @@
       "callers": ["agent", "human"],
       "stability": "experimental",
       "destructive": true
+    },
+    "project.up": {
+      "cli": "up",
+      "input": "schemas/up.input.json",
+      "output": "schemas/up.output.json",
+      "context": "project",
+      "effects": ["project:write", "skills:write"],
+      "idempotent": true,
+      "foregroundOnly": true,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   }
 }

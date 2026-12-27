@@ -1,6 +1,11 @@
 import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
-import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
+import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
+import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
+import {
+  checkedCloudRefusalReason,
+  laneRefusalMessages,
+} from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
@@ -23,6 +28,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -185,6 +191,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -942,9 +949,32 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
+  "lane.control": (db, image, input, _now, prefix) => {
+    if (validateWithSchema(ControlInput, input).length > 0)
+      throw store.fail(
+        "INPUT_INVALID",
+        "Expected a canonical issue id or all lanes",
+      );
+    const { id: given } = input as { id?: string };
+    let id = given;
+    if (given !== undefined && !/^work-[1-9][0-9]*$/.test(given)) {
+      configured(prefix);
+      id = storedId(given, prefix, minted(image));
+    }
+    const result = readLaneControl(
+      store.readV3GlobalControl(db, image),
+      id === undefined
+        ? undefined
+        : store.readV3Value(db, image, "control", `issue:${id}`),
+      id === undefined ? {} : { id },
+    );
+    if (!result.ok) throw new ForgeFailure(result.error);
+    return result.result;
+  },
   "issue.show": showV3Issue,
   "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
@@ -1144,7 +1174,22 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    const value = read(db, image, input, now, prefix, host.project);
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
+      const header = host.labelOrderHeader;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header)) as string[];
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
+      if (
+        !order ||
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
@@ -1183,12 +1228,27 @@ export function commandV3(
     );
   if (host.readOnly === true)
     throw store.fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+  if (op === "lane.stop" || op === "lane.dispatch" || op === "lane.resume") {
+    const reason = `${op}_unsupported` as const;
+    throw new ForgeFailure(
+      {
+        code: "INPUT_INVALID",
+        message: laneRefusalMessages[reason],
+        retry: "never",
+      },
+      reason,
+    );
+  }
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const { requestId: id, fingerprint } = prepareReceipt(
+  const {
+    requestId: id,
+    fingerprint,
+    intent,
+  } = prepareReceipt(
     "command",
     principal,
     requestId,
@@ -1199,8 +1259,9 @@ export function commandV3(
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
     const { result, retryUntil, status } = prior.outcome;
     if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
-      expiredReplay(status !== "ok");
-    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+      expiredReplay(status !== "ok", intent);
+    if (prior.outcome.fingerprint !== fingerprint)
+      throw requestConflict(intent);
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
@@ -1208,6 +1269,9 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (requestId === "resume" || requestId === "promotion")
+    throw store.fail("INPUT_INVALID", "requestId is reserved");
+  if (call.replayOnly) expiredReplay(false, intent);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {

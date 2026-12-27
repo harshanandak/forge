@@ -16,6 +16,7 @@ import type {
 import {
   validateRelativePath,
   validateTemplateDocument,
+  validateTemplateRef,
 } from "../../generated/validators.ts";
 import {
   type ConfigEnvironment,
@@ -207,7 +208,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
   };
 
   const load = (reference: string): TemplateDocument => {
-    if (TEMPLATE_FILE.test(reference)) {
+    if (TEMPLATE_FILE.test(reference) && !validateTemplateRef(reference).ok) {
       const path = reference.replace(/^\.\//, "");
       if (!validateRelativePath(path).ok) {
         throw refuse(`${reference} is not a project-relative path`);

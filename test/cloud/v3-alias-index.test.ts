@@ -99,7 +99,7 @@ const missing: ForgeError = {
 const historyFull: ForgeError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full: transcript 263,012 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 263,012 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore. Ask the person running the server to check the storage limit.",
   retry: "never",
   observed: {
     dimension: "transcript",

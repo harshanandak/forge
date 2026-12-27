@@ -44,3 +44,4 @@ the seal runs as root, and under the operator's `HOME` otherwise. The scratch
 parent must belong to the operator, be outside the checkout and its Git
 metadata, and have a direct path that other users cannot write to. The seal
 ignores inherited `TMPDIR` and removes its scratch directory after use.
+If an interrupted seal leaves an unmarked scratch directory in HOME, remove the named directory by hand only when no seal is running.

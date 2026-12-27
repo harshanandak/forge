@@ -649,6 +649,19 @@ test("memory-only projects keep host operations and unknown names on main's path
   }
 });
 
+test("a configured prefix skips origin on issue create", async () => {
+  const project = await fixture(true, "configured");
+  try {
+    project.resetTrace();
+    expect(
+      await project.call(["issue", "create", "--title", "First"]),
+    ).toMatchObject({ id: "configured-1" });
+    expect(project.originQueries(), project.diagnostics()).toBe(0);
+  } finally {
+    await project.close();
+  }
+}, 30000);
+
 test("enabled work derives a fresh origin prefix on each issue create", async () => {
   const project = await fixture(true);
   try {

@@ -148,10 +148,7 @@ function usable(
         !flagged.some((f) => p.pointer === f || p.pointer.startsWith(`${f}/`)),
     ),
   ];
-  const file =
-    lookup.projectRoot === undefined
-      ? CONFIG_FILE
-      : `Project ${lookup.projectRoot}: ${CONFIG_FILE}`;
+  const file = CONFIG_FILE;
   const shape =
     'schemaVersion: forge.config/1; blocks: {name: {source: {builtin: "publisher/name"} or {path: "./block"} or {package: "name"}, enabled: boolean, config: {}}}; templates: [{template: "publisher/name@1.0.0", digest: "sha256:<64 lowercase hex>"}]; values: {}';
   const byUnit = new Map<string, string[]>();

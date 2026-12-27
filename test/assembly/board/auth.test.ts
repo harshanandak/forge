@@ -109,8 +109,11 @@ test.skipIf(process.platform !== "linux")(
       expect(reader.authenticate(authorization)?.id).toBe(created.id);
       time++;
       expect(reader.authenticate(authorization)).toBeUndefined();
+      const count = state.events(namespace).length;
       time = epoch;
-      expect(tokens.revoke(created.id, writer)).toBe(true);
+      expect(tokens.authenticate(authorization)).toBeUndefined();
+      expect(state.events(namespace)).toHaveLength(count);
+      expect(tokens.list()).toEqual([{ ...created, revoked: true }]);
       expect(tokens.revoke(created.id, writer)).toBe(false);
       expect(reader.authenticate(authorization)).toBeUndefined();
     }),
@@ -380,6 +383,30 @@ test.skipIf(process.platform !== "linux")(
         ).toEqual(metadata);
       } finally {
         warning.mockRestore();
+      }
+    }),
+  5_000,
+);
+
+test(
+  "An expired token is refused even when its revocation cannot be saved",
+  () =>
+    inMemory((state) => {
+      let authorization = "";
+      const tokens = boardTokens(state, "project", () => epoch);
+      tokens.create("worker", "agent", writer, (bytes) => {
+        authorization = `Bearer ${Buffer.from(bytes).toString("ascii")}`;
+        return confirmation;
+      });
+      const reader = boardTokens(state, "project", () => epoch + 30 * day);
+      const put = spyOn(state, "put").mockImplementationOnce(() => {
+        throw new Error("Injected storage write failure");
+      });
+      try {
+        expect(reader.authenticate(authorization)).toBeUndefined();
+        expect(put).toHaveBeenCalledTimes(1);
+      } finally {
+        put.mockRestore();
       }
     }),
   5_000,

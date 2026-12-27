@@ -6,7 +6,9 @@ import {
   type UpgradeBackup,
 } from "../core/state/index.ts";
 import {
+  assertStoreCompatible,
   assertStoreSchema,
+  NewerStoreError,
   type StoreUpgrade,
 } from "../core/state/migrations.ts";
 import {
@@ -47,7 +49,7 @@ import type { Unavailable, Warning } from "../generated/types.ts";
 let security: PrivateFileGuard | undefined;
 let deviceSecurity: PrivateFileGuard | undefined;
 let strictDeviceSecurity: PrivateFileGuard | undefined;
-function storeSecurity(): PrivateFileGuard | undefined {
+export function storeSecurity(): PrivateFileGuard | undefined {
   if (process.platform === "win32")
     security ??= privateFileGuard(windowsPrivateFiles());
   return security;
@@ -99,6 +101,19 @@ export class StateUnavailable extends ForgeFailure {
       retry: "never",
     });
     this.unavailable = unavailable;
+  }
+}
+
+function assertReadable(db: SqlDatabase): void {
+  try {
+    assertStoreCompatible(db);
+  } catch (error) {
+    if (error instanceof NewerStoreError) throw error;
+    throw new StateUnavailable({
+      kind: "unavailable",
+      reason: "Forge's stored data opened, but could not be read",
+      remedy: "Restore the store from a backup, then run the command again",
+    });
   }
 }
 
@@ -171,6 +186,9 @@ export class LocalState {
   readonly #missing:
     ((write: boolean, signal?: AbortSignal) => Promise<void>) | undefined;
   readonly #beforeWrite: (() => void) | undefined;
+  readonly #registration:
+    | ((signal?: AbortSignal) => Promise<(owner: StateOwner) => void>)
+    | undefined;
   readonly #verifyOwner: ((owner: StateOwner) => void) | undefined;
   readonly #entries = new Map<boolean, Entry>();
   readonly #queue = new Set<() => void>();
@@ -193,6 +211,9 @@ export class LocalState {
     authority?: () => Promise<AuthorityLock>,
     upgrade?: UpgradeHandling,
     keepOutOfGit?: () => Promise<void>,
+    registration?: (
+      signal?: AbortSignal,
+    ) => Promise<(owner: StateOwner) => void>,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -201,6 +222,7 @@ export class LocalState {
     this.#missing = missing;
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
+    this.#registration = registration;
     this.#authority = authority;
     this.#upgrade = upgrade;
     this.#keepOutOfGit = keepOutOfGit;
@@ -488,6 +510,15 @@ export class LocalState {
     signal?: AbortSignal,
     busyTimeoutMs?: number,
   ): Promise<Entry | undefined> {
+    const checkRegistration =
+      write && existingOnly
+        ? await this.#registration?.(signal).catch((error: unknown) => {
+            signal?.throwIfAborted();
+            return () => {
+              throw error;
+            };
+          })
+        : undefined;
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
@@ -538,10 +569,13 @@ export class LocalState {
         ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
         ...(guard && { guard }),
         verifyExisting: (db) => {
-          assertStoreSchema(db, undefined, () =>
-            this.#verifyOwner?.(new StateOwner(db, clock)),
-          );
-          this.#verifyOwner?.(new StateOwner(db, clock));
+          const verify = () => {
+            const owner = new StateOwner(db, clock);
+            this.#verifyOwner?.(owner);
+            checkRegistration?.(owner);
+          };
+          assertStoreSchema(db, undefined, verify);
+          verify();
           verifiedExisting = true;
         },
       });
@@ -560,6 +594,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
+      if (!write) assertReadable(result.handle.value);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&

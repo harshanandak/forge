@@ -60,13 +60,18 @@ import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
-import { guardedCheckpoint, maintainV3 } from "./v3-maintenance.ts";
+import { guardedCheckpoint, maintainV3, upkeepDue } from "./v3-maintenance.ts";
 import {
   createPresence,
   PRESENCE_MAX_ENTRIES,
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
+import {
+  EXPORT_STREAM_CONTENT_TYPE,
+  createExportNdjsonStream,
+  wantsExportStream,
+} from "./v3-export-stream.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
 import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
@@ -142,8 +147,10 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export interface V3HostOptions {
@@ -534,6 +541,14 @@ function storageState(db: SqlDatabase): HostState {
       },
     },
     transactionSync: (body) => wrapped.transaction(body),
+    kv: {
+      put(key, value) {
+        wrapped.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [key, jsonText(value)],
+        );
+      },
+    },
     get(key) {
       const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
         key,
@@ -545,11 +560,7 @@ function storageState(db: SqlDatabase): HostState {
       try {
         if (value === undefined)
           wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
-        else
-          wrapped.run(
-            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-            [key, jsonText(value)],
-          );
+        else storage.kv.put(key, value);
       } catch (error) {
         return Promise.reject(
           error instanceof Error ? error : new Error(String(error)),
@@ -654,7 +665,8 @@ async function checkpointDb(
   db: SqlDatabase,
   seal: Seal,
   state: HostState,
-): Promise<unknown> {
+  minimumBuckets?: number,
+) {
   const beforeHead = state.image?.head;
   return guardedCheckpoint(state.storage, () =>
     checkpointV3(
@@ -671,6 +683,11 @@ async function checkpointDb(
         adoptRecoveredImage(state, image, beforeHead);
       },
       Project.admitLeaseRequest,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      minimumBuckets,
     ),
   );
 }
@@ -687,10 +704,9 @@ async function maintain(
       db,
       seal,
       storage: state.storage,
-      checkpoint: async () => {
-        await checkpointDb(db, seal, state);
-        return { more: false };
-      },
+      image: state.image,
+      checkpoint: (options) =>
+        checkpointDb(db, seal, state, options?.minimumBuckets),
       now,
     });
   } catch {
@@ -755,7 +771,7 @@ async function afterWrite(
 ): Promise<void> {
   if (image !== undefined && context !== undefined)
     recordPush(state, image, head, context, emitPush);
-  if (image !== undefined && image.head !== head)
+  if (image !== undefined && (image.head !== head || upkeepDue(image)))
     await maintain(db, seal, state, now);
 }
 
@@ -1374,6 +1390,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           head = image.head;
         }
         const response = commandV3(db, seal, image, body, {
+          labelOrderHeader: call.labelOrderHeader,
           ...host,
           ...(fresh === undefined ? {} : fresh),
           ...(closeProof === undefined ? {} : { closeProof }),
@@ -1381,20 +1398,21 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const replyBody: unknown = await response.json();
         return { status: response.status, body: replyBody };
       } finally {
-        await afterWrite(
-          db,
-          seal,
-          state,
-          image,
-          head,
-          Date.now(),
-          {
-            project: call.project,
-            prefix: prefixFor(options, call.project),
-            db: call.db,
-          },
-          emitPush,
-        );
+        if (commandKind(body) !== "read")
+          await afterWrite(
+            db,
+            seal,
+            state,
+            image,
+            head,
+            Date.now(),
+            {
+              project: call.project,
+              prefix: prefixFor(options, call.project),
+              db: call.db,
+            },
+            emitPush,
+          );
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {
@@ -1714,7 +1732,25 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return { status: 200, body: { ok: true, value } };
     }
     if (route === "export" && call.method === "POST") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
       const projectIdentity = exportIdentityOf(body);
+      if (wantsExportStream(call.accept, call.search))
+        return {
+          status: 200,
+          body: undefined,
+          headers: { "content-type": EXPORT_STREAM_CONTENT_TYPE },
+          stream: createExportNdjsonStream(
+            db,
+            seal,
+            call.project,
+            Project.admitLeaseRequest,
+            undefined,
+            undefined,
+            undefined,
+            projectIdentity,
+          ),
+        };
       const { rootHash: _rootHash, ...value } = exportV3(
         db,
         seal,

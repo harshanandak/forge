@@ -221,6 +221,7 @@ function fakePort(opts: {
 }
 
 async function setup(opts: {
+  omitPrefix?: boolean;
   files: readonly {
     filename: string;
     status: string;
@@ -257,8 +258,9 @@ async function setup(opts: {
         "  work:",
         "    source:",
         "      builtin: forge/work",
-        "    config:",
-        `      idPrefix: ${idPrefix}`,
+        ...(opts.omitPrefix
+          ? []
+          : ["    config:", `      idPrefix: ${idPrefix}`]),
         "  memory:",
         "    source:",
         "      builtin: forge/memory",
@@ -670,23 +672,29 @@ test("multiple decision pages with nothing linked pass with no pulls/files call"
   }
 });
 
-test("invalid pr.merge input reads only the origin for the issue prefix", async () => {
-  const ctx = await setup({
-    files: [{ filename: "src/app.ts", status: "modified" }],
-    decision: {
-      id: "ADR-1",
-      evidence: [PR_URL],
-      pendingDocTargets: ["docs/guide.md"],
-    },
-  });
-  try {
-    const res = await ctx.callOp("pr.merge", { pr: 0 });
-    expect(res.ok).toBe(false);
-    expect(ctx.calls).toEqual([["config", "--get", "remote.origin.url"]]);
-  } finally {
-    await ctx.cleanup();
-  }
-});
+test.each([true, false])(
+  "invalid pr.merge input reads only the origin when the issue prefix is missing (omitPrefix: %s)",
+  async (omitPrefix) => {
+    const ctx = await setup({
+      omitPrefix,
+      files: [{ filename: "src/app.ts", status: "modified" }],
+      decision: {
+        id: "ADR-1",
+        evidence: [PR_URL],
+        pendingDocTargets: ["docs/guide.md"],
+      },
+    });
+    try {
+      const res = await ctx.callOp("pr.merge", { pr: 0 });
+      expect(res.ok).toBe(false);
+      expect(ctx.calls).toEqual(
+        omitPrefix ? [["config", "--get", "remote.origin.url"]] : [],
+      );
+    } finally {
+      await ctx.cleanup();
+    }
+  },
+);
 
 test("older issue id alias in decision evidence refuses check.gate", async () => {
   const ctx = await setup({

@@ -180,7 +180,21 @@ test("a forget proposal between pages does not repeat or skip an equally scored 
   const first = await page();
   expect(first.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
   done(await harness.call("memory.propose-forget", { id: ids[0]! }));
-  const second = await page(first.next);
+  expect(first.next).toBeDefined();
+  const refused = await harness.call("memory.search", {
+    query: "proposalneedle",
+    limit: 1,
+    cursor: first.next,
+  });
+  expect(refused.ok ? "accepted" : refused.error).toMatchObject({
+    code: "INPUT_INVALID",
+    message:
+      "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor",
+  });
+  const restarted = await page();
+  expect(restarted.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
+  expect(restarted.next).toBeDefined();
+  const second = await page(restarted.next);
   expect(second.hits.map((hit) => hit.id)).toEqual([ids[0]!]);
   expect(second.next).toBeUndefined();
 }, 60_000);

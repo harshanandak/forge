@@ -216,6 +216,8 @@ export function json(value: unknown): string {
     seen.add(input);
     let result: unknown;
     if (Array.isArray(input)) {
+      if (Reflect.ownKeys(input).length !== input.length + 1)
+        invalid("State arrays must not contain holes or named properties");
       for (let index = 0; index < input.length; index++)
         if (!Object.hasOwn(input, index))
           invalid("State arrays must not contain holes");
@@ -2050,6 +2052,32 @@ export class StateOwner {
         retry: "never",
       });
     return Number(row?.total ?? 0);
+  }
+  scanReadableValues(
+    namespace: string,
+    from: string,
+    to: string,
+    visit: (key: string, value: unknown) => void,
+  ): void {
+    namespaceValid(namespace);
+    for (;;) {
+      const rows = this.#db.all(
+        "SELECT key, body FROM state_records WHERE namespace=? AND key>=? AND key<? ORDER BY key LIMIT 1000",
+        [namespace, from, to],
+      );
+      for (const row of rows) {
+        let record: StateRecord | undefined;
+        try {
+          record = body<StateRecord>(row);
+        } catch (error) {
+          if (error instanceof SyntaxError) continue;
+          throw error;
+        }
+        if (record && record.key === row.key) visit(record.key, record.value);
+      }
+      if (rows.length < 1000) return;
+      from = String(rows.at(-1)!.key) + "\0";
+    }
   }
   /** One bounded page of records from a key range, in key order or reverse. */
   listRange(namespace: string, options: RangeOptions): readonly StateRecord[] {

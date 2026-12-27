@@ -1,4 +1,5 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,6 +94,7 @@ if (!("timingSafeEqual" in crypto.subtle))
     value: crypto.timingSafeEqual.bind(crypto),
   });
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+afterEach(() => mock.restore());
 const { createConfiguredWorker } =
   await import("../../cloud/src/adapters/workers-oauth/compose.ts");
 
@@ -180,18 +182,17 @@ function fixture(
         return { toArray: () => rows };
       },
     },
-    transactionSync: (body) => {
-      calls.push("transaction");
-      return db.transaction(body)();
-    },
+    ...transactionalKv(
+      values,
+      (body) => {
+        calls.push("transaction");
+        return db.transaction(body)();
+      },
+      (key) => calls.push(`put ${key}`),
+    ),
     get: (key) => {
       calls.push(`get ${key}`);
       return Promise.resolve(values.get(key));
-    },
-    put: (key, value) => {
-      calls.push(`put ${key}`);
-      values.set(key, value);
-      return Promise.resolve();
     },
     delete: (key) => {
       calls.push(`delete ${key}`);

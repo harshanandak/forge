@@ -1,5 +1,10 @@
+import { read, commit } from "../state-input.fixture.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import * as legacy from "../../../cloud/src/issue-commands.ts";
+import { COMMAND_TOKEN_LIMIT } from "../../../cloud/src/command-rate-limit.ts";
+import * as commands from "../../../cloud/src/v3-commands.ts";
+import * as policy from "../../../cloud/src/merge-policy.ts";
 import { Project } from "../../../cloud/src/project.ts";
 import { Directory } from "../../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
@@ -34,8 +39,9 @@ const V3_SEAL_KEY = Buffer.alloc(32, 9).toString("base64url");
 
 type Fetcher = { fetch: (request: Request, env: never) => Promise<Response> };
 
-function fixture() {
-  const t = start;
+function fixture(v3 = true) {
+  let t = start;
+  let expire = false;
   spyOn(Date, "now").mockImplementation(() => t);
   const projectDb = new Database(":memory:");
   const { storage } = browserStorage(projectDb);
@@ -98,7 +104,8 @@ function fixture() {
   };
   const vars: Record<string, unknown> = {
     FORGE_CLOUD_PROJECT: "p",
-    FORGE_V3_PROJECTS: "p",
+    FORGE_STATE_NAMESPACES: [read.namespace],
+    FORGE_V3_PROJECTS: v3 ? "p" : "",
     FORGE_CLOUD_ID_PREFIX: "work",
     V3_SEAL_KEY,
     DEVICE_LOGIN_HMAC_KEY: Buffer.alloc(32, 7).toString("base64url"),
@@ -119,11 +126,16 @@ function fixture() {
     idFromName: (name: string) => name,
     get: () => holder.project,
   };
-  holder.project = new Project({ storage, id: { toString: () => "p" } }, vars, {
-    upstream,
-    redemption,
-    directory,
-  });
+  holder.project = new Project(
+    { storage, id: { toString: () => "p" } },
+    vars,
+    {
+      upstream,
+      redemption,
+      directory,
+    },
+    { clock: () => (expire ? (t += 60_000) : t) },
+  );
   const worker: Fetcher = createConfiguredWorker();
 
   const send = async (
@@ -209,6 +221,29 @@ function fixture() {
 
   return {
     directory,
+    project: holder.project,
+    changes: () => projectDb.query("SELECT total_changes() AS n").get(),
+    expire: (on = true) => {
+      expire = on;
+    },
+    original: directoryObject.fetch.bind(directoryObject),
+    restore: (subject: string) =>
+      directoryDb.run(
+        "UPDATE domain_cloud_members SET revoked_at=NULL WHERE subject=?",
+        [subject],
+      ),
+    lookups: spyOn(directoryObject, "fetch"),
+    change: (subject: string, role: "removed" | "viewer" | "member") => {
+      directoryDb.run(
+        role === "removed"
+          ? "UPDATE domain_cloud_members SET revoked_at=1 WHERE subject=?"
+          : role === "member"
+            ? "UPDATE domain_cloud_members SET role='member' WHERE subject=?"
+            : "UPDATE domain_cloud_members SET role='viewer' WHERE subject=?",
+        [subject],
+      );
+      t += 60_000;
+    },
     directoryStorage: directoryStore.storage,
     send,
     jsonOf,
@@ -642,6 +677,558 @@ test("configured FORGE_OWNER_SUBJECT manages members and invites without a direc
     expect(
       (await f.send("/p/p/members", { token: bootstrapToken })).status,
     ).toBe(200);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+for (const change of [
+  "removed",
+  "viewer",
+  "removed on replay",
+  "viewer on replay",
+  "promoted",
+  "v2 removed",
+  "MCP removed",
+  "unchanged",
+] as const) {
+  test(`command checks membership after streaming when ${change}`, async () => {
+    const f = fixture(change !== "v2 removed");
+    const prepare = spyOn(commands, "prepareCloseProof");
+    try {
+      if (change !== "v2 removed") await f.provision();
+      const { token, subject, approver } = await f.enroll(
+        "user_Stream",
+        change === "promoted" ? "viewer" : "member",
+      );
+      const json = {
+        requestId: "rbac-stream-write",
+        op: "issue.create",
+        input: { title: "Streamed" },
+        context: { actor: { kind: "human", id: "member" } },
+      };
+      if (change.endsWith("on replay"))
+        expect((await f.send("/p/p/command", { token, json })).status).toBe(
+          200,
+        );
+      f.lookups.mockClear();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (change !== "unchanged")
+              f.change(
+                subject,
+                change === "promoted"
+                  ? "member"
+                  : change.startsWith("viewer")
+                    ? "viewer"
+                    : "removed",
+              );
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(json)));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const reply = await f.project.fetch(
+        new Request(
+          ORIGIN + (change === "MCP removed" ? "/p/p/mcp" : "/p/p/command"),
+          {
+            method: "POST",
+            headers:
+              change === "MCP removed"
+                ? {
+                    "X-Forge-Owner": approver,
+                    "X-Forge-Owner-Expires": String(start + day),
+                  }
+                : { authorization: `Bearer ${token}` },
+            body,
+          },
+        ),
+      );
+      if (change === "promoted") {
+        expect(reply.status).toBe(200);
+        expect(prepare).toHaveBeenCalledTimes(1);
+      } else if (change === "unchanged") {
+        expect(reply.status).toBe(200);
+        expect(
+          f.lookups.mock.calls.filter(
+            ([r]) => new URL(r.url).pathname === "/approver-member",
+          ),
+        ).toHaveLength(1);
+      } else {
+        expect([
+          reply.status,
+          f.jsonOf(await reply.text()).error?.code,
+        ]).toEqual([403, "AUTH_FORBIDDEN"]);
+      }
+    } finally {
+      prepare.mockRestore();
+      f.close();
+    }
+  }, 30_000);
+}
+
+test("expired membership at command recheck permits safe retry", async () => {
+  const f = fixture(false);
+  try {
+    const { token } = await f.enroll("user_Stream", "member");
+    const command = (requestId: string, op: string, input: object) =>
+      f.send("/p/p/command", {
+        token,
+        json: {
+          requestId,
+          op,
+          input,
+          context: { actor: { kind: "human", id: "member" } },
+        },
+      });
+    const create = () =>
+      command("rbac-expired-write", "issue.create", { title: "Delayed" });
+    f.expire();
+    const reply = await create();
+    expect(reply.status).toBe(503);
+    expect(f.jsonOf(reply.text).error).toMatchObject({
+      code: "UNAVAILABLE",
+      retry: "safe",
+      message: "Membership check expired. Try again.",
+    });
+    f.expire(false);
+    expect((await create()).status).toBe(200);
+    expect((await create()).status).toBe(200);
+    const list = await command("rbac-expired-list", "issue.list", {});
+    expect(list.status).toBe(200);
+    expect(list.text.split('"Delayed"')).toHaveLength(2);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+for (const same of [true, false]) {
+  test(`membership churn for ${same ? "same" : "other"} member bounds directory reads`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const member = await f.enroll("user_Stream", "member");
+      const target = same ? member : await f.enroll("user_Other", "member");
+      const observer = await f.enroll("user_Observer", "viewer");
+      let reads = 0;
+      f.lookups.mockImplementation(async (request) => {
+        const response = await f.original(request);
+        if (
+          new URL(request.url).pathname === "/approver-member" &&
+          ++reads <= 4
+        ) {
+          const revoked = await f.send("/p/p/members/revoke", {
+            token: ADMIN_TOKEN,
+            json: { issuer: ISSUER, subject: target.subject },
+          });
+          expect(revoked.status).toBe(200);
+          f.restore(target.subject);
+        }
+        return response;
+      });
+      const reply = await f.project.fetch(
+        new Request(ORIGIN + "/p/p/mcp", {
+          method: "POST",
+          headers: {
+            "X-Forge-Owner": member.approver,
+            "X-Forge-Owner-Expires": String(start + day),
+          },
+          body: JSON.stringify({
+            op: "issue.create",
+            requestId: "rbac-churn",
+            input: { title: "Churn" },
+            context: { actor: { kind: "human", id: "member" } },
+          }),
+        }),
+      );
+      expect(reply.status).toBe(same ? 503 : 200);
+      expect(reads).toBe(same ? 3 : 1);
+      if (same)
+        expect(f.jsonOf(await reply.text()).error).toMatchObject({
+          code: "UNAVAILABLE",
+          retry: "safe",
+        });
+      f.lookups.mockImplementation(f.original);
+      const list = await f.send("/p/p/command", {
+        token: observer.token,
+        json: {
+          op: "issue.list",
+          requestId: "rbac-observe",
+          input: {},
+          context: { actor: { kind: "human", id: "viewer" } },
+        },
+      });
+      expect(list.status).toBe(200);
+      expect(list.text.includes("Churn")).toBe(!same);
+    } finally {
+      f.close();
+    }
+  }, 30000);
+}
+test("delivery policy read rejects membership lost at recheck", async () => {
+  const f = fixture(false);
+  const original = policy.readMergePolicy;
+  const read = spyOn(policy, "readMergePolicy");
+  try {
+    const { token, subject } = await f.enroll("user_Stream", "member");
+    const context = { actor: { kind: "human", id: "member" } };
+    const created = await f.send("/p/p/command", {
+      token,
+      json: {
+        op: "issue.create",
+        requestId: "rbac-policy-create",
+        input: { title: "Policy" },
+        context,
+      },
+    });
+    expect(created.status).toBe(200);
+    read.mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      f.change(subject, "removed");
+      return result;
+    });
+    const reply = await f.send("/p/p/command", {
+      token,
+      json: {
+        op: "issue.links",
+        requestId: "rbac-policy-read",
+        includeDeliveryPolicy: true,
+        input: { id: f.jsonOf(created.text).result?.id },
+        context,
+      },
+    });
+    expect(f.jsonOf(reply.text).error).toMatchObject({
+      code: "UNAVAILABLE",
+      message: "Membership check expired. Try again.",
+    });
+  } finally {
+    read.mockRestore();
+    f.close();
+  }
+}, 30000);
+
+for (const route of [
+  "claim",
+  "renew",
+  "release",
+  "state/commit",
+  "feedback-bucket",
+]) {
+  test(`${route} refuses a streaming demotion without writes`, async () => {
+    const state = route === "state/commit";
+    const f = fixture(!state);
+    try {
+      if (!state) await f.provision();
+      const { subject, token, approver } = await f.enroll(
+        "user_Stream",
+        "member",
+      );
+      const holder = {
+        actor: { kind: "human", id: "member" },
+        session: { id: "sess-user_Stream" },
+      };
+      const claim = {
+        requestId: "initial-claim",
+        subject: "issue:a",
+        holder,
+        ttlMs: 600000,
+      };
+      if (route === "renew" || route === "release")
+        expect(
+          (await f.send("/p/p/claim", { token, json: claim })).status,
+        ).toBe(200);
+      let json: unknown = {
+        ...claim,
+        requestId: "stream-" + route,
+        ...(route === "claim" ? {} : { generation: 1 }),
+        ...(route === "release" ? { ttlMs: undefined } : {}),
+      };
+      if (state) {
+        const version = await f.send("/p/p/state/read", {
+          token,
+          json: { ...read, context: holder, policyRevision: "discover" },
+        });
+        expect(version.status).toBe(200);
+        const result = f.jsonOf(version.text).result!;
+        json = {
+          ...commit,
+          context: holder,
+          policyRevision: result.policyRevision,
+          readVersion: result.readVersion,
+          readSet: [],
+        };
+      }
+      const feedback = route === "feedback-bucket";
+      if (feedback) json = { subject };
+      const before = f.changes();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            f.change(subject, "viewer");
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(json)));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const response = await f.project.fetch(
+        new Request(ORIGIN + "/p/p/" + route, {
+          method: "POST",
+          headers: feedback
+            ? {
+                "X-Forge-Owner": "oauth-owner:" + approver,
+                "X-Forge-Owner-Expires": String(start + day),
+              }
+            : { authorization: "Bearer " + token },
+          body,
+        }),
+      );
+      expect(response.status, await response.clone().text()).toBe(403);
+      expect(f.jsonOf(await response.text()).error?.code).toBe(
+        "AUTH_FORBIDDEN",
+      );
+      expect(f.changes()).toEqual(before);
+    } finally {
+      f.close();
+    }
+  }, 30000);
+}
+
+function memberWrite(
+  f: ReturnType<typeof fixture>,
+  approver: string,
+  requestId: string,
+) {
+  return f.project.fetch(
+    new Request(ORIGIN + "/p/p/mcp", {
+      method: "POST",
+      headers: {
+        "X-Forge-Owner": approver,
+        "X-Forge-Owner-Expires": String(start + day),
+      },
+      body: JSON.stringify(writeBody(requestId)),
+    }),
+  );
+}
+
+function writeBody(requestId: string) {
+  return {
+    op: "issue.create",
+    requestId,
+    input: { title: "Restricted" },
+    context: { actor: { kind: "human", id: "member" } },
+  };
+}
+
+test("parallel member writes share a cold cache without retries", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const { approver } = await f.enroll("user_Parallel", "member");
+    f.lookups.mockClear();
+    f.lookups.mockImplementation(async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return f.original(request);
+    });
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        memberWrite(f, approver, `rbac-parallel-${i}`),
+      ),
+    );
+    expect(responses.map((response) => response.status)).toEqual(
+      Array<number>(10).fill(200),
+    );
+    expect(f.lookups.mock.calls.length).toBeLessThanOrEqual(10);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+for (const scenario of [
+  "warm",
+  "pending",
+  "newer viewer",
+  "newer absence",
+] as const) {
+  test(`MCP rejects stale membership after ${scenario} lookup`, async () => {
+    const f = fixture();
+    try {
+      await f.provision();
+      const { approver, subject } = await f.enroll("user_Race", "member");
+      f.lookups.mockClear();
+      const revoke = async () => {
+        await f.directory.revokeMember("p", ISSUER, subject);
+        const response = await f.project.fetch(
+          new Request(ORIGIN + "/p/p/revoke", {
+            method: "POST",
+            body: JSON.stringify({ approver }),
+          }),
+        );
+        expect(response.status).toBe(200);
+      };
+      if (scenario === "warm") {
+        expect((await memberWrite(f, approver, "rbac-warm-cache")).status).toBe(
+          200,
+        );
+        await revoke();
+      } else {
+        f.lookups.mockImplementationOnce(async (request) => {
+          const answer = await f.original(request);
+          if (scenario === "pending") await revoke();
+          else {
+            f.change(
+              subject,
+              scenario === "newer viewer" ? "viewer" : "removed",
+            );
+            expect(
+              (await memberWrite(f, approver, "rbac-newer-role")).status,
+            ).toBe(403);
+          }
+          return answer;
+        });
+      }
+      expect((await memberWrite(f, approver, "rbac-stale-role")).status).toBe(
+        403,
+      );
+      if (scenario === "newer absence" || scenario === "newer viewer")
+        expect(
+          f.lookups.mock.calls.filter(
+            ([r]) => new URL(r.url).pathname === "/approver-member",
+          ),
+        ).toHaveLength(2);
+      expect((await memberWrite(f, approver, "rbac-follow-up")).status).toBe(
+        403,
+      );
+    } finally {
+      f.close();
+    }
+  }, 30_000);
+}
+
+test("directory invite redemption immediately admits a previously absent member", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const subject = "user_Invited";
+    const approver = await approverOf({ issuer: ISSUER, subject });
+    expect((await memberWrite(f, approver, "rbac-before-invite")).status).toBe(
+      403,
+    );
+    await f.enroll(subject, "member");
+    expect((await memberWrite(f, approver, "rbac-after-invite")).status).toBe(
+      200,
+    );
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+for (const path of ["v2", "MCP", "after prepareCloseProof"]) {
+  test(`viewer cannot write via ${path}`, async () => {
+    const f = fixture(path !== "v2");
+    const prepare = spyOn(commands, "prepareCloseProof");
+    try {
+      if (path !== "v2") await f.provision();
+      const { subject, approver, token } = await f.enroll(
+        "user_Viewer",
+        path === "after prepareCloseProof" ? "member" : "viewer",
+      );
+      if (path === "after prepareCloseProof")
+        prepare.mockImplementationOnce(() => {
+          f.change(subject, "viewer");
+          return Promise.resolve(undefined);
+        });
+      const reply =
+        path === "MCP"
+          ? await memberWrite(f, approver, "rbac-viewer-mcp")
+          : await f.send("/p/p/command", {
+              token,
+              json: writeBody("rbac-viewer-device"),
+            });
+      expect(reply.status).toBe(403);
+      if (path === "after prepareCloseProof")
+        expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      prepare.mockRestore();
+      f.close();
+    }
+  }, 30_000);
+}
+
+test("v2 viewer cannot open writable storage even before command recheck", async () => {
+  const f = fixture(false);
+  const run = spyOn(legacy, "runCommand");
+  try {
+    const { token } = await f.enroll("user_Viewer", "viewer");
+    run.mockImplementationOnce((_, host) => {
+      host.open();
+      return new Response();
+    });
+    const reply = await f.send("/p/p/command", {
+      token,
+      json: writeBody("rbac-open-viewer"),
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(reply.status).toBe(403);
+  } finally {
+    run.mockRestore();
+    f.close();
+  }
+}, 30_000);
+
+test("absent membership cannot cause unlimited directory reads", async () => {
+  const f = fixture();
+  try {
+    await f.provision();
+    const approver = await approverOf({
+      issuer: ISSUER,
+      subject: "user_Absent",
+    });
+    for (let i = 0; i < COMMAND_TOKEN_LIMIT; i++)
+      expect((await memberWrite(f, approver, "rbac-absent")).status).toBe(403);
+    expect((await memberWrite(f, approver, "rbac-absent")).status).toBe(503);
+    expect(
+      f.lookups.mock.calls.filter(
+        ([r]) => new URL(r.url).pathname === "/approver-member",
+      ),
+    ).toHaveLength(COMMAND_TOKEN_LIMIT);
+  } finally {
+    f.close();
+  }
+}, 30_000);
+
+test("v2 revoke by approver clears membership for subsequent device requests", async () => {
+  const f = fixture(false);
+  try {
+    const { token, subject, approver } = await f.enroll(
+      "user_Legacy",
+      "member",
+    );
+    expect(
+      (await f.send("/p/p/command", { token, json: writeBody("rbac-v2-warm") }))
+        .status,
+    ).toBe(200);
+    await f.directory.revokeMember("p", ISSUER, subject);
+    expect(
+      (await f.send("/p/p/revoke", { token: ADMIN_TOKEN, json: { approver } }))
+        .status,
+    ).toBe(200);
+    const issued = await f.send("/p/p/devices", {
+      token: ADMIN_TOKEN,
+      json: {
+        device: "dev-reissued",
+        session: "sess-reissued",
+        ttlMs: day,
+        approver,
+      },
+    });
+    expect(issued.status).toBe(200);
+    const reply = await f.send("/p/p/command", {
+      token: String(f.jsonOf(issued.text).value?.token),
+      json: writeBody("rbac-v2-reissued"),
+    });
+    expect(reply.status).toBe(403);
   } finally {
     f.close();
   }

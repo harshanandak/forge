@@ -1,6 +1,12 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/blocks/policy/team-verify.integration.test.ts":
+    "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/up.integration.test.ts":
+    "Runs the built setup CLI with Node for skills and block admission.",
+  "test/assembly/mesh-session.integration.test.ts":
+    "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":
@@ -105,6 +111,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/cloud-reply-cache-hit-modules.integration.test.ts":
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
+  "test/assembly/cloud-retry.integration.test.ts":
+    "Launches selected Node for the loopback host and isolated CLI delivery fault scenarios.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
   "test/assembly/early-exit.integration.test.ts":
@@ -167,6 +175,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to run the built remote hold command outside a checkout.",
   "test/assembly/remote-ssh.integration.test.ts":
     "Launches selected Node for the built serve and remote commands over real OpenSSH.",
+  "test/assembly/live-sync.integration.test.ts":
+    "Exercises the selected Node CLI and its detached refresher over loopback.",
   "test/assembly/two-client-sync.integration.test.ts":
     "Launches selected Node for the loopback host and two isolated CLI clients.",
   "test/assembly/report-sender-launch.integration.test.ts":
@@ -277,6 +287,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/backup.integration.test.ts":
+    "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":
     "Launches selected Node to start built Serve commands at the same time.",
   "test/serve/reader.integration.test.ts":
@@ -357,6 +369,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for bounded coverage.",
   "test/tools/pack-smoke/environment.integration.test.ts":
     "Launches selected Node for environment coverage.",
+  "test/tools/pack-smoke/offline.integration.test.ts":
+    "Packs and installs a sample package with npm under Node.",
   "test/tools/pack-smoke/pinned-artifact.integration.test.ts":
     "Launches the real smoke runner to prove both digest refusals precede npm install.",
   "test/tools/pack-smoke/signals.integration.test.ts":

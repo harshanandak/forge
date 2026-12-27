@@ -19,7 +19,7 @@ import {
 } from "./errors.ts";
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
-import { sha256Hex, type Registry } from "./registry.ts";
+import type { Registry } from "./registry.ts";
 import { INVITE_REDEEM_ROUTE, parseRoute, type Route } from "./router.ts";
 import {
   changedFrames,
@@ -36,12 +36,8 @@ import {
 export type ServeAuth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
 
-export function scrubServeSweepError(
-  projectId: string,
-  error: unknown,
-): {
+export function scrubServeSweepError(error: unknown): {
   readonly event: "serve.sync_sweep_failed";
-  readonly projectHash: string;
   readonly errorName: string;
 } {
   const errorName =
@@ -50,7 +46,6 @@ export function scrubServeSweepError(
       : "UnknownError";
   return {
     event: "serve.sync_sweep_failed",
-    projectHash: sha256Hex(projectId),
     errorName,
   };
 }
@@ -67,8 +62,10 @@ export interface ServeCall {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -291,6 +288,70 @@ function uploadKey(project: string, auth: ServeAuth, route: string): string {
     : JSON.stringify([project, "admin", route]);
 }
 
+function waitForDrain(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const resume = () => {
+      response.off("drain", resume);
+      response.off("close", resume);
+      request.off("aborted", resume);
+      resolve();
+    };
+    response.once("drain", resume);
+    response.once("close", resume);
+    request.once("aborted", resume);
+  });
+}
+
+export async function sendStream(
+  request: IncomingMessage,
+  response: ServerResponse,
+  reply: ServeReply,
+): Promise<void> {
+  const stream = reply.stream!;
+  if (response.destroyed || response.writableEnded) {
+    await stream.cancel().catch(() => undefined);
+    return;
+  }
+  const reader = stream.getReader();
+  let stopped = false;
+  const cancel = () => {
+    if (stopped) return;
+    stopped = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const onClose = () => {
+    if (!response.writableEnded) cancel();
+  };
+  response.once("close", onClose);
+  request.once("aborted", cancel);
+  try {
+    response.writeHead(reply.status, {
+      "content-type": "application/x-ndjson",
+      ...(reply.headers ?? {}),
+      "cache-control": "no-store",
+      connection: "close",
+    });
+    while (!stopped && !response.destroyed) {
+      const chunk = await reader.read();
+      if (chunk.done || stopped || response.destroyed) break;
+      if (!response.write(chunk.value) && !stopped && !response.destroyed)
+        await waitForDrain(request, response);
+    }
+    if (!stopped && !response.destroyed && !response.writableEnded)
+      response.end();
+  } catch {
+    cancel();
+    if (!response.destroyed) response.destroy();
+  } finally {
+    response.off("close", onClose);
+    request.off("aborted", cancel);
+    reader.releaseLock();
+  }
+}
+
 function manifestDigestOf(request: IncomingMessage) {
   const value = request.headers["x-forge-manifest-digest"];
   return typeof value === "string" ? { manifestDigest: value } : {};
@@ -464,7 +525,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         try {
           syncService.sweep(handle.db, handle.seal, now);
         } catch (error) {
-          console.error(JSON.stringify(scrubServeSweepError(projectId, error)));
+          console.error(JSON.stringify(scrubServeSweepError(error)));
           knownHandles.delete(projectId);
           const records = syncRecords.get(projectId);
           if (records !== undefined)
@@ -1000,6 +1061,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return options.handler({
           project: projectId,
           route: routeName,
+          ...(typeof request.headers["x-forge-label-order"] === "string"
+            ? { labelOrderHeader: request.headers["x-forge-label-order"] }
+            : {}),
           state,
           body,
           db: handle.db,
@@ -1011,6 +1075,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
           presented,
           ...(route.kind === "project" ? manifestDigestOf(request) : {}),
           ...(routeName === "hold" ? holdDeviceOf(request) : {}),
+          ...(routeName === "export" &&
+          typeof request.headers.accept === "string"
+            ? { accept: request.headers.accept }
+            : {}),
         });
       };
       let reply: ServeReply;
@@ -1031,7 +1099,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
       } else {
         reply = await queue.run(projectId, () => finish(undefined, ""));
       }
-      send(request, response, reply, discard);
+      if (reply.stream !== undefined)
+        await sendStream(request, response, reply);
+      else send(request, response, reply, discard);
     } catch (error) {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
