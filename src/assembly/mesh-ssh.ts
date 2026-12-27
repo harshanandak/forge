@@ -1,3 +1,4 @@
+import { sshOptions } from "./ssh-options.ts";
 import { isIPv6 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MeshChannel, TransportAdapter } from "../ports/node-mesh.ts";
@@ -33,22 +34,10 @@ function destinationParts(destination: string) {
 }
 function argumentsFor(options: Options, destination: string) {
   const { sshPort, localPort, servePort, knownHostsFile } = options;
-  const flags = [
-    "StrictHostKeyChecking=yes",
-    "ForwardAgent=no",
-    "ControlMaster=no",
-    "ControlPath=none",
-    "PermitLocalCommand=no",
-    "RequestTTY=no",
-    "Tunnel=no",
-    "IdentitiesOnly=yes",
-    "UpdateHostKeys=no",
-  ];
-  if (knownHostsFile) flags.push("UserKnownHostsFile=" + knownHostsFile);
   return [
-    "-F",
-    "none",
-    ...flags.flatMap((flag) => ["-o", flag]),
+    ...sshOptions(
+      ...(knownHostsFile ? ["UserKnownHostsFile=" + knownHostsFile] : []),
+    ),
     ...sshTunnelArgs(destination, sshPort, localPort, servePort).slice(0, -1),
     "--",
     destination,

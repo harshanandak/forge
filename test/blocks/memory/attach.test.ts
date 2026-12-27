@@ -662,3 +662,20 @@ integrationTest(
   },
   30_000,
 );
+
+test("oversized attachments suggest the renamed show command", async () => {
+  const state = memoryState();
+  put(state, 1, "x".repeat(262_144));
+  const result = (await loadEntry("memory")["memory.attach"]!({
+    input: { ids: ["device/note-1"] },
+    services: {
+      state,
+      levels: state,
+      commandsFor: (op: string) =>
+        op === "memory.show" ? ["forge notes show"] : [],
+    },
+  })) as Attached;
+  expect(result.receipt.warnings[0]?.message).toContain(
+    "forge notes show device/note-1",
+  );
+}, 5000);

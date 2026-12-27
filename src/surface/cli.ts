@@ -133,7 +133,8 @@ function mapArguments(
         throw new Error(
           "Unknown argument. Use --help to see accepted arguments.",
         );
-      if (Object.hasOwn(result, key))
+      const repeat = record(properties[key])?.["x-cli-repeat"] === true;
+      if (!repeat && Object.hasOwn(result, key))
         throw new Error(`Duplicate argument ${key}.`);
       const type = argumentType(properties[key]);
       const next = tokens[i + 1];
@@ -145,7 +146,10 @@ function mapArguments(
           !["true", "false"].includes(next));
       const raw = inline ?? (booleanSwitch ? "true" : tokens[++i]);
       if (raw === undefined) throw new Error(`Missing value for --${key}.`);
-      result[key] = argumentValue(raw, properties[key]);
+      if (repeat) {
+        const values = (result[key] ??= []) as string[];
+        values.push(raw);
+      } else result[key] = argumentValue(raw, properties[key]);
     } else {
       const key = positions[position++];
       if (key === undefined) {
@@ -395,6 +399,7 @@ export async function runCli(
               coreHelpNouns,
               rootHelpDescription,
               note,
+              entries,
             ),
           };
     }

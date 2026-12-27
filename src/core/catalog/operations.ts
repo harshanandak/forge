@@ -81,6 +81,15 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "catalog/reconcile.input.schema.json",
     callers: ["human"],
   },
+  "mcp.install": {
+    input: "catalog/mcp-install.input.schema.json",
+    output: "catalog/mcp-install.output.schema.json",
+    context: "stateless",
+    idempotent: true,
+    stability: "experimental",
+    effects: ["mcp:write"],
+    callers: ["human"],
+  },
   "skills.sync": {
     output: "catalog/skills-sync.output.schema.json",
     context: "project",

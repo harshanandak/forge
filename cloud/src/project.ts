@@ -99,6 +99,7 @@ import {
   roleAllows,
   type DirectoryPort,
   type DirectoryIdentity,
+  MAX_ROLE_BATCH_PROJECTS,
   memberAllowed,
   type MemberRole,
 } from "./auth/directory.ts";
@@ -1801,31 +1802,37 @@ export class Project {
       stale: true,
       devices: [],
     });
+    const allowedProjects = async (
+      approver: string,
+      identity: DirectoryIdentity,
+    ): Promise<readonly string[]> => {
+      if (await this.#isConfiguredOwner(approver)) return projects;
+      const directory = this.#browser.directory;
+      if (directory?.memberRoles === undefined)
+        return (await memberAllowed(directory, own, identity)) ? [own] : [];
+      const asked = [
+        own,
+        ...projects.filter((project) => project !== own),
+      ].slice(0, MAX_ROLE_BATCH_PROJECTS);
+      try {
+        const roles = await directory.memberRoles(
+          asked,
+          identity.issuer,
+          identity.subject,
+        );
+        return projects.filter((project) => roles.has(project));
+      } catch {
+        return [];
+      }
+    };
     const listProjects = async (
       approver: string,
       now: number,
-      identity: DirectoryIdentity,
+      allowed: readonly string[],
     ): Promise<readonly webLogin.PortalProject[]> => {
-      const directory = this.#browser.directory;
-      const owner = await this.#isConfiguredOwner(approver);
-      const roles = owner
-        ? undefined
-        : await directory?.memberRoles?.(
-            projects,
-            identity.issuer,
-            identity.subject,
-          );
       const out: webLogin.PortalProject[] = [];
       let calls = 0;
-      for (const project of projects) {
-        if (
-          !owner &&
-          !(
-            roles?.has(project) ??
-            (await memberAllowed(directory, project, identity))
-          )
-        )
-          continue;
+      for (const project of allowed) {
         if (project !== own && calls >= MAX_FANOUT_PROJECTS) {
           out.push(stale(project));
           continue;
@@ -1861,8 +1868,9 @@ export class Project {
       project: string,
       id: string,
       approver: string,
+      allowed: readonly string[],
     ): Promise<webLogin.PortalRevokeStatus> => {
-      if (!projects.includes(project)) return "refused";
+      if (!allowed.includes(project)) return "refused";
       if (project === own) {
         try {
           if (!(await local.owned(id, approver))) return "refused";
@@ -1888,15 +1896,12 @@ export class Project {
     };
     return {
       ownProject: own,
+      allowedProjects,
       listProjects,
       revokeIn,
-      revokeAll: async (approver, identity) => {
+      revokeAll: async (approver, allowed) => {
         const out: webLogin.PortalRevokeOutcome[] = [];
-        for (const entry of await listProjects(
-          approver,
-          Date.now(),
-          identity,
-        )) {
+        for (const entry of await listProjects(approver, Date.now(), allowed)) {
           if (entry.stale) {
             out.push({ project: entry.project, status: "stale", count: 0 });
             continue;
@@ -1904,7 +1909,12 @@ export class Project {
           let count = 0;
           let status: webLogin.PortalRevokeStatus = "revoked";
           for (const device of entry.devices) {
-            const result = await revokeIn(entry.project, device.id, approver);
+            const result = await revokeIn(
+              entry.project,
+              device.id,
+              approver,
+              allowed,
+            );
             if (result === "revoked") count++;
             else status = result;
           }

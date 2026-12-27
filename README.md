@@ -377,7 +377,8 @@ fingerprint and count. Repeating the same report increments its count.
 Leave secrets, project names, and file contents out of your report.
 
 Report filing works outside a Forge project. To expose it to an MCP client,
-add `report.create` to `mcp.expose` in the project's Forge configuration.
+add `report.create` to the `expose` list under `mcp` in the project's Forge
+configuration.
 Read-only MCP sessions cannot file reports.
 See the [report guide](src/blocks/report/README.md) for debug setup and `forge report show <fingerprint> --bundle`.
 
@@ -394,6 +395,18 @@ to expose the issue and check commands as MCP tools.
 mcp:
   expose: [issue, check]
 ```
+
+Run `forge mcp install --client cursor` to preview `~/.cursor/mcp.json`.
+Close Cursor and repeat with `--apply` to write only `mcpServers.forge`,
+then restart Cursor. The file must be strict JSON with unique keys.
+Save any customized Forge entry before adding `--replace`. To undo,
+remove `mcpServers.forge` or restore the saved entry.
+
+Run `forge mcp install --client t3-code` for manual setup. In T3 Code,
+open Settings > Tools and add a stdio server named `forge` with the shown
+command and arguments. Start a new agent session. To undo, remove the
+server there. Forge never accesses T3 Code settings and refuses both
+`--apply` and `--replace` for this client.
 
 Configure your MCP client to start `forge --mcp` as a stdio server from the
 project folder.

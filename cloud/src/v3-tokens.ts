@@ -244,10 +244,13 @@ export function tokenRetentionPlan(
   return { due, kept: rows.length - due.length, next };
 }
 
+export type RetireTokens = (hashes: readonly string[], now: number) => void;
+
 export function purgeExpiredTokens(
   db: SqlDatabase,
   seal: Seal,
   now: number,
+  retire?: RetireTokens,
 ): { purged: number; kept: number; next: number | null } {
   return db.transaction(() => {
     readV3Root(db, seal);
@@ -259,6 +262,11 @@ export function purgeExpiredTokens(
       );
       if (changes !== 1) throw unavailable();
     }
+    if (due.length)
+      retire?.(
+        due.map(({ fields }) => fields.hash),
+        now,
+      );
     return { purged: due.length, kept, next };
   });
 }
@@ -325,14 +333,14 @@ const requiredApprover = (value: unknown) => {
   return value;
 };
 
-export async function issueV3Token(
-  db: SqlDatabase,
-  seal: Seal,
+export async function prepareV3Token() {
+  const { id, secret } = mint();
+  return { id, secret, hash: await sha256(secret) };
+}
+
+export function admitV3TokenInput(
   input: DeviceInput,
-  now: number,
-  approver: string | null = null,
-): Promise<Record<string, unknown>> {
-  const approverDigest = approver === null ? null : requiredApprover(approver);
+): asserts input is DeviceInput & { session: string } {
   if (input.ttlMs > V3_MAX_TTL_MS)
     throw fail("INPUT_INVALID", "ttlMs is over 7 days");
   const { device, session, agent, harness } = input;
@@ -350,10 +358,24 @@ export async function issueV3Token(
       throw fail("INPUT_INVALID", "device labels must be well-formed text");
   if (isReservedDevice(device))
     throw fail("INPUT_INVALID", "device label is reserved");
-  const { id, secret } = mint();
+}
+
+export function insertV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  prepared: Awaited<ReturnType<typeof prepareV3Token>>,
+  input: DeviceInput,
+  now: number,
+  approver: string | null = null,
+  retire?: RetireTokens,
+): Record<string, string> & { id: string; token: string } {
+  const approverDigest = approver === null ? null : requiredApprover(approver);
+  admitV3TokenInput(input);
+  const { device, session, agent, harness } = input;
+  const { id, secret, hash } = prepared;
   const fields: TokenFields = {
     id,
-    hash: await sha256(secret),
+    hash,
     device,
     session,
     agent,
@@ -370,7 +392,7 @@ export async function issueV3Token(
         "STORAGE_LIMIT_EXCEEDED",
         "This project keeps at most 64 device tokens. A row can be removed during a later issue only when both its expiry and any revoke are at least 7 days old.",
       );
-    purgeExpiredTokens(db, seal, now);
+    purgeExpiredTokens(db, seal, now, retire);
     if (!openTokenTable(db)) db.exec(CREATE);
     db.run(
       `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
@@ -388,6 +410,18 @@ export async function issueV3Token(
     );
   });
   return { id, token: `fct_${id}.${secret}`, ...holder(fields) };
+}
+
+export async function issueV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  input: DeviceInput,
+  now: number,
+  approver: string | null = null,
+  retire?: RetireTokens,
+): Promise<Record<string, unknown>> {
+  const prepared = await prepareV3Token();
+  return insertV3Token(db, seal, prepared, input, now, approver, retire);
 }
 
 function siblingExpiry(
@@ -416,6 +450,7 @@ export function revokeV3Token(
   now: number,
   loadImage: () => store.V3Image,
   gone?: (device: string, session: string) => void,
+  retire?: RetireTokens,
 ) {
   let image: store.V3Image | undefined;
   let left: readonly [string, string] | undefined;
@@ -450,6 +485,7 @@ export function revokeV3Token(
       );
       if (changes !== 1) throw unavailable();
     }
+    retire?.([token.hash], now);
     const value = { ...holder(token), leasesReleased: released.length > 0 };
     return released.length ? { ...value, released } : value;
   });
@@ -465,6 +501,7 @@ export function revokeV3TokensByApprover(
   now: number,
   loadImage: () => store.V3Image,
   gone?: (device: string, session: string) => void,
+  retire?: RetireTokens,
 ) {
   const wanted = requiredApprover(approver);
   let image: store.V3Image | undefined;
@@ -507,6 +544,10 @@ export function revokeV3TokensByApprover(
         [...releasing.values()],
         now,
       );
+    retire?.(
+      targets.map(({ fields }) => fields.hash),
+      now,
+    );
     return targets.map(({ fields }) => fields.id).sort();
   });
   if (image?.staged.length) store.publishV3(image);

@@ -86,6 +86,7 @@ export type HistoryDeps = {
     { source: HistorySource; number: number } | { ref: string; status: string }
   >;
   followMoved(
+    services: HistoryServices,
     source: HistorySource,
     record: StateRecord,
     project?: HistorySource,
@@ -169,6 +170,7 @@ export async function memoryDiff(
   const initial = found.source.state.get(deps.noteKey(found.number));
   if (!initial) return { status: "not_found" };
   const resolved = deps.followMoved(
+    services,
     found.source,
     initial,
     (initial.value as HistoryNoteValue).movedTo !== undefined &&

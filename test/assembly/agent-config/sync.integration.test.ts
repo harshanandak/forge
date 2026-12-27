@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
+import { createAssembly, localContext } from "../../../src/assembly/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
@@ -21,6 +23,7 @@ import type {
   ResultEnvelope,
 } from "../../../src/generated/types.ts";
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
+import { relay } from "../../fixtures/owner-approval.ts";
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
 import pullInput from "../../../src/blocks/agent-config/schemas/pull-input.json" with { type: "json" };
 import pushInput from "../../../src/blocks/agent-config/schemas/push-input.json" with { type: "json" };
@@ -180,11 +183,11 @@ function world(subdirectory = "") {
       }
     };
 
-    const cliApply = () => {
+    const cli = (...args: readonly string[]) => {
       const node = Bun.which("node");
       if (!node) throw new Error("Node is required");
       const { exitCode, stdout } = Bun.spawnSync(
-        [node, bin, "setup", "apply", "--non-interactive", "--json"],
+        [node, bin, ...args, "--json"],
         {
           cwd: root,
           env: {
@@ -208,7 +211,8 @@ function world(subdirectory = "") {
       home,
       deviceRoot,
       run,
-      cliApply,
+      cli,
+      cliApply: () => cli("setup", "apply", "--non-interactive"),
       head: () => git(root, gitHome, ["rev-parse", "HEAD"]).trim(),
       writeConfig: (path: string, text: string) =>
         writeText(join(root, path), text),
@@ -1008,3 +1012,205 @@ profile:
   expect(listFiles(b.home)).toContain(".claude/skills/alpha/SKILL.md");
   expect(listFiles(b.home)).toContain(".agents/skills/alpha/SKILL.md");
 }, 60_000);
+
+test("a synced block list shows what a second device has not approved and never approves it", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  const project = join(w.work, "project");
+  const block = join(project, "sample");
+  cpSync(resolve(import.meta.dirname, "../../../examples/hello-block"), block, {
+    recursive: true,
+  });
+  const declared = join(block, "forge.block.json");
+  writeFileSync(
+    declared,
+    readFileSync(declared, "utf8").replace(
+      '"effects": []',
+      '"effects": ["files:read"]',
+    ),
+  );
+  writeText(
+    join(project, ".forge/config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: { sample: { source: { path: "./sample" } } },
+    }),
+  );
+  const onDevice = async (
+    deviceRoot: string,
+    run: (
+      call: (op: string, input?: unknown) => Promise<ResultEnvelope>,
+      digest: string,
+    ) => Promise<void>,
+  ) => {
+    const assembly = await createAssembly({
+      root: project,
+      deviceRoot,
+      providers: { env: {} },
+    });
+    try {
+      const call = (op: string, input: unknown = {}) =>
+        assembly.catalog.invoke({
+          schemaVersion: "forge.invocation/1",
+          requestId: op,
+          op,
+          input,
+          caller: "human",
+          context: localContext(assembly, { kind: "human", id: "test" }),
+        });
+      const found = await call("block.reconcile");
+      const { blocks } = found.result as { blocks: { digest: string }[] };
+      await run(call, blocks[0]!.digest);
+    } finally {
+      await assembly.close();
+    }
+  };
+  const entry = {
+    id: "example.org/hello",
+    package: "@example/hello-block",
+    version: "1.0.0",
+  };
+  const writeList = (digest: string, version = entry.version) =>
+    a.writeConfig(
+      "blocks/optional.json",
+      JSON.stringify({
+        schemaVersion: "forge.agent-config-blocks/1",
+        blocks: [{ ...entry, version, digest, effects: ["files:read"] }],
+      }),
+    );
+  const listedOn = (device: typeof a) =>
+    (device.cli("setup", "check").envelope.result as { blocks: unknown })
+      .blocks;
+
+  await onDevice(b.deviceRoot, async (call, digest) => {
+    expect(await relay(call, "block.admit", { digest })).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await relay(call, "config.grant", { digest, effects: ["files:read"] }),
+    ).toMatchObject({ ok: true });
+  });
+  writeText(
+    join(block, "index.cjs"),
+    `${readFileSync(join(block, "index.cjs"), "utf8")}// next version\n`,
+  );
+  let digest = "";
+  await onDevice(a.deviceRoot, (_call, found) => {
+    digest = found;
+    return Promise.resolve();
+  });
+
+  a.writeConfig(
+    "agent-config.yaml",
+    `${MANIFEST}  blocks: blocks/optional.json\n`,
+  );
+  writeList(digest);
+  a.writeConfig("blocks/local/index.cjs", "module.exports = {};\n");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await a.run("setup.trust", {}, approve)).ok).toBe(true);
+  const admit = `npx forge block admit ${digest}`;
+  const grant = `npx forge config grant --digest ${digest} --effects '["files:read"]'`;
+  const before = existsSync(join(a.deviceRoot, "trust.sqlite"));
+  const applied = a.cliApply();
+  expect(applied.envelope).toMatchObject({
+    ok: true,
+    result: {
+      notices: [
+        {
+          code: "MANUAL_STEP",
+          harness: "all",
+          flag: "blocks",
+          instruction: expect.stringContaining(
+            `"example.org/hello" from "@example/hello-block@1.0.0": \`npx forge block add @example/hello-block\`, \`${admit}\`, \`${grant}\``,
+          ) as string,
+        },
+      ],
+    },
+  });
+  expect(existsSync(join(a.deviceRoot, "trust.sqlite"))).toBe(before);
+  expect(
+    (await a.run("setup.push", { message: "List blocks" }, approve)).ok,
+  ).toBe(true);
+  expect(git(a.root, w.gitHome, ["ls-files", "blocks"])).toBe(
+    "blocks/optional.json\n",
+  );
+
+  const trustFile = join(b.deviceRoot, "trust.sqlite");
+  const trustBytes = readFileSync(trustFile);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.pull")).ok).toBe(true);
+  const missing = {
+    ...entry,
+    digest,
+    state: "admission_required",
+    missingEffects: ["files:read"],
+  };
+  expect(listedOn(b)).toEqual([missing]);
+  expect((await b.run("setup.trust", {}, approve)).ok).toBe(true);
+  expect(b.cliApply().exitCode).toBe(0);
+  expect(listedOn(b)).toEqual([missing]);
+  expect(readFileSync(trustFile)).toEqual(trustBytes);
+
+  await onDevice(b.deviceRoot, async (call) => {
+    expect(await relay(call, "block.admit", { digest })).toMatchObject({
+      ok: true,
+    });
+  });
+  expect(listedOn(b)).toEqual([{ ...missing, state: "grants_required" }]);
+  expect(b.cliApply().envelope).toMatchObject({
+    result: {
+      notices: [
+        {
+          instruction: expect.stringContaining(
+            `"@example/hello-block@1.0.0": \`${grant}\``,
+          ) as string,
+        },
+      ],
+    },
+  });
+  await onDevice(b.deviceRoot, async (call) => {
+    expect(
+      await relay(call, "config.grant", { digest, effects: ["files:read"] }),
+    ).toMatchObject({ ok: true });
+  });
+  expect(listedOn(b)).toEqual([
+    { ...missing, state: "approved", missingEffects: [] },
+  ]);
+  expect(b.cliApply().envelope).toMatchObject({ result: { notices: [] } });
+  expect(listedOn(a)).toEqual([missing]);
+
+  writeList(digest, "1.0.1");
+  expect(a.cliApply().envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(a.cli("setup", "check").envelope).toMatchObject({
+    ok: false,
+    result: { trust: { state: "digest_mismatch" } },
+  });
+}, 60_000);
+
+test("setup push refuses when the block list is renamed while approval is pending", async () => {
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const named = (path: string) => {
+    a.writeConfig("agent-config.yaml", `${MANIFEST}  blocks: ${path}\n`);
+    a.writeConfig(
+      path,
+      JSON.stringify({
+        schemaVersion: "forge.agent-config-blocks/1",
+        blocks: [],
+      }),
+    );
+  };
+  named("blocks/one.json");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect(
+    await a.run("setup.push", { message: "List blocks" }, () => {
+      named("blocks/two.json");
+      return approve();
+    }),
+  ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
+  expect(w.headOfBare()).toBe(w.seedSha);
+});

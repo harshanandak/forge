@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { PACKAGE_NAME } from "../contract/naming.ts";
 import {
   captureBlock,
   capturePackedBlock,
@@ -174,8 +175,8 @@ export function blockSourceMissing(root: string, source: BlockSource): boolean {
   }
 }
 
-export const isPackageName = (name: string): boolean =>
-  /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(name);
+const packageName = new RegExp(PACKAGE_NAME);
+export const isPackageName = (name: string): boolean => packageName.test(name);
 
 export function resolveBlock(root: string, source: BlockSource): string {
   if ("path" in source) return resolve(root, source.path);

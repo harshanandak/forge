@@ -43,6 +43,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "mcp.install",
+          "cli": "forge mcp install",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "skills.sync",
           "cli": "forge skills sync",
           "mcp": { "exposure": "conditional", "name": "skills_sync" }
@@ -195,6 +201,12 @@
           "blockId": "forge/core",
           "declaredOp": "block.enroll",
           "cli": "forge block enroll",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.withdraw",
+          "cli": "forge block withdraw",
           "mcp": { "exposure": "human-only" }
         },
         {

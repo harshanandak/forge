@@ -1,3 +1,8 @@
+import { validateWithSchema } from "../contract/schema.ts";
+import { validateResultEnvelope } from "../generated/validators.ts";
+import inputSchema from "../core/config/schemas/doctor.input.json" with { type: "json" };
+import outputSchema from "../core/config/schemas/doctor.output.json" with { type: "json" };
+import { sshOptions } from "./ssh-options.ts";
 import { randomUUID } from "node:crypto";
 import { hostname, homedir, userInfo } from "node:os";
 import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
@@ -54,8 +59,14 @@ export async function doctor(
   platform: NodeJS.Platform = process.platform,
   now: () => number = () => performance.now(),
   signal?: AbortSignal,
+  hosts: readonly string[] = [],
 ): Promise<ResultEnvelope> {
   const end = now() + 20000;
+  if (hosts.length && validateWithSchema(inputSchema, { host: hosts }).length)
+    refuse(
+      "INPUT_INVALID",
+      "Use up to 16 distinct SSH destinations (name or user@name).",
+    );
   const checks: Record<string, Reading> = {};
   const isolated = join(root, ".doctor-" + randomUUID());
   const env = {
@@ -210,7 +221,109 @@ export async function doctor(
       ? { detail: "Parent 1, intent unknown: " + info.join(", ") }
       : {}),
   };
-  return outcome(checks);
+  if (!hosts.length) return outcome(checks);
+  const local = outcome(checks);
+  const limit = 65536;
+  async function remote(host: string) {
+    try {
+      const system =
+        platform === "win32"
+          ? { SystemRoot: process.env.SystemRoot ?? "C:\\Windows", PATH: "" }
+          : { PATH: env.PATH };
+      const exe = port.resolve(
+        "SystemRoot" in system && system.SystemRoot
+          ? join(system.SystemRoot, "System32", "OpenSSH", "ssh.exe")
+          : "/usr/bin/ssh",
+        system,
+      );
+      const timeoutMs = Math.min(8000, Math.floor(end - now()));
+      if (exe.kind !== "resolved" || timeoutMs <= 0 || signal?.aborted) return;
+      const r = await port.run(
+        exe,
+        [
+          ...sshOptions(
+            "BatchMode=yes",
+            "ForwardX11=no",
+            "ClearAllForwardings=yes",
+            "ConnectTimeout=5",
+          ),
+          "--",
+          host,
+          "forge doctor --json",
+        ],
+        {
+          cwd: root,
+          env: system,
+          timeoutMs,
+          maxOutputBytes: limit,
+          sensitive: true,
+          ...(signal ? { signal } : {}),
+        },
+      );
+      if (
+        r.timedOut ||
+        r.truncated ||
+        r.supervision?.confirmed === false ||
+        now() > end ||
+        Buffer.byteLength(r.stdout) > limit
+      )
+        return;
+      const parsed = validateResultEnvelope(JSON.parse(r.stdout));
+      if (
+        !parsed.ok ||
+        parsed.value.op !== "doctor.run" ||
+        validateWithSchema(outputSchema, parsed.value.result).length
+      )
+        return;
+      const raw = (parsed.value.result as { checks: Record<string, Reading> })
+        .checks;
+      const known = Object.fromEntries(
+        outputSchema.properties.checks.required.map((name) => [
+          name,
+          { status: raw[name]!.status },
+        ]),
+      );
+      const summary = outcome(known);
+      if (
+        summary.status !== parsed.value.status ||
+        r.exitCode !== (summary.ok ? 0 : summary.status === "FAIL" ? 1 : 2)
+      )
+        return;
+      if (
+        summary.status === "INCOMPLETE" &&
+        !Object.values(known).some((c) => c.status === unfinished)
+      )
+        return;
+      return known;
+    } catch {
+      return;
+    }
+  }
+  for (const host of hosts) {
+    const readings = await remote(host);
+    if (readings) {
+      for (const [name, reading] of Object.entries(readings))
+        checks[host + "/" + name] = reading;
+    } else
+      checks[host + "/doctor"] = {
+        status: unfinished,
+        detail:
+          "Could not read a complete report. Doctor connects without your SSH config or agent, so the host needs a known key and a key file without a passphrase. Forge with doctor must be installed there.",
+      };
+  }
+  const combined = outcome(checks);
+  if (!combined.ok && combined.status !== local.status)
+    return {
+      ...combined,
+      error: {
+        ...combined.error,
+        message:
+          combined.status === "FAIL"
+            ? "Remote checks failed."
+            : "Remote checks did not finish.",
+      },
+    };
+  return combined;
 }
 
 export function shareDoctor(
@@ -218,6 +331,7 @@ export function shareDoctor(
   root: string,
   file: string,
   env: Readonly<Record<string, string | undefined>>,
+  destinations: readonly string[] = [],
 ): ResultEnvelope {
   const present = (...values: (string | undefined)[]) =>
     values.filter((value): value is string => !!value);
@@ -225,9 +339,15 @@ export function shareDoctor(
     try {
       const user = userInfo();
       const hosts = present(hostname(), env.HOSTNAME, env.COMPUTERNAME);
+      const users = present(user.username, env.USER, env.USERNAME, env.LOGNAME);
+      for (const destination of destinations) {
+        const parts = destination.split("@");
+        hosts.push(parts.pop()!);
+        users.push(...parts);
+      }
       return redactDoctorReport(report, {
         hosts: [...hosts, ...hosts.map((name) => name.split(".")[0]!)],
-        users: present(user.username, env.USER, env.USERNAME, env.LOGNAME),
+        users,
         homes: present(user.homedir, homedir(), env.HOME, env.USERPROFILE),
       });
     } catch {

@@ -1,4 +1,4 @@
-import type { McpCandidate } from "../contract/mcp.ts";
+import { commandsFor, type McpCandidate } from "../contract/mcp.ts";
 import { cliWords, inputFlag } from "../contract/naming.ts";
 import { renderExample } from "../contract/example.ts";
 import { record } from "./dispatch.ts";
@@ -96,6 +96,7 @@ export function renderHelp(
   coreNouns?: readonly string[],
   rootDescription?: string,
   note?: string,
+  catalog: readonly McpCandidate[] = entries,
 ): string {
   const lines = [
     ...(op === undefined && rootDescription !== undefined
@@ -177,7 +178,7 @@ export function renderHelp(
     "  --mcp          Start the MCP stdio server",
     "  -v, --version  Print the installed version",
     "",
-    `PowerShell stdin: '{"query":"probe"}' | forge memory search --input -`,
+    `PowerShell stdin: '{"query":"probe"}' | ${commandsFor(catalog, "memory.search", (entry) => entry.builtin !== false)[0] ?? "forge memory search"} --input -`,
     "Full contract: add --json to help (forge --help --json).",
     "",
   );
