@@ -194,6 +194,10 @@ and their inline size against `runtime.sharedInlineBytes` in `.forge/config.yaml
 need `e2ee`, other effects or other interfaces are refused. `block reconcile` shows
 the result as `storageApproved`.
 
+Run `npx forge block withdraw <block id>` to remove that approval without a prompt.
+State, admission, grants, other devices and any hosted approval are unaffected.
+Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
