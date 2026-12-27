@@ -7,7 +7,6 @@ import {
   type MeshNodeConfig,
   resolvePinnedPeer,
 } from "../contract/mesh-config.ts";
-import type { TransportAdapter } from "../ports/node-mesh.ts";
 import {
   acceptMeshExchange,
   createMeshExchange,
@@ -18,11 +17,12 @@ import {
 import { type LanOptions, meshLan } from "./mesh-lan.ts";
 import { meshSsh, type SshOptions } from "./mesh-ssh.ts";
 import { meshTailscale, type TailscaleOptions } from "./mesh-tailscale.ts";
-import { openMesh } from "./node-mesh.ts";
+import { type MeshRoute, openMesh, type StopOptions } from "./node-mesh.ts";
 
 const host = "127.0.0.1";
 const maxConnections = 16;
-export type MeshNodeDeps = Pick<LanOptions, "lookup"> &
+export type MeshNodeDeps = StopOptions &
+  Pick<LanOptions, "lookup"> &
   Pick<TailscaleOptions, "process" | "env" | "cwd" | "dialAddressOverride"> &
   Pick<SshOptions, "localPort" | "probeTcp"> & { limits?: MeshLimits };
 
@@ -36,7 +36,7 @@ export function peerRoutes(
   config: MeshNodeConfig,
   nodeId: string,
   { limits, lookup, ...deps }: MeshNodeDeps,
-): TransportAdapter<MeshExchangeChannel>[] {
+): MeshRoute<MeshExchangeChannel>[] {
   const peer = activePeer(config, nodeId);
   if (!peer) return [];
   const { lan, tailscale, ssh } = config.transports;
