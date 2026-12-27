@@ -44,7 +44,7 @@ const TOKEN_PATTERN = new RegExp(
 function runtimeCode(text: string): string {
   const source = maskSource(text, false);
   return maskSource(text, true).replace(
-    /\[\s*["'`][ \t]*["'`](?:\s*\+\s*["'`][ \t]*["'`])*\s*\]/g,
+    /(?<=[\w$)\]]\s*(?:\?\.\s*)?)(?<!\b(?:await|case|default|in|of|return|yield)\s*)\[\s*["'`][ \t]*["'`](?:\s*\+\s*["'`][ \t]*["'`])*\s*\]/g,
     (match: string, index: number) => {
       const key = source.slice(index, index + match.length);
       if (!/^\[\s*["'`]\w*["'`](?:\s*\+\s*["'`]\w*["'`])*\s*\]$/.test(key))
@@ -366,6 +366,7 @@ for (const text of [
   "let storage: DurableObjectStorage",
   'globalThis["WebSocketPair"]',
   'globalThis["WebSocket" + "Pair"]',
+  'globalThis?.["WebSocketPair"]',
   'ctx["stor" + "age"]',
   "ctx . storage",
   "ctx\n.storage",
@@ -391,7 +392,7 @@ test("rule 3 accepts unrelated identifiers and strings", () => {
     findV3RuntimeNeutralViolations(
       sources({
         [path]:
-          'const MyDurableObjectish = state.storageBytes; const example = "ctx.storage";',
+          'const names = ["WebSocketPair"]; const pick = () => { return ["caches"]; }; const MyDurableObjectish = state.storageBytes; const example = "ctx.storage";',
       }),
       [path],
     ),
