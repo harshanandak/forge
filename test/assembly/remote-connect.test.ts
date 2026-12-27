@@ -358,10 +358,10 @@ test("a direct LAN connect stores the credential and binding the sync client alr
     expectNoToken(JSON.stringify(connected) + r.lines.join("\n"));
     expect(r.tokenPaths).toEqual([join(r.sb.root, "device-token.txt")]);
     expect(r.healthCalls).toEqual([LAN_ORIGIN]);
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    expect(existsSync(r.sb.binding)).toBe(false);
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding).toEqual({
       schema: 1,
       identity: PROJECT_ID,
@@ -403,7 +403,7 @@ test("a direct LAN connect stores the credential and binding the sync client alr
       tokenId: "0123456789abcdef",
       tunnelStopped: false,
     });
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(
       store.lookup(
         { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
@@ -599,7 +599,7 @@ test("an SSH connect with no ssh executable is unavailable and stores nothing", 
     expect(failed.error.code).toBe("UNAVAILABLE");
     expect(failed.error.repair).toContain("OpenSSH");
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -938,7 +938,7 @@ test("a failed health check stores nothing", async () => {
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -960,10 +960,9 @@ test("a second connect to a different origin conflicts and keeps the first bindi
       }),
     );
     expect(failed.error.code).toBe("INPUT_CONFLICT");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe(LAN_ORIGIN);
   } finally {
     r.sb.close();
@@ -979,7 +978,7 @@ test("status before any connect writes nothing and creates no device identity", 
     });
     expect(existsSync(join(r.sb.deviceRoot, "device-id"))).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -1243,7 +1242,7 @@ test("an SSH connect without --project leaves no supervisor running and stores n
         (r.killed.includes(SUPERVISOR_PID) && !r.alive.has(SUPERVISOR_PID)),
     ).toBe(true);
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(
       readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
     ).toBeUndefined();
@@ -1314,7 +1313,7 @@ test("the ready state of an earlier supervisor is never taken for the replacemen
     expect(
       readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0])?.pid,
     ).toBe(SUPERVISOR_PID);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
   } finally {
     r.sb.close();
@@ -1375,10 +1374,9 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
         (file) => readTunnelState(r.sb.home, file)?.pid,
       ),
     ).toEqual([undefined, SUPERVISOR_PID + 1]);
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe("http://127.0.0.1:18788");
     expect(binding.project).toBe(PROJECT);
     const store = credentialStore(openCloudFiles(r.sb.home), {
@@ -1501,10 +1499,9 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       tokenStdin: true,
     });
     expect(second.origin).toBe("https://second-unit.trycloudflare.com");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe("https://second-unit.trycloudflare.com");
     const store = credentialStore(openCloudFiles(r.sb.home), {
       handles: r.handles,
@@ -1656,7 +1653,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
     expect(
       readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
     ).toBeUndefined();
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(
       credentialStore(openCloudFiles(r.sb.home)).lookup(
         { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
@@ -1682,7 +1679,7 @@ test("disconnect removes a credential left without a binding", async () => {
       device: "dev-1",
       expiresAt: new Date(r.clk.now() + 86_400_000).toISOString(),
     });
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     const gone = await service.remoteDisconnect({});
     expect(gone.status).toBe("not-connected");
     expect(
@@ -1740,7 +1737,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
         r.killed.push(pid);
         r.alive.delete(pid);
         writeFileSync(
-          r.sb.binding,
+          r.sb.localBinding,
           `${JSON.stringify(
             {
               schema: 1,
@@ -1756,10 +1753,9 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
     });
     const failed = await failure(() => racing.remoteDisconnect({}));
     expect(failed.error.code).toBe("INPUT_CONFLICT");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe(rewritten);
     expect(
       (
@@ -1933,7 +1929,7 @@ test("an SSH connect whose supervisor never writes state still kills the launche
     expect(handoff.calls).toHaveLength(1);
     expect(r.killed).toEqual([SUPERVISOR_PID]);
     expect(r.alive.has(SUPERVISOR_PID)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
   } finally {
     r.sb.close();
@@ -1962,7 +1958,7 @@ test("remote connect reports a tunnel process that ended before recording any st
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
     expect(failed.error.message).toContain("The tunnel did not become ready");
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
