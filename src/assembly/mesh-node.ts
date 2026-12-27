@@ -71,6 +71,7 @@ export async function withPeer<T>(
 }
 export interface MeshListener {
   port: number;
+  closed: Promise<void>;
   close(): Promise<void>;
 }
 export async function listenMesh(
@@ -117,5 +118,5 @@ export async function listenMesh(
     signal.throwIfAborted();
     throw new Error("Mesh listener has no port");
   }
-  return { port: address.port, close };
+  return { port: address.port, closed: closed.promise, close };
 }
