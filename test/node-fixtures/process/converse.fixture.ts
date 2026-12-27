@@ -19,8 +19,8 @@ const env: Record<string, string> = process.env["SystemRoot"]
   : {};
 const echo =
   'process.stdin.on("data", (text) => process.stdout.write("<" + text + ">"))';
-const leaves =
-  'const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); child.unref(); process.stdout.write(child.pid + "\\n")';
+const outlivesParentInsideTree = process.platform === "win32";
+const leaves = `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true, detached: ${outlivesParentInsideTree} }); child.unref(); process.stdout.write(child.pid + "\\n")`;
 
 function alive(pid: number): boolean {
   try {
