@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "up", "forge", "load"],
+  "properties": {
+    "name": { "type": "string" },
+    "up": { "const": true },
+    "forge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "commit", "modified"],
+      "properties": {
+        "version": { "type": "string" },
+        "commit": { "type": ["string", "null"] },
+        "modified": { "type": "boolean" }
+      }
+    },
+    "load": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpuPressurePct", "freeMemoryMb", "freeDiskMb"],
+      "properties": {
+        "cpuPressurePct": { "type": "integer" },
+        "freeMemoryMb": { "type": "integer" },
+        "freeDiskMb": { "type": "integer" }
+      }
+    }
+  }
+}
