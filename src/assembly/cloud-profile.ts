@@ -142,6 +142,7 @@ interface CredentialRemoval {
   readonly checkBinding: (tokenId: string | undefined) => void;
   readonly removeBinding: (tokenId: string | undefined) => void;
   readonly usedElsewhere?: () => boolean;
+  readonly everyLogin?: boolean;
 }
 export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
@@ -212,14 +213,10 @@ const unusable = (): ForgeFailure =>
     message: "The Forge cloud returned a credential that failed its checks",
     retry: "never",
   });
-const conflict = (message: string): ForgeFailure =>
-  new ForgeFailure({
-    code: "INPUT_CONFLICT",
-    message,
-    retry: "never",
-    repair:
-      "An established cloud binding is never changed by login; ask the owner to move it deliberately.",
-  });
+const MOVE_BINDING =
+  "Login never changes an established cloud binding. To move it, run forge auth logout, then forge auth login --origin <https-origin> --project <project>. Shared work stays on the old server. Logout leaves local work and logins to other servers alone, and does not revoke the old token.";
+const conflict = (message: string, repair = MOVE_BINDING): ForgeFailure =>
+  new ForgeFailure({ code: "INPUT_CONFLICT", message, retry: "never", repair });
 const invalidInput = (message: string): ForgeFailure =>
   new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
 
@@ -1031,7 +1028,19 @@ export function credentialStore(
             removal.removeBinding(undefined);
             return undefined;
           }
-          const droppedEntry = saved[name];
+          const names = Object.keys(saved).filter(
+            (other) =>
+              other === name ||
+              (removal.everyLogin === true &&
+                saved[other]!.identity === key.identity),
+          );
+          const origins = new Set([
+            key.origin,
+            ...names.map((other) => saved[other]!.origin),
+          ]);
+          const droppedHandles = names.map((other) =>
+            credentialTokenHandle(saved[other]!.token, saved[other]!.id),
+          );
           const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
           const projectHandles =
             projectsText === undefined
@@ -1039,13 +1048,13 @@ export function credentialStore(
               : Object.values(
                   splitAside(parseProjectFile(projectsText)).entries,
                 )
-                  .filter((entry) => entry.origin === key.origin)
+                  .filter((entry) => origins.has(entry.origin))
                   .map((entry) => credentialTokenHandle(entry.token, entry.id))
                   .filter((handle): handle is string => handle !== undefined);
-          const dropped = dropProjects(new Set([key.origin]));
+          const dropped = dropProjects(origins);
           try {
-            if (tokenId !== undefined) {
-              delete saved[name];
+            if (names.length > 0) {
+              for (const other of names) delete saved[other];
               removal.checkActive();
               persist(previous, saved, aside);
             }
@@ -1053,21 +1062,17 @@ export function credentialStore(
               removal.checkActive();
               removal.removeBinding(tokenId);
             } catch (error) {
-              if (tokenId !== undefined && previous !== undefined)
-                recover(previous);
+              if (names.length > 0 && previous !== undefined) recover(previous);
               throw error;
             }
           } catch (error) {
             restoreProjects(dropped);
             throw error;
           }
-          const removedHandles = [
-            ...(droppedEntry === undefined
-              ? []
-              : [credentialTokenHandle(droppedEntry.token, droppedEntry.id)]),
-            ...projectHandles,
-          ].filter((handle): handle is string => handle !== undefined);
-          await bestEffortCleanup(removedHandles, [name]);
+          const removedHandles = [...droppedHandles, ...projectHandles].filter(
+            (handle): handle is string => handle !== undefined,
+          );
+          await bestEffortCleanup(removedHandles, [name, ...names]);
           return tokenId;
         },
         removal.checkActive,
@@ -1575,7 +1580,10 @@ export function resolveTarget(
         ? [...pairs.values()][0]
         : undefined;
   if (binding !== undefined && binding.identity !== identity)
-    throw conflict(`${BINDING_PATH} belongs to a different project identity`);
+    throw conflict(
+      `${BINDING_PATH} belongs to a different project identity`,
+      `Restore the ${BINDING_PATH} or .forge/project.json that belongs to this project, then log in again.`,
+    );
   if (
     pairs.size > 1 ||
     (binding !== undefined &&

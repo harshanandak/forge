@@ -10,7 +10,11 @@ import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
 import { checkBlockDocs } from "./block-docs.ts";
-import { blockCapture, resolveConfiguredBlock, sourceFor } from "./capture.ts";
+import {
+  projectCapture,
+  resolveConfiguredBlock,
+  sourceFor,
+} from "./capture.ts";
 import { dispatch } from "../surface/dispatch.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
 import { daemonDeviceRoot } from "./daemon-protocol.ts";
@@ -232,7 +236,7 @@ export async function runBlockDev(
         reattach = false;
       }
       if (input.op !== undefined) {
-        captured = captureBlock(folder, blockCapture);
+        captured = captureBlock(folder, projectCapture(root));
         const { docs, operations } = captured.manifest;
         checkBlockDocs(captured.text(docs), Object.keys(operations), docs);
       }
