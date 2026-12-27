@@ -21,29 +21,28 @@ if (role === "parent") {
       maxConcurrent: 1,
     },
   });
-  await createProcessHandoff().start(
-    executable,
-    [file, "daemon", root],
-    options,
-  );
-  void port.run(executable, [file, "child", root], {
-    ...options,
-    timeoutMs: 20000,
-    maxOutputBytes: 1024,
-  });
+  if (mode !== "SIGKILL") {
+    await createProcessHandoff().start(
+      executable,
+      [file, "daemon", root],
+      options,
+    );
+    void port.run(executable, [file, "child", root], {
+      ...options,
+      timeoutMs: 20000,
+      maxOutputBytes: 1024,
+    });
+  }
   void port.run(executable, [file, "tunnel", root], {
     ...options,
     tunnel: true,
     timeoutMs: 20000,
     maxOutputBytes: 1024,
   });
+  const ready =
+    mode === "SIGKILL" ? ["tunnel"] : ["daemon", "grandchild", "tunnel"];
   const timer = setInterval(() => {
-    if (
-      !["daemon", "grandchild", "tunnel"].every((name) =>
-        existsSync(join(root, name)),
-      )
-    )
-      return;
+    if (!ready.every((name) => existsSync(join(root, name)))) return;
     clearInterval(timer);
     if (mode === "exit") process.exit(23);
     if (mode === "throw") throw new Error("fixture failure");
