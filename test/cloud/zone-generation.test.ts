@@ -120,6 +120,7 @@ async function enrolledDevice(db: SqlDatabase) {
     nowSeconds = 100,
   ) => {
     const result = await verifyBinding(signed, {
+      projectStore: { highestGeneration: () => 0 },
       pins: new Map([["issuer", new Map([["k", issuer.publicKey]])]]),
       audience: {
         origin: "https://forge.example",

@@ -1,3 +1,4 @@
+import { possessionBytes, verifyBinding } from "../../cloud/src/v3-binding.ts";
 import { tokenFor } from "../assembly/cloud-fixture.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -10,6 +11,8 @@ import {
 } from "../../cloud/src/auth/directory.ts";
 import { deviceRoute } from "../../cloud/src/auth/device-browser.ts";
 import {
+  enrollment,
+  loginStore,
   importLoginKey,
   mintAssertion,
   loginRoute,
@@ -149,6 +152,94 @@ async function flow(
           error: { code: "AUTH_CONFIG_UNAVAILABLE" },
         });
         expect(String(failure)).not.toContain(invalid);
+      }
+      return;
+    }
+    if (move === "signed-restore") {
+      const project = new Database(":memory:");
+      try {
+        const local = writableStore(browserStorage(project).storage);
+        const sign = async () => {
+          const scope = await enrollment(local, env, "alpha", "root");
+          return scope!.sign(
+            {
+              device: "laptop",
+              id: "0123456789abcdef",
+              token: tokenFor(),
+              expiresAt,
+              revoke: () => {},
+            },
+            "user_Owner1",
+            deviceKeyId,
+          );
+        };
+        const device = (await crypto.subtle.generateKey("Ed25519", false, [
+          "sign",
+          "verify",
+        ])) as CryptoKeyPair;
+        const spent: string[] = [];
+        const verify = async (
+          value: Awaited<ReturnType<typeof sign>>,
+          nonce: string,
+        ) => {
+          const { binding } = value;
+          const scope = await enrollment(local, env, "alpha", "root");
+          return verifyBinding(
+            { binding, signature: new Uint8Array(value.signature) },
+            {
+              projectStore: loginStore(local),
+              pins: new Map([[origin, new Map([["key", keys.publicKey]])]]),
+              audience: { origin, project: "alpha", projectId: "root" },
+              zone: scope!.challengeScope,
+              nowSeconds: binding.iat,
+              enrolled: {
+                deviceId: "laptop",
+                deviceKeyId,
+                key: device.publicKey,
+              },
+              proof: {
+                nonce,
+                signature: new Uint8Array(
+                  await crypto.subtle.sign(
+                    "Ed25519",
+                    device.privateKey,
+                    possessionBytes(binding, nonce),
+                  ),
+                ),
+              },
+              nonces: {
+                consumeOnce: (n) => {
+                  spent.push(n);
+                  return Promise.resolve(true);
+                },
+              },
+            },
+          );
+        };
+        relocate();
+        const older = await sign();
+        const backup = database.serialize();
+        assign(zoneId);
+        const current = await sign();
+        const restored = Database.deserialize(backup);
+        try {
+          env.DIRECTORY.get = () => new Directory(browserStorage(restored));
+          await expect(sign()).rejects.toMatchObject({
+            error: { code: "AUTH_CONFIG_UNAVAILABLE" },
+          });
+          expect(await verify(older, "old")).toEqual({
+            ok: false,
+            code: "BINDING_ZONE",
+          });
+          expect(spent).toEqual([]);
+        } finally {
+          env.DIRECTORY.get = () => directory;
+          restored.close();
+        }
+        expect((await verify(current, "current")).ok).toBe(true);
+        expect(spent).toEqual(["current"]);
+      } finally {
+        project.close();
       }
       return;
     }
@@ -867,3 +958,26 @@ test("sign refuses a binding when a newer assignment generation is accepted duri
     database.close();
   }
 }, 10_000);
+
+test(
+  "a restored directory cannot authorize signing or acceptance below the signed project generation",
+  () => flow("personal", "signed-restore"),
+  5000,
+);
+test("disabled enrollment leaves the project untouched", async () => {
+  const project = new Database(":memory:");
+  try {
+    const before = project.serialize();
+    expect(
+      await enrollment(
+        writableStore(browserStorage(project).storage),
+        {},
+        "alpha",
+        "root",
+      ),
+    ).toBeUndefined();
+    expect(project.serialize()).toEqual(before);
+  } finally {
+    project.close();
+  }
+}, 5000);
