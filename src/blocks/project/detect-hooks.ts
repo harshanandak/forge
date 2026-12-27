@@ -70,15 +70,23 @@ function yamlPreCommitCommands(text: string): string[] {
   const out: string[] = [];
   let inside = false;
   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
     if (/^\S/.test(line)) {
       inside = /^pre-commit\s*:/.test(line);
       continue;
     }
     if (!inside) continue;
     const entry = /^\s*(?:-\s+)?(run|name)\s*:\s*(.+?)\s*$/.exec(line);
-    if (entry !== null) out.push(unquote(entry[2] as string));
-    else {
-      const named = /^\s{2,}([A-Za-z0-9_-]+)\s*:\s*$/.exec(line);
+    if (entry !== null) {
+      const value = entry[2]!.trim();
+      if (value.startsWith("#")) continue;
+      const quoted = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')/.exec(value);
+      const comment = value.search(/\s#/);
+      out.push(
+        unquote(quoted?.[0] ?? (comment < 0 ? value : value.slice(0, comment))),
+      );
+    } else {
+      const named = /^\s{2,}([A-Za-z0-9_-]+)\s*:(?:\s+#.*)?\s*$/.exec(line);
       if (named !== null && !STRUCTURAL_KEYS.has(named[1] as string))
         out.push(named[1] as string);
     }

@@ -1,7 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
-import type { QuotaSnapshot } from "../../../src/blocks/agent-config/quota-pace.ts";
+import {
+  parseQuotaSnapshot,
+  type QuotaSnapshot,
+} from "../../../src/blocks/agent-config/quota-pace.ts";
 import {
   resolveRoute,
   resolveRouteChain,
@@ -467,3 +470,61 @@ test("an unpaced chain strips the internal pool field from every choice", () => 
     ...base,
   });
 });
+
+for (const usedPct of [93, 100]) {
+  test(`Claude at ${usedPct}% yields to free Antigravity usage`, () => {
+    const other = {
+      model: fast.model,
+      provider: "antigravity",
+      options: {},
+    } as const;
+    const policy = validated({
+      ...saved,
+      targets: {
+        base: { ...base, pool: "personal", fallbacks: ["fast"] },
+        fast: other,
+      },
+    });
+    const snapshot = quota({
+      personal: { usedPct, windowElapsedPct: 50 },
+      antigravity: { usedPct: 0, windowElapsedPct: 50 },
+    });
+    const parsed = parseQuotaSnapshot(snapshot);
+    expect(parsed.snapshot).toEqual(snapshot);
+    const result = resolveRouteChain(
+      policy,
+      placements({ fast: { ...other, zoneOrOrg: "personal" } }),
+      "build",
+      now,
+      { quota: parsed.snapshot! },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      primary: other,
+      fallbacks: usedPct === 100 ? [] : [base],
+      quota: {
+        chosenWithoutUsage: false,
+        candidates: [
+          { state: usedPct === 100 ? "exhausted" : "hot" },
+          { state: "surplus" },
+        ],
+      },
+    });
+  }, 5000);
+}
+
+test("missing and stale usage identify a choice made without data", () => {
+  for (const snapshot of [quota({}), quota({ claude: { usedPct: 100 } })]) {
+    expect(
+      resolveRouteChain(validated(saved), scope, "build", now + 21_600_001, {
+        quota: snapshot,
+      }),
+    ).toMatchObject({
+      primary: base,
+      quota: {
+        chosenWithoutUsage: true,
+        candidates: [{ provider: "claude", state: "unknown" }],
+      },
+    });
+  }
+}, 5000);

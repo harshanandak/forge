@@ -743,7 +743,7 @@ export function createVcsPort(options: VcsAdapterOptions): VcsPort {
       if (!outcome.ok) return outcome.unavailable;
       const { result } = outcome;
       if (result.exitCode !== 0) return describeFailure(result);
-      return resolvePath(result.stdout.trim());
+      return resolvePath(result.stdout.replace(/\r?\n$/, ""));
     },
 
     async revision(root: string, ref: string): Promise<string | Unavailable> {
