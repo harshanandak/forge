@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { hash } from "node:crypto";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { basename, join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -8,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const COMMIT = "a".repeat(40);
 const LARGE = 16 * 1024 * 1024;
 const COPY_MS = 1500;
+const INTERRUPTED_ATTEMPT = 2;
 const device = process.env.FORGE_DEVICE_ROOT;
 const fault = process.env.FAKE_FAULT ?? "";
 const desk = join(import.meta.dirname, "desk");
@@ -116,9 +118,14 @@ const operations = {
       const wait = `setTimeout(() => {}, 60_000)`;
       const options = { detached: true, stdio: "ignore", windowsHide: true };
       const helper = spawn(process.execPath, ["-e", wait], options);
-      fs.appendFileSync(join(device, "helpers"), `${helper.pid}\n`);
-      await delay(COPY_MS);
-      helper.kill("SIGKILL");
+      const helpers = join(device, "helpers");
+      fs.appendFileSync(helpers, `${helper.pid}\n`);
+      const attempts = fs.readFileSync(helpers, "utf8").trim().split("\n");
+      if (attempts.length === INTERRUPTED_ATTEMPT) await once(helper, "exit");
+      else {
+        await delay(COPY_MS);
+        helper.kill("SIGKILL");
+      }
       fs.rmSync(partial);
     }
     return keep(name, bytes);
