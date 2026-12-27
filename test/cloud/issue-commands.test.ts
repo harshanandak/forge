@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { transactionalKv } from "../../cloud/conformance/storage.ts";
-import { expect, mock, spyOn, test } from "bun:test";
+import { afterAll, expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +97,8 @@ if (!("timingSafeEqual" in crypto.subtle))
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
 const { createConfiguredWorker } =
   await import("../../cloud/src/adapters/workers-oauth/compose.ts");
+
+afterAll(() => mock.restore());
 
 const start = 1_800_000_000_000,
   day = 86_400_000,
