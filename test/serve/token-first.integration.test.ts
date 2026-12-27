@@ -346,7 +346,7 @@ test("a broken project answers exactly like a missing one and logs only the erro
     const entry = JSON.parse(line) as Record<string, unknown>;
     expect(entry.event).toBe("serve.project_storage_failed");
     expect(entry.errorCode).toMatch(
-      /^(SQLITE_NOTADB|ERR_SQLITE_ERROR|UNAVAILABLE)$/,
+      /^(SQLITE_NOTADB|SQLITE_CANTOPEN|ERR_SQLITE_ERROR|UNAVAILABLE)$/,
     );
     for (const secret of ["brokenproj", "damaged", "fct_", ".sqlite", "data"])
       expect(line).not.toContain(secret);

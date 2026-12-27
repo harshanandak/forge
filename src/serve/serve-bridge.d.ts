@@ -121,6 +121,41 @@ export interface ServeStorage {
   delete(key: string): Promise<unknown>;
 }
 
+export interface DeviceRequest {
+  readonly id: string;
+  readonly device: string;
+  readonly fingerprint: string;
+  readonly name: string;
+  readonly requester: string;
+  readonly session: string;
+  readonly agent: string | null;
+  readonly harness: string | null;
+  readonly ttlMs: number;
+  readonly project: string;
+  readonly expiresAt: number;
+}
+
+export declare function pendingDevices(
+  db: SqlDatabase,
+  seal: string,
+  now: number,
+): DeviceRequest[];
+
+export declare function approveDevice(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  fingerprint: string,
+  now: number,
+): DeviceRequest;
+
+export declare function denyDevice(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+): DeviceRequest;
+
 export declare function createV3Host(options?: V3HostOptions): V3Host;
 
 export declare function serveStorageFor(db: SqlDatabase): ServeStorage;

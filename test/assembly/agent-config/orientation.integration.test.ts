@@ -25,6 +25,13 @@ import { ensurePrivateDirectory } from "../../../src/adapters/store-sqlite/file-
 import { withPredecessorLinks } from "../../../src/assembly/decision-links.ts";
 import { computeSnapshotRev } from "../../../src/blocks/work/project-preflight-rev.ts";
 import { PREFLIGHT_MAX_BYTES } from "../../../src/blocks/work/project-preflight.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+} from "../../../src/assembly/cloud-profile.ts";
+import { packProjectPreflight } from "../../../src/blocks/work/project-preflight.ts";
+import { CLOUD_REPLY_REFRESH_DISABLE_ENV } from "../../../src/assembly/cloud-refresher-launch.ts";
+import * as cloud from "../cloud-fixture.ts";
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
@@ -188,8 +195,8 @@ function fixture(identity: Record<string, string> = {}) {
     bindProject,
     preflightFile,
     preflightStamp,
-    startAsync: () =>
-      Bun.spawn([node, bin, "--hook", "hook.session-start"], {
+    startAsync: (hook = "hook.session-start") =>
+      Bun.spawn([node, bin, "--hook", hook], {
         ...launch(root, { session_id: "one", cwd: root }),
         stdout: "pipe",
         stderr: "ignore",
@@ -1122,3 +1129,245 @@ test("recheckStop rejects a reader that finishes after the deadline using the in
     expect(late.message).not.toContain("\n");
   });
 }, 5_000);
+
+type Refuse = "UNKNOWN_COMMAND" | "AUTH_FORBIDDEN" | undefined;
+
+async function connected(run: (c: Connected) => Promise<void>, bound = true) {
+  await withSession("one", async () => {
+    using f = fixture({
+      FORGE_SESSION: "one",
+      FORGE_DEVICE_ID: "dev-1",
+      [CLOUD_REPLY_REFRESH_DISABLE_ENV]: "1",
+    });
+    const calls: { op: string; input: object }[] = [];
+    const refuse = new Map<string, Refuse>();
+    const server = {
+      calls,
+      refuse,
+      decisions: [] as { id: string; revision: number }[],
+    };
+    const at = new Date().toISOString();
+    const results: Record<string, () => object> = {
+      "issue.list": () => ({ items: [], truncated: false }),
+      "issue.ready": () => ({ items: [], truncated: false }),
+      "decision.list": () => ({
+        decisions: server.decisions.map(({ id, revision }, index) => ({
+          id,
+          number: index + 1,
+          revision,
+          title: "Shared rule",
+          text: "Shared text",
+          status: "adopted",
+          proposedAt: at,
+          updatedAt: at,
+          evidence: ["forge-1"],
+        })),
+        truncated: false,
+      }),
+      "issue.preflight": () => {
+        const packed = packProjectPreflight({
+          project: cloud.PROJECT,
+          incarnation: "server-incarnation",
+          visibility: "cloud",
+          decisions: server.decisions.map((d) => ({
+            ...d,
+            status: "adopted",
+            title: "Shared rule",
+            summary: "Shared rule",
+            updatedAt: at,
+          })),
+          notes: [],
+          priorities: [],
+          doc_drift: [],
+          mandatoryRules: [],
+        });
+        if (!packed.ok) throw new Error(packed.refusal.message);
+        return packed.packet;
+      },
+    };
+    const listener = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const { op, input } = (await request.json()) as {
+          op: string;
+          input: object;
+        };
+        calls.push({ op, input });
+        const code = refuse.get(op);
+        return code || !results[op]
+          ? cloud.json(
+              {
+                ok: false,
+                status: "FAIL",
+                error: { code: code ?? "UNKNOWN_COMMAND", message: "refused" },
+                warnings: [],
+              },
+              code === "AUTH_FORBIDDEN" ? 403 : 400,
+            )
+          : cloud.json({
+              ok: true,
+              op,
+              status: "OK",
+              result: results[op](),
+              warnings: [],
+            });
+      },
+    });
+    const origin = `http://127.0.0.1:${listener.port}`;
+    const forge = join(f.root, ".forge");
+    writeFileSync(
+      join(forge, "config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: Object.fromEntries(
+          ["agent-config", "work", "memory"].map((name) => [
+            name,
+            { source: { builtin: "forge/" + name } },
+          ]),
+        ),
+      }),
+    );
+    f.bindProject(f.root, cloud.PROJECT, cloud.PROJECT_ID);
+    const connect = async (project = cloud.PROJECT) => {
+      writeFileSync(
+        join(forge, "cloud.json"),
+        JSON.stringify(cloud.bindingFor({ origin, project })),
+      );
+      rmSync(join(f.device, "cloud"), { recursive: true, force: true });
+      await credentialStore(openCloudFiles({ deviceRoot: f.device }), {}).save(
+        cloud.entry(Date.now(), { origin, project }),
+      );
+    };
+    const hook = async (name: string) => {
+      const child = f.startAsync(name);
+      const reply = (await new Response(child.stdout).json()) as {
+        result: { decision: string; message: string };
+      };
+      await child.exited;
+      return reply.result;
+    };
+    try {
+      if (bound) await connect();
+      await claimAndWriteBack(f.device, f.root, "one", "forge-1");
+      await run({
+        ...server,
+        server,
+        connect,
+        offline: () => listener.stop(true),
+        start: () => hook("hook.session-start"),
+        stop: () => hook("hook.stop"),
+        count: (op) => calls.filter((call) => call.op === op).length,
+        baseline: () => {
+          const file = f
+            .preflightFile("one")
+            .replace(/\.preflight$/, ".decisions");
+          return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+        },
+      });
+    } finally {
+      await listener.stop(true);
+    }
+  });
+}
+interface Connected {
+  readonly refuse: Map<string, Refuse>;
+  readonly server: { decisions: { id: string; revision: number }[] };
+  readonly connect: (project?: string) => Promise<void>;
+  readonly offline: () => Promise<void>;
+  readonly start: () => Promise<{ decision: string; message: string }>;
+  readonly stop: () => Promise<{ decision: string; message: string }>;
+  readonly count: (op: string) => number;
+  readonly baseline: () => string | undefined;
+}
+const UNCHECKED = "Decision changes will not be rechecked at stop";
+const CHANGED = "ADR-001@r2 changed after session start";
+
+test(
+  "a connected session reads one preflight and reports a changed shared decision at stop",
+  () =>
+    connected(async (c) => {
+      c.server.decisions = [{ id: "ADR-001", revision: 1 }];
+      const started = await c.start();
+      expect(started.message).toContain("Shared rule");
+      expect(started.message).not.toContain(UNCHECKED);
+      expect(c.count("issue.preflight")).toBe(1);
+      expect(c.baseline()).toContain("ADR-001");
+      expect(await c.stop()).toEqual({ decision: "allow", message: "" });
+      c.server.decisions = [{ id: "ADR-001", revision: 2 }];
+      const stopped = await c.stop();
+      expect(stopped.decision).toBe("block");
+      expect(stopped.message).toContain(CHANGED);
+    }),
+  60_000,
+);
+
+test(
+  "a connected session without decisions stores an empty baseline and reports a new one",
+  () =>
+    connected(async (c) => {
+      expect((await c.start()).message).not.toContain(UNCHECKED);
+      expect(c.count("issue.preflight")).toBe(1);
+      expect(c.count("decision.list")).toBe(1);
+      expect(await c.stop()).toEqual({ decision: "allow", message: "" });
+      c.server.decisions = [{ id: "ADR-001", revision: 2 }];
+      expect((await c.stop()).message).toContain(CHANGED);
+    }),
+  60_000,
+);
+
+test(
+  "a server without shared decision reads leaves the unavailable notes and never blocks",
+  () =>
+    connected(async (c) => {
+      c.server.decisions = [{ id: "ADR-001", revision: 1 }];
+      c.refuse.set("issue.preflight", "UNKNOWN_COMMAND");
+      c.refuse.set("decision.list", "UNKNOWN_COMMAND");
+      expect((await c.start()).message).toContain(
+        "Project preflight unavailable; run forge preflight.",
+      );
+      expect(c.baseline()).toBeUndefined();
+      c.refuse.set("issue.preflight", undefined);
+      c.refuse.set("decision.list", "AUTH_FORBIDDEN");
+      expect((await c.start()).message).toContain(UNCHECKED);
+      expect(c.baseline()).toBeUndefined();
+      const stopped = await c.stop();
+      expect(stopped.decision).toBe("allow");
+      expect(stopped.message).toContain("Obligation recheck unavailable");
+    }),
+  60_000,
+);
+
+test(
+  "a server that goes offline during the session gives the unavailable note at stop",
+  () =>
+    connected(async (c) => {
+      c.server.decisions = [{ id: "ADR-001", revision: 1 }];
+      await c.start();
+      await c.offline();
+      const stopped = await c.stop();
+      expect(stopped.decision).toBe("allow");
+      expect(stopped.message).toContain("Obligation recheck unavailable");
+      expect((await c.start()).decision).toBe("context");
+      expect(c.baseline()).toBeUndefined();
+    }),
+  60_000,
+);
+
+test(
+  "a connection that changes between start and stop drops the baseline",
+  () =>
+    connected(async (c) => {
+      expect((await c.start()).message).not.toContain(UNCHECKED);
+      expect(c.baseline()).toBe("[]");
+      await c.connect();
+      c.server.decisions = [{ id: "ADR-001", revision: 2 }];
+      expect(await c.stop()).toEqual({ decision: "allow", message: "" });
+      await c.start();
+      c.server.decisions = [{ id: "ADR-001", revision: 3 }];
+      expect((await c.stop()).decision).toBe("block");
+      await c.connect("other");
+      expect((await c.stop()).message).not.toContain("changed after");
+    }, false),
+  60_000,
+);

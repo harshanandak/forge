@@ -1,7 +1,7 @@
 # Writing a block
 
 Start with `examples/hello-block/`, also included in the `@southbrick/forge` npm
-package. It has five files and no dependencies:
+package. It has five block files, a `package.json` and no dependencies:
 
 - `forge.block.json` declares the block and its operations.
 - `input.schema.json` requires a nonempty text `name` and rejects unknown fields.
@@ -63,6 +63,14 @@ into a digest before executing code.
   hours returns the first result. Use it only when one `putNext` makes the whole effect. Built-in blocks
   that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
+- `foregroundOnly: true` (optional) lets the operation run only as a command typed in a
+  terminal. It needs `callers: [human]` and no `retryKey`; otherwise
+  `block check` and `block add` refuse the block. Admission, grants, schemas and the
+  deadline apply as usual. Forge refuses it before the handler runs when input, output
+  or errors are redirected, in an agent session, and for calls from MCP, servers,
+  hooks, workflows, `catalog call`, `block dev` or another block.
+  This does not prove that a person is there: another program in the same account can
+  imitate a terminal.
 - `stability: stable` marks the public operation contract stable.
 
 A block may also declare `distribution`, an optional `forge.distribution/1`
@@ -208,6 +216,17 @@ the result as `storageApproved`.
 Run `npx forge block withdraw <block id>` to remove that approval without a prompt.
 State, admission, grants, other devices and any hosted approval are unaffected.
 Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
+
+## Check it as a package
+
+An optional block in this repository lives in `blocks/<name>/` and must work
+without the repository. From a checkout, after `bun run build`, run
+`bun tools/check-block-package.ts <folder>`. It packs the folder, installs it
+offline in a new project that has an identity and nothing else, then checks, adds, admits, grants and runs it.
+The folder needs a `package.json` with a `name`, the manifest's `version`,
+`"private": true` and a `files` list naming the manifest and every file it names.
+Install scripts are refused, and so is any `require` or `import` left in `entry`.
+`docs.json` needs an example for one operation that runs in that project.
 
 ## Second machine or resumed VM
 

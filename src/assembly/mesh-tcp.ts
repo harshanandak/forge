@@ -1,7 +1,13 @@
 import type { MeshChannel } from "../ports/node-mesh.ts";
 import { Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { clampMs, createMeshSession } from "./mesh-session.ts";
 
+export type OpenChannel<C extends MeshChannel = MeshChannel> = (
+  duplex: Duplex,
+  signal: AbortSignal,
+  timeoutMs: number,
+) => Promise<C>;
 const noop = () => undefined;
 function dial(
   host: string,
@@ -58,6 +64,7 @@ export async function connectMeshTcp(
   port: number,
   signal: AbortSignal,
   timeoutMs: number,
+  open: OpenChannel = createMeshSession,
 ): Promise<MeshChannel> {
   const ms = clampMs(timeoutMs);
   const deadline = performance.now() + ms;
@@ -65,7 +72,8 @@ export async function connectMeshTcp(
   const left = deadline - performance.now();
   if (left <= 0) socket?.destroy();
   if (!socket || left <= 0) throw new Error("Mesh connection failed");
-  const ready = createMeshSession(socket, signal, left);
+  const ready = open(socket, signal, left);
+  void ready.catch(() => socket.destroy());
   socket.off("error", noop);
   return ready;
 }

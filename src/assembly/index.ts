@@ -41,7 +41,7 @@ import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
-  captureBlock,
+  captureInstalledBlock,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
@@ -61,6 +61,10 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import {
+  proveAttendance,
+  type Attendance,
+} from "../core/runtime/attendance.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
@@ -306,11 +310,11 @@ const loadWorkMap = lazy(async () => {
 const loadWorkMapRead = lazy(() => import("./work-map-read.ts"));
 function hasCloudProjectFiles(base: string, shared: string): boolean {
   const has = (dir: string) =>
-    lstatSync(join(dir, ".forge", "cloud.json"), { throwIfNoEntry: false }) !==
-      undefined ||
-    lstatSync(join(dir, ".forge", "project.json"), {
-      throwIfNoEntry: false,
-    }) !== undefined;
+    ["cloud.json", "local.json", "project.json"].some(
+      (name) =>
+        lstatSync(join(dir, ".forge", name), { throwIfNoEntry: false }) !==
+        undefined,
+    );
   try {
     if (has(base) || (shared !== base && has(shared))) return true;
     const roots = projectAuthorityRoots(base, shared);
@@ -1314,7 +1318,7 @@ async function assemble(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   )
-                : captureBlock(
+                : captureInstalledBlock(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   );
@@ -3761,7 +3765,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureBlock(folder, blockCapture);
+                : captureInstalledBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -4120,6 +4124,7 @@ async function assemble(
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
         beforeExecution = undefined;
+        let attendance: Attendance | undefined;
         if (target?.declaration.foregroundOnly) {
           if (
             !foreground ||
@@ -4220,10 +4225,24 @@ async function assemble(
               },
             );
           }
-          refuse(
-            "UNAVAILABLE",
-            "Foreground implementation is unavailable in this build.",
-          );
+          if (target.builtin)
+            refuse(
+              "UNAVAILABLE",
+              "Foreground implementation is unavailable in this build.",
+            );
+          if (
+            !process.stdout.isTTY ||
+            !attendedTerminal(
+              process.env,
+              process.stdin.isTTY,
+              process.stderr.isTTY,
+            )
+          )
+            throw new ForgeFailure({
+              ...foregroundRequired,
+              message: `${foregroundRequired.message} Type it yourself in a terminal, outside an agent session, without redirecting input, output or errors.`,
+            });
+          attendance = proveAttendance(request);
         }
         if (
           !call.inProject &&
@@ -4713,19 +4732,27 @@ async function assemble(
             refuse("OUTPUT_INVALID", "Invalid issue.why result.");
           return success(request.op, result);
         }
+        const validationTarget = current.candidates.find(
+          ({ op }) => op === request.op,
+        );
+        const redactInput =
+          validationTarget !== undefined &&
+          privateInput(validationTarget, request.input);
+        const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
+          new Runtime(catalog, trust, {
+            ...options,
+            attendance,
+            redactInput: redactInput || options?.redactInput === true,
+          });
+        if (routed && !tracker) {
+          const cloud = await fromCloud(runtimeFor(current.catalog));
+          if (cloud) return cloud;
+        }
         if (
           target?.admitted === true &&
           target.blockId === "forge/work" &&
           target.declaredOp === "issue.preflight"
         ) {
-          if (cloudNeeded)
-            (cloudAuthorityMod ?? (await ensureCloud()).authority).admitCloud(
-              { root, stateRoot, env },
-              "forge/work",
-              "issue.preflight",
-              undefined,
-              request.input,
-            );
           if (!target.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
@@ -4794,21 +4821,6 @@ async function assemble(
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
-        }
-        const validationTarget = current.candidates.find(
-          ({ op }) => op === request.op,
-        );
-        const redactInput =
-          validationTarget !== undefined &&
-          privateInput(validationTarget, request.input);
-        const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
-          new Runtime(catalog, trust, {
-            ...options,
-            redactInput: redactInput || options?.redactInput === true,
-          });
-        if (routed && !tracker) {
-          const cloud = await fromCloud(runtimeFor(current.catalog));
-          if (cloud) return cloud;
         }
         // The owner's words for memory forget, restore and adopt are relayed through Forge's own
         // approval: a request for these exact arguments, then the reply and where it was said.
