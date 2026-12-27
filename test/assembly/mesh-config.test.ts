@@ -1,5 +1,6 @@
 import { test, expect, afterEach, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import * as fs from "node:fs";
 import {
   existsSync,
   chmodSync,
@@ -355,6 +356,72 @@ test("a listener reads the current settings when every open races a replacement"
     read.mockRestore();
   }
 }, 5000);
+
+test("a listener follows replacements that detach successive opens before fstat", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const path = join(dir, "mesh-node.json");
+  const open = fs.openSync;
+  let detached = 0;
+  const read = spyOn(fs, "openSync").mockImplementation((file, ...args) => {
+    if (file !== path || detached === 3) return open(file, ...args);
+    const fd = process.platform === "win32" ? undefined : open(file, ...args);
+    try {
+      detached++;
+      writeMeshNodeConfig(dir, { ...config, peers: [] });
+      if (fd === undefined) throw new Error("Private file refused");
+      return fd;
+    } catch (error) {
+      if (fd !== undefined) fs.closeSync(fd);
+      throw error;
+    }
+  });
+  try {
+    expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
+    expect(detached).toBe(3);
+  } finally {
+    read.mockRestore();
+  }
+}, 5000);
+
+for (const kind of ["revoked", "malformed", "oversized", "continuous"])
+  test(
+    "a listener rechecks settings replaced after verification: " + kind,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      const open = durableIo.readPrivateText;
+      let reads = 0;
+      const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+        (...args) => {
+          const text = open(...args);
+          reads++;
+          if (kind === "continuous") writeMeshNodeConfig(dir, config);
+          else if (reads === 1) {
+            if (kind === "revoked")
+              writeMeshNodeConfig(dir, { ...config, peers: [] });
+            else
+              durableIo.writePrivateTextAtomic(
+                path,
+                kind === "malformed" ? "{" : " ".repeat(65537),
+              );
+          }
+          return text;
+        },
+      );
+      try {
+        if (kind === "revoked")
+          expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
+        else expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+        if (kind === "continuous") expect(reads).toBe(6);
+        if (kind === "malformed") expect(reads).toBe(4);
+      } finally {
+        read.mockRestore();
+      }
+    },
+    5000,
+  );
 
 test("a listener refuses a private file that is no longer the current settings", () => {
   const dir = deviceDir();
