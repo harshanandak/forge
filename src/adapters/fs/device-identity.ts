@@ -23,7 +23,7 @@ import {
   createPrivateDirectory,
   createPrivateEmptyFile,
   createPrivateFile,
-  publishExclusive,
+  publishExclusiveVisible,
   removeDurable,
   replaceDurable,
   sameFile,
@@ -64,7 +64,7 @@ function identity(value: string): string {
 /** Publish a fully synced private file exclusively; competing creators read the winner. */
 export function nodeDeviceIdentity(
   root: string,
-  publish: (from: string, to: string) => void = publishExclusive,
+  publish: (from: string, to: string) => void = publishExclusiveVisible,
 ): DeviceIdentity {
   const target = join(root, "device-id");
   function read(): string | undefined {

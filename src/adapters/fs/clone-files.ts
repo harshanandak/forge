@@ -36,7 +36,7 @@ import {
   createPrivateFile,
   errorCode,
   removeDurable,
-  publishExclusive,
+  publishExclusiveVisible,
   removePrivateDirectory,
   replaceDurable,
   sameFile,
@@ -890,7 +890,7 @@ function createCloneFilesAccess(
     function restoreClaim(): void {
       if (claimed === undefined || stat(claimed) === null) return;
       try {
-        publishExclusive(claimed, target);
+        publishExclusiveVisible(claimed, target);
       } catch {
         failure(
           "INPUT_CONFLICT",
@@ -987,7 +987,7 @@ function createCloneFilesAccess(
         checkActive();
         if (text !== undefined) {
           try {
-            publishExclusive(lock, target);
+            publishExclusiveVisible(lock, target);
           } catch (error) {
             if (errorCode(error) === "EEXIST")
               failure(
