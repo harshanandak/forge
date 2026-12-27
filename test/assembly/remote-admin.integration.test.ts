@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,13 @@ import {
   privateEntry,
   privateFileGuard,
 } from "../../src/adapters/store-sqlite/private-files.ts";
+import manifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { guardFixture } from "../cloud/v3-project.fixture.ts";
+
+test("paged transfers default to twelve days for the whole run", () => {
+  for (const op of ["cloud.remote-dump", "cloud.remote-restore"] as const)
+    expect(manifest.operations[op].timeoutMs).toBe(12 * 24 * 60 * 60 * 1000);
+}, 1000);
 
 test("remote admin keeps both credentials out of success, refusal and recovery output", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "forge-admin-"));
@@ -57,6 +63,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       calls.push(path);
       if (req.headers.get("authorization") !== "Bearer " + admin)
         return new Response(null, { status: 401 });
+      if (fault === "deadline") return new Promise<Response>(() => {});
       if (path === "/p/a/dump") {
         const cursor = new URL(req.url).searchParams.get("cursor");
         if (
@@ -233,6 +240,30 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     expect((await restore()).error.message).toContain("page 2");
     expect((await restore()).error.message).toContain("initialized");
     expect(posted).toHaveLength(8);
+    fault = "deadline";
+    const config = join(cwd, ".forge");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(
+      join(config, "config.yaml"),
+      `schemaVersion: forge.config/1
+blocks:
+  cloud:
+    source: { builtin: forge/cloud }
+    enabled: true
+    operationTimeouts:
+      cloud.remote-dump: 300
+      cloud.remote-restore: 300
+`,
+    );
+    const interrupted = await dump("partial");
+    expect(readdirSync(join(cwd, "partial"))).toContain(".incomplete");
+    expect(interrupted.error.message).toContain("new folder");
+    const stopped = await restore();
+    expect(stopped.error.message).toContain("page 0");
+    expect(stopped.error.message).toContain(
+      'operationTimeouts["cloud.remote-restore"]',
+    );
+    rmSync(join(config, "config.yaml"));
     restoring = false;
     for (fault of [
       "DUMP_CHANGED",

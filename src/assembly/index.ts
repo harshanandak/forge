@@ -5348,6 +5348,26 @@ async function assemble(
             request,
             signal === undefined ? undefined : { signal },
           );
+        if (
+          !result.ok &&
+          result.error.code === "INVOCATION_TIMEOUT" &&
+          target?.builtin &&
+          target.blockId === "forge/cloud" &&
+          (target.declaredOp === "cloud.remote-dump" ||
+            target.declaredOp === "cloud.remote-restore")
+        ) {
+          const recovery =
+            target.declaredOp === "cloud.remote-dump"
+              ? "Do not use a dump marked .incomplete. Retry in a new folder."
+              : "Check remote status first. If still uninitialized, rerun restore from page 0.";
+          result = {
+            ...result,
+            error: {
+              ...result.error,
+              message: result.error.message + " " + recovery,
+            },
+          };
+        }
         observed?.finish(result);
         observed = undefined;
         if (

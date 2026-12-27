@@ -40,6 +40,10 @@ to save v2 restore pages in filename order. A folder containing `.incomplete` is
 Run `forge remote restore <origin> --project <project> --admin-token-file <private-file> --from <folder>`
 on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
 
+Dump and restore each allow 12 days overall. After a timeout, raise the configured cloud block's
+`operationTimeouts["cloud.remote-dump"]` or `operationTimeouts["cloud.remote-restore"]` in milliseconds
+(subject to `runtime.timeoutMs`), then retry dump in a new folder or restore from page 0 after checking status.
+
 Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
 outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
 
