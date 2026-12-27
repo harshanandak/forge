@@ -131,7 +131,9 @@ export async function remoteAdmin(
     ttlMs < 1 ||
     ttlMs > 604800000
   )
-    throw invalid("Invalid TTL in milliseconds. The limit is 7 days (604800000).");
+    throw invalid(
+      "Invalid TTL in milliseconds. The limit is 7 days (604800000).",
+    );
   const path = resolve(deps.root, out);
   if (unsafe(path)) throw invalid("Invalid output path.");
   if (inspect(path)) throw conflict("Output already exists.");
