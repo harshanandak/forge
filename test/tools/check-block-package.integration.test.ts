@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { blockPackageProblems } from "../../tools/check-block-package.ts";
 
+type Operations = Readonly<Record<string, object>>;
 const example = resolve(import.meta.dirname, "../../examples/hello-block");
 const work: string[] = [];
 afterEach(() => {
@@ -106,6 +107,37 @@ for (const [name, code, shown] of [
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`index.cjs imports ${shown}`);
   }, 30_000);
+
+test("an external program may use Node's own modules but no other import", () => {
+  const problems = fixture((block) => {
+    const path = join(block, "forge.block.json");
+    const { entry, authorAbi, operations, ...shared } = JSON.parse(
+      readFileSync(path, "utf8"),
+    ) as { entry: string; authorAbi: string; operations: Operations };
+    expect(authorAbi).toBe("forge.author/v2");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...shared,
+        profile: "external-process/v1",
+        external: {
+          protocol: "mcp-stdio",
+          program: entry,
+          tools: { "hello.say": "say" },
+        },
+        operations: {
+          "hello.say": {
+            ...operations["hello.say"],
+            effects: ["external:process"],
+          },
+        },
+      }),
+    );
+    prepend(block, 'require("node:readline"); require("fs"); require("yaml");');
+  });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("index.cjs imports yaml");
+}, 30_000);
 
 test("an entry that leaves the folder through a second file is refused at the first step", () => {
   const problems = fixture((block) => {

@@ -49,6 +49,9 @@ async function run(
       converse: (opened) => {
         input = opened;
         if (script === echo) opened.write("one");
+        else if (script === "process.exit(0)")
+          for (let sent = 0; sent < 64; sent++)
+            opened.write("x".repeat(65_536));
       },
       observer: {
         push: (_stream, chunk) =>
@@ -77,6 +80,20 @@ const leftover = await run(leaves, (text) => {
 const refused = await run(echo, () => {
   throw new Error("the caller refused this output");
 }).catch(message);
+const unopened = await port
+  .run({ kind: "resolved", path: node }, ["-e", echo], {
+    cwd: process.cwd(),
+    env,
+    timeoutMs: 20_000,
+    maxOutputBytes: 1000,
+    converse: () => {
+      throw new Error("the caller could not start");
+    },
+  })
+  .then(() => "finished", message);
+const deaf = await run("process.exit(0)", () => undefined).then(
+  ({ exitCode }) => exitCode,
+);
 const both = await run(echo, () => undefined, { stdin: "text" }).catch(message);
 
 process.stdout.write(
@@ -85,6 +102,8 @@ process.stdout.write(
     leftover,
     leftAlive: left > 0 && alive(left),
     refused,
+    unopened,
+    deaf,
     both,
   }),
 );
