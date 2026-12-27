@@ -222,7 +222,7 @@ function requireProjectName(project: string): string {
   return project;
 }
 
-const openDatabaseAt: OpenServeDatabase = async (path) => {
+export const openDatabaseAt: OpenServeDatabase = async (path) => {
   const connect = await loadBinding();
   const binding = connect(path, false);
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");

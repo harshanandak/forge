@@ -31,7 +31,11 @@ import {
   readSealedRoot,
   type V3Image,
 } from "./v3-store.ts";
-import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
+import {
+  purgeExpiredTokens,
+  type RetireTokens,
+  tokenRetentionPlan,
+} from "./v3-tokens.ts";
 
 export const MAINTENANCE_KEY = "v3.maintenance";
 export const GROWTH_REQUEST_KEY = "v3.growth_request";
@@ -115,6 +119,7 @@ interface Snapshot {
 }
 
 interface DutyContext {
+  readonly retire?: RetireTokens | undefined;
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
@@ -186,6 +191,7 @@ export const upkeepDue = (image: V3Image): boolean =>
   image.tailBytes >= CHECKPOINT_TAIL_BYTES;
 
 export interface MaintainV3Input {
+  readonly retire?: RetireTokens | undefined;
   readonly image?: V3Image | undefined;
   readonly db: SqlDatabase;
   readonly seal: Seal;
@@ -476,11 +482,11 @@ const retentionDuty: Duty = {
       return null;
     }
   },
-  run: ({ db, seal, now }) =>
+  run: ({ db, seal, now, retire }) =>
     Promise.resolve({
       more: false,
       purged: db.transaction(() => ({
-        tokens: purgeExpiredTokens(db, seal, now).purged,
+        tokens: purgeExpiredTokens(db, seal, now, retire).purged,
         approvals: purgeExpiredApprovals(db, seal, now).purged,
         browser: purgeExpiredBrowserRows(db, seal, now).purged,
       })),
@@ -568,6 +574,7 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
   for (const duty of DUTIES) {
     const entry = state[duty.name];
     const context: DutyContext = {
+      retire: input.retire,
       db,
       seal,
       storage,
