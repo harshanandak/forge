@@ -139,6 +139,8 @@ test("meshSsh accepts IPv6 destinations and refuses option-injection, whitespace
     "",
   ])
     expect(meshSsh({ ...options(), destination })).toBeUndefined();
+  const knownHostsFile = "/var/folders/a+b/known_hosts";
+  expect(meshSsh({ ...options(), knownHostsFile })).toBeDefined();
   for (const knownHostsFile of ["a b", "a\n", "none", "%h"])
     expect(meshSsh({ ...options(), knownHostsFile })).toBeUndefined();
   for (const field of ["localPort", "sshPort", "servePort"])

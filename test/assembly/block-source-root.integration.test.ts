@@ -1246,6 +1246,8 @@ test("block.reconcile lists every earlier admitted digest, newest first, and non
   withChangingBlock(async (f) => {
     f.write("1.0.0", ["sample:read"]);
     const first = await f.approve(["sample:read"]);
+    const approvedBy = Date.now();
+    while (Date.now() === approvedBy) await Bun.sleep(1);
     f.write("2.0.0", ["sample:write"]);
     const second = await f.approve(["sample:write"]);
     expect(await f.current()).toMatchObject({ status: "ready" });

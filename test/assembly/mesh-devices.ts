@@ -123,7 +123,8 @@ export function devices(): {
           },
         });
         await child.exited;
-        for (let tries = 0; tries < 50 && !output.includes('{"ok"'); tries++)
+        const whole = /\{"ok".*\}\s*$/s;
+        for (let tries = 0; tries < 50 && !whole.test(output); tries++)
           await Bun.sleep(20);
         child.terminal?.close();
         return reply(output);

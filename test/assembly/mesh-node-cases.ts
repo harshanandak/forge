@@ -363,7 +363,7 @@ check(
   },
 );
 check("silent connections give their places back", async () => {
-  const listener = await listening(deskSettings(), { timeoutMs: 200 });
+  const listener = await listening(deskSettings(), { timeoutMs: 1000 });
   const held = await Promise.all(
     Array.from({ length: 16 }, () => silent(listener.port)),
   );
