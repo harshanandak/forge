@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect, isIPv4 } from "node:net";
+import { connect as connectTls } from "node:tls";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -2034,7 +2035,7 @@ if (
       60_000,
     );
     await journey(
-      "journey-v3 sync socket: accept, a create push, hello ok, and revoke closes with 4401",
+      "journey-v3 sync socket: ping/pong, a create push, hello ok, and revoke closes with 4401",
       async () => {
         const device = await issue(
           journeyProject,
@@ -2052,7 +2053,16 @@ if (
           readonly op: number;
           readonly payload: Buffer;
         }
-        const socket = connect(8787, "127.0.0.1");
+        const url = new URL(`${base}/p/${journeyProject}/sync`);
+        const host = url.hostname.replace(/^\[|\]$/g, "");
+        const secure = url.protocol === "https:";
+        const socket = secure
+          ? connectTls({
+              host,
+              port: Number(url.port || 443),
+              servername: host,
+            })
+          : connect(Number(url.port || 80), host);
         try {
           const key = randomBytes(16).toString("base64");
           const buffered: WireFrame[] = [];
@@ -2091,10 +2101,10 @@ if (
               () => reject(new Error("timed out waiting for socket upgrade")),
               5_000,
             );
-            socket.on("connect", () =>
+            socket.on(secure ? "secureConnect" : "connect", () =>
               socket.write(
-                `GET /p/${journeyProject}/sync HTTP/1.1\r\n` +
-                  "Host: 127.0.0.1:8787\r\n" +
+                `GET ${url.pathname} HTTP/1.1\r\n` +
+                  `Host: ${url.host}\r\n` +
                   "Upgrade: websocket\r\n" +
                   "Connection: Upgrade\r\n" +
                   `Sec-WebSocket-Key: ${key}\r\n` +
@@ -2144,6 +2154,22 @@ if (
             socket.on("error", reject);
           });
           await upgrade;
+          const sendText = (payload: Buffer) => {
+            assert.ok(payload.length < 126);
+            const maskKey = randomBytes(4);
+            const masked = Buffer.from(
+              payload.map((byte, index) => byte ^ maskKey[index % 4]!),
+            );
+            socket.write(
+              Buffer.concat([
+                Buffer.from([0x81, 0x80 | payload.length]),
+                maskKey,
+                masked,
+              ]),
+            );
+          };
+          sendText(Buffer.from("ping"));
+          assert.equal((await nextFrame(1)).payload.toString(), "pong");
           const pushed = nextFrame(1);
           const item = typedOk<Item>(
             await journeyCall(who, {
@@ -2171,17 +2197,7 @@ if (
               head: frame.head,
             }),
           );
-          const maskKey = randomBytes(4);
-          const masked = Buffer.from(
-            helloPayload.map((byte, index) => byte ^ maskKey[index % 4]!),
-          );
-          socket.write(
-            Buffer.concat([
-              Buffer.from([0x81, 0x80 | helloPayload.length]),
-              maskKey,
-              masked,
-            ]),
-          );
+          sendText(helloPayload);
           const helloFrame = JSON.parse(
             (await helloReply).payload.toString(),
           ) as { type?: string; epoch?: string; head?: number };

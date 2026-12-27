@@ -489,28 +489,32 @@ test("sync closes the older socket when a token connects again", async () => {
 
 test("sync counts only open sockets toward the 64 socket cap", async () => {
   const { f, issued } = await ready();
-  await acceptedSocket(f, issued);
-  for (let index = 0; index < 63; index++)
-    f.socketHub.accept(fakeSyncSocket(), [`token:fake-${index}`]);
-  expect(
-    f.socketHub.open().filter((socket) => socket.readyState === 1),
-  ).toHaveLength(64);
-  for (const socket of f.socketHub.open().slice(1, 11)) socket.readyState = 2;
-  expect(f.socketHub.open()).toHaveLength(64);
-  expect((await connect(f, issued.token)).status).toBe(101);
-  for (let index = 0; index < 10; index++)
-    f.socketHub.accept(fakeSyncSocket(), [`token:extra-${index}`]);
-  expect(
-    f.socketHub.open().filter((socket) => socket.readyState === 1),
-  ).toHaveLength(64);
-  const distinctReply = await f.send("devices", {
-    device: "distinct",
-    session: "fixture",
-    ttlMs,
-  });
-  expect(distinctReply.status).toBe(200);
-  const distinct = (distinctReply.body as { value: Issued }).value;
-  expect((await connect(f, distinct.token)).status).toBe(429);
+  try {
+    for (let index = 0; index < 63; index++)
+      f.socketHub.accept(fakeSyncSocket(), [`token:fake-${index}`]);
+    await acceptedSocket(f, issued);
+    expect(
+      f.socketHub.open().filter((socket) => socket.readyState === 1),
+    ).toHaveLength(64);
+    for (const socket of f.socketHub.open().slice(1, 11)) socket.readyState = 2;
+    expect(f.socketHub.open()).toHaveLength(64);
+    expect((await connect(f, issued.token)).status).toBe(101);
+    for (let index = 0; index < 10; index++)
+      f.socketHub.accept(fakeSyncSocket(), [`token:extra-${index}`]);
+    expect(
+      f.socketHub.open().filter((socket) => socket.readyState === 1),
+    ).toHaveLength(64);
+    const distinctReply = await f.send("devices", {
+      device: "distinct",
+      session: "fixture",
+      ttlMs,
+    });
+    expect(distinctReply.status).toBe(200);
+    const distinct = (distinctReply.body as { value: Issued }).value;
+    expect((await connect(f, distinct.token)).status).toBe(429);
+  } finally {
+    for (const socket of f.socketHub.open()) socket.close();
+  }
 });
 
 test("sync lets a token reconnect at the cap by replacing its own socket", async () => {
@@ -556,6 +560,35 @@ const parsedFrames = (socket: FakeSyncSocket) =>
         head?: number;
       },
   );
+
+for (const kind of ["binary", "text"]) {
+  test(`sync accepts a 4096-byte ${kind} hello and refuses 4097 bytes`, async () => {
+    const { f, issued } = await ready();
+    for (const size of [4096, 4097]) {
+      const socket = await acceptedSocket(f, issued);
+      try {
+        const hello = JSON.stringify({
+          type: "hello",
+          epoch: attachment(socket).epoch,
+          head: 0,
+        }).padEnd(size);
+        f.project().webSocketMessage(
+          socket,
+          kind === "binary" ? new TextEncoder().encode(hello).buffer : hello,
+        );
+        if (size === 4096) {
+          expect(socket.closes).toEqual([]);
+          expect(parsedFrames(socket)).toMatchObject([{ type: "ok" }]);
+        } else {
+          expect(socket.closes.at(-1)?.code).toBe(4400);
+          expect(socket.sent).toEqual([]);
+        }
+      } finally {
+        socket.close();
+      }
+    }
+  });
+}
 
 test("sync closes bad oversize malformed-shape and double hello frames with 4400 while ping stays open", async () => {
   const { f, issued } = await ready();
@@ -830,8 +863,31 @@ test("sync closes sockets with 4410 when restore activation finishes", async () 
   expect(reply.status).toBe(200);
   const issued = (reply.body as { value: Issued }).value;
   const socket = await acceptedSocket(target, issued);
-  for (const page of [0, 1, 2]) expect((await upload(page)).status).toBe(200);
-  expect(socket.closes.at(-1)).toMatchObject({ code: 4410 });
+  try {
+    for (const page of [0, 1, 2]) {
+      const reply = await upload(page);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({ value: { verified: page === 2 } });
+      expect(socket.closes.map(({ code }) => code)).toEqual(
+        page === 2 ? [4410] : [],
+      );
+    }
+  } finally {
+    socket.close();
+  }
+});
+
+test("sync closes sockets with 4410 on the first alarm after deselection", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  try {
+    f.restart(false);
+    expect(socket.closes).toEqual([]);
+    await f.project().alarm();
+    expect(socket.closes.at(-1)?.code).toBe(4410);
+  } finally {
+    socket.close();
+  }
 });
 
 test("sync closes sockets with 4410 on the next request after deselection", async () => {
