@@ -377,7 +377,8 @@ fingerprint and count. Repeating the same report increments its count.
 Leave secrets, project names, and file contents out of your report.
 
 Report filing works outside a Forge project. To expose it to an MCP client,
-add `report.create` to `mcp.expose` in the project's Forge configuration.
+add `report.create` to the `expose` list under `mcp` in the project's Forge
+configuration.
 Read-only MCP sessions cannot file reports.
 See the [report guide](src/blocks/report/README.md) for debug setup and `forge report show <fingerprint> --bundle`.
 

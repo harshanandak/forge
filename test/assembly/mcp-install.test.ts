@@ -21,6 +21,23 @@ function temporaryHome(check: (home: string) => void) {
   }
 }
 
+function refusal(run: () => unknown, home: string): string {
+  try {
+    run();
+  } catch (error) {
+    const { message } = error as Error;
+    for (const place of [
+      home,
+      process.execPath,
+      join(import.meta.dir, "..", ".."),
+      "private-value",
+    ])
+      expect(message.includes(place)).toBe(false);
+    return message;
+  }
+  throw new Error("Expected a refusal");
+}
+
 test("t3-code gives manual steps without creating or changing settings and refuses apply and replace", () => {
   temporaryHome((home) => {
     const run = (flags = {}) =>
@@ -47,7 +64,7 @@ test("t3-code gives manual steps without creating or changing settings and refus
       { replace: true },
       { apply: true, replace: true },
     ])
-      expect(() => run(flags)).toThrow(result.instructions);
+      expect(refusal(() => run(flags), home)).toContain("without them");
     expect(readFileSync(path, "utf8")).toBe("invalid JSON");
     expect(readdirSync(dir)).toEqual(["settings.json"]);
   });
@@ -93,7 +110,7 @@ test("cursor previews, applies once, preserves unrelated bytes, requires replace
     };
     const before = JSON.stringify(original, null, "\t");
     writeFileSync(path, before);
-    expect(() => run(true)).toThrow("replace");
+    expect(refusal(() => run(true), home)).toContain("--replace");
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(JSON.stringify(run(true, true))).not.toContain("private-value");
     const after = JSON.parse(readFileSync(path, "utf8")) as typeof original;
@@ -109,7 +126,9 @@ test("cursor previews, applies once, preserves unrelated bytes, requires replace
       '{"mcpServers":null}',
     ]) {
       writeFileSync(path, invalid);
-      expect(() => run(true, true)).toThrow(/strict JSON.*--mcp/);
+      expect(refusal(() => run(true, true), home)).toMatch(
+        /strict JSON.*t3-code/,
+      );
       expect(readFileSync(path, "utf8")).toBe(invalid);
     }
   });

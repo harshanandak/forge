@@ -113,7 +113,7 @@ export function installMcp(
       ". Start a new agent session. To undo, remove that server in Settings > Tools.";
     if (input.apply === true || input.replace === true)
       throw new Error(
-        "T3 Code does not support --apply or --replace. " + instructions,
+        "T3 Code does not support --apply or --replace. Run the command without them for the manual steps.",
       );
     return { action: "manual", entry, instructions };
   }
@@ -124,12 +124,8 @@ export function installMcp(
   const path = join(base, "mcp.json");
   const instructions =
     "Close Cursor before applying, then restart it. Undo by removing mcpServers.forge.";
-  const detail =
-    path +
-    " " +
-    JSON.stringify({ mcpServers: { forge: entry } }) +
-    " " +
-    instructions;
+  const manual =
+    " To add the entry by hand, use the command and arguments from forge mcp install --client t3-code.";
   let plan;
   let before;
   try {
@@ -137,14 +133,15 @@ export function installMcp(
     plan = patch(before ?? '{\n  "mcpServers": {}\n}\n', entry);
   } catch {
     throw new Error(
-      "Expected readable strict JSON with unique keys and an object for mcpServers. Paste manually after repair: " +
-        detail,
+      "~/.cursor/mcp.json must be readable strict JSON with unique keys and an object for mcpServers. Nothing was changed." +
+        manual,
     );
   }
   const same = isDeepStrictEqual(plan.current, entry);
   if (!same && plan.current !== undefined && input.replace !== true)
     throw new Error(
-      "Existing Forge entry preserved. Use --replace to overwrite. " + detail,
+      "~/.cursor/mcp.json already has a different Forge entry. It was kept. Use --replace to overwrite it." +
+        manual,
     );
   const result = { path, entry, instructions };
   if (same || input.apply !== true)
@@ -160,8 +157,8 @@ export function installMcp(
     writePrivateTextAtomic(path, plan.next);
   } catch {
     throw new Error(
-      "Settings changed or could not be written safely. Preview again. " +
-        detail,
+      "~/.cursor/mcp.json changed or could not be written safely. Preview again." +
+        manual,
     );
   }
   return { ...result, action: "installed" };
