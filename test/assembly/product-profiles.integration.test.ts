@@ -110,7 +110,12 @@ const enabled: ConfigDocument = {
   },
 };
 const discovery = new Set(discoveryOperations.map(({ op }) => op));
-const everyProject = new Set(["cloud.remote-hold"]);
+const everyProject = new Set([
+  "cloud.remote-hold",
+  "cloud.remote-provision",
+  "cloud.remote-revoke",
+  "cloud.remote-status",
+]);
 const profiles = [
   {
     name: "default",
