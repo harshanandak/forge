@@ -64,10 +64,7 @@ export interface StoreDeps {
 const EMPTY = new Uint8Array();
 
 export function readProject(deps: StoreDeps): ProjectConfig {
-  const file =
-    deps.projectRoot === undefined
-      ? CONFIG_FILE
-      : `Project ${deps.projectRoot}: ${CONFIG_FILE}`;
+  const file = CONFIG_FILE;
   const bytes = readProjectFile(deps.files, CONFIG_FILE, MAX_CONFIG_FILE_BYTES);
   const revision = digestBytes(bytes ?? EMPTY);
   const base = { bytes, revision, problems: [] };
@@ -207,7 +204,23 @@ export function commit(
       return { from: current.revision, to, changed: false, fileRemoved: false };
     }
     if (planned.bytes === null) deps.files.remove(CONFIG_FILE, current.bytes!);
-    else deps.files.write(CONFIG_FILE, planned.bytes);
+    else {
+      try {
+        deps.files.write(CONFIG_FILE, planned.bytes, current.bytes);
+      } catch (error) {
+        if (
+          !(error instanceof ForgeFailure) ||
+          error.error.code !== "INPUT_CONFLICT"
+        )
+          throw error;
+        const found = readProjectFile(
+          deps.files,
+          CONFIG_FILE,
+          MAX_CONFIG_FILE_BYTES,
+        );
+        throw revisionConflict(current.revision, digestBytes(found ?? EMPTY));
+      }
+    }
     const readback = digestBytes(
       readProjectFile(deps.files, CONFIG_FILE, MAX_CONFIG_FILE_BYTES) ?? EMPTY,
     );

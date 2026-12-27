@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
@@ -388,6 +389,10 @@ test(
         };
       });
       const services = {
+        crypto: {
+          sha256: (text: string) =>
+            createHash("sha256").update(text).digest("hex"),
+        },
         state: {
           count: (prefix: string) =>
             records.filter((row) => row.key.startsWith(prefix)).length,

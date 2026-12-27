@@ -757,3 +757,14 @@ for (const c of refuse) {
     expect(result.problems.map((i) => i.pointer)).toContain(c.refusedAt ?? "");
   }, 30_000);
 }
+
+for (const op of [
+  "a.read",
+  "demo.x",
+  `${"a".repeat(22)}.read`,
+  `demo.${"x".repeat(22)}`,
+]) {
+  test(`operation segments must each have 2 to 21 characters: ${op}`, () => {
+    expect(validators.validateOperationName(op).ok).toBe(false);
+  }, 5000);
+}

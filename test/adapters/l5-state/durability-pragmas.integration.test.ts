@@ -32,7 +32,7 @@ const mode = process.argv[1];
 if (["wal", "synchronous", "bigint"].includes(mode)) {
   const values = {
     journal_mode: mode === "wal" ? "WAL" : "DELETE",
-    synchronous: mode === "synchronous" ? 1n : 2n,
+    synchronous: mode === "synchronous" ? 2n : 3n,
     fullfsync: process.platform === "darwin" ? 1n : 0n,
   };
   const writes = [];
@@ -45,7 +45,7 @@ if (["wal", "synchronous", "bigint"].includes(mode)) {
     assert.doesNotThrow(() => adapter.applyDurability(raw, "live.db"));
     const sql = writes.join(";");
     assert.match(sql, /PRAGMA journal_mode=DELETE/);
-    assert.match(sql, /PRAGMA synchronous=FULL/);
+    assert.match(sql, /PRAGMA synchronous=EXTRA/);
     if (process.platform === "darwin") assert.match(sql, /PRAGMA fullfsync=ON/);
   } else {
     assert.throws(
@@ -72,7 +72,7 @@ if (["wal", "synchronous", "bigint"].includes(mode)) {
     };
     const check = (db, journal) => {
       assert.equal(db.get("PRAGMA journal_mode").journal_mode, journal);
-      assert.equal(Number(db.get("PRAGMA synchronous").synchronous), 2);
+      assert.equal(Number(db.get("PRAGMA synchronous").synchronous), journal === "delete" ? 3 : 2);
       if (process.platform === "darwin")
         assert.equal(Number(db.get("PRAGMA fullfsync").fullfsync), 1);
     };

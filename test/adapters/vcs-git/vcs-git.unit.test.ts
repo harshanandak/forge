@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { resolve as pathResolve } from "node:path";
 import {
   createVcsPort,
   GitCommandError,
@@ -166,5 +167,13 @@ test("output over the limit is a typed limit error, never parsed as if complete"
     );
     expect(failure, name).toBeInstanceOf(GitCommandError);
     expect((failure as GitCommandError).code, name).toBe("GIT_OUTPUT_LIMIT");
+  }
+}, 30_000);
+
+test("git root preserves trailing whitespace before the output line ending", async () => {
+  for (const ending of ["\n", "\r\n"]) {
+    const process = fakeProcess(["git"], () => ({ stdout: "/repo " + ending }));
+    const vcs = createVcsPort({ ...base, process });
+    expect(await vcs.root("/repo/sub")).toBe(pathResolve("/repo "));
   }
 }, 30_000);
