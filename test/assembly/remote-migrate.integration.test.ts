@@ -1176,6 +1176,7 @@ function cliCheckout() {
     deviceRoot,
     journalPath: join(root, ".forge", "remote-migrate.json"),
     bindingPath: join(root, ".forge", "cloud.json"),
+    localBindingPath: join(root, ".forge", "local.json"),
     close: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -1277,6 +1278,14 @@ test(
       expect(shown).not.toContain(sourceAdmin);
       expect(shown).not.toContain(targetAdmin);
       expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+        schema: 1,
+        identity,
+        origin: cliOrigins.source,
+        project: "proj",
+      });
+      expect(
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
+      ).toEqual({
         schema: 1,
         identity,
         origin: cliOrigins.target,
@@ -1439,7 +1448,9 @@ test(
         project: "other",
         targetProject: "other",
       });
-      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+      expect(
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
+      ).toEqual({
         schema: 1,
         identity,
         origin: cliOrigins.target,
@@ -1505,7 +1516,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1552,7 +1563,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1594,7 +1605,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1876,7 +1887,7 @@ test(
       );
       expect(result.status).toBe("migrated");
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1921,7 +1932,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(sabotaged).toBe(true);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });

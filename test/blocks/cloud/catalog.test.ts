@@ -461,7 +461,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
   expect(
     existsSync(join(open.home, ".forge", "cloud", "credentials.json")),
   ).toBe(true);
-  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(true);
+  expect(existsSync(join(open.root, ".forge", "local.json"))).toBe(true);
   const status = await runCli(open.assembly.catalog, ["remote", "status"], {
     caller: "human",
     context: open.ambient,
@@ -480,7 +480,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
     ok: true,
     result: { status: "disconnected", tunnelStopped: false },
   });
-  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(false);
+  expect(existsSync(join(open.root, ".forge", "local.json"))).toBe(false);
 }, 60_000);
 
 for (const noun of ["first", "second"]) {
