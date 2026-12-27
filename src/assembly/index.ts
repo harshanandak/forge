@@ -306,11 +306,11 @@ const loadWorkMap = lazy(async () => {
 const loadWorkMapRead = lazy(() => import("./work-map-read.ts"));
 function hasCloudProjectFiles(base: string, shared: string): boolean {
   const has = (dir: string) =>
-    lstatSync(join(dir, ".forge", "cloud.json"), { throwIfNoEntry: false }) !==
-      undefined ||
-    lstatSync(join(dir, ".forge", "project.json"), {
-      throwIfNoEntry: false,
-    }) !== undefined;
+    ["cloud.json", "local.json", "project.json"].some(
+      (name) =>
+        lstatSync(join(dir, ".forge", name), { throwIfNoEntry: false }) !==
+        undefined,
+    );
   try {
     if (has(base) || (shared !== base && has(shared))) return true;
     const roots = projectAuthorityRoots(base, shared);

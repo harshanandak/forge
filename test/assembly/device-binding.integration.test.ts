@@ -278,6 +278,7 @@ const damage: Record<string, (d: ReturnType<typeof device>) => void> = {
       d.at("local.json"),
       text(bindingFor({ origin: LAN, identity: OTHER_PROJECT_ID })),
     ),
+  "left without the project identity": (d) => rmSync(d.at("project.json")),
   "contradicted by the shared binding": (d) =>
     writeFileSync(d.at("cloud.json"), text(bindingFor())),
 };
