@@ -271,6 +271,7 @@ export function openLevels(options: {
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
   readonly replaceRegistration?: boolean;
+  readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
@@ -355,16 +356,20 @@ export function openLevels(options: {
     if (known?.name === name && relative(known.root, where) === "") return;
     signal?.throwIfAborted();
     options.beforeRegistration?.();
-    try {
-      device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
-        expectRevision: current?.revision ?? 0,
-      });
-    } catch (error) {
-      if (!conflict(error)) throw error;
-      const winner = registered(device.get(REGISTRY_NAMESPACE, key)?.value);
-      if (winner?.name !== name || relative(winner.root, where) !== "")
-        throw error;
-    }
+    const publish = () => {
+      try {
+        device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
+          expectRevision: current?.revision ?? 0,
+        });
+      } catch (error) {
+        if (!conflict(error)) throw error;
+        const winner = registered(device.get(REGISTRY_NAMESPACE, key)?.value);
+        if (winner?.name !== name || relative(winner.root, where) !== "")
+          throw error;
+      }
+    };
+    if (options.deferRegistration) return options.deferRegistration(publish);
+    publish();
     if (options.replaceRegistration) {
       let from = REGISTRY_PREFIX;
       for (;;) {
