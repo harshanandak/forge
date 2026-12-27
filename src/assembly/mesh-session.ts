@@ -1,4 +1,4 @@
-import type { KeyObject } from "node:crypto";
+import { randomBytes, type KeyObject } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { connect, createServer, type Server, type TLSSocket } from "node:tls";
 import { type MeshChannel, signMeshProof } from "../ports/node-mesh.ts";
@@ -9,8 +9,15 @@ const noop = () => undefined;
 const zero = Buffer.alloc(0);
 export const clampMs = (ms: number): number =>
   Math.min(60_000, Math.max(1, ms || 1));
-type Identity = { role: "worker" | "hub"; privateKey: KeyObject };
-function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
+export type Identity = { role: "worker" | "hub"; privateKey: KeyObject };
+type Handoff = (s: TLSSocket, bytes: Buffer, binding: string) => Promise<void>;
+export function session(
+  raw: Duplex,
+  sig: AbortSignal,
+  t: number,
+  id?: Identity,
+  handoff?: Handoff,
+): { ready: Promise<MeshChannel>; closed: Promise<void> } {
   const ms = clampMs(t);
   const ready = Promise.withResolvers<MeshChannel>();
   const closed = Promise.withResolvers<void>();
@@ -113,8 +120,13 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
     socket?.write(Buffer.concat([Buffer.from([1]), nonce]));
     return proof.promise;
   }
+  function handOver(bytes: Buffer) {
+    if (!handoff || !socket) return;
+    cleanup();
+    closed.resolve(handoff(socket, bytes, binding));
+  }
   function receive(chunk: Buffer) {
-    const size = id ? 33 : 65;
+    const size = id ? 33 : handoff ? 97 : 65;
     if (
       closing ||
       answered ||
@@ -131,8 +143,10 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
       clearTimeout(timer);
       setImmediate(() => {
         req?.removeEventListener("abort", cancelProof);
-        proof.resolve(bytes);
+        if (req?.aborted) fail();
+        proof.resolve(bytes.subarray(0, 64));
       });
+      handOver(bytes);
       return;
     }
     try {
@@ -142,7 +156,9 @@ function session(raw: Duplex, sig: AbortSignal, t: number, id?: Identity) {
         id.privateKey,
         bytes,
       );
-      socket?.write(Buffer.concat([Buffer.from([2]), signature]));
+      const fresh = handoff ? randomBytes(32) : zero;
+      socket?.write(Buffer.concat([Buffer.from([2]), signature, fresh]));
+      handOver(fresh);
     } catch {
       fail();
     }
