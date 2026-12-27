@@ -3849,7 +3849,17 @@ async function withLocal(
         requestId: "oracle",
       });
       try {
-        return handlers[op]!({ input, config, services: { state } });
+        const crypto = {
+          sha256: (text: string) =>
+            createHash("sha256").update(text).digest("hex"),
+        };
+        const page = handlers[op]!({
+          input,
+          config,
+          services: { state, crypto },
+        }) as { next?: string };
+        const { next: _onlyLocalPagesHaveACursor, ...hosted } = page;
+        return hosted;
       } catch (error) {
         return { code: String(error).split(":")[1]!.trim() };
       } finally {
