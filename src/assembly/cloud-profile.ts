@@ -20,6 +20,7 @@ import { randomBytes } from "node:crypto";
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import {
+  isPrivateOriginHost,
   isTrailingDotStoredOrigin,
   validateProject,
   validateStoredOrigin,
@@ -41,6 +42,7 @@ export const BACKUP_FILE = "credentials.backup.json";
 export const PROJECT_CREDENTIAL_FILE = "project-credentials.json";
 export const HOST_PIN_FILE = "host-pins.json";
 export const BINDING_PATH = ".forge/cloud.json";
+export const LOCAL_BINDING_PATH = ".forge/local.json";
 export const MAX_BOUND_PROJECTS = 64;
 
 /** A saved credential is found only by all three: the exact origin, project UUID and project name. */
@@ -73,6 +75,12 @@ export interface CloudBinding {
   readonly identity: string;
   readonly origin: string;
   readonly project: string;
+}
+type BindingPath = typeof BINDING_PATH | typeof LOCAL_BINDING_PATH;
+export interface BindingSnapshot {
+  readonly path: BindingPath;
+  readonly binding: CloudBinding;
+  readonly bytes: Uint8Array;
 }
 type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
@@ -131,6 +139,10 @@ export function isEphemeralTunnelOrigin(origin: string): boolean {
     return false;
   }
 }
+/** An origin that answers only from this device or its network, so the shared binding never holds it. */
+export const isDeviceOrigin = (origin: string): boolean =>
+  isEphemeralTunnelOrigin(origin) ||
+  (URL.canParse(origin) && isPrivateOriginHost(new URL(origin).hostname));
 type Target = Omit<CredentialKey, "identity">;
 const isSiblingTunnel = (one: Target, other: Target): boolean =>
   one.project === other.project &&
@@ -1409,19 +1421,19 @@ export function credentialStore(
   }
 }
 
-function parseBinding(bytes: Uint8Array): CloudBinding {
+function parseBinding(path: BindingPath, bytes: Uint8Array): CloudBinding {
   let value: Record<string, unknown> | undefined;
   try {
     value = record(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
-    throw invalidInput(`${BINDING_PATH} is not valid JSON`);
+    throw invalidInput(`${path} is not valid JSON`);
   }
   if (
     value === undefined ||
     !exactly(value, ["schema", "identity", "origin", "project"])
   )
     throw invalidInput(
-      `${BINDING_PATH} must be an object with only schema, identity, origin and project`,
+      `${path} must be an object with only schema, identity, origin and project`,
     );
   const { schema, identity, origin, project } = value;
   if (
@@ -1431,7 +1443,7 @@ function parseBinding(bytes: Uint8Array): CloudBinding {
     typeof origin !== "string" ||
     typeof project !== "string"
   )
-    throw invalidInput(`${BINDING_PATH} has a field that is not valid`);
+    throw invalidInput(`${path} has a field that is not valid`);
   return {
     schema: 1,
     identity,
@@ -1440,62 +1452,112 @@ function parseBinding(bytes: Uint8Array): CloudBinding {
   };
 }
 
-/** The committed binding, undefined when absent; a malformed or unsafe one fails closed. */
+const sameBinding = (one: CloudBinding, other: CloudBinding): boolean =>
+  one.identity === other.identity &&
+  one.origin === other.origin &&
+  one.project === other.project;
+
+/** An address in the shared binding that only its writer can use gives way to this device's own. */
+const onThisDevice = (shared: CloudBinding, origin: string): CloudBinding =>
+  isDeviceOrigin(shared.origin) && isDeviceOrigin(origin)
+    ? { ...shared, origin }
+    : shared;
+
+/** The binding in effect, undefined when absent; a malformed, unsafe or contradicted one fails closed. */
 export function readBinding(root: string): CloudBinding | undefined {
   return readBindingSnapshot(root)?.binding;
 }
 
-function readBindingBytes(root: string): Uint8Array | undefined {
+function readBindingBytes(root: string, path: BindingPath) {
   try {
-    const kind = entryKind(root, BINDING_PATH);
+    const kind = entryKind(root, path);
     if (kind === "missing") return undefined;
     if (kind !== "file") throw new Error("not a plain file");
-    return nodeConfigFiles(root).read(BINDING_PATH, BINDING_LIMIT);
+    return nodeConfigFiles(root).read(path, BINDING_LIMIT);
   } catch {
-    throw invalidInput(
-      `${BINDING_PATH} is not a plain file Forge can read safely`,
-    );
+    throw invalidInput(`${path} is not a plain file Forge can read safely`);
   }
 }
 
-export function readBindingSnapshot(
+function readBindingAt(
   root: string,
-): { binding: CloudBinding; bytes: Uint8Array } | undefined {
-  const bytes = readBindingBytes(root);
+  path: BindingPath,
+): BindingSnapshot | undefined {
+  const bytes = readBindingBytes(root, path);
   return bytes === undefined
     ? undefined
-    : { binding: parseBinding(bytes), bytes };
+    : { path, binding: parseBinding(path, bytes), bytes };
 }
 
-export function checkBindingBytes(root: string, expected: Uint8Array): void {
-  const current = readBindingBytes(root);
-  if (current === undefined || !Buffer.from(current).equals(expected))
-    throw removeConflict(BINDING_PATH);
+/** What a disconnect removes: this device's own binding first, even when the shared one contradicts it. */
+export const readRemovableBinding = (
+  root: string,
+): BindingSnapshot | undefined =>
+  readBindingAt(root, LOCAL_BINDING_PATH) ?? readBindingAt(root, BINDING_PATH);
+
+export function readBindingSnapshot(root: string): BindingSnapshot | undefined {
+  const used = readRemovableBinding(root);
+  const shared = readBindingAt(root, BINDING_PATH)?.binding;
+  if (
+    used !== undefined &&
+    shared !== undefined &&
+    !sameBinding(onThisDevice(shared, used.binding.origin), used.binding)
+  )
+    throw new ForgeFailure({
+      code: "INPUT_CONFLICT",
+      message: `${BINDING_PATH} names ${shared.project} at ${shared.origin}, but this device's ${LOCAL_BINDING_PATH} names ${used.binding.project} at ${used.binding.origin}`,
+      retry: "never",
+      repair: `To use the server in ${BINDING_PATH}, run forge remote disconnect, then forge auth login. To keep this device's server, ask the owner to correct ${BINDING_PATH}.`,
+    });
+  return used;
 }
+
+/** The binding that a connect or login to `origin` must agree with. */
+export function bindingFor(
+  root: string,
+  origin: string | undefined,
+): CloudBinding | undefined {
+  const used = readBindingSnapshot(root);
+  return used?.path === BINDING_PATH && origin !== undefined
+    ? onThisDevice(used.binding, origin)
+    : used?.binding;
+}
+
+const usedPath = (root: string): BindingPath =>
+  readBindingBytes(root, LOCAL_BINDING_PATH) === undefined
+    ? BINDING_PATH
+    : LOCAL_BINDING_PATH;
+
+export function checkBindingBytes(root: string, expected: Uint8Array): void {
+  const path = usedPath(root);
+  const current = readBindingBytes(root, path);
+  if (current === undefined || !Buffer.from(current).equals(expected))
+    throw removeConflict(path);
+}
+
+const bindingPath = (origin: string): BindingPath =>
+  isDeviceOrigin(origin) ? LOCAL_BINDING_PATH : BINDING_PATH;
 
 /** Create the binding once. An identical existing one is fine; any other is never changed. */
 export function writeBinding(
   root: string,
   binding: CloudBinding,
 ): "created" | "unchanged" {
+  const path = bindingPath(binding.origin);
   const bytes = new TextEncoder().encode(
     `${JSON.stringify(binding, null, 2)}\n`,
   );
   let created: boolean;
   try {
-    created = nodeConfigFiles(root).createExclusive(BINDING_PATH, bytes);
+    created = nodeConfigFiles(root).createExclusive(path, bytes);
   } catch {
-    throw invalidInput(`${BINDING_PATH} could not be written safely`);
+    throw invalidInput(`${path} could not be written safely`);
   }
   if (created) return "created";
-  const existing = readBinding(root);
-  if (
-    existing?.identity === binding.identity &&
-    existing.origin === binding.origin &&
-    existing.project === binding.project
-  )
+  const existing = readBindingAt(root, path)?.binding;
+  if (existing !== undefined && sameBinding(existing, binding))
     return "unchanged";
-  throw conflict(`${BINDING_PATH} already binds this project elsewhere`);
+  throw conflict(`${path} already binds this project elsewhere`);
 }
 
 export function writeTunnelBinding(
@@ -1511,7 +1573,8 @@ export function writeTunnelBinding(
       error.error.code !== "INPUT_CONFLICT"
     )
       throw error;
-    const existing = readBinding(root);
+    const path = bindingPath(binding.origin);
+    const existing = readBindingAt(root, path)?.binding;
     if (
       existing === undefined ||
       existing.identity !== binding.identity ||
@@ -1524,23 +1587,45 @@ export function writeTunnelBinding(
       `${JSON.stringify(binding, null, 2)}\n`,
     );
     try {
-      nodeConfigFiles(root).write(BINDING_PATH, bytes);
+      nodeConfigFiles(root).write(path, bytes);
     } catch {
-      throw invalidInput(`${BINDING_PATH} could not be written safely`);
+      throw invalidInput(`${path} could not be written safely`);
     }
     return "created";
   }
 }
 
-export function removeBinding(root: string, expected: Uint8Array): void {
+/** Bind a moved project to its new server; the other file must not keep naming the one it left. */
+export function moveBinding(
+  root: string,
+  binding: CloudBinding,
+): "created" | "unchanged" {
+  const written = writeTunnelBinding(root, binding, true);
+  const other = readBindingAt(
+    root,
+    isDeviceOrigin(binding.origin) ? BINDING_PATH : LOCAL_BINDING_PATH,
+  );
+  if (
+    other !== undefined &&
+    !sameBinding(onThisDevice(other.binding, binding.origin), binding)
+  )
+    removeBinding(root, other.bytes, other.path);
+  return written;
+}
+
+export function removeBinding(
+  root: string,
+  expected: Uint8Array,
+  path: BindingPath = usedPath(root),
+): void {
   try {
     nodeConfigFiles(root, { requireExistingRemove: true }).remove(
-      BINDING_PATH,
+      path,
       expected,
     );
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
-    throw invalidInput(`${BINDING_PATH} could not be removed safely`);
+    throw invalidInput(`${path} could not be removed safely`);
   }
 }
 

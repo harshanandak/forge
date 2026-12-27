@@ -152,7 +152,7 @@ function world() {
       },
       ...more,
     });
-    const bindingPath = join(root, ".forge", "cloud.json");
+    const bindingPath = join(root, ".forge", "local.json");
     return {
       service,
       connect: (input: Record<string, unknown> = {}) =>

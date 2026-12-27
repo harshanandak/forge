@@ -174,7 +174,8 @@ restart keeps the epoch.
 
 A client talks to `forge serve` exactly as it talks to Forge Cloud: a base
 URL plus a device credential in `~/.forge/cloud/credentials.json`, bound by
-`.forge/cloud.json`. Enable the builtin `forge/cloud` block in the client
+`.forge/local.json` (a private, tailnet or tunnel address) or
+`.forge/cloud.json` (a public HTTPS origin). Enable the builtin `forge/cloud` block in the client
 checkout, mint a device token on the serve host, move the token text to the
 client in a private file (mode `0600`, deleted after connecting), and run
 one of:
@@ -233,7 +234,7 @@ Transports:
   `cloudflared` restarts; reconnect to record the new one.
 
 `forge remote disconnect` stops the supervisor, removes this project's
-saved credential and the `.forge/cloud.json` binding, and never revokes
+saved credential and this device's binding, and never revokes
 the token on the server.
 
 ## Scope
