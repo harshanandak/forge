@@ -5,6 +5,7 @@ import { yamlConfigCodec } from "../../src/adapters/config-yaml/index.ts";
 import { nodeConfigFiles } from "../../src/adapters/fs/index.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../src/contract/untrusted.ts";
 import { createConfig } from "../../src/core/config/index.ts";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import { localCall } from "../../src/assembly/index.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { blockProject, writeBlock } from "../fixtures/block-project.ts";
@@ -306,6 +307,7 @@ test("an installed package stays, and only a valid package name is put in a comm
 
 test("removing and adding a block again finds its records and approvals", async () => {
   await using p = await blockProject(document);
+  initProjectManifest(p.root);
   writeBlock(join(p.root, "notes"), NOTES);
   const { digest } = p.ok(await p.call("block.check", { path: "./notes" }));
   await p.owner("block.admit", { digest });

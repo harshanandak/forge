@@ -24,6 +24,10 @@ import {
   type Assembly,
   type AssemblyOptions,
 } from "../../../src/assembly/index.ts";
+import {
+  initProjectManifest,
+  readProjectManifest,
+} from "../../../src/assembly/project-manifest.ts";
 import { ForgeFailure } from "../../../src/contract/author.ts";
 import {
   SchemaRegistry,
@@ -453,6 +457,7 @@ export async function openCopyHarness(
         blocks: { memory: { source: { path } } },
       }),
     );
+    if (!readProjectManifest(h.root)) initProjectManifest(h.root);
     const added = done(await h.call("block.add", { path }));
     const { digest } = added as { digest: string };
     const call = h.call.bind(h);

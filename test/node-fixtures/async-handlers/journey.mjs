@@ -650,7 +650,11 @@ try {
     // Run through the assembled held-context binding too. Cancellation of the settled
     // signal tries a delayed write while the SQLite invocation lease is still open.
     const assemblyRoot = join(root, "assembled");
-    mkdirSync(assemblyRoot);
+    mkdirSync(join(assemblyRoot, ".forge"), { recursive: true });
+    writeFileSync(
+      join(assemblyRoot, ".forge/project.json"),
+      '{"schema":1,"id":"11111111-1111-4111-8111-111111111111"}',
+    );
     const b = join(assemblyRoot, "counter");
     mkdirSync(b);
     const declarations = Object.fromEntries(

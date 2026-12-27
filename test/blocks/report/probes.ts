@@ -2,6 +2,10 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  initProjectManifest,
+  readProjectManifest,
+} from "../../../src/assembly/project-manifest.ts";
 import manifest from "../../../src/blocks/report/forge.block.json" with { type: "json" };
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { version } from "../../../src/version.ts";
@@ -138,6 +142,7 @@ export async function proveCopies(f: Fixture, call: Call, row: unknown) {
     history: [],
     events: [],
   };
+  if (!readProjectManifest(f.root)) initProjectManifest(f.root);
   const configured: Record<string, object> = {};
   const digests = new Map<string, string>();
   for (const [name, path, source] of [
