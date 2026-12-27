@@ -148,7 +148,7 @@ async function main(): Promise<void> {
     })
       .filter((file) => !statSync(join(installedDir, file)).isDirectory())
       .map((file) => file.replaceAll("\\", "/"));
-    for (const needed of [
+    const required = [
       "package.json",
       "LICENSE",
       "CREDITS",
@@ -165,14 +165,21 @@ async function main(): Promise<void> {
       "examples/hello-block/input.schema.json",
       "examples/hello-block/output.schema.json",
       "examples/hello-block/docs.json",
+      "examples/hello-block/package.json",
+      "examples/external-hello/forge.block.json",
+      "examples/external-hello/server.mjs",
+      "examples/external-hello/input.schema.json",
+      "examples/external-hello/output.schema.json",
+      "examples/external-hello/docs.json",
       "docs/writing-a-block.md",
-    ])
+    ];
+    for (const needed of required)
       if (!files.includes(needed)) fail(`tarball is missing ${needed}`);
     const stray = files.filter(
       (file) =>
-        !/^(?:dist\/|templates\/|examples\/hello-block\/|docs\/writing-a-block\.md$|package\.json$|LICENSE$|CREDITS$|README\.md$)/.test(
-          file,
-        ),
+        !file.startsWith("dist/") &&
+        !file.startsWith("templates/") &&
+        !required.includes(file),
     );
     if (stray.length > 0)
       fail(`tarball holds files outside the package: ${stray.join(", ")}`);

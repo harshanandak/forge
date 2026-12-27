@@ -84,6 +84,7 @@
     "dist",
     "templates",
     "examples/hello-block",
+    "examples/external-hello",
     "docs/writing-a-block.md",
     "LICENSE",
     "CREDITS",

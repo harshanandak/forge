@@ -238,6 +238,26 @@ The folder needs a `package.json` with a `name`, the manifest's `version`,
 Install scripts are refused, and so is any `require` or `import` left in `entry`.
 `docs.json` needs an example for one operation that runs in that project.
 
+## A block that is its own program
+
+A tool that already exists can stay a separate program under its own name and
+publisher. Give the block the profile `external-process/v1` and an `external`
+section instead of `authorAbi` and `entry`: the protocol (`mcp-stdio`, MCP over
+stdin and stdout), one self-contained `.mjs` or `.cjs` file inside the block,
+fixed arguments, the names of the environment variables it wants, and the exact
+tool each operation calls. The tool's schemas must equal the operation's schema
+files. `examples/external-hello` is a complete example; run it with
+`GREETER_REGION` set.
+
+Every operation declares `external:process`, plus `environment:read` when it asks
+for variables, so nothing starts before a person admits the block and grants
+those effects. Each call starts the approved bytes in a new process, makes one
+tool call, then ends the program and the processes it started. On Linux and
+macOS, a process that starts its own session is not stopped. The program runs
+with your own user rights; Forge does not sandbox it. It gets only the variables
+the manifest names, plus `SystemRoot` on Windows, never Forge's own or ones that
+look like credentials.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
