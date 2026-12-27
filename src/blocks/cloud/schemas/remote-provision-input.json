@@ -12,5 +12,13 @@
     "agent": { "type": "string", "minLength": 1 },
     "harness": { "type": "string", "minLength": 1 }
   },
-  "required": ["url", "project", "adminTokenFile", "device", "ttlMs", "out"]
+  "required": [
+    "url",
+    "project",
+    "adminTokenFile",
+    "device",
+    "session",
+    "ttlMs",
+    "out"
+  ]
 }

@@ -60,6 +60,9 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       if (path.endsWith("/devices") && res.ok) {
         const data = (await res.clone().json()) as { value: { token: string } };
         secrets.push(data.value.token);
+        if (fault === "missing-envelope") return Response.json({});
+        if (fault === "missing-id")
+          return Response.json({ ok: true, value: {} });
         if (fault === "lost") return new Response(secrets.join(" "));
         if (race) writeFileSync(join(cwd, fault || "race"), "untouched");
       }
@@ -119,6 +122,26 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         out,
       );
 
+    if (process.platform === "darwin") {
+      expect((await provision("device")).error.message).toContain(
+        "Linux or Windows",
+      );
+      expect(calls).toEqual([]);
+      return;
+    }
+    expect(
+      (
+        await run(
+          "provision",
+          "--device",
+          "laptop",
+          "--ttl-ms",
+          "60000",
+          "--out",
+          "missing-session",
+        )
+      ).code,
+    ).not.toBe(0);
     linkSync(join(cwd, "admin"), join(cwd, "alias"));
     expect((await provision("linked")).code).not.toBe(0);
     expect(calls).toEqual([]);
@@ -160,6 +183,8 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     expect((await run("revoke", "--id", id)).code).toBe(0);
     fault = "lost";
     const lost = await provision(fault);
+    for (fault of ["missing-envelope", "missing-id"])
+      expect((await provision(fault)).error.message).toBe(lost.error.message);
     fault = "empty";
     const direct = await run("revoke", "--id", id);
     const empty = await provision(fault);

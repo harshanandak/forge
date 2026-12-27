@@ -64,7 +64,7 @@
       "summary": "Save a private device token. Use a new file. TTL is in milliseconds.",
       "examples": [
         {
-          "command": "forge remote provision https://host.example --project my-project --admin-token-file admin.txt --device laptop --ttl-ms 3600000 --out device.txt"
+          "command": "forge remote provision https://host.example --project my-project --admin-token-file admin.txt --device laptop --session laptop-1 --ttl-ms 3600000 --out device.txt"
         }
       ]
     },
