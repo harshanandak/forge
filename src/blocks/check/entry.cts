@@ -1,7 +1,15 @@
 import type { CryptoService, CatalogServices } from "./services.ts";
-declare const fail: (code: string, message: string) => never;
-function failure(code: string, message: string): never {
-  if (typeof fail === "function") return fail(code, message);
+declare const fail: (
+  code: string,
+  message: string,
+  details?: { repair: string },
+) => never;
+function failure(
+  code: string,
+  message: string,
+  details?: { repair: string },
+): never {
+  if (typeof fail === "function") return fail(code, message, details);
   throw Object.assign(new Error(`${code}: ${message}`), { code });
 }
 function copy<T>(value: T): T {
@@ -2032,13 +2040,21 @@ async function prState(args: Call<PrStateInput>) {
     if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1)) {
       if (
         !address &&
-        /no (?:git )?remotes? (?:found|configured)|none of the git remotes|not a git repository/i.test(
-          result.stderr,
-        )
+        /no (?:git )?remotes? (?:found|configured)/i.test(result.stderr)
+      )
+        failure("INPUT_INVALID", "This project has no Git remote.", {
+          repair: `Run git remote add origin <repository-url> or use forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+        });
+      if (
+        !address &&
+        /none of the git remotes|not a git repository/i.test(result.stderr)
       )
         failure(
           "INPUT_INVALID",
-          `No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+          "GitHub CLI could not identify the repository.",
+          {
+            repair: `Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+          },
         );
       failure(
         "UNAVAILABLE",
