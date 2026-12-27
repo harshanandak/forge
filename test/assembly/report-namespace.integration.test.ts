@@ -1,7 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
+import {
+  initProjectManifest,
+  PROJECT_MANIFEST,
+} from "../../src/assembly/project-manifest.ts";
 import { selectStateNamespace } from "../../src/assembly/state-namespace.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import {
@@ -186,3 +189,82 @@ for (const version of [1, 2])
       await h.close();
     }
   });
+
+test("renaming a report instance in another checkout keeps the admitted copy's records", async () => {
+  const h = await openHarness([]);
+  const configure = (root: string, instance: string) => {
+    stage(root, 2);
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    const source = { path: "./report-probe" };
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { [instance]: { source } },
+      }),
+    );
+    return source;
+  };
+  try {
+    const original = configure(h.root, "original");
+    initProjectManifest(h.root);
+    await seed(LocalState.deviceRecords(h.deviceRoot));
+    const digest = await add(h);
+    done(
+      await relay(h.call.bind(h), "config.grant", {
+        digest,
+        effects: ["inspect:write"],
+      }),
+    );
+    done(await h.call("inspect.save", {}));
+    const other = await openHarness([], {}, { deviceRoot: h.deviceRoot });
+    try {
+      const renamed = configure(other.root, "renamed");
+      copyFileSync(
+        join(h.root, PROJECT_MANIFEST),
+        join(other.root, PROJECT_MANIFEST),
+      );
+      const admitted = await add(other, true);
+      expect(admitted).toBe(digest);
+      expect(await inspect(other)).toEqual({
+        record: "first device",
+        list: ["first device"],
+        history: ["first device"],
+        events: [],
+      });
+      stage(other.root, 2, "second");
+      const second = await add(other);
+      expect(second).not.toBe(digest);
+      expect(await inspect(other)).toEqual(empty);
+      const copy = (value: string, source: typeof original) =>
+        selectStateNamespace(
+          { manifest: { id: legacy }, digest: value, shipped: false },
+          source,
+        );
+      const records = LocalState.deviceRecords(h.deviceRoot);
+      try {
+        const owner = (await records.open(true))!;
+        owner
+          .client(copy(digest, original), actor)
+          .put("row", "original copy", { expectRevision: 0 });
+        owner
+          .client(copy(second, renamed), actor)
+          .put("row", "different copy", { expectRevision: 0 });
+        const namespace = copy(admitted, renamed);
+        expect(namespace).toBe(`~copy/report/${digest.slice(7)}`);
+        expect(
+          owner
+            .client(namespace, actor)
+            .list()
+            .map((row) => row.value),
+        ).toEqual(["original copy"]);
+      } finally {
+        await records.close();
+      }
+    } finally {
+      await other.close();
+    }
+  } finally {
+    await h.close();
+  }
+}, 30_000);
