@@ -18,6 +18,7 @@ test("the list of built-in blocks stays as it is", () => {
     "forge/check",
     "forge/cloud",
     "forge/memory",
+    "forge/mesh",
     "forge/policy",
     "forge/report",
     "forge/serve",
