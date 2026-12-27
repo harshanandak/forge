@@ -16,6 +16,7 @@ import { blockCapture } from "../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { captureBlock } from "../../src/core/catalog/index.ts";
+import * as publicRuntime from "../../src/assembly/runtime.ts";
 import type { BlockSource, ResultEnvelope } from "../../src/generated/types.ts";
 import {
   done,
@@ -364,3 +365,102 @@ test("a development run and an embedded catalog refuse a reserved id too", async
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("block add checks both package pins exactly and removal stays available after drift", async () => {
+  await within(async (h) => {
+    const { folder, spec, digest } = place(
+      h.root,
+      "package",
+      "greeter",
+      "acme/greeter",
+      "greeting",
+    );
+    const pin = { package: spec, version: "1.2.3+saved", digest };
+    const add = () => h.call("block.add", { path: spec });
+    const install = (version: string) =>
+      writeFileSync(join(folder, "package.json"), JSON.stringify({ version }));
+    install(pin.version);
+    configure(h.root, { greeter: pin });
+    expect(code(await add())).toBe("ok");
+    configure(h.root, {
+      greeter: {
+        ...pin,
+        digest: digest.replace(/[a-f0-9]$/, (c) => (c === "0" ? "1" : "0")),
+      },
+    });
+    expect(code(await add())).toBe("INPUT_CONFLICT");
+    configure(h.root, { greeter: pin });
+    install("1.2.3+installed");
+    const result = await add();
+    expect(code(result)).toBe("INPUT_CONFLICT");
+    if (result.ok) throw new Error("expected refusal");
+    for (const value of [spec, pin.version, "1.2.3+installed"])
+      expect(result.error.message).toContain(value);
+    expect(result.error.message).not.toContain(h.root);
+    expect(result.error.repair).toContain("install");
+    expect(
+      h.assembly.catalog.unavailable().find((item) => item.name === "greeter")
+        ?.error.code,
+    ).toBe("INPUT_CONFLICT");
+    expect(code(await h.call("block.remove", { name: "greeter" }))).toBe("ok");
+  });
+}, 10000);
+
+test("the public runtime API honours a package version pin", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-public-pin-"));
+  try {
+    const { folder, spec } = place(
+      root,
+      "package",
+      "greeter",
+      "acme/greeter",
+      "greeting",
+    );
+    writeFileSync(join(folder, "package.json"), '{"version":"1.2.3"}');
+    cpSync(join(folder, "forge.block.json"), join(folder, "block.json"));
+    const { Catalog, TrustStore: Trust, nodeFileCapture } = publicRuntime;
+    for (const block of [
+      publicRuntime.captureBlock(folder, nodeFileCapture),
+      publicRuntime.addBlock(folder, new Trust(), nodeFileCapture).block,
+    ]) {
+      const open = (version: string) => () =>
+        new Catalog(
+          {
+            schemaVersion: "forge.config/1",
+            blocks: { greeter: { source: { package: spec, version } } },
+          },
+          new Map([["greeter", block]]),
+          "1.0.0",
+        );
+      expect(open("1.2.3")).not.toThrow();
+      expect(open("1.2.4")).toThrow("is now 1.2.3");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("a missing or unreadable package version matters only with a version pin", async () => {
+  await within(async (h) => {
+    const { folder, spec } = place(
+      h.root,
+      "package",
+      "greeter",
+      "acme/greeter",
+      "greeting",
+    );
+    for (const text of ["{}", "{", '{"version":42}', undefined]) {
+      const file = join(folder, "package.json");
+      if (text === undefined) rmSync(file);
+      else writeFileSync(file, text);
+      for (const pinned of [false, true]) {
+        configure(h.root, {
+          greeter: { package: spec, ...(pinned ? { version: "1.2.4" } : {}) },
+        });
+        expect(code(await h.call("block.add", { path: spec }))).toBe(
+          pinned ? "INPUT_CONFLICT" : "ok",
+        );
+      }
+    }
+  });
+}, 10000);
