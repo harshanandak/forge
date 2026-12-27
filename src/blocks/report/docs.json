@@ -41,7 +41,7 @@
     },
     "report.promote": {
       "title": "Promote a device report",
-      "summary": "Create or reuse one tracker issue for a device report fingerprint in the pinned debug tracker (requires configure debug first, no per-promote approval; explicitly expose for MCP)."
+      "summary": "Create or reuse one tracker issue for a device report in the pinned debug tracker. Takes a report fingerprint. Requires configure debug first, no per-promote approval; explicitly expose for MCP."
     }
   }
 }
