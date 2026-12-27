@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test, setDefaultTimeout } from "bun:test";
 import { doctor, outcome } from "../../src/assembly/doctor.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
@@ -141,7 +142,7 @@ test("orphan information hides arguments", async () => {
 test("server uses closed input and fresh isolated state", async () => {
   const first = (await probe()).calls[0]!;
   expect(first.stdin).toEndWith("\n");
-  expect(first.env.FORGE_DEVICE_ROOT).toStartWith("/project/.doctor-");
+  expect(first.env.FORGE_DEVICE_ROOT).toStartWith(join("/project", ".doctor-"));
   expect(first.env.HOME).toBe(first.env.FORGE_DEVICE_ROOT);
 });
 test("no available checks is incomplete", () =>
