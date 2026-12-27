@@ -44,7 +44,7 @@ export default {
   "name": "forge-tier1-crypto-test",
   "main": "crypto-test.mjs",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "no_bundle": true
 }
 `;
