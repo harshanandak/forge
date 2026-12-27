@@ -5421,12 +5421,16 @@ const operations: Operations<WorkOperations> = {
       const laneId = laneKey(issueId, input.attempt);
       const existing = findLane(lanes, laneId);
       const worktree = `${slash(trees[0]!.path)}/.worktrees/${issue.id}${input.attempt === undefined ? "" : `-${input.attempt}`}`;
+      const target = pathKey(files.canonicalDirectory(worktree));
       if (
-        saved.lanes.some(
-          (lane) =>
-            pathKey(lane.worktree) === pathKey(worktree) &&
-            laneIdentity(lane) !== laneId,
-        )
+        saved.lanes.some((lane) => {
+          if (laneIdentity(lane) === laneId) return false;
+          try {
+            return pathKey(files.canonicalDirectory(lane.worktree)) === target;
+          } catch {
+            return pathKey(lane.worktree) === pathKey(worktree);
+          }
+        })
       )
         fail("INPUT_CONFLICT", "Worktree path is recorded for another lane");
       const briefFile = `${slash(files.root)}/${relativeBrief}`;
