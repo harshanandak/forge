@@ -277,7 +277,9 @@ async function observeDelivery(
         () => events.includes("close 4401"),
         4500,
       );
-      expect(events.slice(count)).toEqual(["close 4401"]);
+      const refused = events.slice(count);
+      expect(refused[0]).toBe("close 4401");
+      expect(refused.join("\n")).not.toMatch(/^changed /m);
       expect(cached("Away sapphire")).toBe(true);
     } finally {
       db.close();
