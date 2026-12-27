@@ -159,6 +159,10 @@ function selectWork(source) {
   const input = JSON.stringify({ expectRevision: revision, patch });
   cli(["config", "apply", "--input", input]);
 }
+writeFileSync(
+  join(root, ".forge/project.json"),
+  '{"schema":1,"id":"11111111-1111-4111-8111-111111111111"}',
+);
 selectWork({ path: "./work-bytes" });
 const added = cli(["block", "add", "./work-bytes"]);
 assert.equal(added.result.admitted, false);
