@@ -29,9 +29,9 @@ export async function parseFiles(
     file,
     path: mount + "/" + i + "-" + file.path.split("/").at(-1),
   }));
-  // The native parser strips a BOM before computing offsets into the virtual text.
+  const textWithParserOffsets = (text: string) => text.replace(/^\uFEFF/, "");
   const virtual = Object.fromEntries(
-    inputs.map(({ file, path }) => [path, file.text.replace(/^\uFEFF/, "")]),
+    inputs.map(({ file, path }) => [path, textWithParserOffsets(file.text)]),
   );
   virtual[config] = JSON.stringify({
     compilerOptions: {

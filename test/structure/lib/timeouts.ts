@@ -3,7 +3,6 @@ import { member, parseFiles } from "./syntax.ts";
 import type { SourceFile, Violation } from "./repo.ts";
 import { TEST_FILE } from "./repo.ts";
 
-// Other structure guards still use maskLiterals. Timeout checks use syntax only.
 const LINE_END = /[\n\r\u2028\u2029]/;
 const REGEX_PREFIX =
   /(?<=[([{:;,=!&|?}*/%<>^~]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|throw|case|yield|await|typeof|void|delete|in|instanceof))/y;
