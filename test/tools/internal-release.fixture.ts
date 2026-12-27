@@ -49,7 +49,7 @@ export function fixture() {
   const bin = join(home, "bin folder");
   const caller = join(home, "caller's folder");
   for (const folder of [root, bin, caller])
-    mkdirSync(folder, { recursive: true });
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
   const system = windows
     ? [`${process.env.SystemRoot}\\System32`]
     : ["/usr/bin", "/bin"];
