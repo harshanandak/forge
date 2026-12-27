@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { readProject } from "../../../src/core/config/store.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -21,6 +22,42 @@ function project(options: Parameters<typeof makeProject>[0] = {}): Fixture {
 afterEach(() => {
   for (const made of open.splice(0)) made.cleanup();
 });
+
+for (const existing of [false, true]) {
+  test(`publish preserves a concurrent edit (existing=${existing})`, () => {
+    const p = project({
+      files: (real) => ({
+        ...real,
+        write(path, bytes, ...expected) {
+          writeFileSync(join(p.root, path), "# manual");
+          real.write(path, bytes, ...expected);
+        },
+      }),
+    });
+    if (existing)
+      p.env.files.createExclusive(
+        ".forge/config.yaml",
+        new TextEncoder().encode("# initial"),
+      );
+    const expectRevision = p.config.show().revision;
+    const failure = failureOf(() =>
+      p.config.apply({
+        patch: [{ op: "set", path: "check.commands.test", value: "make test" }],
+        expectRevision,
+      }),
+    );
+    expect(failure?.code).toBe("REVISION_CONFLICT");
+    expect(p.read()).toBe("# manual");
+  }, 30000);
+}
+
+test("config read errors omit the project root", () => {
+  const p = project();
+  p.env.files.write(".forge/config.yaml", new TextEncoder().encode(BROKEN));
+  const error = readProject({ ...p.env, projectRoot: p.root }).unreadable;
+  expect(error?.message).toContain(".forge/config.yaml");
+  expect(error?.message).not.toContain(p.root);
+}, 30000);
 
 describe("sparse edits (behaviours kept from the old config writer)", () => {
   for (const value of ["invalid", [], null]) {

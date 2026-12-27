@@ -12,10 +12,11 @@ import type {
   DeviceUpstream,
 } from "../../cloud/src/auth/device-browser.ts";
 import { prepareReceipt } from "../../cloud/src/command-write.ts";
+import { promoteV3 } from "../../cloud/src/v3-promote.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { receiptScope } from "../../cloud/src/issue-request-id.ts";
-import { readV3Value, viewV3 } from "../../cloud/src/v3-store.ts";
+import { PAGE_BYTES, readV3Value, viewV3 } from "../../cloud/src/v3-store.ts";
 import {
   type ApprovalFields,
   approvalPayloadDigest,
@@ -498,6 +499,33 @@ test("an approved promotion writes the pinned frame outcome and generation two r
   });
 });
 
+test("promotion checks device and session again as defence in depth after approval binding", async () => {
+  const { f, token, approval } = await approved();
+  using _db = f.db;
+  const db = writableStore(f.storage);
+  const seal = f.seal();
+  for (const mismatch of [{ device: "other" }, { session: "other" }]) {
+    expect(() =>
+      promoteV3({
+        db,
+        seal,
+        image: recovered(db, seal),
+        project: "a",
+        admit: Project.admitLeaseRequest,
+        now: base,
+        token: {
+          ...tokenBody,
+          id: token.id,
+          expiresAt: base + HOUR,
+          ...mismatch,
+        },
+        policyIdentity: fieldsOf(approval).policyIdentity,
+        approval: approval.id,
+      }),
+    ).toThrow("The promotion approval belongs to another device session");
+  }
+});
+
 test("a binding mismatch refuses the promotion and writes nothing", async () => {
   const rotated = await approved();
   using _rotated = rotated.f.db;
@@ -587,7 +615,41 @@ test("a promotion approval that is pending denied spent or expired is refused", 
   );
 });
 
-test("a concurrent double promote promotes exactly once", async () => {
+test("promotion leaves an oversized activation body in storage", async () => {
+  const { f, token, approval } = await approved();
+  using _db = f.db;
+  const query = f.storage.sql.exec.bind(f.storage.sql);
+  let projected: unknown;
+  f.storage.sql.exec = (sql, ...args) => {
+    if (!sql.includes("FROM cloud_v3_commits WHERE sequence=?"))
+      return query(sql, ...args);
+    f.db.run("UPDATE cloud_v3_commits SET body=?", [
+      " ".repeat(PAGE_BYTES + 1),
+    ]);
+    const rows = query(sql, ...args).toArray();
+    projected = rows[0]?.body;
+    return { toArray: () => rows };
+  };
+  const reply = await promote(f, token.token, approval.id);
+  expect(projected === null).toBe(true);
+  expect(reply.body.error?.code).toBe("UNAVAILABLE");
+});
+
+test("an approval already spent at the conditional update rolls back the promotion and root", async () => {
+  const { f, token, approval } = await approved();
+  using _db = f.db;
+  const before = [rootBody(f), commitRows(f), approvalRows(f)];
+  f.db.run(`CREATE TRIGGER spend_first AFTER UPDATE ON cloud_v3_root
+    BEGIN UPDATE cloud_v3_approvals SET status='spent'; END`);
+  const reply = await promote(f, token.token, approval.id);
+  expect(reply.body.error).toMatchObject({
+    code: "UNAVAILABLE",
+    message: "Cloud v3 approval storage is unavailable",
+  });
+  expect([rootBody(f), commitRows(f), approvalRows(f)]).toEqual(before);
+});
+
+test("a concurrent duplicate promotion replays the first outcome", async () => {
   const { f, token, approval } = await approved();
   using _db = f.db;
   const [a, b] = await Promise.all([

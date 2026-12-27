@@ -1,3 +1,4 @@
+import { processStartTime } from "../adapters/process/index.ts";
 import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 import { isValidHostId } from "../contract/scope-binding.ts";
 import {
@@ -273,7 +274,7 @@ export function openCloudFiles(
           },
         }
       : undefined);
-  return createDeviceFiles(home, host, "cloud");
+  return createDeviceFiles(home, host, "cloud", processStartTime);
 }
 
 /** Parse and check the Worker's credential string; the token is never quoted in a failure. */

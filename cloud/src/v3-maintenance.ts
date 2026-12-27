@@ -363,7 +363,10 @@ const snapshotOf = (
   }
 };
 
-const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
+const idleCheckpointAt = (
+  snapshot: Snapshot | undefined,
+  now: number,
+): number | null => {
   if (
     snapshot === undefined ||
     snapshot.activation ||
@@ -371,7 +374,9 @@ const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
     snapshot.newestCommitTime === null
   )
     return null;
-  return snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
+  return snapshot.newestCommitTime > now + V3_IDLE_CHECKPOINT_MS
+    ? now
+    : snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
 };
 
 const checkpointIsDue = (
@@ -379,7 +384,7 @@ const checkpointIsDue = (
   now: number,
 ): boolean => {
   if (snapshot === undefined || snapshot.activation) return false;
-  const idleAt = idleCheckpointAt(snapshot);
+  const idleAt = idleCheckpointAt(snapshot, now);
   return (
     snapshot.growthPending ||
     snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
@@ -393,7 +398,7 @@ const checkpointDuty: Duty = {
   due: ({ snapshot, now }) => checkpointIsDue(snapshot, now),
   blocked: ({ storage }) => checkpointRunning(storage),
   nextAt: ({ snapshot, now }) => {
-    const idleAt = idleCheckpointAt(snapshot);
+    const idleAt = idleCheckpointAt(snapshot, now);
     return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
   },
   run: async (context) => {
@@ -663,7 +668,11 @@ export async function checkpointArmAt(input: {
   const entry = state[CHECKPOINT];
   if (entry !== undefined && entry.until > input.now) return null;
   if (checkpointDuty.blocked?.(context) === true) return null;
-  if (checkpointDuty.due(context)) return input.now + V3_ARM_FLOOR_MS;
+  const writeTime = Math.max(
+    input.now,
+    snapshot?.newestCommitTime ?? input.now,
+  );
+  if (checkpointIsDue(snapshot, writeTime)) return input.now + V3_ARM_FLOOR_MS;
   return snapshot !== undefined && !snapshot.activation && snapshot.tailRows > 0
     ? input.now + V3_IDLE_CHECKPOINT_MS
     : null;
