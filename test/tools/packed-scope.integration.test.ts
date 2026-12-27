@@ -48,6 +48,10 @@ function compilerInputs(...args: string[]): string[] {
     );
 }
 
+test("a change that packs nothing is classified although a cloud file holds long encoded text", () => {
+  expect(packed("docs/reference/cloud.md")).toBe(false);
+}, 30_000);
+
 test("every compiled file outside src and every cloud file a packed test uses selects the packed tests, and no other cloud file does", () => {
   expect(packageJson.scripts.build).toBe(
     projects.map((project) => `tsc -p ${project}`).join(" && "),
