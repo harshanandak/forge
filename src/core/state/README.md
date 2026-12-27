@@ -86,7 +86,7 @@ source keys. Record namespaces keep their names, and older builds ignore the not
   at a terminal can allow the new one; both can then use the records.
 - Records without a note stay readable, and reading writes nothing. `block admit` counts them.
 - Without `.forge/project.json`, project records can be read but not written. A package can still use
-  device-wide records; a folder block can only read them.
+  device-wide records; a folder block can only read them, and only while no note names another source.
 - A read of another project follows that project's note. One folder source there admits any folder block.
 - The artifact store on this device follows the same note.
 - Built-in blocks are not checked. `block remove` keeps the note.

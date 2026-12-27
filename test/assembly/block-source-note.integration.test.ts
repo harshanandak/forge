@@ -296,7 +296,7 @@ for (const source of [A, FOLDER])
     });
   });
 
-test("device-wide storage without a project id works for a package, and a folder only reads", async () => {
+test("device-wide storage without a project id works for a package, and a folder cannot read what the package saved", async () => {
   await sandbox(async ({ open, deviceRoot }) => {
     const device = { contexts: ["device"] } as const;
     const project = open("one");
@@ -306,11 +306,25 @@ test("device-wide storage without a project id works for a package, and a folder
       [`device:${ID}`]: ["package:notes-a"],
     });
     project.use(FOLDER, device);
-    expect(done(await project.call("notes.read-device", row)).value).toBe(
-      "from a",
-    );
+    expect(await project.call("notes.read-device", row)).toMatchObject({
+      error: {
+        code: "BLOCK_SOURCE_CHANGED",
+        message: expect.stringContaining("package notes-a") as string,
+        repair: "Run forge project init, then retry.",
+      },
+    });
     expect(await project.call("notes.save-device", row)).toMatchObject(
       NO_IDENTITY,
+    );
+    const asked = await project.call("block.admit", {
+      digest: await project.digest(FOLDER),
+    });
+    expect(JSON.stringify(asked)).toContain(
+      "cannot use records on this device",
+    );
+    await forgetNotes(deviceRoot);
+    expect(done(await project.call("notes.read-device", row)).value).toBe(
+      "from a",
     );
   });
 });

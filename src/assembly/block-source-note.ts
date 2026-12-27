@@ -18,6 +18,8 @@ const VERSION = "forge.block-sources/1";
 const PROJECT_ONLY =
   /^forge\.(?:project-state|device-project-state|artifact-store)@/;
 
+const NAME_PROJECT = "Run forge project init, then retry.";
+
 export type NoteScope = "project" | "device";
 type Block = Pick<CapturedBlock, "digest" | "shipped" | "manifest">;
 interface Note {
@@ -118,13 +120,13 @@ function refusal(
   block: Block,
   use: Use,
 ): { readonly error?: ForgeError; readonly noted: boolean } {
-  if (use.key === undefined || use.source === undefined)
-    return { noted: false };
+  if (use.key === undefined) return { noted: false };
   const note = readNote(owner, use.key);
   const noted = note.sources.length > 0;
-  return noted && !note.sources.includes(use.source)
-    ? { noted, error: sourceChanged(block, use, note, allowHere(block)) }
-    : { noted };
+  if (!noted || (use.source && note.sources.includes(use.source)))
+    return { noted };
+  const repair = use.source ? allowHere(block) : NAME_PROJECT;
+  return { noted, error: sourceChanged(block, use, note, repair) };
 }
 
 export async function checkBlockSource(options: {
@@ -146,7 +148,7 @@ export async function checkBlockSource(options: {
   const { key, source: from } = use;
   if (claim && (key === undefined || from === undefined))
     refuse("UNAVAILABLE", "This project has no identity yet", {
-      repair: "Run forge project init, then retry.",
+      repair: NAME_PROJECT,
     });
   const settled = (owner: StateOwner | undefined) => {
     const { error, noted } = refusal(owner, block, use);
@@ -247,8 +249,11 @@ export async function planSourceApproval(
       const where = scope === "device" ? "on this device" : "in this project";
       const id = block.manifest.id;
       if (use.key === undefined || use.source === undefined) {
+        const can = refusal(owner, block, use).error
+          ? "cannot use"
+          : "can read but not save";
         texts.add(
-          `This project has no identity yet, so ${id} can read but not save records ${where} until you run forge project init.`,
+          `This project has no identity yet, so ${id} ${can} records ${where} until you run forge project init.`,
         );
         continue;
       }
