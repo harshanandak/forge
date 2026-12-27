@@ -10,6 +10,12 @@ data directory. Enable the builtin `forge/serve` block, then:
   issues a device token.
 - `forge serve device revoke --data-dir <dir> --project <id> --id <token-id>`
   revokes one.
+- `forge serve device requests --data-dir <dir> --project <id>` lists the
+  device requests waiting for a decision; it writes nothing.
+- `forge serve device approve --data-dir <dir> --project <id> --id <request-id> --fingerprint <fingerprint>`
+  approves one. Compare the fingerprint with the one shown on the new device.
+- `forge serve device deny --data-dir <dir> --project <id> --id <request-id>`
+  denies one.
 - `forge serve start --data-dir <dir> --port <port>` serves until interrupted.
 - `forge serve backup --data-dir <dir> --out <dir>` snapshots the registry and
   project databases with a SHA-256 manifest; offline only.
