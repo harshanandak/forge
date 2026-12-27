@@ -63,10 +63,26 @@ const snippets = {
         if (readOnly) return db;
         const device = path.endsWith("records.sqlite");
         const label = device ? "device" : "project";
-        const exec = db.exec.bind(db);
-        db.exec = (sql) => sql === "COMMIT"
-          ? timed(label + " commit", () => exec(sql))
-          : exec(sql);
+        const execute = db.exec.bind(db);
+        db.exec = (sql) => {
+          if (path.endsWith("authority.lock") && sql === "BEGIN IMMEDIATE") {
+            const start = Date.now();
+            const phase = "project authority BEGIN ";
+            globalThis.boardTiming(phase + "start " + start);
+            try {
+              const result = execute(sql);
+              globalThis.boardTiming(phase + "acquired after " + (Date.now() - start) + " ms");
+              return result;
+            } catch (error) {
+              const busy = error?.errcode === 5 || error?.errno === 5 || error?.code === "SQLITE_BUSY";
+              globalThis.boardTiming(phase + (busy ? "busy" : "failed") + " after " + (Date.now() - start) + " ms");
+              throw error;
+            }
+          }
+          return sql === "COMMIT"
+          ? timed(label + " commit", () => execute(sql))
+          : execute(sql);
+        };
         if (device) {
           devices.add(db);
           const close = db.close.bind(db);
