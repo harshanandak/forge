@@ -67,6 +67,12 @@
       "pattern": "^[a-z0-9][a-z0-9._:/-]*$",
       "description": "A label that groups notes, for example repo:forge."
     },
+    "ValidTo": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$",
+      "maxLength": 24,
+      "description": "Strict UTC ISO-8601 timestamp when the note becomes softly superseded."
+    },
     "Tag": {
       "type": "string",
       "minLength": 1,
@@ -125,6 +131,9 @@
       "properties": {
         "text": { "$ref": "defs.json#/$defs/Untrusted" },
         "scope": { "$ref": "defs.json#/$defs/Scope" },
+        "validTo": {
+          "anyOf": [{ "$ref": "defs.json#/$defs/ValidTo" }, { "type": "null" }]
+        },
         "kind": {
           "type": "string",
           "enum": ["note", "brainstorm"]
@@ -191,6 +200,9 @@
         },
         "scope": {
           "$ref": "defs.json#/$defs/Scope"
+        },
+        "validTo": {
+          "$ref": "defs.json#/$defs/ValidTo"
         },
         "kind": {
           "type": "string",

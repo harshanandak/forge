@@ -49,6 +49,7 @@
       "additionalProperties": false,
       "required": ["size", "candidates"],
       "properties": {
+        "chosenWithoutUsage": { "type": "boolean" },
         "snapshotAt": {
           "type": "string"
         },

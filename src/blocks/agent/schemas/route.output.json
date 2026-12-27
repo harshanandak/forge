@@ -40,6 +40,17 @@
       "type": "string",
       "minLength": 1
     },
+    "chosenWithoutUsage": { "type": "boolean" },
+    "unknownCandidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "providerInstanceId": { "type": "string" },
+          "model": { "type": "string" }
+        }
+      }
+    },
     "quota": {
       "type": "object",
       "additionalProperties": true

@@ -39,7 +39,7 @@ export function localForgeCommand(args: readonly string[]): string {
   return ["npx", "forge", ...args.map(quoteArgument)].join(" ");
 }
 
-function quoteArgument(value: string): string {
+export function quoteArgument(value: string): string {
   return /^[\w@%+=:,./-]+$/.test(value)
     ? value
     : `'${value.replaceAll("'", `'\\''`)}'`;
