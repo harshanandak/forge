@@ -283,4 +283,6 @@ The verified receipt stays on the pending record for the same ID. It expires aft
 
 Run `forge owner enforce --on` with your passphrase to require signatures. A refusal gives the request in words and the command to sign. After signing, you or an agent can retry the same input with `"approval":{"request":"<requestId>"}`. Forge checks the current key, operation, arguments, effects, device and project and spends the receipt before the change. A failed change can require a new request. Chat replies, terminal confirmations and owner.json alone no longer grant authority. Withdrawals and revocations remain available.
 
+Foreground approvals use the same store and retry. Their binding also covers the request in words, including details derived from current settings. This lets an agent finish a signed mesh trust or device approval without obtaining the passphrase. Report sharing records signed consent when enforcement is on. The owner key commands themselves always require an attended terminal.
+
 Use `forge owner enforce --off` with your passphrase to restore ordinary approvals. If you lost the key, revoke it first, then run `forge owner enforce --off --lost` and confirm that unsigned approvals will work again.

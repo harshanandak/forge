@@ -16,7 +16,7 @@
     "enabled": { "type": "boolean" },
     "revision": { "type": "integer", "minimum": 0 },
     "policyVersion": { "const": 2 },
-    "confirmation": { "enum": ["attended-code", null] },
+    "confirmation": { "enum": ["attended-code", "signed", null] },
     "consentAt": { "type": ["number", "null"], "minimum": 0 },
     "reason": {
       "enum": [

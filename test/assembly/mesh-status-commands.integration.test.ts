@@ -273,3 +273,27 @@ test("a device that trusts nobody cannot ask", async () => {
     error: { code: "INPUT_INVALID" },
   });
 });
+
+import { requireSignature } from "../fixtures/require-signature.ts";
+test("signed mesh trust binds the exact peer and allows the agent retry", async () => {
+  await key(desk, "desk", "hub");
+  const sign = requireSignature(desk.root, fleet.folder);
+  const input = { name: "laptop", role: "worker", key: other };
+  const call = (extra: object) =>
+    desk.run(
+      "mesh",
+      "trust",
+      "--input",
+      JSON.stringify({ ...input, ...extra }),
+    );
+  const approval = await sign(await call({}));
+  desk.env.FORGE_HARNESS = "codex";
+  expect(await call({ approval, role: "hub" })).toHaveProperty(
+    "error.code",
+    "APPROVAL_REQUIRED",
+  );
+  expect(await call({ approval })).toMatchObject({
+    ok: true,
+    result: { saved: "added" },
+  });
+}, 30000);

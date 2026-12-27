@@ -83,6 +83,11 @@ export function consumeOwnerApproval(
   op: string,
   input: unknown,
 ): boolean {
+  if (signedEvidence(approval) && object(input)?.approval !== undefined) {
+    const fields = { ...object(input) };
+    delete fields.approval;
+    input = fields;
+  }
   const binding = proofs.get(approval)?.operation;
   if (binding === undefined || binding !== operationBinding(op, input))
     return false;
@@ -104,7 +109,9 @@ export function consumeSharingApproval(
   const evidence = proofs.get(approval);
   if (
     evidence === undefined ||
-    (enabling && evidence.method !== "attended-code") ||
+    (enabling &&
+      evidence.method !== "attended-code" &&
+      evidence.method !== "signed") ||
     !consumeOwnerApproval(approval, op, input)
   )
     return undefined;
@@ -144,13 +151,23 @@ export interface RelayingSession {
   id: string;
   pid: number;
 }
+type OwnerKeys = ReturnType<typeof import("./owner-key.ts").ownerKeys>;
+export async function enforcedKeys(
+  deviceRoot: string,
+): Promise<OwnerKeys | undefined> {
+  if (!inspect(join(deviceRoot, "owner"))) return;
+  const { ownerKeys } = await import("./owner-key.ts");
+  const keys = ownerKeys(deviceRoot);
+  return keys.enforced(() => keys);
+}
 export async function enforcedApproval(
   options: Parameters<typeof ownerApproval>[0],
+  active?: OwnerKeys,
 ): Promise<OwnerApproval | undefined> {
-  if (!inspect(join(options.deviceRoot, "owner"))) return;
+  if (!active && !inspect(join(options.deviceRoot, "owner"))) return;
   const { ownerKeys } = await import("./owner-key.ts");
   const { verifyPending } = await import("./owner-sign.ts");
-  return ownerKeys(options.deviceRoot).enforced((keys) =>
+  return (active ?? ownerKeys(options.deviceRoot)).enforced((keys) =>
     ownerApproval({
       ...options,
       verify: (expected, now) =>
@@ -168,6 +185,7 @@ export function ownerApproval(options: {
   ask: string;
   displayAsk?: string;
   expectedQuote?: string;
+  bindAsk?: boolean;
   verify?: (
     expected: import("../core/trust/human-receipt.ts").HumanApproval,
     now: number,
@@ -178,7 +196,10 @@ export function ownerApproval(options: {
   now?: () => number;
 }): OwnerApproval {
   const { approval: evidence, ...input } = options.input;
-  const binding = requestBinding({ ...options, input });
+  const binding = requestBinding({
+    ...options,
+    input: options.bindAsk ? { input, ask: options.ask } : input,
+  });
   const now = (options.now ?? Date.now)();
   if (evidence === undefined || options.verify) {
     const effects =

@@ -214,6 +214,7 @@ import {
   memoryOwnerOp,
   ownerApproval,
   enforcedApproval,
+  enforcedKeys,
   signedEvidence,
 } from "./approval.ts";
 import {
@@ -975,8 +976,27 @@ async function assemble(
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     ask: string,
     displayAsk: string,
+    effects: readonly string[],
     signal?: AbortSignal,
+    signatureOnly = false,
+    bindAsk = true,
   ) {
+    const keys = await enforcedKeys(deviceRoot);
+    if (keys) {
+      const { direct } = await openApproval(request);
+      checkCancellation(signal);
+      const proof = await enforcedApproval(
+        { ...direct, ask, displayAsk, effects, bindAsk },
+        keys,
+      );
+      if (!proof)
+        refuse(
+          "APPROVAL_REQUIRED",
+          "Owner enforcement changed. Retry the operation.",
+        );
+      return proof;
+    }
+    if (signatureOnly) return;
     const { stdin, stderr } = tty();
     if (!attendedTerminal(process.env, stdin, stderr)) return undefined;
     const confirmed = await confirm(request.op, displayAsk, signal);
@@ -994,11 +1014,11 @@ async function assemble(
     displayAsk: string,
     relayedOnly = false,
     expectedQuote?: string,
-    privateFailure = false,
+    withdrawingSharing = false,
   ) {
-    const { direct, input } = await openApproval(request, privateFailure);
+    const { direct, input } = await openApproval(request, withdrawingSharing);
     checkCancellation(signal);
-    if (request.op !== "block.revoke" && request.op !== "report.share") {
+    if (request.op !== "block.revoke" && !withdrawingSharing) {
       const proof = await enforcedApproval({
         ...direct,
         effects,
@@ -4288,8 +4308,15 @@ async function assemble(
                   deviceRoot,
                   noteUpgrade,
                   openBlockTrust,
-                  attendedApproval: (ask, displayAsk = ask) =>
-                    attendedApproval(request, ask, displayAsk, signal),
+                  attendedApproval: (ask, displayAsk = ask, signatureOnly) =>
+                    attendedApproval(
+                      request,
+                      ask,
+                      displayAsk,
+                      target!.declaration.effects,
+                      signal,
+                      signatureOnly,
+                    ),
                 },
                 signal,
               );
@@ -4430,8 +4457,11 @@ async function assemble(
             ? record(request.input)
             : undefined;
         const enablingSharing = sharingInput?.mode === "on";
-        if (enablingSharing) {
-          if (mcp) requireSharingTerminal();
+        if (enablingSharing && mcp) requireSharingTerminal();
+        const sharingKeys = enablingSharing
+          ? await enforcedKeys(deviceRoot)
+          : undefined;
+        if (enablingSharing && !sharingKeys) {
           if (Object.hasOwn(sharingInput, "approval"))
             refuse(
               "INPUT_INVALID",
@@ -5706,7 +5736,10 @@ async function assemble(
               request,
               memoryOwnerAsk(target.declaredOp!, request.input),
               memoryOwnerDisplayAsk(target.declaredOp!, request.input),
+              target.declaration.effects,
               signal,
+              false,
+              false,
             )
           )
             request = {
@@ -5761,7 +5794,19 @@ async function assemble(
             input: { ...binding, approval: input.approval },
           };
           let proof;
-          if (enablingSharing) {
+          if (sharingKeys) {
+            const { direct } = await openApproval(approvalRequest, true);
+            checkCancellation(configureSignal);
+            proof = await enforcedApproval(
+              {
+                ...direct,
+                ask: setting.ask,
+                effects: target!.declaration.effects,
+              },
+              sharingKeys,
+            );
+            if (!proof) requireSharingTerminal();
+          } else if (enablingSharing) {
             const confirmation = await codeConfirmation(
               setting.ask,
               (text, code, deadline) =>

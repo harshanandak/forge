@@ -4,6 +4,7 @@ import {
   postToolUse,
   stopHook,
 } from "./orientation.ts";
+import { enforcedKeys } from "../approval.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -732,8 +733,9 @@ async function apply(
       };
     };
 
-    let prepared = prepare(nonInteractive);
-    if (!nonInteractive) {
+    const unattended = nonInteractive && !(await enforcedKeys(deviceRoot));
+    let prepared = prepare(unattended);
+    if (!unattended) {
       await requireApproval(
         approve,
         `Apply agent-config profile "${prepared.profile}" at revision ${prepared.verified.revision} with digest ${prepared.verified.digest}.`,

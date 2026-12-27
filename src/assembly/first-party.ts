@@ -48,6 +48,7 @@ export type ForegroundHandler = (
     attendedApproval?: (
       ask: string,
       displayAsk?: string,
+      signatureOnly?: boolean,
     ) => Promise<OwnerApproval | undefined>;
   },
   signal?: AbortSignal,

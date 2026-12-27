@@ -3,7 +3,7 @@ import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse, type OwnerApproval } from "../core/trust/index.ts";
 import type { BatchEntry } from "../ports/state.ts";
 import { record } from "../surface/dispatch.ts";
-import { consumeSharingApproval } from "./approval.ts";
+import { consumeSharingApproval, signedEvidence } from "./approval.ts";
 import {
   SHARING_CLOCK_KEY,
   sharingClockValue,
@@ -49,7 +49,7 @@ type Install = { secret: string; epoch: number; startDay: number };
 
 interface SharingState {
   enabled: boolean;
-  confirmation: "attended-code" | null;
+  confirmation: "attended-code" | "signed" | null;
   consentAt: number | null;
   revision: number;
   install: Install | undefined;
@@ -87,7 +87,8 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
   const enabled =
     fields?.enabled === true &&
     fields.policyVersion === SHARING_POLICY_VERSION &&
-    fields.confirmation === "attended-code" &&
+    (fields.confirmation === "attended-code" ||
+      fields.confirmation === "signed") &&
     fields.origin === SHARING_ORIGIN &&
     typeof consentAt === "number" &&
     Number.isInteger(sharingDay(consentAt)) &&
@@ -121,7 +122,8 @@ export function currentSharing(owner: StateOwner | undefined): SharingState {
   )
     return {
       enabled: true,
-      confirmation: "attended-code",
+      confirmation:
+        fields.confirmation === "signed" ? "signed" : "attended-code",
       consentAt,
       revision,
       install: { secret, epoch: revision, startDay },
@@ -203,6 +205,7 @@ export async function prepareReportSharing(
     binding,
     ask,
     async apply(proof: OwnerApproval) {
+      const confirmation = signedEvidence(proof) ? "signed" : "attended-code";
       const consentDigest = consumeSharingApproval(proof, op, binding, enabled);
       if (consentDigest === undefined)
         refuse(
@@ -227,7 +230,7 @@ export async function prepareReportSharing(
             origin: SHARING_ORIGIN,
             consentAt: now,
             consentDigest,
-            ...(enabled ? { confirmation: "attended-code" } : {}),
+            ...(enabled ? { confirmation } : {}),
           },
         };
         const clock = owner.get(SHARING_NAMESPACE, SHARING_CLOCK_KEY);

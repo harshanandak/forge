@@ -4,6 +4,14 @@
   "additionalProperties": false,
   "required": ["name", "role", "key"],
   "properties": {
+    "approval": {
+      "type": "object",
+      "required": ["request"],
+      "properties": {
+        "request": { "type": "string", "pattern": "^[a-f0-9-]{36}$" }
+      },
+      "additionalProperties": false
+    },
     "name": {
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"

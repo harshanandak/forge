@@ -323,6 +323,16 @@ const ownerHandler = (
 ): ForegroundHandler => {
   const run = projectHandler(execute);
   return async (...call) => {
+    const [request, target, paths] = call;
+    if (
+      target.declaredOp === "serve.device-approve" &&
+      !request.dryRun &&
+      !validateWithSchema(target.inputSchema, request.input, "redacted").length
+    ) {
+      const args = request.input as Record<string, unknown>;
+      const ask = `Approve device request ${String(args.id)} with fingerprint ${String(args.fingerprint)} for project ${String(args.project)} in ${String(args.dataDir)}?`;
+      if (await paths.attendedApproval?.(ask, ask, true)) return run(...call);
+    }
     if (agentSession(process.env))
       refuse(
         "HUMAN_REQUIRED",

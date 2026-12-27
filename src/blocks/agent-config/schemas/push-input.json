@@ -3,6 +3,14 @@
   "additionalProperties": false,
   "required": ["message"],
   "properties": {
+    "approval": {
+      "type": "object",
+      "required": ["request"],
+      "properties": {
+        "request": { "type": "string", "pattern": "^[a-f0-9-]{36}$" }
+      },
+      "additionalProperties": false
+    },
     "message": {
       "type": "string",
       "minLength": 1,

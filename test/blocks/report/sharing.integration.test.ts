@@ -1136,3 +1136,18 @@ test("MCP exposes sharing reads and guards the consent write", async () => {
     expect(await rows(f)).toEqual([]);
   });
 });
+
+import { requireSignature } from "../../fixtures/require-signature.ts";
+test("signed report sharing replaces the typed code and leaves withdrawal available", async () => {
+  using f = reportFixture();
+  const sign = requireSignature(f.device, f.root);
+  await f.withAssembly(async ({ cli }) => {
+    const refusal = (await person(() => share(cli, "on"))).envelope;
+    const approval = await sign(refusal);
+    expect(ok((await share(cli, "on", approval)).envelope).enabled).toBe(true);
+    expect(ok((await cli(["report", "sharing"])).envelope).confirmation).toBe(
+      "signed",
+    );
+    await consent(cli, "off");
+  });
+}, 30000);

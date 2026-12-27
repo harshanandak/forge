@@ -588,3 +588,37 @@ check("agents and MCP clients can't list or decide requests", async (forge) => {
   expect(await forge.saved()).toEqual(before);
   expect((await forge.list()).map((request) => request.id)).toEqual([id]);
 });
+
+import { requireSignature } from "../fixtures/require-signature.ts";
+check(
+  "signed device approval binds the fingerprint and allows the agent retry",
+  async (forge) => {
+    const { id } = await forge.ask();
+    const { fingerprint } = (await forge.list())[0]!;
+    const input = { id, fingerprint, project, dataDir: forge.dataDir };
+    const signRequest = requireSignature(
+      join(forge.root, "device"),
+      forge.root,
+    );
+    const call = async (extra: object) =>
+      JSON.parse(
+        (
+          await forge.cli(
+            "serve",
+            "device",
+            "approve",
+            "--input",
+            JSON.stringify({ ...input, ...extra }),
+            "--json",
+          )
+        ).stdout,
+      ) as ResultEnvelope;
+    const approval = await signRequest(await call({}));
+    process.env.FORGE_HARNESS = "codex";
+    expect(await call({ approval, fingerprint: "different" })).toHaveProperty(
+      "error.code",
+      "APPROVAL_REQUIRED",
+    );
+    expect(await call({ approval })).toHaveProperty("ok", true);
+  },
+);

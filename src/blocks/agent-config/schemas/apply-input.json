@@ -2,6 +2,14 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "approval": {
+      "type": "object",
+      "required": ["request"],
+      "properties": {
+        "request": { "type": "string", "pattern": "^[a-f0-9-]{36}$" }
+      },
+      "additionalProperties": false
+    },
     "profile": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$",

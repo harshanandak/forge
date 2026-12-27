@@ -1,6 +1,14 @@
 {
   "type": "object",
   "properties": {
+    "approval": {
+      "type": "object",
+      "required": ["request"],
+      "properties": {
+        "request": { "type": "string", "pattern": "^[a-f0-9-]{36}$" }
+      },
+      "additionalProperties": false
+    },
     "scope": { "type": "string", "pattern": "^[a-z][a-z0-9._:/-]{0,127}$" },
     "for": { "type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h|d)$" }
   },
