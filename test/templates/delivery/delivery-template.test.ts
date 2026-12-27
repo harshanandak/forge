@@ -19,6 +19,7 @@ import {
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { GENERATED_MARKER, lintSkill } from "../../../src/surface/skills.ts";
 import { openHarness } from "../../blocks/memory/lib.ts";
+import { serveListed } from "../../support/shipped-blocks.ts";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const SKILLS = [
@@ -212,6 +213,7 @@ test("shipped delivery can be removed by its import alias or id", async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-delivery-remove-"));
     try {
       mkdirSync(join(root, ".forge"));
+      writeNodeProject(root);
       const path = join(root, ".forge/config.yaml");
       writeFileSync(
         path,
@@ -287,12 +289,6 @@ async function open<T>(
   }
 }
 
-/**
- * A fresh project that imported the shipped delivery template by name, as a user does; its skills
- * are read from the package. Built-in entries exist only in a build, so each imported block
- * instance is pointed at a copy of the shipped block with a stub entry; listing never runs it.
- * The installed-package journey is packed.integration.test.ts.
- */
 async function withDelivery(
   run: (
     root: string,
@@ -314,13 +310,19 @@ async function withDelivery(
 }
 
 let seed: string | undefined;
+let stages: string | undefined;
+let release: (() => void) | undefined;
 
-async function buildSeed(built: string): Promise<void> {
+function writeNodeProject(root: string): void {
   writeFileSync(
-    join(built, "package.json"),
+    join(root, "package.json"),
     JSON.stringify({ name: "p", scripts: { test: "node test.js" } }),
   );
-  writeFileSync(join(built, "package-lock.json"), '{"lockfileVersion":3}');
+  writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}');
+}
+
+async function buildSeed(built: string): Promise<void> {
+  writeNodeProject(built);
   mkdirSync(join(built, ".forge"));
   writeFileSync(
     join(built, ".forge/config.yaml"),
@@ -333,32 +335,17 @@ async function buildSeed(built: string): Promise<void> {
         expectRevision: "",
       }),
     ).toMatchObject({ ok: true });
-    for (const name of ["accounts", "work", "memory", "check", "agent"]) {
-      const target = join(built, "blocks", name);
-      cpSync(join(repo, "src/blocks", name), target, { recursive: true });
-      const { entry } = JSON.parse(
-        readFileSync(join(target, "forge.block.json"), "utf8"),
-      ) as { entry: string };
-      writeFileSync(join(target, entry), "module.exports={};");
-      expect(
-        await call("config.apply", {
-          patch: [
-            {
-              op: "set",
-              path: `/blocks/${name}/source`,
-              value: { path: `./blocks/${name}` },
-            },
-          ],
-          expectRevision: "",
-        }),
-      ).toMatchObject({ ok: true });
-    }
   });
   rmSync(join(built, "device"), { recursive: true, force: true });
   rmSync(join(built, ".forge", "authority.lock"), { force: true });
 }
 
 beforeAll(async () => {
+  stages = mkdtempSync(join(tmpdir(), "forge-delivery-blocks-"));
+  release = serveListed(
+    ["accounts", "work", "memory", "check", "agent"],
+    stages,
+  );
   const built = mkdtempSync(join(tmpdir(), "forge-delivery-seed-"));
   try {
     await buildSeed(built);
@@ -370,7 +357,9 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  if (seed !== undefined) rmSync(seed, { recursive: true, force: true });
+  release?.();
+  for (const folder of [stages, seed])
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
   seed = undefined;
 });
 

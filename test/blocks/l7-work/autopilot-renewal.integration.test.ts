@@ -1,27 +1,11 @@
 // [integration] The runtime guard on `lane record` with `replaces`, against the real approval store and clock.
-import {
-  expect,
-  setDefaultTimeout,
-  setSystemTime,
-  spyOn,
-  test,
-} from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
 import type { AmbientContext } from "../../../src/generated/types.ts";
-import { blockCapture } from "../../../src/assembly/capture.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
-import { inlineWorkPrimitives } from "../../../tools/bundle-work-primitives.ts";
+import { serveShipped, stageWork } from "../../support/shipped-blocks.ts";
 
 setDefaultTimeout(60_000);
 const DAY = 24 * 60 * 60 * 1000;
@@ -46,27 +30,11 @@ async function open(rename = {}) {
       },
     }),
   );
-  // The work block ships as a .cts source; stage it the way the build emits it.
-  const source = fileURLToPath(firstPartyBlocks["forge/work"]!);
-  const target = join(folder, "builtins", "work");
-  cpSync(source, target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  writeFileSync(
-    join(target, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(
-        readFileSync(join(source, "entry.cts"), "utf8"),
-      ),
-      join(source, "record-primitives.ts"),
-    ),
-  );
-  const original = blockCapture.open.bind(blockCapture);
-  const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
-    original(path === source ? target : path),
-  );
+  let release = () => {};
   try {
+    release = serveShipped({
+      "forge/work": await stageWork(join(folder, "builtins", "work")),
+    });
     const assembly = await createAssembly({
       root,
       deviceRoot: join(folder, "device"),
@@ -89,13 +57,13 @@ async function open(rename = {}) {
         try {
           await assembly.close();
         } finally {
-          capture.mockRestore();
+          release();
           rmSync(folder, { recursive: true, force: true });
         }
       },
     };
   } catch (error) {
-    capture.mockRestore();
+    release();
     rmSync(folder, { recursive: true, force: true });
     throw error;
   }

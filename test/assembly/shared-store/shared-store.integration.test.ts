@@ -1,17 +1,6 @@
-import { relay } from "../../fixtures/owner-approval.ts";
 // [integration] Real git worktrees: every worktree of one repository reads and writes one project store.
-import {
-  inlineGithubEnv,
-  inlineWorkPrimitives,
-} from "../../../tools/bundle-work-primitives.ts";
-import {
-  afterAll,
-  beforeAll,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { inlineGithubEnv } from "../../../tools/bundle-work-primitives.ts";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import {
   cpSync,
   chmodSync,
@@ -26,21 +15,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
 import { createAssembly, type Assembly } from "../../../src/assembly/index.ts";
-import { blockCapture } from "../../../src/assembly/capture.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { idPrefixObservation } from "../../../src/assembly/providers.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
 import { childStep } from "../../child-step.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
+import { serveShipped, stageWork } from "../../support/shipped-blocks.ts";
 
 setDefaultTimeout(60_000);
 
-const source = resolve(import.meta.dirname, "../../../src/blocks/work");
 const processPort = createProcessPort({
   supervision: {
     cleanupTimeoutMs: 5000,
@@ -56,7 +42,6 @@ for (const [name, value] of Object.entries(process.env))
 async function git(cwd: string, ...args: string[]): Promise<void> {
   const found = processPort.resolve("git", env);
   if (found.kind !== "resolved") throw new Error("git is not installed");
-  // Byte-identical checkouts keep the admitted block digest the same in both trees.
   const identity = [
     ...NO_BACKGROUND_WORKTREE_PRUNE,
     "-c",
@@ -115,24 +100,13 @@ function done(result: ResultEnvelope): Record<string, unknown> {
   if (!result.ok) throw new Error(JSON.stringify(result.error));
   return result.result as Record<string, unknown>;
 }
-/** Enable the work block in `root`: staged bytes, bound to project state, admitted and granted. */
 async function enableWork(root: string): Promise<void> {
-  const target = join(root, "blocks/work");
-  cpSync(source, target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  const transpiler = new Bun.Transpiler({ loader: "ts" });
-  writeFileSync(
-    join(target, "entry.cjs"),
-    await inlineWorkPrimitives(
-      transpiler.transformSync(readFileSync(join(source, "entry.cts"), "utf8")),
-      join(source, "record-primitives.ts"),
-    ),
-  );
   const call = await open(root);
   const { revision } = done(await call("config.show", {}, "human"));
-  const value = { source: { path: "./blocks/work" }, bind: { state: "core" } };
+  const value = {
+    source: { builtin: "forge/work" },
+    bind: { state: "core" },
+  };
   done(
     await call(
       "config.apply",
@@ -149,51 +123,33 @@ async function enableWork(root: string): Promise<void> {
       blocks: { work: value },
     },
   );
-  const { digest } = done(
-    await call("block.check", { path: "./blocks/work" }, "human"),
-  );
-  done(
-    await relay((op, input) => call(op, input, "human"), "block.admit", {
-      digest,
-    }),
-  );
-  done(
-    await relay((op, input) => call(op, input, "human"), "config.grant", {
-      digest,
-      effects: [
-        "issue:write",
-        "external:process",
-        "external:network",
-        "environment:read",
-      ],
-    }),
-  );
 }
 
 let main: string;
 let linked: string;
-let capture: ReturnType<typeof spyOn<typeof blockCapture, "open">>;
+const releases: (() => void)[] = [];
 beforeAll(async () => {
   work = realpathSync(mkdtempSync(join(tmpdir(), "forge-shared-")));
   // Source assemblies need the compiled builtin that the installed package already ships.
-  const staged = stageBlock("memory", join(work, "builtins"));
-  const memory = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-  const open = blockCapture.open.bind(blockCapture);
-  capture = spyOn(blockCapture, "open").mockImplementation((path) =>
-    open(path === memory ? staged : path),
+  const builtins = join(work, "builtins");
+  releases.push(
+    serveShipped({
+      "forge/memory": stageBlock("memory", builtins),
+      "forge/work": await stageWork(join(builtins, "work")),
+    }),
   );
   main = join(work, "repo");
   linked = join(work, "linked");
   mkdirSync(main);
   await git(main, "init", "--quiet");
   await enableWork(main);
-  await git(main, "add", ".forge/config.yaml", "blocks");
+  await git(main, "add", ".forge/config.yaml");
   await git(main, "commit", "--quiet", "-m", "project");
   await git(main, "worktree", "add", "--quiet", linked);
 }, 120_000);
 afterAll(async () => {
   for (const assembly of opened) await assembly.close();
-  capture.mockRestore();
+  for (const release of releases) release();
   rmSync(work, { recursive: true, force: true });
 }, 60_000);
 
@@ -513,7 +469,7 @@ test("assembled close verifies stored receipts and exposes no write capability",
     chmodSync(join(fake, "gh"), 0o755);
   }
   const target = join(main, "quality");
-  const checkSource = resolve(source, "../check");
+  const checkSource = resolve(import.meta.dirname, "../../../src/blocks/check");
   cpSync(checkSource, target, {
     recursive: true,
     filter: (path) => !path.endsWith(".cts"),
@@ -555,6 +511,7 @@ test("assembled close verifies stored receipts and exposes no write capability",
     )) +
       "\nObject.assign(module.exports,{'proof.store':({input,services})=>services.state.put('runs/'+input.id,input,{expectRevision:0}),'proof.inspect':({services})=>Object.keys(services.receipts)});",
   );
+  releases.push(serveShipped({ "forge/check": target }));
   const childEnv = Object.fromEntries(
     Object.entries(env).filter(([name]) => name.toLowerCase() !== "path"),
   );
@@ -571,7 +528,7 @@ test("assembled close verifies stored receipts and exposes no write capability",
             op: "set",
             path: "/blocks/check",
             value: {
-              source: { path: "./quality" },
+              source: { builtin: "forge/check" },
               config: {
                 commands: {
                   restore: {
@@ -601,28 +558,6 @@ test("assembled close verifies stored receipts and exposes no write capability",
       },
       "human",
     ),
-  );
-  const { digest } = done(
-    await call("block.check", { path: "./quality" }, "human"),
-  );
-  done(
-    await relay((op, input) => call(op, input, "human"), "block.admit", {
-      digest,
-    }),
-  );
-  done(
-    await relay((op, input) => call(op, input, "human"), "config.grant", {
-      digest,
-      effects: [
-        "proof:write",
-        "check:write",
-        "process:write",
-        "external:process",
-        "external:write",
-        "files:read",
-        "environment:read",
-      ],
-    }),
   );
   expect(await call("proof.inspect", {})).toMatchObject({
     ok: true,

@@ -328,7 +328,7 @@ test("R2 an admitted report copy cannot read or overwrite a renamed built-in's l
     const { digest, blockId } = ok(
       await call("block.add", { path: "./probe" }),
     );
-    expect(blockId).toBe("forge/report");
+    expect(blockId).toBe("acme/report");
     ok(await call("block.admit", { digest }));
     ok(await call("config.grant", { digest, effects: ["report:write"] }));
     await setLevel(cli, "debug", "feedback");

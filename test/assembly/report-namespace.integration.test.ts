@@ -36,7 +36,7 @@ function stage(root: string, version: number, label = "first") {
     "forge.block.json",
     JSON.stringify({
       schemaVersion: "forge.block/1",
-      id: legacy,
+      id: `acme/report-${label}`,
       version: "1.0.0",
       authorAbi: "forge.author/v2",
       profile: "trusted-action/v2",
