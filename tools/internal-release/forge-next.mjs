@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -242,7 +243,9 @@ function lock(root) {
   try {
     held.exec("BEGIN EXCLUSIVE");
   } catch {
-    fail("Another forge-next install or rollback is running; try again later");
+    fail(
+      "Another forge-next install or rollback or prune is running; try again later",
+    );
   }
 }
 
@@ -374,6 +377,113 @@ function rollback(root, despiteUpgrade) {
   );
 }
 
+function running(folder) {
+  if (process.platform !== "linux") return false;
+  return readdirSync("/proc").some((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        .split("\0")
+        .includes(join(folder, entry));
+    } catch {
+      return false;
+    }
+  });
+}
+
+function removeRetired(folder, name) {
+  try {
+    let bytes = 0;
+    for (const file of readdirSync(folder, {
+      recursive: true,
+      withFileTypes: true,
+    }))
+      if (file.isFile())
+        bytes += lstatSync(join(file.parentPath, file.name)).size;
+    rmSync(folder, { recursive: true });
+    console.log(`Removed ${name}; freed ${bytes} bytes`);
+    return 1;
+  } catch (error) {
+    console.log(`Could not finish removing ${name}: ${error.message}`);
+    return 0;
+  }
+}
+
+function cleanupRetired(root) {
+  let removed = 0;
+  for (const item of readdirSync(root, { withFileTypes: true })) {
+    const match = /^retired-[a-f0-9]{16}-(.+)\.json$/.exec(item.name);
+    const record = join(root, item.name);
+    if (!match || !item.isFile() || installedAt(record, match[1]) === undefined)
+      continue;
+    const folder = record.slice(0, -5);
+    const stat = lstatSync(folder, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) removed += removeRetired(folder, match[1]);
+    if (!existsSync(folder)) rmSync(record);
+  }
+  return removed;
+}
+
+function installedAt(record, name) {
+  try {
+    const stat = lstatSync(record);
+    if (!stat.isFile()) return;
+    const { version, sha256, files } = json(record);
+    if (
+      files &&
+      /^[a-f0-9]{64}$/.test(sha256) &&
+      name === `${version}-${sha256.slice(0, 16)}`
+    )
+      return stat.mtimeMs;
+  } catch {
+    return;
+  }
+}
+
+function prune(root, keep = "1") {
+  if (!/^\d+$/.test(keep) || !Number.isSafeInteger(Number(keep)))
+    fail("Pass a non-negative integer for --keep");
+  lock(root);
+  const versions = join(root, "versions");
+  if (!lstatSync(versions).isDirectory()) fail("Expected a versions directory");
+  let removed = cleanupRetired(root);
+  const [active, previous] = lines(join(root, "active"));
+  const candidates = [];
+  for (const item of readdirSync(versions, { withFileTypes: true })) {
+    const { name } = item;
+    const folder = join(versions, name);
+    const time = item.isDirectory()
+      ? installedAt(join(folder, "install.json"), name)
+      : undefined;
+    if (time === undefined) console.log(`Leaving unrecognized entry ${name}`);
+    else if (name !== active && name !== previous)
+      candidates.push({ folder, name, time });
+  }
+  candidates.sort((a, b) => b.time - a.time);
+  for (const { folder, name } of candidates.slice(Number(keep))) {
+    if (running(folder)) {
+      console.log(`Leaving ${name} in use`);
+      continue;
+    }
+    const id = randomBytes(8).toString("hex");
+    const retired = join(root, `retired-${id}-${name}`);
+    const receipt = retired + ".json";
+    let linked = false;
+    try {
+      linkSync(join(folder, "install.json"), receipt);
+      linked = true;
+      renameSync(folder, retired);
+    } catch (error) {
+      if (linked) rmSync(receipt);
+      console.log(`Leaving ${name}: ${error.message}`);
+      continue;
+    }
+    removed += removeRetired(retired, name);
+    if (!existsSync(retired)) rmSync(receipt);
+  }
+  if (!removed) console.log("No versions removed");
+}
+
 function newStaging(root) {
   const start = "staging-";
   for (const name of readdirSync(root).filter((it) => it.startsWith(start)))
@@ -397,6 +507,7 @@ function install(root, bin, tarball, expected = "") {
   const folder = join(root, "versions", name);
   const record = join(folder, "install.json");
   lock(root);
+  cleanupRetired(root);
   if (existsSync(record)) {
     if (changedFiles(folder).length)
       fail(`${folder} was changed after its install; move it away first`);
@@ -466,6 +577,7 @@ function main() {
     allowPositionals: true,
     options: {
       root: text,
+      keep: text,
       bin: text,
       sha256: text,
       json: { type: "boolean" },
@@ -481,11 +593,12 @@ function main() {
   if (windows && /[^ -~]/.test(root + bin + process.execPath))
     fail("cmd cannot run a launcher from a path with accented letters");
   if (command === "install") install(root, bin, input, values.sha256);
+  else if (command === "prune") prune(root, values.keep);
   else if (command === "status") status(root, values.json);
   else if (command === "rollback") rollback(root, values["despite-upgrade"]);
   else
     fail(
-      "Usage: install <tgz> --sha256 <digest> | status [--json] | rollback [--despite-upgrade]",
+      "Usage: install <tgz> --sha256 <digest> | prune [--keep <n>] [--root <folder>] | status [--json] | rollback [--despite-upgrade]",
     );
 }
 

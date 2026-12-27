@@ -294,7 +294,12 @@ test("of two installs at once, one wins and the other says why it stopped", asyn
   const winner = f.install(one);
   while (!readdirSync(f.root).some((name) => name.startsWith("staging-")))
     await Bun.sleep(5);
-  const loser = await f.install(two);
+  const [loser, prune] = await Promise.all([
+    f.install(two),
+    f.installer(["prune"]),
+  ]);
+  expect(prune.code).toBe(1);
+  expect(prune.err).toContain("Another forge-next");
   expect(loser.code).toBe(1);
   expect(loser.err).toContain("Another forge-next install or rollback");
   expect((await winner).code).toBe(0);
