@@ -246,11 +246,11 @@ function seal(manifest) {
   const version = command("git", ["--version"], { cwd: "/" });
   const [, major, minor] =
     /^git version (\d+)\.(\d+)\b/.exec(version.stdout) ?? [];
-  if (version.status !== 0 || !(+major > 2 || (+major === 2 && +minor >= 31)))
+  if (version.status !== 0 || !(+major > 2 || (+major === 2 && +minor >= 42)))
     return refuse(
       30,
       "SANDBOX_PREREQUISITE_MISSING",
-      "Git 2.31 or newer is required",
+      "Git 2.42 or newer is required",
     );
   try {
     withScratch([manifest.repo.dir]);

@@ -993,7 +993,7 @@ linux("seal reports the minimum version for old Git", () => {
   const box = cloneFixture();
   writeFileSync(
     join(box.bin, "git"),
-    '#!/bin/sh\necho "git version 2.30.9"\n',
+    '#!/bin/sh\necho "git version 2.41.9"\n',
     { mode: 0o755 },
   );
   const setup =
@@ -1010,7 +1010,7 @@ linux("seal reports the minimum version for old Git", () => {
     output: {
       ok: false,
       code: "SANDBOX_PREREQUISITE_MISSING",
-      message: "Git 2.31 or newer is required",
+      message: "Git 2.42 or newer is required",
     },
   });
 });
@@ -1061,7 +1061,11 @@ linux("seal reclaims killed scratch while preserving a live seal", () => {
     syncBuiltinESMExports();`;
   const killed = seal(box, {}, setup, true);
   expect(killed.status).toBeNull();
-  const [status, path, live] = JSON.parse(readFileSync(stamp, "utf8"));
+  const [status, path, live] = JSON.parse(readFileSync(stamp, "utf8")) as [
+    number,
+    string,
+    boolean,
+  ];
   expect([status, live]).toEqual([process.getuid?.() === 0 ? 0 : 20, true]);
   expect(existsSync(path)).toBe(true);
   symlinkSync(box.repo, join(path, "link"));
