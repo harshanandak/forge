@@ -55,14 +55,14 @@ export function scrubServeStorageError(error: unknown): {
   readonly errorCode: string;
   readonly sqliteCode?: number;
 } {
-  const { code, errcode } = (
+  const { code: reported, errcode } = (
     error instanceof ForgeFailure ? error.error : (error ?? {})
   ) as { code?: unknown; errcode?: unknown };
   return {
     event: "serve.project_storage_failed",
     errorCode:
-      typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
-        ? code
+      typeof reported === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(reported)
+        ? reported
         : "UNKNOWN",
     ...(typeof errcode === "number" && Number.isSafeInteger(errcode)
       ? { sqliteCode: errcode }
