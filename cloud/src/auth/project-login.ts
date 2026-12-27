@@ -515,8 +515,12 @@ const EMPTY = JSON.stringify({ challenges: [], attempts: {} });
 export function loginStore(
   db: SqlDatabase,
   generation?: number,
-): ChallengeStore {
+): ChallengeStore & { highestGeneration(): number } {
   return {
+    highestGeneration: () =>
+      loginStore(db).conditionalUpdate(
+        (state) => (state as LoginState).highestGeneration ?? 0,
+      ),
     conditionalUpdate: (operation) =>
       db.transaction(() => {
         const present = db.get(TABLE_PROBE, [LOGIN]) !== undefined;
@@ -747,11 +751,7 @@ export async function enrollment(
       if (
         !signed.ok ||
         (await enrollment(db, env, project, projectId))?.fence !== fence ||
-        loginStore(db).conditionalUpdate(
-          (state) =>
-            assignmentGeneration <
-            ((state as LoginState).highestGeneration ?? 0),
-        )
+        assignmentGeneration < loginStore(db).highestGeneration()
       )
         throw new Error("Device assignment changed");
       return {

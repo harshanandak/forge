@@ -24,6 +24,7 @@ export interface NonceStore {
 }
 
 interface Verification {
+  projectStore: { highestGeneration(): number };
   pins: IssuerKeys;
   audience: Pick<BindingV1, "origin" | "project" | "projectId">;
   zone: Pick<BindingV1, "zoneId" | "assignmentGeneration">;
@@ -114,8 +115,18 @@ export async function verifyBinding(
   )
     return { ok: false, code: "BINDING_ZONE" };
   try {
+    const current = () => {
+      const floor = context.projectStore.highestGeneration();
+      return (
+        Number.isSafeInteger(floor) &&
+        floor >= 0 &&
+        assignmentGeneration >= floor
+      );
+    };
+    const stale = { ok: false, code: "BINDING_ZONE" } as const;
+    if (!current()) return stale;
     if (await nonces.consumeOnce(nonce, Object.freeze(binding)))
-      return { ok: true, value: binding };
+      return current() ? { ok: true, value: binding } : stale;
   } catch {
     return { ok: false, code: "BINDING_INVALID" };
   }

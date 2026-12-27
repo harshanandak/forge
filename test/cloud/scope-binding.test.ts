@@ -82,6 +82,7 @@ async function fixture() {
     ),
   });
   const context = {
+    projectStore: { highestGeneration: () => 0 },
     pins: pinsFor(issuer.publicKey),
     audience,
     zone,
@@ -183,3 +184,20 @@ test("fresh enrolled proof grants the bound scope once and rejects replay", asyn
     code: "BINDING_REPLAY",
   });
 });
+
+test("a newer assignment during nonce consumption prevents acceptance", async () => {
+  const { signed, request } = await fixture();
+  let floor = zone.assignmentGeneration;
+  expect(
+    await verifyBinding(signed, {
+      ...request,
+      projectStore: { highestGeneration: () => floor },
+      nonces: {
+        consumeOnce: () => {
+          floor++;
+          return Promise.resolve(true);
+        },
+      },
+    }),
+  ).toEqual({ ok: false, code: "BINDING_ZONE" });
+}, 5000);
