@@ -301,6 +301,20 @@ test("a secret, a failed store and a request without a digest store nothing", as
   expect(failed.fetched).toMatchObject({
     message: "This device could not store the artifact. Nothing was stored.",
   });
+  const stuck = memory();
+  const kept = await outcome(pieces(body), {
+    store: {
+      async put(...args) {
+        await stuck.store.put(...args);
+        await stuck.store.get(randomUUID(), { maxBytes: 0 });
+        throw new Error("unreachable");
+      },
+      delete: () => Promise.reject(new Error("disk")),
+    },
+  });
+  expect(kept.fetched).toMatchObject({
+    message: `This device could not store the artifact. An unused copy may remain on this device under the key ${stuck.names()[0]}.`,
+  });
   const vague = await outcome(pieces(body), { digest: "latest" });
   expect(vague.fetched).toMatchObject({ code: "INPUT_INVALID" });
   expect([...secret.names, ...broken.names(), ...vague.names]).toEqual([]);
