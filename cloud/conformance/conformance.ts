@@ -1,6 +1,7 @@
 // Conformance checks for the claim server, run against `wrangler dev` (see .github/workflows/cloud.yml).
 // Phase "main" runs every check and saves what must survive a restart; phase "restart" reads it back.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -2877,6 +2878,11 @@ if (
 }
 
 if (phase === "main") {
+  if (!live)
+    execFileSync("node", [join(import.meta.dirname, "disconnect.ts")], {
+      stdio: "inherit",
+      timeout: 30_000,
+    });
   await revokeCheck();
   if (typedProject !== "")
     await liveOne(

@@ -5671,16 +5671,18 @@ for (const [name, op, input, change, code, status, exit] of [
 for (const surface of ["CLI", "MCP"] as const)
   test(`through ${surface}, a preflight refusal on a bound project renders the same status and exit as on an unbound one`, async () => {
     const input = { id: 5 };
+    const replies: Awaited<ReturnType<typeof runCli>>[] = [];
     const run = async (r: Rig) => {
       const context = holding(r);
-      if (surface === "CLI")
-        return (
-          await runCli(
-            r.assembly.catalog,
-            ["issue", "show", "--input", JSON.stringify(input)],
-            { caller: "agent", context },
-          )
-        ).envelope;
+      if (surface === "CLI") {
+        const reply = await runCli(
+          r.assembly.catalog,
+          ["issue", "show", "--input", JSON.stringify(input)],
+          { caller: "agent", context },
+        );
+        replies.push(reply);
+        return reply.envelope;
+      }
       const mcp = createMcpHandlers(
         r.assembly.catalog,
         { expose: ["issue"] },
@@ -5701,6 +5703,13 @@ for (const surface of ["CLI", "MCP"] as const)
     expect(bound.envelope).toEqual(unbound.envelope);
     expect(exitCode(bound.envelope)).toBe(6);
     expect(exitCode(unbound.envelope)).toBe(6);
+    if (surface === "CLI") {
+      const [boundCli, unboundCli] = replies;
+      if (!boundCli || !unboundCli) throw new Error("Missing CLI response");
+      expect(boundCli.stdout).toBe(unboundCli.stdout);
+      expect(boundCli.exitCode).toBe(unboundCli.exitCode);
+      expect(unboundCli.exitCode).toBe(6);
+    }
     expect([bound.invokes, bound.requests]).toEqual([0, 0]);
     expect(unbound.invokes).toBe(1);
   }, 60_000);

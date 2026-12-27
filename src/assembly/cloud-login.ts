@@ -25,12 +25,12 @@ import {
   createCloudHttp,
   validateOrigin,
   validateProject,
-  type CloudFetch,
-  type LoginChallenge,
 } from "../adapters/http/index.ts";
+import type { CloudFetch, LoginChallenge } from "../ports/cloud-http.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
+import INPUT_SCHEMA from "../blocks/cloud/schemas/input.json" with { type: "json" };
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
@@ -116,18 +116,6 @@ export interface CloudLoginDeps {
   readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
 }
-
-/** What the operation accepts. The block's own schema is loose on purpose: the shared validator quotes a rejected value, and this input can hold a token pasted into the wrong place. */
-const INPUT_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    origin: { type: "string", minLength: 1, maxLength: 300 },
-    project: { type: "string", minLength: 1, maxLength: 64 },
-    bindSession: { type: "boolean" },
-    acceptHostChange: { type: "string", minLength: 1, maxLength: 128 },
-  },
-} as const;
 
 const LOGOUT_INPUT_SCHEMA = {
   type: "object",
