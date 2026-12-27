@@ -33,7 +33,10 @@ export interface SyncSocketSubscription {
   readonly hello?: () => SyncSocketHello | undefined;
   readonly onChanged: (change: SyncSocketChange) => void;
   readonly onResync?: () => void;
-  readonly onLive?: (live: boolean) => void;
+  readonly onLive?: (
+    live: boolean,
+    retry?: { state: "retrying"; delayMs: number },
+  ) => void;
   readonly reselect: () => void | Promise<void>;
   readonly onStop: (stop: SyncSocketStop) => void;
 }
@@ -91,6 +94,9 @@ interface Entry {
   timer: SyncSocketTimer | undefined;
   restoring: boolean;
   failures: number;
+  accepted: string | undefined;
+  retries: number;
+  deadline: SyncSocketTimer | undefined;
   terminal: SyncSocketStop | undefined;
   ack: SyncSocketHello | undefined;
 }
@@ -102,6 +108,8 @@ interface Backoff {
   readonly random: () => number;
 }
 
+const INVALID_RETRIES = 3;
+const INVALID_WINDOW_MS = 30_000;
 const FRAME_BYTES = 4096;
 const PING_INTERVAL_MS = 10_000;
 const hostTimers: SyncSocketTimers = {
@@ -267,6 +275,11 @@ export function createSyncSocketHub(
     entry.timer?.cancel();
     entry.timer = undefined;
   };
+  const clearRefusal = (entry: Entry) => {
+    entry.deadline?.cancel();
+    entry.deadline = undefined;
+    entry.retries = 0;
+  };
   const closeSocket = (socket: SyncSocket | undefined) => {
     try {
       socket?.close();
@@ -289,26 +302,41 @@ export function createSyncSocketHub(
     entry.terminal = outcome;
     entry.restoring = false;
     cancelTimer(entry);
+    clearRefusal(entry);
     const attempt = entry.attempt;
     entry.attempt = undefined;
     if (attempt !== undefined && !attempt.closed) closeSocket(attempt.socket);
     for (const subscriber of [...entry.subscribers])
       if (!subscriber.disposed) emitStop(subscriber, outcome);
   };
-  const schedule = (entry: Entry) => {
+  const schedule = (entry: Entry, refused = false) => {
     if (entry.terminal !== undefined || entry.subscribers.size === 0) return;
     cancelTimer(entry);
     entry.failures = Math.min(entry.failures + 1, 1024);
     try {
-      const timer = timers.set(
-        () => {
-          if (entry.timer !== timer) return;
-          entry.timer = undefined;
-          connect(entry);
-        },
-        backoffDelay(entry.failures, backoffOptions),
-      );
+      const delayMs = backoffDelay(entry.failures, backoffOptions);
+      const timer = timers.set(() => {
+        if (entry.timer !== timer) return;
+        entry.timer = undefined;
+        connect(entry);
+      }, delayMs);
       entry.timer = timer;
+      if (!refused) return;
+      if (!entry.deadline) {
+        const deadline = timers.set(() => {
+          if (entry.deadline === deadline)
+            stop(entry, { kind: "relogin", cause: "refused" });
+        }, INVALID_WINDOW_MS);
+        entry.deadline = deadline;
+      }
+      for (const subscriber of [...entry.subscribers]) {
+        if (subscriber.disposed) continue;
+        try {
+          subscriber.input.onLive?.(false, { state: "retrying", delayMs });
+        } catch {
+          continue;
+        }
+      }
     } catch {
       stop(entry, { kind: "client-bug", cause: "timer" });
     }
@@ -387,6 +415,19 @@ export function createSyncSocketHub(
     cancelPing(attempt);
     setLive(entry, attempt, false);
     finishAttempt(entry, attempt);
+    if (
+      !attempt.open &&
+      entry.accepted !== undefined &&
+      close.code !== 4401 &&
+      close.code !== 4403 &&
+      close.refusal?.status === 401 &&
+      close.refusal.code === "AUTH_INVALID" &&
+      entry.retries < INVALID_RETRIES
+    ) {
+      entry.retries++;
+      schedule(entry, true);
+      return;
+    }
     const outcome = closeOutcome(close);
     if (outcome === "restored") {
       entry.ack = undefined;
@@ -596,6 +637,10 @@ export function createSyncSocketHub(
         return;
       }
       bearer = credential;
+      if (entry.accepted !== bearer) {
+        entry.accepted = undefined;
+        clearRefusal(entry);
+      }
     } catch {
       if (!current(entry, attempt)) return;
       finishAttempt(entry, attempt);
@@ -612,6 +657,8 @@ export function createSyncSocketHub(
           open: () => {
             if (!current(entry, attempt) || attempt.closed) return;
             attempt.open = true;
+            entry.accepted = bearer;
+            clearRefusal(entry);
             try {
               const now = clock.now();
               attempt.openedAt = Number.isFinite(now) ? now : undefined;
@@ -647,6 +694,7 @@ export function createSyncSocketHub(
 
   const shutdown = (entry: Entry) => {
     cancelTimer(entry);
+    clearRefusal(entry);
     const attempt = entry.attempt;
     entry.attempt = undefined;
     entry.restoring = false;
@@ -669,6 +717,9 @@ export function createSyncSocketHub(
           timer: undefined,
           restoring: false,
           failures: 0,
+          accepted: undefined,
+          retries: 0,
+          deadline: undefined,
           terminal: undefined,
           ack: undefined,
         };

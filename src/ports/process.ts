@@ -18,6 +18,7 @@ export interface SpawnOptions {
   /** Sees every output byte as it arrives; capture bounds never apply to it. */
   readonly observer?: OutputObserver;
   readonly stdin?: string;
+  readonly converse?: (input: ProcessInput) => void;
   /** The result carries a secret: error diagnostics never record it. */
   readonly sensitive?: boolean;
   /** Exact values replaced in the diagnostic copy of this result's streams. */
@@ -26,6 +27,11 @@ export interface SpawnOptions {
   readonly signal?: AbortSignal;
   readonly containment?: "supervised" | "strict";
   readonly tunnel?: boolean;
+}
+
+export interface ProcessInput {
+  write(text: string): void;
+  end(): void;
 }
 
 export interface OutputObserver {
@@ -48,6 +54,7 @@ export interface ProcessSupervisionReport {
   readonly stoppedPids: readonly number[];
   readonly groupId?: number;
   readonly confirmed: boolean;
+  readonly leftBehind?: boolean;
   readonly pidSnapshotComplete?: boolean;
   readonly supervisorResidentBytes: number;
 }
