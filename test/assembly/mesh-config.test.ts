@@ -360,6 +360,30 @@ test("a running listener keeps its settings while they are being replaced", asyn
     await worker.terminate();
   }
 }, 30000);
+test("only Windows repeats a save refused because the settings are open elsewhere", () => {
+  const dir = deviceDir();
+  const refused = Object.assign(new Error("open elsewhere"), { code: "EPERM" });
+  const save = spyOn(durableIo, "writePrivateTextAtomic");
+  try {
+    save.mockImplementationOnce(() => {
+      throw refused;
+    });
+    const write = () => writeMeshNodeConfig(dir, config);
+    if (process.platform === "win32") {
+      write();
+      expect(readMeshNodeConfig(dir).peers).toHaveLength(1);
+      expect(save).toHaveBeenCalledTimes(2);
+    } else expect(write).toThrow();
+    save.mockClear();
+    save.mockImplementation(() => {
+      throw refused;
+    });
+    expect(write).toThrow();
+    expect(save).toHaveBeenCalledTimes(process.platform === "win32" ? 21 : 1);
+  } finally {
+    save.mockRestore();
+  }
+}, 5000);
 test("one refused read is repeated and lasting damage is still refused", () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);
