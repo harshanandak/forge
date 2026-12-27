@@ -120,7 +120,7 @@ test("an entry that is a symlink out of the folder is refused", () => {
     renameSync(join(block, "index.cjs"), join(block, "../entry.cjs"));
     symlinkSync("../entry.cjs", join(block, "index.cjs"));
   });
-  expect(problems.join()).toContain("leaves its root");
+  expect(problems.join()).toContain("is outside its block folder");
 }, 30_000);
 
 for (const file of ["index.cjs", "input.schema.json", "docs.json"])
