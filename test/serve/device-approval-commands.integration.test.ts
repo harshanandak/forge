@@ -246,8 +246,10 @@ const check = (
     30_000,
   );
 
+const indexRebuiltByAnyReader = "-shm";
 const files = (dir: string) =>
   readdirSync(dir)
+    .filter((name) => !name.endsWith(indexRebuiltByAnyReader))
     .sort()
     .map((name) => [
       name,

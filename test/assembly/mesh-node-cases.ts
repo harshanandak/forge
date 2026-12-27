@@ -162,7 +162,10 @@ async function silent(port: number) {
   return socket;
 }
 async function gone(socket: Socket) {
-  if (!socket.closed) await once(socket.resume(), "close");
+  if (socket.closed) return;
+  const closedOrReset = Promise.withResolvers<void>();
+  socket.resume().once("close", () => closedOrReset.resolve());
+  await closedOrReset.promise;
 }
 async function noListener(port: number, address = "127.0.0.1") {
   const socket = dial(port, address);
