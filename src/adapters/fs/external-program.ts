@@ -6,6 +6,7 @@ import {
   createPrivateRunDirectory,
   readPrivateText,
   removePrivateTree,
+  removePrivateTreeNow,
   writePrivateTextAtomic,
 } from "./durable-io.ts";
 import { envValue } from "../../contract/env-value.ts";
@@ -29,12 +30,17 @@ export function createExternalProgramHost(options: {
     variable,
     copy(name, text) {
       const directory = createPrivateRunDirectory(privateRoot);
-      const path = join(directory, basename(name));
-      writePrivateTextAtomic(path, text);
-      const read = readPrivateText(directory, path, Buffer.byteLength(text));
-      const close = () => removePrivateTree(directory);
-      const value = { directory, path, text: read };
-      return { ownership: "owned", value, close };
+      try {
+        const path = join(directory, basename(name));
+        writePrivateTextAtomic(path, text);
+        const read = readPrivateText(directory, path, Buffer.byteLength(text));
+        const close = () => removePrivateTree(directory);
+        const value = { directory, path, text: read };
+        return { ownership: "owned", value, close };
+      } catch (error) {
+        removePrivateTreeNow(directory);
+        throw error;
+      }
     },
   };
 }

@@ -19,6 +19,7 @@ import {
   readdirSync,
   renameSync,
   rmdirSync,
+  rmSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
@@ -901,6 +902,10 @@ export function finishUpload(failed: boolean, cleanup: () => void): void {
 export function createPrivateRunDirectory(root: string): string {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return mkdtempSync(join(root, "run-"));
+}
+
+export function removePrivateTreeNow(path: string): void {
+  rmSync(path, { recursive: true, force: true });
 }
 
 export function removePrivateTree(path: string): Promise<void> {
