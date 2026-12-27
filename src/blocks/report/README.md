@@ -30,11 +30,21 @@ Compound names accept spaces, underscores, hyphens, or joined forms such as
 Forge masks values in assignments with `=` or `:`, flags, and expressions with
 `is` or `was`. Plain token prose stays intact unless a value has a credential shape.
 
-Other masks cover quoted and pasted text, authorization forms, host labels,
+For the summary, other masks cover quoted and pasted text, authorization forms, host labels,
 paths, JWT shapes, and known prefixes such as `fct_`, `gh[p,s,o,u,r]_`,
 `github_pat_`, `sk-`, `xox[a,b,c,p,r,s]-`, `rk_live_`, `AKIA`, and `AIza`.
 Arbitrary unlabeled strings, recursive percent encoding, and base64-encoded
-content are outside this contract. Reports do not accept multiline key material.
+content are outside this contract. Keep key material out of reports.
+
+Optional `intent`, `friction`, `workaround` and `operation` accept multiline
+detail. Only `report show` returns these fields. Paths may remain in detail.
+Secret and host label masks still apply. Private key blocks in detail are masked
+through the matching end marker or the end of the field. A summary-only repeat
+keeps saved detail. Supplying any detail field replaces the entire set.
+Detail never changes the summary fingerprint. Limits are 8,192 Unicode code points
+per field and 16,384 combined, checked before and after masking. Filing with
+detail also checks a shared device budget of 1,048,576 code points across
+current report details. History and bundles are separate from that budget.
 
 Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves

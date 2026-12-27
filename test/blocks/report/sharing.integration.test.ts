@@ -1,3 +1,4 @@
+import { runReportSender } from "../../../src/assembly/report-sender.ts";
 import { expect, jest, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
@@ -228,14 +229,55 @@ test("a filing committed before re-enabling stays out of the new consent revisio
   });
 });
 
+test("daily delivery matches preview without local detail", async () => {
+  using f = reportFixture();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    await f.withAssembly(async ({ call, cli }) => {
+      await consent(cli, "on");
+      ok(
+        await call("report.create", {
+          message,
+          operation: "PrivateMarker",
+          intent: "PrivateMarker",
+          friction: "PrivateMarker",
+          workaround: "PrivateMarker",
+        }),
+      );
+      clock.mockReturnValue(start + dayMs);
+      const preview = ok(await call("report.preview", {}));
+      expect(preview.body).toBeString();
+      let posted = "";
+      await runReportSender(f.device, {
+        now: Date.now(),
+        env: {},
+        post: {
+          post: ({ body, day, digest }) => {
+            posted = body;
+            return Promise.resolve({ kind: "acknowledged", day, digest });
+          },
+        },
+      });
+      expect(preview.body).toBe(posted);
+      expect(posted).not.toContain("PrivateMarker");
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
 test("preview discards its serialized payload if consent is revoked while the digest is pending", async () => {
   using f = reportFixture();
   const clock = spyOn(Date, "now").mockReturnValue(start);
   try {
     await f.withAssembly(async ({ cli, call }) => {
       await consent(cli, "on");
-      expect(ok(await call("report.create", { message })).count).toBe(1);
+      expect(
+        ok(
+          await call("report.create", { message, workaround: "PrivateMarker" }),
+        ).count,
+      ).toBe(1);
       clock.mockReturnValue(start + dayMs);
+      expect(JSON.stringify(await rows(f))).not.toContain("PrivateMarker");
       expect(
         (await payload(ok(await call("report.preview", {})), Date.now()))
           .reports,
