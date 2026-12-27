@@ -85,6 +85,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
           value: page(cursor === "start" ? 0 : cursor === "end" ? 2 : 1),
         });
       }
+      if (fault === "lost-status") return new Response(admin);
       if (restoring && path === "/p/a/status")
         return Response.json({
           ok: true,
@@ -240,6 +241,11 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     }
     writeFileSync(last, original + "\n");
     expect(calls).toHaveLength(3);
+    fault = "lost-status";
+    expect((await restore()).error.message).toContain(
+      "No restore pages were sent",
+    );
+    expect(posted).toHaveLength(0);
     fault = "occupied";
     expect((await restore()).error.message).toContain("not empty");
     expect(posted).toHaveLength(0);
@@ -308,6 +314,10 @@ blocks:
         expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
       if (["number", "format", "large", "echo", "credential"].includes(fault))
         expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
+      if (fault === "OTHER")
+        expect(result.error.message).toContain(
+          "only read. Discard the folder marked .incomplete",
+        );
       if (fault === "OTHER" || fault === "DUMP_CHANGED")
         expect(readdirSync(join(cwd, fault)).sort()).toEqual([
           ".incomplete",
