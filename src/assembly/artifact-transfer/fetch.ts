@@ -26,6 +26,7 @@ export interface ArtifactFetch extends ArtifactRequest {
     bytes: Uint8Array,
     checkActive: () => void,
   ) => Promise<Inspected>;
+  readonly maxBytes?: number;
   readonly timeoutMs?: number;
 }
 export interface FetchedArtifact extends Inspected {
@@ -41,6 +42,8 @@ const fail = (
 ): never => refuse(code, `${what} ${left}`);
 
 async function download(asked: ArtifactFetch, signal: AbortSignal) {
+  const { maxBytes = ARTIFACT_BYTES } = asked;
+  const most = Math.min(maxBytes, ARTIFACT_BYTES);
   const pieces: Uint8Array[] = [];
   let at = 0;
   for (;;) {
@@ -63,7 +66,7 @@ async function download(asked: ArtifactFetch, signal: AbortSignal) {
     if (reply.refused)
       return fail("UNAVAILABLE", `The other device ${REFUSALS[reply.refused]}`);
     const { digest, size, piece } = reply;
-    if (size > ARTIFACT_BYTES)
+    if (!(size <= most))
       fail("LIMIT_EXCEEDED", `The other device ${REFUSALS["too-large"]}`);
     if (digest !== asked.digest)
       fail("VERIFY_FAILED", "The other device sent a different artifact.");
