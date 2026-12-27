@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/block-standard.json",
+  "title": "BlockDistribution",
+  "description": "forge.distribution/1: what a block wants to distribute. A request only; it grants nothing, enables no sync and changes no runtime behaviour.",
+  "type": "object",
+  "required": ["schemaVersion", "manifest"],
+  "properties": {
+    "schemaVersion": { "const": "forge.distribution/1" },
+    "manifest": { "$ref": "#/$defs/DistributionManifest" },
+    "state": { "$ref": "#/$defs/DistributionState" }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "description": "Declared state may ride along only when the block's manifest is published.",
+      "if": { "required": ["state"] },
+      "then": {
+        "properties": {
+          "manifest": {
+            "properties": { "publish": { "const": true } }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "DistributionManifest": {
+      "description": "Whether the block asks to publish its manifest.",
+      "type": "object",
+      "required": ["publish"],
+      "properties": {
+        "publish": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "DistributionState": {
+      "description": "State the block asks to distribute, bounded by a captured schema file.",
+      "type": "object",
+      "required": ["scope", "protection", "schema"],
+      "properties": {
+        "scope": { "enum": ["user", "org", "project"] },
+        "protection": { "enum": ["standard", "e2ee"] },
+        "schema": { "$ref": "common.json#/$defs/RelativePath" },
+        "containsSecrets": { "type": "boolean" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "State that may contain secrets requires end-to-end encryption.",
+          "if": {
+            "required": ["containsSecrets"],
+            "properties": { "containsSecrets": { "const": true } }
+          },
+          "then": {
+            "properties": { "protection": { "const": "e2ee" } }
+          }
+        }
+      ]
+    }
+  }
+}

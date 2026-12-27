@@ -193,7 +193,11 @@ test("a nonempty lane directory left after unregistration refuses and resumes on
     );
     unlinkSync(join(f.worktree, "held"));
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       issue: f.id,
       status: "closed",
@@ -226,7 +230,11 @@ test("a proven-empty lane directory left after unregistration keeps the rmdir re
     const beforeComments = await f.comments();
     const beforeEvents = await f.events();
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       issue: f.id,
       status: "closed",
@@ -269,6 +277,136 @@ test("lane status reports a pending close until the same close resumes", async (
     await f.dispose();
   }
 });
+
+test("pending closes keep recorded worktree folders after the display prefix changes", async () => {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const attempt = "attempt-2";
+    const attemptPath = `${f.lanePath}-${attempt}`;
+    writeFileSync(
+      join(f.repo, `.git/forge-attempt-close-${f.id}-${attempt}.json`),
+      JSON.stringify({
+        branch: `feat/${f.id}-${attempt}`,
+        worktree: join(f.repo, attemptPath),
+        pr: 42,
+        receipt: "proof",
+      }),
+    );
+    const current = await f.commands.good("config.show");
+    await f.commands.good("config.apply", {
+      expectRevision: current.revision,
+      patch: [
+        { op: "set", path: "/blocks/work/config/idPrefix", value: "changed" },
+      ],
+    });
+    const shown = f.id.replace(/^sample-/, "changed-");
+    const pending = (await f.commands.good("lane.status")).pendingCloses as {
+      issue: string;
+      attempt?: string;
+      pr?: number;
+      worktree: string;
+      resume: string[];
+    }[];
+    const plain = pending.find(
+      (row) => row.issue === shown && row.attempt === undefined,
+    );
+    const retried = pending.find(
+      (row) => row.issue === shown && row.attempt === attempt,
+    );
+    expect(plain, JSON.stringify(pending)).toMatchObject({
+      issue: shown,
+      pr: 42,
+      worktree: f.lanePath,
+      resume: [
+        "forge",
+        "lane",
+        "close",
+        shown,
+        "--pr",
+        "42",
+        "--receipt",
+        "<receipt>",
+      ],
+    });
+    expect(retried, JSON.stringify(pending)).toMatchObject({
+      issue: shown,
+      attempt,
+      pr: 42,
+      worktree: attemptPath,
+      resume: [
+        "forge",
+        "lane",
+        "close",
+        shown,
+        "--attempt",
+        attempt,
+        "--pr",
+        "42",
+        "--receipt",
+        "<receipt>",
+      ],
+    });
+  } finally {
+    await f.dispose();
+  }
+});
+
+async function checkRecordedFolders(
+  cases: (
+    own: string,
+    fallback: string,
+  ) => readonly (readonly [string, string])[],
+) {
+  const f = await fixture();
+  try {
+    await f.refuseAfterRemoval();
+    const progress = JSON.parse(readFileSync(f.journal, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const pattern = /^\.worktrees\/[^/\\]+$/;
+    const own = `old-${f.id.replace(/^.*-/, "")}`;
+    for (const [recorded, expected] of cases(own, f.lanePath)) {
+      progress.worktree = recorded;
+      writeFileSync(f.journal, JSON.stringify(progress));
+      const pending = (await f.commands.good("lane.status")).pendingCloses as {
+        issue: string;
+        worktree: string;
+      }[];
+      const row = pending.find((close) => close.issue === f.id);
+      expect(row, JSON.stringify(pending)).toBeDefined();
+      expect(row!.worktree).toBe(expected);
+      expect(row!.worktree).toMatch(pattern);
+      expect(row!.worktree).not.toContain("secret-root");
+    }
+  } finally {
+    await f.dispose();
+  }
+}
+
+test("pending closes show the lane's own recorded folder across path formats", () =>
+  checkRecordedFolders((own) => [
+    [`C:\\secret-root\\.worktrees\\${own}\\`, `.worktrees/${own}`],
+    [`/secret-root/.worktrees/${own}/`, `.worktrees/${own}`],
+    [`.worktrees\\${own}`, `.worktrees/${own}`],
+  ]));
+
+test("pending closes reject folders outside the worktree directory or with another issue suffix", () =>
+  checkRecordedFolders((own, fallback) => [
+    [`/secret-root/outside/${own}`, fallback],
+    [`C:\\secret-root\\outside\\${own}`, fallback],
+    [`/secret-root/.worktrees/${own}9`, fallback],
+    [`/secret-root/.worktrees/${own}-attempt-2`, fallback],
+  ]));
+
+test("pending closes reject malformed or nested recorded folders", () =>
+  checkRecordedFolders((own, fallback) => [
+    [`/secret-root/.worktrees/Secret_${own}`, fallback],
+    [`/secret-root/.worktrees/lane/${own}`, fallback],
+    ["/secret-root/.worktrees/lane", fallback],
+    ["/secret-root/.worktrees/..", fallback],
+  ]));
 
 test("lane status carries discard-ignored through a pending close resume", async () => {
   const f = await fixture();
@@ -441,7 +579,11 @@ test("pending close hints map through the CLI mapper and complete with journal v
         .map((token) => (token === "<receipt>" ? f.receipt : token))
         .slice(1),
     )) as unknown as Reply;
-    expect(completed.ok, JSON.stringify(completed)).toBe(true);
+    expect(completed, JSON.stringify(completed)).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect((await f.commands.good("lane.status")).pendingCloses).toEqual([]);
     expect(existsSync(f.journal)).toBe(false);
   } finally {
@@ -487,7 +629,11 @@ test("a failed removal that leaves a nonempty lane directory keeps the pending c
     );
     unlinkSync(join(f.worktree, "held"));
     const finished = await f.close();
-    expect(finished.ok, JSON.stringify(finished)).toBe(true);
+    expect(finished).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      exit: 2,
+    });
     expect(finished.result).toMatchObject({
       removed: true,
       leftover: {

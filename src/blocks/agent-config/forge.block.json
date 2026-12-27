@@ -134,7 +134,7 @@
       "context": "device",
       "foregroundOnly": true,
       "timeoutMs": 5000,
-      "effects": [],
+      "effects": ["external:process"],
       "idempotent": true,
       "callers": ["agent", "human"],
       "stability": "experimental"

@@ -28,7 +28,7 @@ function safeErrorCode(error: unknown): string | undefined {
 export function safeErrorPayload(
   event: string,
   error: unknown,
-  extra?: { readonly route?: string; readonly project?: string },
+  extra?: { readonly route?: string },
 ): Readonly<Record<string, string>> {
   const code = safeErrorCode(error);
   return {
@@ -36,16 +36,13 @@ export function safeErrorPayload(
     errorName: safeErrorName(error),
     ...(code === undefined ? {} : { code }),
     ...(extra?.route === undefined ? {} : { route: extra.route }),
-    ...(extra?.project === undefined
-      ? {}
-      : { projectHash: sha256Hex(extra.project) }),
   };
 }
 
 export function safeErrorLog(
   event: string,
   error: unknown,
-  extra?: { readonly route?: string; readonly project?: string },
+  extra?: { readonly route?: string },
 ): void {
   console.error(JSON.stringify(safeErrorPayload(event, error, extra)));
 }

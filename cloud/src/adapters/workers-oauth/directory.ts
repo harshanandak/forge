@@ -10,6 +10,7 @@ import {
   memberRole,
   memberRoles,
   mintInvite,
+  projectZone,
   redeemInvite,
   revokeInvite,
   revokeMember,
@@ -135,6 +136,10 @@ export class Directory {
           ),
         });
       }
+      if (route === "GET /project-zone")
+        return ok(
+          projectZone(this.#db(), url.searchParams.get("project") ?? ""),
+        );
       if (route === "GET /member") {
         const project = url.searchParams.get("project"),
           issuer = url.searchParams.get("issuer"),

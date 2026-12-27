@@ -132,7 +132,8 @@ for (const [kind, surrogate] of [
             error: {
               code: "INPUT_INVALID",
               message: "Could not file a device report.",
-              retry: "reconcile_first",
+              retry: "never",
+              disposition: { retry: "unsafe" },
             },
             warnings: [],
           },

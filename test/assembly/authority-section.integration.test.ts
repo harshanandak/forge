@@ -22,6 +22,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 import type { StorePort } from "../../src/ports/store.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import * as fx from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -134,18 +135,13 @@ for (const reinit of [true, false])
     const probe = (path: string) => {
       if (path === target) raced = login(s);
     };
-    const { linkDurable, createPrivateFile } = files;
-    const boundary = reinit
-      ? spyOn(files, "linkDurable").mockImplementation((from, to, fs) => {
-          probe(to);
-          linkDurable(from, to, fs);
-        })
-      : spyOn(files, "createPrivateFile").mockImplementation(
-          (path, flags, fs) => {
-            probe(path);
-            return createPrivateFile(path, flags, fs);
-          },
-        );
+    const { linkDurable } = files;
+    const boundary = spyOn(files, "linkDurable").mockImplementation(
+      (...args) => {
+        probe(args[1]);
+        linkDurable(...args);
+      },
+    );
     try {
       const result = reinit
         ? await call("store.reinit", {})
@@ -166,6 +162,7 @@ function git(root: string, ...args: string[]) {
   const out = spawnSync(
     gitExecutable(),
     [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
       "-c",
       "user.name=Fixture",
       "-c",

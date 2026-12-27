@@ -32,7 +32,7 @@ export function createReportCapture(options: {
   readonly scopeRoot: string | undefined;
   readonly home: string | undefined;
 }): ReportCapture {
-  const state = LocalState.deviceRecords(options.deviceRoot);
+  const state = LocalState.deviceRecords(options.deviceRoot, false, "skip");
   let queue: Promise<void> = Promise.resolve();
   let ingestPromise: Promise<void> | undefined;
   let closed = false;

@@ -7,9 +7,6 @@ type Entry = Readonly<Record<string, unknown>>;
 type Stdio = Extract<McpServer, { readonly command: string }>;
 type Http = Extract<McpServer, { readonly url: string }>;
 
-const LOGIN_VARIABLE = "DOPPLER_TOKEN";
-const usesDoppler = ({ command }: Stdio): boolean => command === "doppler";
-
 interface SecretHeader {
   readonly name: string;
   readonly prefix: string;
@@ -31,49 +28,51 @@ interface SecretEnvironment {
   readonly reference: string;
 }
 
-interface SecretServer {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly plain: Readonly<Record<string, string>>;
-  readonly secrets: readonly SecretEnvironment[];
+interface Provider {
+  readonly login?: string;
+  readonly experimental?: true;
+  readonly flags: (
+    block: SecretBlock,
+    secrets: readonly SecretEnvironment[],
+  ) => string[] | undefined;
 }
 
-type SecretWrapper = (
-  block: SecretBlock,
-  server: SecretServer,
-) => Stdio | undefined;
-
-const PROVIDER_REQUIREMENTS =
-  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
-
-const SECRET_PROVIDERS: Readonly<
-  Record<SecretBlock["provider"], SecretWrapper>
+export const SECRET_PROVIDERS: Readonly<
+  Record<SecretBlock["provider"], Provider>
 > = {
-  doppler: ({ project, config }, { command, args, plain, secrets }) => {
-    if (!project || !config) return undefined;
-    const scope = ["--project", project, "--config", config];
-    const only = ["--only-secrets", secrets.map(({ name }) => name).join(",")];
-    return {
-      command: "doppler",
-      args: ["run", ...scope, ...only, "--", command, ...args],
-      env: plain,
-    };
+  doppler: {
+    login: "DOPPLER_TOKEN",
+    flags: ({ project, config }, secrets) =>
+      project && config
+        ? [
+            "--project",
+            project,
+            "--config",
+            config,
+            "--only-secrets",
+            secrets.map(({ name }) => name).join(","),
+          ]
+        : undefined,
   },
-  deadbolt: (_block, { command, args, plain, secrets }) => ({
-    command: "deadbolt",
-    args: [
-      "run",
-      ...secrets.flatMap(({ name, reference }) => [
+  deadbolt: {
+    experimental: true,
+    flags: (_, secrets) =>
+      secrets.flatMap(({ name, reference }) => [
         "--env",
         `${name}=${reference.replace(/^secret:\/\//, "deadbolt://")}`,
       ]),
-      "--",
-      command,
-      ...args,
-    ],
-    env: plain,
-  }),
+  },
 };
+
+function loginVariables({ command }: Stdio): string[] {
+  const login = Object.entries(SECRET_PROVIDERS).find(
+    ([name]) => name === command,
+  )?.[1].login;
+  return login ? [login] : [];
+}
+
+const PROVIDER_REQUIREMENTS =
+  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
 
 interface Target {
   readonly path: string;
@@ -128,7 +127,7 @@ const TARGETS: Readonly<Record<string, Target>> = {
     key: ["mcp_servers"],
     stdio: (server) => ({
       ...server,
-      env_vars: usesDoppler(server) ? [LOGIN_VARIABLE] : [],
+      env_vars: loginVariables(server),
     }),
     http: codexHttp,
   },
@@ -167,9 +166,9 @@ const TARGETS: Readonly<Record<string, Target>> = {
     stdio: (server) => ({
       ...server,
       env: {
-        ...(usesDoppler(server) && {
-          [LOGIN_VARIABLE]: `\${${LOGIN_VARIABLE}}`,
-        }),
+        ...Object.fromEntries(
+          loginVariables(server).map((name) => [name, `\${${name}}`]),
+        ),
         ...server.env,
       },
     }),
@@ -287,19 +286,18 @@ export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
     secrets.sort(({ name: left }, { name: right }) =>
       left < right ? -1 : left > right ? 1 : 0,
     );
-    const wrapped = secretBlock
-      ? SECRET_PROVIDERS[secretBlock.provider](secretBlock, {
-          command,
-          args,
-          plain,
-          secrets,
-        })
-      : undefined;
-    if (!wrapped) {
+    const flags =
+      secretBlock &&
+      SECRET_PROVIDERS[secretBlock.provider].flags(secretBlock, secrets);
+    if (!secretBlock || !flags) {
       refuse("SECRET_PROVIDER", at, PROVIDER_REQUIREMENTS);
       return server;
     }
-    return wrapped;
+    return {
+      command: secretBlock.provider,
+      args: ["run", ...flags, "--", command, ...args],
+      env: plain,
+    };
   };
 
   const prepareHttp = (server: Http, at: string): Remote => {

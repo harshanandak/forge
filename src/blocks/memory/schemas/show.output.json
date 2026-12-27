@@ -12,8 +12,12 @@
         "version_unavailable"
       ]
     },
+    "connected": { "const": true },
     "note": {
-      "$ref": "defs.json#/$defs/Note"
+      "anyOf": [
+        { "$ref": "defs.json#/$defs/Note" },
+        { "$ref": "defs.json#/$defs/SharedNote" }
+      ]
     },
     "to": {
       "$ref": "defs.json#/$defs/NoteId",

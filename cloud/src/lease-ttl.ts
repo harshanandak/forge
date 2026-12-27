@@ -17,3 +17,8 @@ export function checkTtl(
   if (expiresAt !== undefined && (now ?? Date.now()) + ttlMs > expiresAt)
     throw fail("INPUT_INVALID", "ttlMs would exceed the token expiry");
 }
+
+export function checkReplayExpiry(expiry: string, expiresAt?: number): void {
+  if (expiresAt !== undefined && Date.parse(expiry) > expiresAt)
+    throw fail("INPUT_INVALID", "Lease exceeds the token expiry");
+}

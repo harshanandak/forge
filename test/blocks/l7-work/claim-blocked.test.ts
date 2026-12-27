@@ -102,6 +102,7 @@ async function project() {
     id: number,
     extra: Record<string, unknown> = {},
     requestId = "request-" + ++request,
+    leaseGeneration?: number,
   ): T {
     const state = createStateClient({
       owner,
@@ -112,7 +113,9 @@ async function project() {
         variant: "leased",
         ...holder,
         project: { id: "test" },
-        leaseMode: "acquire",
+        ...(leaseGeneration === undefined
+          ? { leaseMode: "acquire" }
+          : { leaseMode: "held", leaseGeneration }),
       },
     });
     return operations[`issue.${op}`]!({
@@ -195,6 +198,18 @@ test("reason permits a blocked claim, warns with its blockers and is visible in 
   expect(
     events.some((event) => JSON.stringify(event.data).includes(reason)),
   ).toBe(true);
+}, 10000);
+
+test("a blocked issue claimed with a reason accepts another dependency", () => {
+  const { generation } = p.call<Grant>("claim", 2, { reason });
+  const added = p.call<{ dependsOn: string[] }>(
+    "dep",
+    2,
+    { target: "shown-7", action: "add", expectRevision: 1 },
+    "dep-1",
+    generation,
+  );
+  expect(added.dependsOn).toEqual(["shown-1", "shown-7"]);
 }, 10000);
 
 test("reason event failure rolls back the lease, records, events and request receipt together", () => {

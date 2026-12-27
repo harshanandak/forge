@@ -9,8 +9,8 @@ import {
 } from "../../../tools/pack-smoke/environment.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
-import { removeFixtureRoot } from "./fixture-cleanup.ts";
 import { readDeviceReport, reportFixture } from "./fixtures.ts";
+import { removePackedRoot } from "./shared-node.ts";
 
 const envelope = (text: string) => JSON.parse(text) as ResultEnvelope;
 const maxBuffer = 1_000_000;
@@ -36,7 +36,7 @@ export function packedReportFixture() {
   const options = { cwd: f.root, env, windowsHide: true, timeout: 20_000 };
   return {
     ...f,
-    [Symbol.dispose]: () => removeFixtureRoot(dirname(f.root)),
+    [Symbol.dispose]: () => removePackedRoot(dirname(f.root)),
     node,
     env,
     installed,

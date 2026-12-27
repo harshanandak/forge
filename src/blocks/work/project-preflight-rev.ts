@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { computeSnapshotRev as computeSharedSnapshotRev } from "../../contract/snapshot-rev.ts";
 import { fenceUntrusted } from "../../contract/untrusted.ts";
 import type { UntrustedContent } from "../../generated/types.ts";
 
@@ -112,11 +113,12 @@ export function computeSnapshotRev(
   visibility: string,
   activeDecisions: readonly Pick<PreflightDecisionInput, "id" | "revision">[],
 ): string {
-  const decisions = [...activeDecisions]
-    .sort((a, b) => cmp(a.id, b.id) || a.revision - b.revision)
-    .map(({ id, revision }) => ({ id, revision }));
-  const payload = JSON.stringify({ incarnation, visibility, decisions });
-  return `sha256:${createHash("sha256").update(payload).digest("hex")}`;
+  return computeSharedSnapshotRev(
+    incarnation,
+    visibility,
+    activeDecisions,
+    (payload) => createHash("sha256").update(payload).digest("hex"),
+  );
 }
 
 export const toPreflightDeltaItem = (

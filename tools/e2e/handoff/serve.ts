@@ -36,11 +36,10 @@ const MAX_COMMAND_BYTES = 512 * 1024;
 const STATE_FILE = "project.json";
 const DATABASE_FILE = "project.sqlite";
 const PRINCIPAL_PATTERN = /^[!-~]{1,200}$/;
-const TOOL_OPS = new Map(
-  [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS].map((tool) => [
-    tool.name,
-    tool.op,
-  ]),
+const TOOLS = [...MCP_TOOLS, ...MEMORY_TOOLS, ...BLOCK_TOOLS];
+const TOOL_OPS = new Map(TOOLS.map((tool) => [tool.name, tool.op]));
+const READ_OPS = new Set(
+  TOOLS.filter((tool) => tool.annotations.readOnlyHint).map((tool) => tool.op),
 );
 
 export interface HandoffServeOptions {
@@ -384,31 +383,42 @@ function parseInspect(text: string): string | Response {
   return parsed.issue;
 }
 
-function inspectComments(value: unknown): InspectComment[] | undefined {
-  if (!isRecord(value) || !Array.isArray(value.records)) return undefined;
+export async function inspectComments(
+  read: (input: Record<string, unknown>) => Promise<unknown>,
+  id: string,
+): Promise<InspectComment[] | Response | undefined> {
   const comments: InspectComment[] = [];
-  for (const record of value.records) {
-    if (
-      !isRecord(record) ||
-      typeof record.key !== "string" ||
-      !isRecord(record.value) ||
-      typeof record.value.body !== "string"
-    )
-      return undefined;
-    comments.push({ id: record.key, body: record.value.body });
-  }
+  let cursor: unknown;
+  do {
+    const page = await read(cursor === undefined ? { id } : { id, cursor });
+    if (page instanceof Response) return page;
+    if (!isRecord(page) || !Array.isArray(page.records)) return undefined;
+    for (const record of page.records) {
+      if (
+        !isRecord(record) ||
+        typeof record.key !== "string" ||
+        !isRecord(record.value) ||
+        typeof record.value.body !== "string"
+      )
+        return undefined;
+      comments.push({ id: record.key, body: record.value.body });
+    }
+    cursor = page.cursor;
+  } while (cursor !== undefined);
   return comments;
 }
 
-async function inspect(project: Project, request: Request): Promise<Response> {
-  const issue = parseInspect(await request.text());
+async function inspect(project: Project, text: string): Promise<Response> {
+  const issue = parseInspect(text);
   if (issue instanceof Response) return issue;
   const input = { id: issue };
   const headResult = await internalRead(project, "cloud.head-show", input);
   if (headResult instanceof Response) return headResult;
-  const commentsResult = await internalRead(project, "issue.comments", input);
-  if (commentsResult instanceof Response) return commentsResult;
-  const comments = inspectComments(commentsResult);
+  const comments = await inspectComments(
+    (page) => internalRead(project, "issue.comments", page),
+    issue,
+  );
+  if (comments instanceof Response) return comments;
   if (
     !isRecord(headResult) ||
     typeof headResult.revision !== "number" ||
@@ -426,13 +436,27 @@ async function inspect(project: Project, request: Request): Promise<Response> {
   });
 }
 
-async function command(project: Project, request: Request): Promise<Response> {
-  const length = Number(request.headers.get("content-length"));
-  if (Number.isFinite(length) && length > MAX_COMMAND_BYTES)
-    return refusal(413, "INPUT_INVALID", "body is over 524288 bytes");
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_COMMAND_BYTES)
-    return refusal(413, "INPUT_INVALID", "body is over 524288 bytes");
+async function readBody(request: Request): Promise<string | Response> {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    if (!(chunk.value instanceof Uint8Array))
+      throw new TypeError("Expected body bytes");
+    size += chunk.value.byteLength;
+    if (size <= MAX_COMMAND_BYTES)
+      text += decoder.decode(chunk.value, { stream: true });
+  }
+  return size > MAX_COMMAND_BYTES
+    ? refusal(413, "INPUT_INVALID", "body is over 524288 bytes")
+    : text + decoder.decode();
+}
+
+async function command(project: Project, text: string): Promise<Response> {
   const parsed = parseBody(text);
   if (parsed instanceof Response) return parsed;
   const op = TOOL_OPS.get(parsed.tool) ?? parsed.tool;
@@ -456,6 +480,7 @@ async function command(project: Project, request: Request): Promise<Response> {
       body: mcpCommandBody(op, input, parsed.principal, requestId),
     }),
   );
+  if (!READ_OPS.has(op)) await project.alarm();
   return resolved.kind === "keyed"
     ? explainIntentConflict(forwarded)
     : forwarded;
@@ -480,8 +505,8 @@ export async function startHandoffServer(
       hostname,
       port,
       development: false,
-      maxRequestBodySize: MAX_COMMAND_BYTES + 4096,
-      fetch(request, server) {
+      maxRequestBodySize: 4 * MAX_COMMAND_BYTES,
+      async fetch(request, server) {
         const remote = server.requestIP(request);
         if (remote?.address !== LOOPBACK)
           return refusal(
@@ -494,9 +519,11 @@ export async function startHandoffServer(
           return refusal(404, "NOT_FOUND", "Not found");
         if (request.method !== "POST")
           return refusal(405, "INPUT_INVALID", "POST is required");
+        const text = await readBody(request);
+        if (text instanceof Response) return text;
         return pathname === "/inspect"
-          ? inspect(project, request)
-          : command(project, request);
+          ? inspect(project, text)
+          : command(project, text);
       },
       error() {
         return refusal(500, "INTERNAL", "Server error");

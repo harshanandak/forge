@@ -37,7 +37,7 @@ function processSnapshot(result: ProcessResult): string {
       if (typeof field === "string") {
         shortened ||= field.length > cap;
         // A bounded prefix keeps JSON escaping and UTF-8 encoding work bounded too.
-        copy[key] = key === "tail" ? field.slice(-cap) : field.slice(0, cap);
+        copy[key] = field.slice(0, cap);
       } else if (
         field === null ||
         typeof field === "boolean" ||
@@ -64,11 +64,7 @@ function processSnapshot(result: ProcessResult): string {
     for (const stream of ["stdout", "stderr"]) {
       const value = data(evidence, stream);
       if (value === undefined) continue;
-      const preview = fields(
-        value,
-        ["head", "tail", "encoding", "totalBytes", "complete"],
-        128,
-      );
+      const preview = fields(value, ["totalBytes", "complete"], 0);
       const digest = data(value, "digest");
       // A partial digest must never look like a digest of the complete stream.
       if (typeof digest === "string" && digest.length <= 128)
@@ -94,6 +90,10 @@ export class InvocationServices {
   readonly #monotonic: () => number;
   #monotonicBound: number;
   #active = true;
+  #serviceAccessed = false;
+  get serviceAccessed(): boolean {
+    return this.#serviceAccessed;
+  }
   readonly #cleanupErrors: unknown[] = [];
   readonly #authorize: () => void;
   readonly #strict: boolean;
@@ -219,7 +219,7 @@ export class InvocationServices {
     if (this.#cleanupErrors.length)
       throw new AggregateError(this.#cleanupErrors, "Process cleanup failed");
   }
-  async prepare(value: unknown): Promise<void> {
+  async prepare(value: unknown, strictFilesVerified = false): Promise<void> {
     if (!this.#strict) return;
     const seen = new Set<object>();
     const ports: ProcessPort[] = [];
@@ -246,7 +246,7 @@ export class InvocationServices {
       for (const child of Object.values(entry)) visit(child, depth + 1);
     };
     visit(value, 0);
-    if (!ports.length)
+    if (!ports.length && !strictFilesVerified)
       refuse(
         "CONTAINMENT_UNAVAILABLE",
         "Operation requires a containment-capable process provider",
@@ -434,6 +434,7 @@ export class InvocationServices {
       const target =
         typeof entry === "function" ? (..._args: unknown[]) => undefined : {};
       const read = (key: string | symbol): unknown => {
+        this.#serviceAccessed = true;
         this.check();
         if (stateClient && key === "put")
           return (...args: Parameters<DeletableStateClient["put"]>) => {
@@ -571,6 +572,7 @@ export class InvocationServices {
           };
         },
         apply: (_target, _this, args: unknown[]) => {
+          this.#serviceAccessed = true;
           this.check();
           const output: unknown = Reflect.apply(
             entry as (...args: unknown[]) => unknown,

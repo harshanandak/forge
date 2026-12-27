@@ -69,6 +69,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-hold": {
+      "cli": "remote.hold",
+      "args": ["url"],
+      "input": "schemas/remote-hold-input.json",
+      "output": "schemas/remote-hold-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-migrate": {
       "cli": "remote.migrate",
       "args": ["url"],

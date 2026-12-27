@@ -799,6 +799,196 @@ test("forced rollback unwinds a pending journal after an owned edit", async () =
   ).toBe("false");
 });
 
+test("rollback restores deleted standalone files byte for byte and recovery unwinds pending deletions", async () => {
+  using f = fixture();
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra body.\n",
+  );
+  f.config("workflows/dispatch.ts", "export const run = true;\n");
+  f.config("hooks/guard.js", "export const guard = true;\n");
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+  );
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+  const extraAgentsPath = join(f.home, ".agents/skills/extra/SKILL.md");
+  const extraClaudePath = join(f.home, ".claude/skills/extra/SKILL.md");
+  const hookPath = join(f.home, ".agents/hooks/guard.js");
+  const workflowPath = join(f.home, ".t3/workflows/dispatch.ts");
+  const extraBytes = readFileSync(extraAgentsPath);
+  const hookBytes = readFileSync(hookPath);
+  const workflowBytes = readFileSync(workflowPath);
+
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/review]
+`,
+  );
+  await applyCurrent(f);
+  expect(existsSync(extraAgentsPath)).toBe(false);
+  expect(existsSync(extraClaudePath)).toBe(false);
+  expect(existsSync(hookPath)).toBe(false);
+  expect(existsSync(workflowPath)).toBe(false);
+
+  const rolled = f.operation("setup.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  expect(readFileSync(extraAgentsPath).equals(extraBytes)).toBe(true);
+  expect(readFileSync(extraClaudePath).equals(extraBytes)).toBe(true);
+  expect(readFileSync(hookPath).equals(hookBytes)).toBe(true);
+  expect(readFileSync(workflowPath).equals(workflowBytes)).toBe(true);
+
+  const reapplied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  expect(reapplied.exitCode).toBe(0);
+  expect(existsSync(extraAgentsPath)).toBe(false);
+  expect(existsSync(extraClaudePath)).toBe(false);
+  expect(existsSync(hookPath)).toBe(false);
+  expect(existsSync(workflowPath)).toBe(false);
+
+  writeFileSync(
+    join(f.deviceRoot, "agent-config-journal.json"),
+    JSON.stringify({ ...journal(f.deviceRoot), status: "pending" }),
+  );
+  await stopAfterRecoveryWithOversizedApply(f);
+  expect(journal(f.deviceRoot).status).toBe("committed");
+  expect(readFileSync(extraAgentsPath).equals(extraBytes)).toBe(true);
+  expect(readFileSync(extraClaudePath).equals(extraBytes)).toBe(true);
+  expect(readFileSync(hookPath).equals(hookBytes)).toBe(true);
+  expect(readFileSync(workflowPath).equals(workflowBytes)).toBe(true);
+}, 60_000);
+
+test("rollback skips a .claude/skills entry that is now behind a link to .agents/skills", async () => {
+  using f = fixture();
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra body.\n",
+  );
+  f.config(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+`,
+  );
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+
+  const agentsExtra = join(f.home, ".agents/skills/extra");
+  const claudeExtra = join(f.home, ".claude/skills/extra");
+  rmSync(claudeExtra, { recursive: true, force: true });
+  symlinkSync(
+    agentsExtra,
+    claudeExtra,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+
+  const rolled = f.operation("setup.rollback", {});
+  expect(rolled.envelope).toMatchObject({ ok: true });
+  expect(existsSync(join(agentsExtra, "SKILL.md"))).toBe(false);
+  expect(realpathSync.native(claudeExtra)).toBe(
+    realpathSync.native(agentsExtra),
+  );
+}, 60_000);
+
+const extraSkillProfile = (harnesses: string, skills: string) =>
+  `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [${harnesses}]
+  instructions: [instructions/shared/behavior.md]
+  skills: [${skills}]
+`;
+
+async function applyThenChange(
+  f: ReturnType<typeof fixture>,
+  harnesses: string,
+  skills: string,
+) {
+  f.config(
+    "skills/extra/SKILL.md",
+    "---\nname: extra\ndescription: Extra skill.\n---\nExtra body.\n",
+  );
+  f.config(
+    "agent-config.yaml",
+    extraSkillProfile("claude, hermes", "skills/*"),
+  );
+  expect((await f.runHandler("setup.init")).ok).toBe(true);
+  await applyCurrent(f);
+  const saved = readFileSync(join(f.home, ".agents/skills/extra/SKILL.md"));
+  f.config("agent-config.yaml", extraSkillProfile(harnesses, skills));
+  await applyCurrent(f);
+  return saved;
+}
+
+test("rollback refuses to replace a recreated file it had deleted until forced", async () => {
+  using f = fixture();
+  const saved = await applyThenChange(f, "claude, hermes", "skills/review");
+  const path = join(f.home, ".agents/skills/extra/SKILL.md");
+  expect(existsSync(path)).toBe(false);
+  f.write(path, "Recreated by the owner.\n");
+
+  const refused = f.operation("setup.rollback", {});
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(readFileSync(path, "utf8")).toBe("Recreated by the owner.\n");
+
+  const forced = f.operation("setup.rollback", { force: true });
+  expect(forced.envelope).toMatchObject({ ok: true });
+  expect(readFileSync(path).equals(saved)).toBe(true);
+}, 60_000);
+
+test("rollback refuses success when a linked Claude skill no longer has its saved content", async () => {
+  using f = fixture();
+  await applyThenChange(f, "hermes", "skills/*");
+  const agentsExtra = join(f.home, ".agents/skills/extra");
+  const claudeExtra = join(f.home, ".claude/skills/extra");
+  rmSync(claudeExtra, { recursive: true, force: true });
+  symlinkSync(
+    agentsExtra,
+    claudeExtra,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  f.write(join(agentsExtra, "SKILL.md"), "Changed by the owner.\n");
+
+  const refused = f.operation("setup.rollback", {});
+  expect(refused.envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_CONFLICT",
+      observed: { refused: [".claude/skills/extra/SKILL.md"] },
+    },
+  });
+
+  const forced = f.operation("setup.rollback", { force: true });
+  expect(forced.envelope).toMatchObject({ ok: true });
+  expect(readFileSync(join(agentsExtra, "SKILL.md"), "utf8")).toBe(
+    "Changed by the owner.\n",
+  );
+}, 60_000);
+
 test("forced block rollback preserves surrounding user content", async () => {
   using f = fixture();
   await prepareTwoApplies(f);

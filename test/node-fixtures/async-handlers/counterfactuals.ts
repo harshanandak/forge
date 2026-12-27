@@ -13,7 +13,7 @@ export function asyncCounterfactuals(platform: NodeJS.Platform) {
       : []),
     {
       file: "core/runtime/index.js",
-      from: "await scope.prepare(handle?.value);",
+      from: "await scope.prepare(handle?.value, handle?.strictFilesVerified);",
       to: "void 0;",
       mode: "strict-refusal",
       evidence: "strict containment must refuse before activation",

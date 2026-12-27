@@ -45,8 +45,8 @@ const mutations = [
   },
   {
     file: "adapters/store-sqlite/index.js",
-    from: "path, platform: process.platform",
-    to: "path: options.path, platform: process.platform",
+    from: "assertStoreFilesystem(path, hooks.filesystem, basePath, deviceRecords);",
+    to: "assertStoreFilesystem(options.path, hooks.filesystem, basePath, deviceRecords);",
     journey: "relativepaths",
     evidence: "relative synced store must be refused",
   },
@@ -59,8 +59,8 @@ const mutations = [
   },
   {
     file: "core/state/index.js",
-    from: "if (!outcome.ok)",
-    to: "if (false)",
+    from: "catch (closeError) { if (!outcome.ok)",
+    to: "catch (closeError) { if (false)",
     journey: "closeerrors",
     evidence: "AssertionError",
   },
@@ -87,8 +87,8 @@ const mutations = [
   },
   {
     file: "core/state/index.js",
-    from: "if (options.fence)\n                this.#held(namespace, options.fence, now);",
-    to: "if (false) this.#held(namespace, options.fence, now);",
+    from: 'if (options.fence) this.#held(namespace, options.fence, now); return this.#request(namespace, options.requestId, { kind: "put",',
+    to: 'return this.#request(namespace, options.requestId, { kind: "put",',
     journey: "concurrency",
     evidence: "Missing expected exception",
   },

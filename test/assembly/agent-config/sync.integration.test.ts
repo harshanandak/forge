@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -922,3 +923,88 @@ test("setup pull cancelled after the fast-forward reports changed with the after
     result: { before: pulledHead, after: pulledHead, changed: false },
   });
 });
+
+test("two-home sync matches skills, hooks and workflows across A and B including removals", async () => {
+  const listFiles = (dir: string, prefix = ""): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, {
+      withFileTypes: true,
+    })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory())
+        out.push(...listFiles(join(dir, entry.name), rel));
+      else out.push(rel);
+    }
+    return out.sort();
+  };
+
+  using w = world();
+  const a = w.laptop("laptop-a");
+  const b = w.laptop("laptop-b");
+  a.writeConfig(
+    "agent-config.yaml",
+    `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+  );
+  a.writeConfig(
+    "skills/alpha/SKILL.md",
+    "---\nname: alpha\ndescription: Alpha skill.\n---\nAlpha.\n",
+  );
+  a.writeConfig(
+    "skills/beta/SKILL.md",
+    "---\nname: beta\ndescription: Beta skill.\n---\nBeta.\n",
+  );
+  a.writeConfig("workflows/dispatch.ts", "export const run = true;\n");
+  a.writeConfig("hooks/guard.js", "export const guard = true;\n");
+
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await a.run("setup.trust", {}, approve)).ok).toBe(true);
+  expect(a.cliApply().exitCode).toBe(0);
+  expect(
+    (
+      await a.run(
+        "setup.push",
+        { message: "Add skills, hook and workflow" },
+        approve,
+      )
+    ).ok,
+  ).toBe(true);
+
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.pull")).ok).toBe(true);
+  expect((await b.run("setup.trust", {}, approve)).ok).toBe(true);
+  expect(b.cliApply().exitCode).toBe(0);
+
+  expect(listFiles(b.home)).toEqual(listFiles(a.home));
+  expect(listFiles(a.home)).toContain(".claude/skills/alpha/SKILL.md");
+  expect(listFiles(a.home)).toContain(".claude/skills/beta/SKILL.md");
+  expect(listFiles(a.home)).toContain(".agents/skills/alpha/SKILL.md");
+  expect(listFiles(a.home)).toContain(".agents/skills/beta/SKILL.md");
+  expect(listFiles(a.home)).toContain(".agents/hooks/guard.js");
+  expect(listFiles(a.home)).toContain(".t3/workflows/dispatch.ts");
+
+  rmSync(join(a.root, "skills/beta"), { recursive: true, force: true });
+  expect((await a.run("setup.trust", {}, approve)).ok).toBe(true);
+  expect(a.cliApply().exitCode).toBe(0);
+  expect(
+    (await a.run("setup.push", { message: "Remove beta skill" }, approve)).ok,
+  ).toBe(true);
+
+  expect((await b.run("setup.pull")).ok).toBe(true);
+  expect((await b.run("setup.trust", {}, approve)).ok).toBe(true);
+  expect(b.cliApply().exitCode).toBe(0);
+
+  expect(listFiles(b.home)).toEqual(listFiles(a.home));
+  expect(listFiles(b.home)).not.toContain(".claude/skills/beta/SKILL.md");
+  expect(listFiles(b.home)).not.toContain(".agents/skills/beta/SKILL.md");
+  expect(listFiles(b.home)).toContain(".claude/skills/alpha/SKILL.md");
+  expect(listFiles(b.home)).toContain(".agents/skills/alpha/SKILL.md");
+}, 60_000);

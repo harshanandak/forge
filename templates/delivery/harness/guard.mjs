@@ -171,11 +171,13 @@ const name = (word) => basename(word).replace(/\.exe$/, "");
 const assignment = (word) => /^[A-Za-z_][\w]*=/.test(word ?? "");
 const secret = (word) =>
   /^[A-Z_][A-Z0-9_]*$/.test(word) &&
-  /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED/.test(word);
+  /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|(?:^|_)(?:SESSION_COOKIE|DATABASE_URL|CONNECTION_STRING)$/.test(
+    word,
+  );
 const secretExpansion = (text) =>
   [
     ...text
-      .replace(/\$\{[A-Za-z_]\w*:\+|\$\{#[A-Za-z_]\w*\}/g, "")
+      .replace(/\$\{[A-Za-z_]\w*:?\+|\$\{#[A-Za-z_]\w*\}/g, "")
       .matchAll(/\$\{?([A-Za-z_]\w*)/g),
   ].some((match) => secret(match[1]));
 function secretPath(word) {
@@ -290,6 +292,15 @@ function check(tokens, depth) {
       /^(?:!|\{|\}|if|then|else|elif|do|while|until)$/.test(cmd)
     ) {
       i++;
+      continue;
+    }
+    if (cmd === "xargs") {
+      i++;
+      flags([
+        ...["-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"],
+        ...["--arg-file", "--delimiter", "--max-args", "--max-chars"],
+        ...["--max-procs", "--process-slot-var"],
+      ]);
       continue;
     }
     if (cmd === "env") {

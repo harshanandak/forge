@@ -1,3 +1,4 @@
+import { isCloudRefusalReasonId } from "../blocks/work/cloud-refusal.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 
 export const STATUS: Readonly<Record<string, number>> = {
@@ -38,6 +39,8 @@ export const STATUS: Readonly<Record<string, number>> = {
 export interface ServeReply {
   readonly status: number;
   readonly body: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly stream?: ReadableStream<Uint8Array>;
 }
 
 export const fail = (code: string, message: string): ForgeFailure =>
@@ -69,5 +72,10 @@ export const fromFailure = (
   status: statusOf(error.error.code),
   body: state
     ? { ok: false, status: "FAIL", error: error.error, warnings: [] }
-    : { ok: false, error: error.error },
+    : {
+        ok: false,
+        error: isCloudRefusalReasonId(error.reasonId)
+          ? { ...error.error, reasonId: error.reasonId }
+          : error.error,
+      },
 });

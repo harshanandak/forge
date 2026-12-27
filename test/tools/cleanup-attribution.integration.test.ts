@@ -1,9 +1,25 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import {
+  waitForExit,
+  windowsProcessStartTime,
+} from "../../src/adapters/process/windows-job.ts";
+import { bunFreeNodeExecutable } from "../../tools/pack-smoke/environment.ts";
+import {
+  assertSharedNodeExited,
+  removeSharedNode,
+  sharedNode,
+} from "../blocks/report/shared-node.ts";
 import { powerShellArgs } from "../powershell.ts";
 import {
   cleanupAttribution,
@@ -761,6 +777,51 @@ test.skipIf(process.platform !== "win32")(
     }
   },
   60_000,
+);
+
+test.skipIf(process.platform !== "win32")(
+  "a grandchild left running from the shared node copy is named, and waited for once it is told to end",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-shared-node-leak-"));
+    const release = join(root, "release");
+    const grandchild =
+      "setInterval(() => { if (require('node:fs').existsSync(process.argv[1])) process.exit(); }, 20)";
+    const parent =
+      "const child = require('node:child_process').spawn(process.execPath, ['-e', ...process.argv.slice(1)], { detached: true, stdio: 'ignore', windowsHide: true }); console.log(child.pid); child.unref()";
+    const left: { pid: number; started: string | undefined }[] = [];
+    try {
+      const node = sharedNode(bunFreeNodeExecutable(Bun.which("node")!));
+      const started = spawnSync(
+        node,
+        ["-e", parent, grandchild, release, "left Ω"],
+        { encoding: "utf8", timeout: 10_000, windowsHide: true },
+      );
+      expect(started.status, started.stderr).toBe(0);
+      const pid = Number(started.stdout);
+      expect(pid).toBeGreaterThan(0);
+      left.push({ pid, started: windowsProcessStartTime(pid) });
+      let message = "";
+      try {
+        assertSharedNodeExited(undefined, 0);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain(`PID ${pid} (`);
+      expect(message).toContain("existsSync(process.argv[1])");
+      expect(message).toContain('"left Ω"');
+      expect(message).not.toContain(root);
+      writeFileSync(release, "");
+      assertSharedNodeExited();
+      removeSharedNode();
+      expect(existsSync(node)).toBe(false);
+    } finally {
+      writeFileSync(release, "");
+      await waitForExit(left, { deadlineMs: 8_000 });
+      removeSharedNode();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
 );
 
 for (const reason of ["checksum mismatch", "download failed", "not configured"])

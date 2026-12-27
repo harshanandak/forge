@@ -118,7 +118,13 @@ async function fixture(seedLink = true, pullUrl = url) {
     prBranch: "",
     localHead: "",
     retained: "",
+    origin: "",
+    hostname: "",
+    sshCommand: "",
     ignored: "",
+    indexEntries: "",
+    truncateIndex: false,
+    lsFilesLimits: [] as number[],
     trash: "/project/.worktrees/.discard-lane-000000",
     sweepLeftover: false,
     sweepMilliseconds: -1,
@@ -215,7 +221,11 @@ async function fixture(seedLink = true, pullUrl = url) {
       run: (
         _executable: unknown,
         args: string[],
-        options?: { signal?: AbortSignal; capture?: unknown },
+        options?: {
+          signal?: AbortSignal;
+          capture?: unknown;
+          maxOutputBytes?: number;
+        },
       ) => {
         let stdout = "",
           stderr = "",
@@ -231,7 +241,11 @@ async function fixture(seedLink = true, pullUrl = url) {
           flags.privateRefs.add(args[2].split(":")[1]!);
           flags.afterFetch?.();
         }
-        if (args[0] === "pr") {
+        if (args.includes("remote.origin.url") || args[1] === "get-url")
+          stdout = flags.origin;
+        else if (args.includes("core.sshCommand")) stdout = flags.sshCommand;
+        else if (args[0] === "-G") stdout = "hostname " + flags.hostname;
+        else if (args[0] === "pr") {
           if (args[2] === pullUrl) flags.duringReceiptCheck?.();
           stdout = JSON.stringify({
             state: flags.prState,
@@ -285,6 +299,10 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "-C") {
           stdout = flags.leftover ? "true\n.worktrees/lane/\n" : "true\n\n";
           if (!flags.present) exitCode = 1;
+        } else if (args[0] === "ls-files") {
+          if (options?.maxOutputBytes !== undefined)
+            flags.lsFilesLimits.push(options.maxOutputBytes);
+          stdout = flags.indexEntries;
         } else if (args[0] === "status" && args.includes("--ignored"))
           stdout = flags.ignored;
         else if (args[0] === "worktree") {
@@ -322,7 +340,7 @@ async function fixture(seedLink = true, pullUrl = url) {
           stderr,
           signal: null,
           timedOut: false,
-          truncated: false,
+          truncated: flags.truncateIndex && args[0] === "ls-files",
           ...(options?.capture
             ? {
                 outputEvidence: {
@@ -775,6 +793,78 @@ test("a protected ignored path still refuses lane close without --discard-ignore
     expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
     expect(f.flags.present).toBe(true);
     expect(f.flags.branch).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("hidden index flags refuse before ignored files, cap the list at five paths and use the index output limit", async () => {
+  const f = await fixture();
+  try {
+    f.flags.indexEntries =
+      "H ok.txt\0S a.txt\0h b.txt\0S c.txt\0h d.txt\0S e.txt\0h f.txt\0S g.txt\0";
+    f.flags.ignored = "!! keep.env\0";
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toBe(
+      "Clear assume-unchanged or skip-worktree flags before closing the lane: a.txt, b.txt, c.txt, d.txt, e.txt and 2 more",
+    );
+    expect(f.flags.lsFilesLimits).toEqual([33554432]);
+    expect(
+      f.flags.calls.some(
+        (args) => args[0] === "status" && args.includes("--ignored"),
+      ),
+    ).toBe(false);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+    expect(f.comments()).toEqual([]);
+    expect(
+      (f.owner.get(namespace, `issue:${id}`)?.value as { status: string })
+        .status,
+    ).toBe("open");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("an oversized ls-files reply refuses lane close instead of skipping the hidden-flags check", async () => {
+  const f = await fixture();
+  try {
+    f.flags.truncateIndex = true;
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("UNAVAILABLE");
+    expect(f.flags.lsFilesLimits).toEqual([33554432]);
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.branch).toBe(true);
+    expect(f.comments()).toEqual([]);
+    expect(
+      (f.owner.get(namespace, `issue:${id}`)?.value as { status: string })
+        .status,
+    ).toBe("open");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a hidden index flag added before removal refuses on the second clean check", async () => {
+  const f = await fixture();
+  try {
+    f.flags.beforeLandingComment = () => {
+      f.flags.indexEntries = "S late.txt\0";
+    };
+    const error = await refusal(() => f.close());
+    expect(error.code).toBe("INPUT_CONFLICT");
+    expect(error.message).toBe(
+      "Clear assume-unchanged or skip-worktree flags before closing the lane: late.txt",
+    );
+    expect(f.flags.lsFilesLimits).toEqual([33554432, 33554432]);
+    expect(f.flags.present).toBe(true);
+    expect(
+      f.flags.calls.some(
+        (args) => args[0] === "worktree" && args[1] === "remove",
+      ),
+    ).toBe(false);
+    expect(f.flags.calls.some((args) => args[0] === "laneDiscard")).toBe(false);
   } finally {
     await f.dispose();
   }
@@ -1541,3 +1631,88 @@ for (const mode of [
       await f.dispose();
     }
   }, 30_000);
+
+test("SSH alias closes against the resolved PR repository", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "ssh://git@github-work/example/repo.git";
+    f.flags.hostname = "github.com";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls).toContainEqual(["-G", "-l", "git", "github-work"]);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+for (const host of ["github.com", "github-work"])
+  test(`SSH over port 443 closes against github.com for ${host}`, async () => {
+    const f = await fixture();
+    try {
+      f.flags.origin = `git@${host}:example/repo.git`;
+      f.flags.hostname = "ssh.github.com";
+      expect(await f.close()).toMatchObject({ removed: true });
+    } finally {
+      await f.dispose();
+    }
+  }, 30000);
+
+test("a custom Git SSH command keeps the remote's own host", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github.com:example/repo.git";
+    f.flags.sshCommand = "ssh -F other-config";
+    f.flags.hostname = "other.example";
+    expect(await f.close()).toMatchObject({ removed: true });
+    expect(f.flags.calls.some((args) => args[0] === "-G")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+test("SSH alias pointing elsewhere refuses cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.origin = "git@github-work:example/repo.git";
+    f.flags.hostname = "other.example";
+    expect((await refusal(() => f.close())).message).toContain(
+      "other.example/example/repo",
+    );
+    expect(f.flags.present).toBe(true);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);
+
+test("pending close accepts explicit discard after ignored files block cleanup", async () => {
+  const f = await fixture();
+  try {
+    f.flags.failCleanup = true;
+    await expect(f.close()).rejects.toThrow("INPUT_CONFLICT");
+    f.flags.ignored = "!! keep.env\0";
+    const blocked = await refusal(() => f.close());
+    expect(blocked.observed?.next).toContainEqual([
+      ...resume,
+      "--discard-ignored",
+    ]);
+    expect(
+      (await refusal(() => f.close({ discardIgnored: true, keepOpen: true })))
+        .message,
+    ).toContain("Resume the pending close arguments");
+    await expect(f.close({ discardIgnored: true })).rejects.toThrow(
+      "INPUT_CONFLICT",
+    );
+    expect(f.files.get(`forge-lane-close-${id}.json`)).toContain(
+      '"discardIgnored":true',
+    );
+    expect((await refusal(() => f.close())).message).toContain(
+      "Resume the pending close arguments",
+    );
+    f.flags.failCleanup = false;
+    expect(await f.close({ discardIgnored: true })).toMatchObject({
+      removed: true,
+    });
+    expect(f.comments()).toHaveLength(1);
+  } finally {
+    await f.dispose();
+  }
+}, 30000);

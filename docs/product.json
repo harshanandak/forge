@@ -37,6 +37,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "catalog.search",
+          "cli": "forge catalog search",
+          "mcp": { "exposure": "conditional", "name": "catalog_search" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "skills.sync",
           "cli": "forge skills sync",
           "mcp": { "exposure": "conditional", "name": "skills_sync" }
@@ -151,8 +157,38 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.new",
+          "cli": "forge block new",
+          "mcp": { "exposure": "conditional", "name": "block_new" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.dev",
+          "cli": "forge block dev",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.reconcile",
+          "cli": "forge block reconcile",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "block.admit",
           "cli": "forge block admit",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.revoke",
+          "cli": "forge block revoke",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.enroll",
+          "cli": "forge block enroll",
           "mcp": { "exposure": "human-only" }
         },
         {
@@ -192,6 +228,12 @@
           "blockId": "forge/core",
           "declaredOp": "project.init",
           "cli": "forge project init",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "project.up",
+          "cli": "forge up",
           "mcp": { "exposure": "human-only" }
         }
       ],
@@ -705,6 +747,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-hold",
+          "cli": "forge remote hold",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-migrate",
           "cli": "forge remote migrate",
           "mcp": { "exposure": "human-only" }
@@ -847,6 +895,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.projects",
+          "cli": "forge memory projects",
+          "mcp": { "exposure": "tool", "name": "memory_projects" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.rules",
           "cli": "forge memory rules",
           "mcp": { "exposure": "tool", "name": "memory_rules" }
@@ -880,6 +934,18 @@
           "declaredOp": "memory.show",
           "cli": "forge memory show",
           "mcp": { "exposure": "tool", "name": "memory_show" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.diff",
+          "cli": "forge memory diff",
+          "mcp": { "exposure": "tool", "name": "memory_diff" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.blame",
+          "cli": "forge memory blame",
+          "mcp": { "exposure": "tool", "name": "memory_blame" }
         },
         {
           "blockId": "forge/memory",
@@ -1178,6 +1244,51 @@
         "sourcePaths": ["src/blocks/board/forge.block.json"],
         "testPaths": ["test/assembly/command-graph.integration.test.ts"],
         "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
+      }
+    },
+    {
+      "id": "forge.policy",
+      "title": "Policy commands",
+      "summary": "Record cooldowns or verify local team policies and audit logs without changing access.",
+      "status": "beta",
+      "docs": ["src/blocks/policy/docs.json"],
+      "operations": [
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.cool",
+          "cli": "forge policy cool",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.lock",
+          "cli": "forge policy lock",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.show",
+          "cli": "forge policy show",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.team-verify",
+          "cli": "forge policy team-verify",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/policy",
+          "declaredOp": "policy.audit-verify",
+          "cli": "forge policy audit-verify",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "4d8ed5db7dfd46e5b25b37940b99f8ffc0295d81",
+        "sourcePaths": ["src/blocks/policy/store.ts"],
+        "testPaths": ["test/blocks/policy/store.test.ts"],
+        "supportLimitation": "Opt-in block. Commands require a human caller and are outside the supported release."
       }
     },
     {

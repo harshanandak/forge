@@ -30,7 +30,8 @@ Path or package copies need a human grant for those bytes and effects.
 all and required checks, paged threads, projected remarks, then a final head/state check.
 It prints one JSON line with `ready`, `waiting`, `blocked` or `gone`, reasons, news,
 `end` and an opaque repository/PR-scoped `next` token. Unchanged reads with `--since`
-print nothing. Read failures exit nonzero. The caller carries the token; no state is stored.
+print nothing; pass `--json` for the common `{ok, op, status, result, warnings}` envelope
+instead (with `"result": null` when unchanged). Read failures exit nonzero. The caller carries the token; no state is stored.
 Readiness requires CLEAN or HAS_HOOKS and complete nonempty check evidence; BLOCKED
 cannot distinguish missing checks from missing approvals. The receipt-based gate still decides merge.
 
@@ -231,6 +232,9 @@ untracked selected inputs) and HEAD. It refuses escapes, unsafe file types and o
 snapshots rather than returning partial evidence. Select inputs deliberately: command
 outputs and Forge state should not be inputs unless a changed-input result is intended.
 Tracked changes keep run status; TRACKED_INPUTS_DIRTY marks head ineligibility and paths for gate and close.
+Forge compares tracked file size, nanosecond mtime and ctime, and inode across the run.
+Even an identical rewrite can disqualify a run. On Windows, file IDs and timestamps
+depend on the filesystem. Restored bytes with unchanged metadata can escape detection.
 Forge's own config is excluded unless declared as an input.
 Internal HEAD lookups reserve 66 output bytes for a complete 64-character object id and
 CRLF, independently of the declared command output cap.

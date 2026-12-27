@@ -43,6 +43,35 @@ function starterNext(): TemplateDocument {
 }
 
 describe("template lifecycle", () => {
+  test("build identifiers survive file import and distinguish exact references", () => {
+    const p = project();
+    const doc = { ...starter(), version: "1.0.0+build.json" };
+    const template = "forge/starter@1.0.0+build.json";
+    const other = "forge/starter@1.0.0+build.1";
+    p.installed.set(doc.id, doc);
+    const file = "starter@1.0.0+build.json.yaml";
+    writeFileSync(join(p.root, file), JSON.stringify(doc));
+    const imported = p.templates.importTemplate({ template: file });
+    expect(imported.template).toBe(template);
+    expect(p.templates.show({ template }).imported?.template).toBe(template);
+    expect(
+      p.templates
+        .list()
+        .templates.find(({ imported }) => imported === template),
+    ).toMatchObject({ id: doc.id, version: doc.version, imported: template });
+    expect(failureOf(() => p.templates.show({ template: other }))?.code).toBe(
+      "INPUT_INVALID",
+    );
+    const expectRevision = imported.revision;
+    expect(
+      failureOf(() => p.templates.remove({ template: other, expectRevision }))
+        ?.code,
+    ).toBe("INPUT_INVALID");
+    expect(p.templates.remove({ template, expectRevision }).template).toBe(
+      template,
+    );
+  }, 5000);
+
   test("show refuses an unavailable exact version instead of showing the installed content", () => {
     const p = project();
     p.installed.set("forge/starter", starterNext());
@@ -95,6 +124,31 @@ describe("template lifecycle", () => {
       p.templates.show({ template: "large.yaml" }),
     );
     expect(failure).toMatchObject({ code: "LIMIT_EXCEEDED" });
+  });
+
+  test("a project template with malformed UTF-8 is refused with INPUT_INVALID naming the file", () => {
+    const p = project();
+    writeFileSync(
+      join(p.root, "broken.yaml"),
+      new Uint8Array([0xff, 0xfe, 0x80]),
+    );
+    const before = p.read();
+    const shown = failureOf(() =>
+      p.templates.show({ template: "broken.yaml" }),
+    );
+    expect(shown).toMatchObject({ code: "INPUT_INVALID" });
+    expect(shown?.message).toContain("broken.yaml");
+    expect(shown?.message).toContain("UTF-8");
+    const imported = failureOf(() =>
+      p.templates.importTemplate({
+        template: "broken.yaml",
+        expectRevision: p.config.show().revision,
+      }),
+    );
+    expect(imported).toMatchObject({ code: "INPUT_INVALID" });
+    expect(imported?.message).toContain("broken.yaml");
+    expect(imported?.message).toContain("UTF-8");
+    expect(p.read()).toBe(before);
   });
   test("import refuses invalid existing owner records without rewriting the config", () => {
     const p = project();
@@ -470,6 +524,47 @@ describe("template lifecycle", () => {
     );
     expect(failure?.code).toBe("INPUT_INVALID");
     expect(failure?.message).toContain("/config/blocks/work/use");
+  });
+
+  function shownCustomBlock(custom: Record<string, unknown>) {
+    const p = project();
+    writeFileSync(
+      join(p.root, "custom.json"),
+      JSON.stringify({
+        schemaVersion: "forge.template/1",
+        id: "fixture/custom",
+        version: "1.0.0",
+        summary: "fixture",
+        config: { blocks: { custom } },
+      }),
+    );
+    return p.templates.show({ template: "custom.json" });
+  }
+
+  test.each(["C:/outside", "/outside", "~/outside"])(
+    "a template block with the absolute use %s is refused at its use",
+    (use) => {
+      const failure = failureOf(() => shownCustomBlock({ use }));
+      expect(failure?.code).toBe("INPUT_INVALID");
+      expect(failure?.message).toBe(
+        "custom.json is not a forge.template/1 document: /config/blocks/custom/use must be a path relative to the project, like ./blocks/custom",
+      );
+    },
+  );
+
+  test("a template block with a relative use becomes a path source", () => {
+    const shown = shownCustomBlock({ use: "./blocks/custom" });
+    expect(shown.template?.config.blocks?.custom).toEqual({
+      source: { path: "./blocks/custom" },
+    });
+  });
+
+  test("a template block with no use and no source is refused at its source", () => {
+    const failure = failureOf(() => shownCustomBlock({}));
+    expect(failure?.code).toBe("INPUT_INVALID");
+    expect(failure?.message).toBe(
+      'custom.json is not a forge.template/1 document: /config/blocks/custom/source missing required property "source"',
+    );
   });
 
   test("inline and project-file imports record the template id for list and removal", () => {

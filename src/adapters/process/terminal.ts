@@ -4,6 +4,7 @@ export async function discardTerminalInput(
   const { platform } = process;
   try {
     const { default: native } = await import("koffi");
+    if (!canDiscard()) return false;
     if (platform === "win32") {
       const consoleApi = native.load("kernel32.dll");
       const handle = consoleApi.func(

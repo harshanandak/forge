@@ -58,8 +58,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/index.js",
-    from: "readyBindings(active, name);",
-    to: "void 0;",
+    from: "if (required.optional && provider === undefined)",
+    to: "if (required.optional)",
     mode: "implicit-bindings",
     fixture: "review-two",
     evidence: "unsupported implicit bindings must not be advertised",
@@ -141,7 +141,7 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
     from: "...localCommandOptions(assembly, catalog),",
     to: "...localCommandOptions(assembly, { list: () => [], invoke: catalog.invoke }),",
     mode: "all",
-    evidence: "Unknown operation: config.show",
+    evidence: "Unknown command",
   },
   {
     file: "src/assembly/state-client.js",

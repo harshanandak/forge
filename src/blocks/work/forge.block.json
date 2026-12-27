@@ -272,8 +272,8 @@
       "args": ["id"]
     },
     "issue.comments": {
-      "input": "schemas/ItemRef.json",
-      "output": "schemas/records.json",
+      "input": "schemas/comments.input.json",
+      "output": "schemas/comments.output.json",
       "context": "project",
       "timeoutMs": 5000,
       "effects": [],

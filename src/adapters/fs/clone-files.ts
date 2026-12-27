@@ -1,4 +1,5 @@
 import {
+  fchmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -7,9 +8,9 @@ import {
   mkdtempSync,
   opendirSync,
   openSync,
-  readSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   writeFileSync,
@@ -35,7 +36,7 @@ import {
   createPrivateFile,
   errorCode,
   removeDurable,
-  publishExclusive,
+  publishExclusiveVisible,
   removePrivateDirectory,
   replaceDurable,
   sameFile,
@@ -328,7 +329,10 @@ export function checkLockHost(
     );
   }
 }
-export function lockDirectory(target: string): CloneFileLock {
+export function lockDirectory(
+  target: string,
+  startTime?: (pid: number) => string | undefined,
+): CloneFileLock {
   const pending =
     markerCleanupHosts.get(hostMarkerScheduler) ??
     new MarkerCleanup(hostMarkerScheduler);
@@ -340,7 +344,7 @@ export function lockDirectory(target: string): CloneFileLock {
       target,
       pending,
       free,
-      undefined,
+      startTime,
       undefined,
       lockHostIdentity(),
     );
@@ -395,10 +399,22 @@ function recoverableLock(
     removeEmpty();
   };
   const existing = stat(target);
+  const lockEntries = () => {
+    try {
+      return readdirSync(target);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "ENOENT") conflict();
+      if (code !== "EPERM") throw error;
+      const current = stat(target);
+      if (!current || !sameFile(current, existing!)) conflict();
+      throw error;
+    }
+  };
   if (existing !== null) {
     if (!existing.isDirectory() || existing.isSymbolicLink()) conflict();
-    const names = readdirSync(target),
-      name = names.length === 1 ? names[0] : undefined;
+    const names = lockEntries();
+    const name = names.length === 1 ? names[0] : undefined;
     const match = name?.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/);
     if (!match) {
       checkUnpublishedLockOwner(target, names, relativePath);
@@ -671,6 +687,11 @@ function createCloneFilesAccess(
     path: string,
     maxBytes: number,
   ) => Uint8Array | undefined;
+  readonly replaceKeepingMode: (
+    path: string,
+    text: string,
+    expected: string | null,
+  ) => void;
   readonly close: () => void;
 } {
   active(options);
@@ -828,6 +849,7 @@ function createCloneFilesAccess(
     condition: CloneFileCondition,
     text?: string,
     executable = false,
+    keepMode = false,
   ): void {
     checkActive();
     if (!options.write)
@@ -868,7 +890,7 @@ function createCloneFilesAccess(
     function restoreClaim(): void {
       if (claimed === undefined || stat(claimed) === null) return;
       try {
-        publishExclusive(claimed, target);
+        publishExclusiveVisible(claimed, target);
       } catch {
         failure(
           "INPUT_CONFLICT",
@@ -904,6 +926,12 @@ function createCloneFilesAccess(
         );
       if (text !== undefined) {
         writeFileSync(fd, text, "utf8");
+        if (keepMode && captured !== null) {
+          const mode = Number(captured.mode & 0o777n);
+          if ((mode & 0o200) === 0)
+            failure("INPUT_INVALID", "Clone file is read-only");
+          if (process.platform !== "win32") fchmodSync(fd, mode);
+        }
         fsyncSync(fd);
       }
       hooks.beforeCommit?.();
@@ -959,7 +987,7 @@ function createCloneFilesAccess(
         checkActive();
         if (text !== undefined) {
           try {
-            publishExclusive(lock, target);
+            publishExclusiveVisible(lock, target);
           } catch (error) {
             if (errorCode(error) === "EEXIST")
               failure(
@@ -1441,6 +1469,8 @@ function createCloneFilesAccess(
       closed = true;
       releaseAll([...locks], [...recoverable, ...pendingCleanup]);
     },
+    replaceKeepingMode: (path, text, expected) =>
+      mutation("project", path, { expected }, text, false, true),
     readBytes(path: string, maxBytes: number): Uint8Array | undefined {
       checkActive();
       if (!options.read)
@@ -1460,11 +1490,53 @@ export function createCloneFiles(
   return createCloneFilesAccess(options, hooks).service;
 }
 
+export function addMissingLine(root: string, path: string, line: string): void {
+  const access = createCloneFilesAccess({
+    projectRoot: root,
+    gitDirectory: root,
+    commonDirectory: root,
+    read: true,
+    write: true,
+    signal: new AbortController().signal,
+  });
+  const before = access.service.read(path, MAX_BYTES) ?? null;
+  if (before?.split(/\r?\n/).includes(line)) return;
+  const gap = !before || before.endsWith("\n") ? "" : "\n";
+  access.replaceKeepingMode(path, `${before ?? ""}${gap}${line}\n`, before);
+}
+
 export function createCloneFilesLease(
   options: CloneFilesOptions,
 ): CloneFilesLease {
   const access = createCloneFilesAccess(options);
   return { service: access.service, close: access.close };
+}
+
+export function trackedFileIdentities(
+  options: CloneFilesOptions,
+  paths: readonly string[],
+): Record<string, string> {
+  if (!options.read)
+    failure("EFFECT_UNDECLARED", "File identities require files:read");
+  return Object.fromEntries(
+    paths.map((path) => {
+      active(options);
+      if (path.includes("\uFFFD") || path.split("/").includes(".."))
+        failure("INPUT_CONFLICT", "Cannot resolve tracked Git path");
+      let stat;
+      try {
+        stat = lstatSync(join(options.projectRoot, path), {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOTDIR") throw error;
+      }
+      if (!stat) return [path, "missing"];
+      if (stat.isDirectory()) return [path, "directory"];
+      return [path, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`];
+    }),
+  );
 }
 
 /** The ordered paths and missing markers are framed separately from exact file bytes. */

@@ -7,6 +7,8 @@ export const LS_TREE_PATH_BUDGET = 8_000;
 const OBJECT_ID = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
 const BATCH_HEADER = new RegExp(`^(${OBJECT_ID}) ([a-z]+)(?: ([0-9]+))?$`);
 const TREE_RECORD = new RegExp(`^(\\S+) (\\S+) (${OBJECT_ID})$`);
+const UNBATCHABLE_PATH = /["\\\r\n\t]/;
+const DIFF_HEADER_PREFIX = "diff --git ";
 
 export interface CommentSnapshot {
   readonly head: string;
@@ -169,6 +171,45 @@ export function readCommittedTexts(
   }
   return texts;
 }
+export function parseBatchedModifiedDiff(
+  diffOutput: string,
+  expectedFiles: readonly string[],
+): Map<string, Set<number>> {
+  const expected = new Set(expectedFiles);
+  const results = new Map<string, Set<number>>();
+  let currentAdded: Set<number> | undefined;
+  let line: number | undefined;
+  for (const part of diffOutput.split("\n")) {
+    if (part.startsWith(DIFF_HEADER_PREFIX)) {
+      const rest = part.slice(DIFF_HEADER_PREFIX.length);
+      const half = (rest.length - 1) / 2;
+      if (
+        (rest.length - 1) % 2 !== 0 ||
+        rest[half] !== " " ||
+        !rest.startsWith("a/") ||
+        !rest.startsWith("b/", half + 1)
+      )
+        throw new Error("Incomplete batched comment diff header");
+      const left = rest.slice(2, half);
+      const right = rest.slice(half + 3);
+      if (left !== right || !expected.has(left) || results.has(left))
+        throw new Error("Incomplete batched comment diff path");
+      currentAdded = new Set<number>();
+      results.set(left, currentAdded);
+      line = undefined;
+      continue;
+    }
+    if (currentAdded === undefined) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(part);
+    if (hunk) line = Number(hunk[1]);
+    else if (line !== undefined && part.startsWith("+"))
+      currentAdded.add(line++);
+    else if (line !== undefined && part.startsWith(" ")) line++;
+  }
+  if (results.size !== expected.size)
+    throw new Error("Incomplete batched comment diff output");
+  return results;
+}
 export function commentDiff(
   root: string,
   baseRef: string,
@@ -235,11 +276,54 @@ export function commentDiff(
     head,
     selected.map((entry) => entry.file),
   );
+  const batchableModified: string[] = [];
+  for (const entry of selected) {
+    if (entry.status === "M" && !UNBATCHABLE_PATH.test(entry.file))
+      batchableModified.push(entry.file);
+  }
+  const batchedAdded = new Map<string, Set<number>>();
+  for (const chunk of chunkPathsForLsTree(batchableModified)) {
+    const diff = git(
+      "-c",
+      "core.quotepath=false",
+      "-c",
+      "diff.mnemonicPrefix=false",
+      "-c",
+      "diff.noprefix=false",
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-color",
+      "--text",
+      "--word-diff=none",
+      "--output-indicator-new=+",
+      "--output-indicator-old=-",
+      "--output-indicator-context= ",
+      "--no-renames",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "--diff-algorithm=myers",
+      "--no-indent-heuristic",
+      "--inter-hunk-context=0",
+      "-U0",
+      mergeBase,
+      head,
+      "--",
+      ...chunk,
+    );
+    for (const [file, added] of parseBatchedModifiedDiff(diff, chunk))
+      batchedAdded.set(file, added);
+  }
   const files = new Map<string, { text: string; added: ReadonlySet<number> }>();
   for (const entry of selected) {
     const text = texts.get(entry.file);
     if (text === undefined)
       throw new Error("Incomplete committed blob listing");
+    const precomputed = batchedAdded.get(entry.file);
+    if (precomputed !== undefined) {
+      files.set(entry.file, { text, added: precomputed });
+      continue;
+    }
     const added = new Set<number>();
     if (
       /^[ACT]/.test(entry.status) ||

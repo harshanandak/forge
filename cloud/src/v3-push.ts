@@ -19,6 +19,7 @@ export const SYNC_CLOSE = {
   expired: [4403, "token expired"],
   replaced: [4409, "replaced"],
   restored: [4410, "project restored"],
+  superseded: [4411, "storage format too new"],
 } as const satisfies Record<string, readonly [number, string]>;
 
 export interface SyncAttachment {

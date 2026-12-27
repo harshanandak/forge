@@ -152,3 +152,63 @@ for (const layer of ["project", "invocation"] as const) {
     );
   });
 }
+
+test("config show marks earlier overlapping invocation set steps inactive with overriddenBy naming the later step", () => {
+  const p = makeProject();
+  try {
+    const shown = p.config.show({
+      invocation: [
+        { op: "set", path: "check.commands.test", value: "first" },
+        { op: "set", path: "check.commands.test", value: "second" },
+      ],
+    });
+    const entries = shown.values.filter(
+      (entry) =>
+        entry.layer === "invocation" &&
+        entry.pointer === "/blocks/check/config/commands/test",
+    );
+    expect(entries).toEqual([
+      {
+        pointer: "/blocks/check/config/commands/test",
+        value: "first",
+        layer: "invocation",
+        active: false,
+        overriddenBy: {
+          layer: "invocation",
+          pointer: "/blocks/check/config/commands/test",
+        },
+      },
+      {
+        pointer: "/blocks/check/config/commands/test",
+        value: "second",
+        layer: "invocation",
+        active: true,
+      },
+    ]);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test("resolveLayers marks earlier overlapping parent and child invocation entries inactive", () => {
+  const layers = resolveLayers({ entries: [], ignored: [] }, undefined, [
+    { segments: [...commands, "test"], value: "first" },
+    { segments: commands, value: {} },
+  ]);
+  expect(getIn(layers.effective, commands)).toEqual({});
+  expect(entriesAt(layers, commands)).toEqual([
+    {
+      pointer,
+      value: {},
+      layer: "invocation",
+      active: true,
+    },
+    {
+      pointer: `${pointer}/test`,
+      value: "first",
+      layer: "invocation",
+      active: false,
+      overriddenBy: { layer: "invocation", pointer },
+    },
+  ]);
+});

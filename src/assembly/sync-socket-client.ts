@@ -33,6 +33,7 @@ export interface SyncSocketSubscription {
   readonly hello?: () => SyncSocketHello | undefined;
   readonly onChanged: (change: SyncSocketChange) => void;
   readonly onResync?: () => void;
+  readonly onLive?: (live: boolean) => void;
   readonly reselect: () => void | Promise<void>;
   readonly onStop: (stop: SyncSocketStop) => void;
 }
@@ -79,6 +80,9 @@ interface Attempt {
   skipped: Set<Subscriber>;
   replyDone: boolean;
   seen: (SyncSocketHello & { changed: boolean }) | undefined;
+  live: boolean;
+  awaitingPong: boolean;
+  ping: SyncSocketTimer | undefined;
 }
 interface Entry {
   readonly url: string;
@@ -99,6 +103,7 @@ interface Backoff {
 }
 
 const FRAME_BYTES = 4096;
+const PING_INTERVAL_MS = 10_000;
 const hostTimers: SyncSocketTimers = {
   set(callback, delayMs) {
     const timer = setTimeout(callback, delayMs);
@@ -356,6 +361,22 @@ export function createSyncSocketHub(
       return false;
     }
   };
+  const setLive = (entry: Entry, attempt: Attempt, live: boolean) => {
+    if (attempt.live === live) return;
+    attempt.live = live;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed) continue;
+      try {
+        subscriber.input.onLive?.(live);
+      } catch {
+        continue;
+      }
+    }
+  };
+  const cancelPing = (attempt: Attempt) => {
+    attempt.ping?.cancel();
+    attempt.ping = undefined;
+  };
   const closeAttempt = (
     entry: Entry,
     attempt: Attempt,
@@ -363,6 +384,8 @@ export function createSyncSocketHub(
   ) => {
     if (!current(entry, attempt) || attempt.closed) return;
     attempt.closed = true;
+    cancelPing(attempt);
+    setLive(entry, attempt, false);
     finishAttempt(entry, attempt);
     const outcome = closeOutcome(close);
     if (outcome === "restored") {
@@ -378,6 +401,45 @@ export function createSyncSocketHub(
     if (!current(entry, attempt)) return;
     closeAttempt(entry, attempt, { code: 1006, reason: "" });
     closeSocket(attempt.socket);
+  };
+  const schedulePing = (entry: Entry, attempt: Attempt) => {
+    try {
+      attempt.ping = timers.set(() => {
+        if (!current(entry, attempt) || attempt.closed) return;
+        if (attempt.awaitingPong) {
+          reconnect(entry, attempt);
+          return;
+        }
+        attempt.awaitingPong = true;
+        try {
+          attempt.socket?.send("ping");
+        } catch {
+          reconnect(entry, attempt);
+          return;
+        }
+        schedulePing(entry, attempt);
+      }, PING_INTERVAL_MS);
+    } catch {
+      reconnect(entry, attempt);
+    }
+  };
+  const deliver = (
+    entry: Entry,
+    attempt: Attempt,
+    send: (input: SyncSocketSubscription) => void,
+  ): boolean => {
+    let failed = false;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed) continue;
+      try {
+        send(subscriber.input);
+      } catch {
+        failed = true;
+      }
+    }
+    if (!current(entry, attempt)) return false;
+    if (failed) reconnect(entry, attempt);
+    return !failed;
   };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
@@ -412,44 +474,40 @@ export function createSyncSocketHub(
   };
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
+    attempt.awaitingPong = false;
+    if (data === "pong") return;
+    const unapplied = () => {
+      if (attempt.live) deliver(entry, attempt, (input) => input.onResync?.());
+    };
     const inbound = syncInboundFrame(data);
-    if (inbound === undefined) return;
+    if (inbound === undefined) return unapplied();
     const { epoch, head } =
       inbound.kind === "changed" ? inbound.change : inbound;
     const ack = entry.ack;
-    if (!ack || (inbound.reply && attempt.replyDone)) return;
+    if (!ack || (inbound.reply && attempt.replyDone)) return unapplied();
     const previous =
       inbound.reply || (ack.epoch && !attempt.replyDone)
         ? undefined
         : attempt.seen;
     const floor = previous ?? ack;
     if (inbound.kind === "changed") {
-      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head)) return;
+      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head))
+        return unapplied();
     } else if (floor.epoch === epoch) {
       if (
         head < floor.head ||
         (head === floor.head && !inbound.reply && !previous?.changed)
       )
-        return;
+        return unapplied();
     }
-    if (inbound.kind !== "ok") {
-      let failed = false;
-      for (const subscriber of [...entry.subscribers]) {
-        if (subscriber.disposed) continue;
-        try {
-          if (inbound.kind === "changed")
-            subscriber.input.onChanged(inbound.change);
-          else subscriber.input.onResync?.();
-        } catch {
-          failed = true;
-        }
-      }
-      if (!current(entry, attempt)) return;
-      if (failed) {
-        reconnect(entry, attempt);
-        return;
-      }
-    }
+    if (
+      inbound.kind !== "ok" &&
+      !deliver(entry, attempt, (input) => {
+        if (inbound.kind === "changed") input.onChanged(inbound.change);
+        else input.onResync?.();
+      })
+    )
+      return;
     if (inbound.reply) {
       if (!inbound.last) return;
       attempt.replyDone = true;
@@ -458,6 +516,13 @@ export function createSyncSocketHub(
       attempt.seen = { epoch, head, changed: inbound.kind === "changed" };
     }
     if (attempt.replyDone) entry.ack = { epoch, head };
+    if (
+      inbound.reply &&
+      [...entry.subscribers].some(({ input }) => input.onLive !== undefined)
+    ) {
+      setLive(entry, attempt, true);
+      schedulePing(entry, attempt);
+    }
   };
   const connect = (entry: Entry) => {
     if (
@@ -476,6 +541,9 @@ export function createSyncSocketHub(
       skipped: new Set(),
       replyDone: false,
       seen: undefined,
+      live: false,
+      awaitingPong: false,
+      ping: undefined,
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
@@ -582,7 +650,10 @@ export function createSyncSocketHub(
     const attempt = entry.attempt;
     entry.attempt = undefined;
     entry.restoring = false;
-    if (attempt !== undefined) closeSocket(attempt.socket);
+    if (attempt !== undefined) {
+      cancelPing(attempt);
+      closeSocket(attempt.socket);
+    }
   };
 
   return {

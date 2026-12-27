@@ -6,6 +6,7 @@ import { request as httpsRequest } from "node:https";
 import { resolve } from "node:path";
 import { selectCloud } from "../../../src/assembly/cloud-authority.ts";
 import { CLOUD_REPLY_REFRESH_ACTOR } from "../../../src/assembly/cloud-refresher.ts";
+import { CLOUD_REPLY_FRESH_MS } from "../../../src/assembly/cloud-reply-reads.ts";
 import type { ProcessHandoffPort } from "../../../src/ports/process-handoff.ts";
 import type { InvocationRequest } from "../../../src/generated/types.ts";
 import {
@@ -15,7 +16,7 @@ import {
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
 import type { CloudRequestInit } from "../../../src/adapters/http/index.ts";
 import * as fx from "../cloud-fixture.ts";
-import { cloudRig, SHOW } from "./fixture.ts";
+import { cloudRig, ISSUE, refuse, SHOW } from "./fixture.ts";
 
 setDefaultTimeout(60_000);
 
@@ -57,17 +58,31 @@ const loopbackFetch = (
     outgoing.end();
   });
 
-function linuxStats(pid: number): { rssBytes: number; threads: number } {
+const MEMORY_LIMIT_BYTES = 100 * 1024 * 1024;
+const NO_STATS = { rssBytes: -1, peakRssBytes: -1, threads: -1 };
+
+function linuxStats(pid: number): typeof NO_STATS {
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
-    const rssKb = Number(/VmRSS:\s*(\d+) kB/.exec(status)?.[1]);
+    const bytes = (field: string) => {
+      const kb = Number(
+        new RegExp(`^${field}:\\s*(\\d+) kB`, "m").exec(status)?.[1],
+      );
+      return Number.isFinite(kb) ? kb * 1024 : -1;
+    };
     return {
-      rssBytes: Number.isFinite(rssKb) ? rssKb * 1024 : -1,
+      rssBytes: bytes("VmRSS"),
+      peakRssBytes: bytes("VmHWM"),
       threads: readdirSync(`/proc/${pid}/task`).length,
     };
   } catch {
-    return { rssBytes: -1, threads: -1 };
+    return NO_STATS;
   }
+}
+
+function expectWithinMemoryLimit(stats: typeof NO_STATS): void {
+  if (stats.peakRssBytes >= 0)
+    expect(stats.peakRssBytes).toBeLessThan(MEMORY_LIMIT_BYTES);
 }
 
 function cacheBytes(path: string): number {
@@ -79,8 +94,28 @@ function cacheBytes(path: string): number {
 }
 
 test("measurements: one hundred warm agent reads while the hidden refresher keeps the cache fresh", async () => {
+  let refreshReplies = 0;
   const f = await cloudRig(
     resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
+    (seen) => {
+      const body = seen.body as
+        { op?: string; context?: { actor?: { id?: string } } } | undefined;
+      if (body?.op !== SHOW.op) return refuse("UNKNOWN_COMMAND", 404);
+      const isRefresh = body.context?.actor?.id === CLOUD_REPLY_REFRESH_ACTOR;
+      const result = isRefresh
+        ? { ...ISSUE, revision: ISSUE.revision + ++refreshReplies }
+        : ISSUE;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          op: SHOW.op,
+          status: "OK",
+          result,
+          warnings: [],
+        },
+      };
+    },
   );
   const children: {
     process: ReturnType<typeof spawn>;
@@ -130,6 +165,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     const node = createProcessPort().resolve("node", env);
     if (node.kind !== "resolved") throw new Error("node is unavailable");
     const runtime = {
+      deadline: () => ({ remaining: () => 5000 }),
       preflight: (request: InvocationRequest) => ({
         request,
         context: { variant: "project" },
@@ -177,45 +213,73 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
         { cacheReplies: true },
       );
     };
-    await select();
-    await wait(300);
     const requestsBy = (id: string) =>
       f.requests.filter(
         (call) =>
           (call.body as { context?: { actor?: { id?: string } } })?.context
             ?.actor?.id === id,
       ).length;
-    const before = requestsBy("measure-read");
-    const durations: number[] = [];
-    for (let n = 0; n < 100; n += 1) {
-      const started = performance.now();
-      await select();
-      durations.push(performance.now() - started);
-    }
-    const foreground = requestsBy("measure-read");
-    const foregroundDuringWarmReads = foreground - before;
-    const refreshDeadline = performance.now() + 30_000;
-    while (
-      requestsBy(CLOUD_REPLY_REFRESH_ACTOR) === 0 &&
-      performance.now() < refreshDeadline
-    ) {
-      await select();
-      await wait(50);
-    }
-    const pid = children.at(-1)?.process.pid;
-    const stats =
-      pid === undefined ? { rssBytes: -1, threads: -1 } : linuxStats(pid);
     const key = {
       origin: f.origin,
       identity: fx.PROJECT_ID,
       project: fx.PROJECT,
     };
-    const diskBytes = cacheBytes(replyCachePath(String(f.env.HOME), key));
-    const background = requestsBy(CLOUD_REPLY_REFRESH_ACTOR);
-    const cache = await openReplyCache(String(f.env.HOME), key);
+    await select();
+    expect(requestsBy("measure-read")).toBe(1);
+    const cache = await openReplyCache(
+      { deviceRoot: String(f.env.FORGE_DEVICE_ROOT) },
+      key,
+    );
     if (cache === undefined) throw new Error("reply cache did not open");
+    const durations: number[] = [];
     const rowReads: number[] = [];
+    let foregroundDuringWarmReads = 0;
+    let background = 0;
     try {
+      const refreshedRowInCache = () => {
+        const row = cache.read(SHOW.op, JSON.stringify(SHOW.input), 0);
+        if (row === undefined) return false;
+        const age = Date.now() - row.fetchedAt;
+        if (age < 0 || age >= CLOUD_REPLY_FRESH_MS) return false;
+        const parsed = JSON.parse(row.result) as { revision?: unknown };
+        return (
+          typeof parsed.revision === "number" &&
+          parsed.revision > ISSUE.revision
+        );
+      };
+      const refreshDeadline = performance.now() + 30_000;
+      let refreshed = false;
+      while (performance.now() < refreshDeadline) {
+        if (
+          requestsBy(CLOUD_REPLY_REFRESH_ACTOR) > 0 &&
+          refreshedRowInCache()
+        ) {
+          refreshed = true;
+          break;
+        }
+        await select();
+        if (
+          requestsBy(CLOUD_REPLY_REFRESH_ACTOR) > 0 &&
+          refreshedRowInCache()
+        ) {
+          refreshed = true;
+          break;
+        }
+        await wait(50);
+      }
+      if (!refreshed)
+        throw new Error(
+          `reply refresher did not store a refreshed row within 30000ms (backgroundRequests=${requestsBy(CLOUD_REPLY_REFRESH_ACTOR)})`,
+        );
+      const before = requestsBy("measure-read");
+      for (let n = 0; n < 100; n += 1) {
+        const started = performance.now();
+        await select();
+        durations.push(performance.now() - started);
+      }
+      const foreground = requestsBy("measure-read");
+      foregroundDuringWarmReads = foreground - before;
+      background = requestsBy(CLOUD_REPLY_REFRESH_ACTOR);
       for (let n = 0; n < 100; n += 1) {
         const started = performance.now();
         cache.read(SHOW.op, JSON.stringify(SHOW.input), Date.now());
@@ -224,18 +288,21 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     } finally {
       cache.close();
     }
+    const pid = children.at(-1)?.process.pid;
+    const stats = pid === undefined ? NO_STATS : linuxStats(pid);
+    const diskBytes = cacheBytes(
+      replyCachePath({ deviceRoot: String(f.env.FORGE_DEVICE_ROOT) }, key),
+    );
     durations.sort((a, b) => a - b);
     rowReads.sort((a, b) => a - b);
     const p95 = durations[Math.floor(durations.length * 0.95)]!;
     const rowP95 = rowReads[Math.floor(rowReads.length * 0.95)]!;
     console.log(
-      `reply-refresher measurements: p95=${p95.toFixed(3)}ms cacheReadP95=${rowP95.toFixed(3)}ms rssBytes=${stats.rssBytes} threads=${stats.threads} diskBytes=${diskBytes} foregroundCloudRequestsPer100=${foregroundDuringWarmReads} backgroundCloudRequests=${background}`,
+      `reply-refresher measurements: p95=${p95.toFixed(3)}ms cacheReadP95=${rowP95.toFixed(3)}ms rssBytes=${stats.rssBytes} peakRssBytes=${stats.peakRssBytes} threads=${stats.threads} diskBytes=${diskBytes} foregroundCloudRequestsPer100=${foregroundDuringWarmReads} backgroundCloudRequests=${background}`,
     );
     expect(foregroundDuringWarmReads).toBe(0);
-    expect(foreground).toBe(1);
     expect(background).toBeGreaterThan(0);
-    if (stats.rssBytes >= 0)
-      expect(stats.rssBytes).toBeLessThan(100 * 1024 * 1024);
+    expectWithinMemoryLimit(stats);
   } finally {
     await Promise.allSettled(children.map((entry) => entry.started));
     await Promise.all(
@@ -248,3 +315,39 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     await f.close();
   }
 }, 60_000);
+
+test.skipIf(process.platform !== "linux")(
+  "the memory limit refuses a process that went over it and then freed the memory",
+  async () => {
+    const node = createProcessPort().resolve("node", {
+      PATH: process.env.PATH ?? "",
+    });
+    if (node.kind !== "resolved") throw new Error("node is unavailable");
+    const child = spawn(
+      node.path,
+      [
+        "--expose-gc",
+        "-e",
+        `let held = Buffer.alloc(${MEMORY_LIMIT_BYTES}, 1); held = undefined; gc(); process.stdout.write("freed"); setInterval(() => {}, 1000);`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const exited = new Promise<void>((done) =>
+      child.once("exit", () => done()),
+    );
+    try {
+      await new Promise<void>((ready, failed) => {
+        child.stdout.once("data", () => ready());
+        child.once("error", failed);
+        child.once("exit", () => failed(new Error("node stopped early")));
+      });
+      const stats = linuxStats(child.pid!);
+      expect(stats.rssBytes).toBeGreaterThan(0);
+      expect(() => expectWithinMemoryLimit(stats)).toThrow();
+    } finally {
+      child.kill();
+      await exited;
+    }
+  },
+  60_000,
+);

@@ -130,16 +130,23 @@ test("tools/list shows the six write tools with input schemas", async () => {
   ).toContain("title");
   expect(
     Object.keys(byName.get("issue_comment")!.inputSchema.properties),
-  ).toEqual(["id", "body", "intent_id"]);
+  ).toEqual(["id", "body", "intent_id", "snapshot_rev"]);
   expect(
     Object.keys(byName.get("issue_claim")!.inputSchema.properties),
-  ).toEqual(["id", "ttlSeconds", "intent_id"]);
+  ).toEqual(["id", "ttlSeconds", "intent_id", "snapshot_rev"]);
   expect(
     Object.keys(byName.get("issue_release")!.inputSchema.properties),
-  ).toEqual(["id", "leaseGeneration", "intent_id"]);
+  ).toEqual(["id", "leaseGeneration", "intent_id", "snapshot_rev"]);
   expect(
     Object.keys(byName.get("issue_close")!.inputSchema.properties),
-  ).toEqual(["id", "reason", "withoutReceipt", "leaseGeneration", "intent_id"]);
+  ).toEqual([
+    "id",
+    "reason",
+    "withoutReceipt",
+    "leaseGeneration",
+    "intent_id",
+    "snapshot_rev",
+  ]);
   expect(
     Object.keys(byName.get("issue_update")!.inputSchema.properties),
   ).toEqual([
@@ -152,6 +159,7 @@ test("tools/list shows the six write tools with input schemas", async () => {
     "actualFiles",
     "filesAt",
     "intent_id",
+    "snapshot_rev",
   ]);
   expect(byName.get("block_register")!.annotations.readOnlyHint).toBe(false);
   const blockRegisterProps = Object.keys(

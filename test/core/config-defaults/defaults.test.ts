@@ -199,3 +199,120 @@ test("short form: use: is a relative path or a package, other keys are config, a
     },
   ]);
 });
+
+test("explain reports the covering active entry for object default leaves and project sources, and no owner for unset or mixed-layer paths", () => {
+  const styleSchema = {
+    type: "object",
+    properties: {
+      style: {
+        type: "object",
+        default: { nested: { line: 80, tab: 2 }, keep: true },
+        properties: {
+          nested: {
+            type: "object",
+            properties: {
+              line: { type: "integer" },
+              tab: { type: "integer" },
+            },
+          },
+          keep: { type: "boolean" },
+        },
+      },
+    },
+  };
+  const p = makeProject({
+    configSchema: (_name, source) =>
+      "builtin" in source && source.builtin === "forge/check"
+        ? styleSchema
+        : undefined,
+  });
+  open.push(p);
+  mkdirSync(join(p.root, ".forge"));
+  writeFileSync(
+    join(p.root, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  check:\n    source: { builtin: forge/check }\n    config:\n      style:\n        nested:\n          tab: 4\n",
+  );
+  expect(
+    p.config.explain({ path: "/blocks/check/config/style/nested/line" }),
+  ).toMatchObject({
+    set: true,
+    value: 80,
+    layer: "default",
+    source: "default",
+  });
+  expect(
+    p.config.explain({ path: "/blocks/check/config/style/keep" }),
+  ).toMatchObject({
+    set: true,
+    value: true,
+    layer: "default",
+    source: "default",
+  });
+  expect(
+    p.config.explain({ path: "/blocks/check/config/style/nested/tab" }),
+  ).toMatchObject({
+    set: true,
+    value: 4,
+    layer: "project",
+    source: "project",
+  });
+  expect(
+    p.config.explain({ path: "/blocks/check/config/style/nested" }),
+  ).toMatchObject({
+    set: true,
+    value: { line: 80, tab: 4 },
+    layer: null,
+    source: null,
+  });
+  expect(
+    p.config.explain({ path: "/blocks/check/config/style/missing" }),
+  ).toMatchObject({
+    set: false,
+    value: null,
+    layer: null,
+    source: null,
+  });
+  expect(
+    p.config.explain({ path: "/blocks/check/source/builtin" }),
+  ).toMatchObject({
+    set: true,
+    value: "forge/check",
+    layer: "project",
+    source: "project",
+  });
+});
+
+test("a child set after its parent was set to null keeps the schema defaults beside it", () => {
+  const p = makeProject({
+    configSchema: (_name, source) =>
+      "builtin" in source && source.builtin === "forge/check"
+        ? {
+            type: "object",
+            properties: {
+              timeoutMs: { type: "integer", default: 5000 },
+              report: { type: "string" },
+            },
+          }
+        : undefined,
+  });
+  open.push(p);
+  mkdirSync(join(p.root, ".forge"));
+  writeFileSync(
+    join(p.root, ".forge/config.yaml"),
+    "schemaVersion: forge.config/1\nblocks:\n  check:\n    source: { builtin: forge/check }\n",
+  );
+  const shown = p.config.show({
+    invocation: [
+      { op: "set", path: "/blocks/check/config", value: null },
+      { op: "set", path: "check.report", value: "auto" },
+    ],
+  });
+  expect(shown.effective).toMatchObject({
+    blocks: { check: { config: { timeoutMs: 5000, report: "auto" } } },
+  });
+  const active = (pointer: string) =>
+    shown.values.find((entry) => entry.pointer === pointer)?.active;
+  expect(active("/blocks/check/config")).toBe(false);
+  expect(active("/blocks/check/config/timeoutMs")).toBe(true);
+  expect(active("/blocks/check/config/report")).toBe(true);
+});

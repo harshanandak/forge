@@ -1,0 +1,94 @@
+#!/usr/sbin/nft -f
+# Forge VPS firewall template (nftables).
+# Replace placeholders before checking or loading. Do not add `flush ruleset`:
+# that wipes Docker's own tables (iptables-nft filter/nat or ip/ip6 docker-bridges).
+
+# Idempotent atomic replacement of only this table.
+# On nftables 1.0.7+ you can replace these two lines with:
+#   destroy table inet forge_vps
+add table inet forge_vps
+delete table inet forge_vps
+
+# Replace with the server's public interface name and SSH port.
+define wan_if = "eth0"
+define ssh_port = 22
+
+table inet forge_vps {
+  # Host-side ports published by Docker containers (pre-DNAT ports).
+  # To allow none, remove the `elements = { ... }` line and keep the empty set.
+  set docker_tcp_ports {
+    type inet_service
+    elements = { 80, 443 }
+  }
+
+  set docker_udp_ports {
+    type inet_service
+    elements = { 443 }
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+
+    meta l4proto icmp icmp type {
+      destination-unreachable,
+      time-exceeded,
+      parameter-problem,
+      echo-request
+    } accept
+
+    # Keep essential ICMPv6 types for IPv6 Neighbor Discovery and path MTU discovery.
+    meta l4proto ipv6-icmp icmpv6 type {
+      destination-unreachable,
+      packet-too-big,
+      time-exceeded,
+      parameter-problem,
+      echo-request,
+      nd-router-solicit,
+      nd-router-advert,
+      nd-neighbor-solicit,
+      nd-neighbor-advert
+    } accept
+
+    ip6 saddr fe80::/10 udp dport 546 accept
+    ip6 saddr fe80::/10 ip6 hoplimit 1 icmpv6 type { 130, 131, 132, 143 } accept
+
+    tcp dport $ssh_port accept
+
+    # Optional: replace the line above to restrict SSH to trusted prefixes.
+    # ip saddr 192.0.2.0/24 tcp dport $ssh_port accept
+    # ip6 saddr 2001:db8::/32 tcp dport $ssh_port accept
+
+    # Optional: send active refusals instead of silent drops.
+    # meta l4proto tcp reject with tcp reset
+    # reject
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+
+    ct state established,related accept
+    ct state invalid drop
+
+    iifname != $wan_if oifname != $wan_if accept
+
+    # Allow outbound traffic from container bridges to the public interface.
+    iifname != $wan_if oifname $wan_if accept
+
+    # Docker rewrites destination IP and port in prerouting before forward runs,
+    # so match the pre-DNAT protocol and port with `ct original`.
+    iifname $wan_if ct original protocol tcp ct original proto-dst @docker_tcp_ports accept
+    iifname $wan_if ct original protocol udp ct original proto-dst @docker_udp_ports accept
+
+    # Optional: send active refusals for unlisted forwarded ports.
+    # iifname $wan_if meta l4proto tcp reject with tcp reset
+    # iifname $wan_if reject
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

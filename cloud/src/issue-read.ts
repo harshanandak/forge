@@ -107,6 +107,11 @@ function load(
 export const issueRecord = (views: IssueViews, id: string): Json | undefined =>
   load(views.records, RECORD, MAX_RECORD_BYTES, `issue:${id}`);
 
+export const commentRecord = (
+  views: IssueViews,
+  key: string,
+): Json | undefined => load(views.records, RECORD, MAX_RECORD_BYTES, key);
+
 /** One stored JSON object: a body that is not text, not JSON, too deep or not an object is invalid. */
 export function parseBody(body: unknown, max: number): Json {
   const parsed =

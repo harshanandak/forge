@@ -6,10 +6,15 @@ const mark = (step) =>
     `BOARD_TIMING ${Math.round(performance.now())} ${step}\n`,
   );
 
+const requestTag = (request) => {
+  const id = request?.headers["x-board-trace"];
+  return id === undefined ? "" : ` request ${id}`;
+};
+
 const emit = Server.prototype.emit;
 Server.prototype.emit = function (event, ...args) {
   if (event === "request") {
-    mark(`server received ${args[0].method}`);
+    mark(`server received ${args[0].method}${requestTag(args[0])}`);
     args[0].socket.once("close", () => mark("server socket closed"));
   }
   return Reflect.apply(emit, this, [event, ...args]);
@@ -17,7 +22,7 @@ Server.prototype.emit = function (event, ...args) {
 
 const writeHead = ServerResponse.prototype.writeHead;
 ServerResponse.prototype.writeHead = function (status, ...args) {
-  mark(`response headers ${status}`);
+  mark(`response headers ${status}${requestTag(this.req)}`);
   return Reflect.apply(writeHead, this, [status, ...args]);
 };
 
@@ -44,6 +49,37 @@ const snippets = {
       return lock;
     };`,
   "/store-sqlite/index.js": `
+    const timed = (step, run) => {
+      globalThis.boardTiming(step + " start");
+      try { return run(); }
+      finally { globalThis.boardTiming(step + " end"); }
+    };
+    const devices = new WeakSet();
+    const originalBinding = loadBinding;
+    loadBinding = async () => {
+      const connect = await originalBinding();
+      return (path, readOnly) => {
+        const db = connect(path, readOnly);
+        if (readOnly) return db;
+        const device = path.endsWith("records.sqlite");
+        const label = device ? "device" : "project";
+        const exec = db.exec.bind(db);
+        db.exec = (sql) => sql === "COMMIT"
+          ? timed(label + " commit", () => exec(sql))
+          : exec(sql);
+        if (device) {
+          devices.add(db);
+          const close = db.close.bind(db);
+          db.close = () => timed("device close", close);
+        }
+        return db;
+      };
+    };
+    const originalTransaction = transactionWithGeneration;
+    transactionWithGeneration = (db, ...args) => {
+      const run = () => originalTransaction(db, ...args);
+      return devices.has(db) ? timed("device transaction", run) : run();
+    };
     const originalStore = createSqliteStore;
     createSqliteStore = (...args) => {
       const store = originalStore(...args);

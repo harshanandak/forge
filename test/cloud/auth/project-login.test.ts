@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../../cloud/conformance/storage.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createDeviceLogin } from "../../../cloud/src/auth/device-login.ts";
@@ -79,12 +80,8 @@ function fixture(
         return { toArray: () => rows };
       },
     },
-    transactionSync: (body) => db.transaction(body)(),
+    ...transactionalKv(values, (body) => db.transaction(body)()),
     get: (key) => Promise.resolve(values.get(key)),
-    put: (key, value) => {
-      values.set(key, value);
-      return Promise.resolve();
-    },
     delete: (key) => Promise.resolve(values.delete(key)),
   };
   const project = new Project({ storage }, env);
@@ -562,6 +559,7 @@ test("the login store writes the row only when the state changed", () => {
     },
     transactionSync: (body) => raw.transaction(body)(),
     get: () => Promise.resolve(undefined),
+    kv: { put() {} },
     put: () => Promise.resolve(),
     delete: () => Promise.resolve(false),
   };

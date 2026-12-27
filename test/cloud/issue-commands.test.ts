@@ -1,4 +1,5 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,9 +15,11 @@ import { Project, domain } from "../../cloud/src/project.ts";
 import {
   readOnlyStore,
   durableStore,
+  PRAGMA_TABLE,
   TABLE_PROBE,
   type DurableStorage,
 } from "../../cloud/src/store.ts";
+import { GUARD_TABLE_PROBE, stripGuardReads } from "./format-guard-reads.ts";
 import { TOKEN_LOOKUP, TOKENS } from "../../cloud/src/tokens.ts";
 import { prepareCommand, runCommand } from "../../cloud/src/issue-commands.ts";
 import {
@@ -91,6 +94,7 @@ if (!("timingSafeEqual" in crypto.subtle))
     value: crypto.timingSafeEqual.bind(crypto),
   });
 await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
+afterEach(() => mock.restore());
 const { createConfiguredWorker } =
   await import("../../cloud/src/adapters/workers-oauth/compose.ts");
 
@@ -103,6 +107,8 @@ const vars = {
   FORGE_CLOUD_ID_PREFIX: "forge",
 };
 const needsId = "input must be { id } with a valid issue id";
+const commentNeedsId =
+  "input must be { id, limit?, cursor? } with a valid issue id";
 interface Envelope {
   ok: boolean;
   status?: string;
@@ -176,18 +182,17 @@ function fixture(
         return { toArray: () => rows };
       },
     },
-    transactionSync: (body) => {
-      calls.push("transaction");
-      return db.transaction(body)();
-    },
+    ...transactionalKv(
+      values,
+      (body) => {
+        calls.push("transaction");
+        return db.transaction(body)();
+      },
+      (key) => calls.push(`put ${key}`),
+    ),
     get: (key) => {
       calls.push(`get ${key}`);
       return Promise.resolve(values.get(key));
-    },
-    put: (key, value) => {
-      calls.push(`put ${key}`);
-      values.set(key, value);
-      return Promise.resolve();
     },
     delete: (key) => {
       calls.push(`delete ${key}`);
@@ -1972,6 +1977,7 @@ for (const kind of ["read", "commit"] as const)
         expect(probeCalls(got.touched), mode).toEqual([V3_ROOT_OR_STAGE_PROBE]);
         if (mode === "cold")
           expect(got.touched, mode).toEqual([
+            GUARD_TABLE_PROBE,
             V3_ROOT_OR_STAGE_PROBE,
             "get provisioned",
           ]);
@@ -2053,7 +2059,7 @@ const configured = (forward?: () => Promise<Response>) =>
   createConfiguredWorker(undefined, forward ? { forward } : {});
 const fakeToken = `fct_0123456789abcdef.${"A".repeat(43)}`;
 const oauthToken = "eyJhbGciOi.e30.sig";
-const TOKEN_PROBE = [TOKENS];
+const TOKEN_PROBE = [PRAGMA_TABLE, TOKENS];
 const V3_ROOT_OR_STAGE_PROBE =
   "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing','cloud_v3_dek')";
 // A show read adds only the two work-table probes and readIssue's own fixed statements.
@@ -2066,9 +2072,10 @@ const readCalls = (touched: string[]) =>
 // A refusal reads only the token row and the provisioned flag: no work state, write or setup.
 const strayCalls = (touched: string[]) => {
   const probe = touched.indexOf(V3_ROOT_OR_STAGE_PROBE);
-  return touched.filter(
-    (call, at) =>
-      at !== probe &&
+  const withoutProbe =
+    probe === -1 ? touched : touched.filter((_, at) => at !== probe);
+  return stripGuardReads(withoutProbe).filter(
+    (call) =>
       call !== "get provisioned" &&
       !/^SELECT (name FROM sqlite_schema WHERE type='table' AND name=\?|\* FROM domain_cloud_tokens WHERE id=\?)$/.test(
         call,
@@ -2126,7 +2133,7 @@ for (const [layer, via] of [
     ]);
     expect(ok.json.error?.message).toBe("Issue was not found");
     expect(readCalls(ok.touched)).toEqual([]);
-    expect(ok.probes).toEqual([TOKENS, "state_records"]);
+    expect(ok.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
     expect(f.snapshot()).toBe(before);
   }, 30_000);
 
@@ -2342,7 +2349,7 @@ test("issue.comments passes the envelope and context checks and is answered, not
     expect(readCalls(got.touched)).toEqual([]);
     expect(got.touched).not.toContain(SCAN);
     expect(got.touched).not.toContain(ROWS);
-    expect(got.probes).toEqual([TOKENS, "state_records"]);
+    expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
   }
   expect(f.snapshot()).toBe(before);
 }, 30_000);
@@ -2447,11 +2454,11 @@ test("nesting and value limits hold at the boundary and name the limit", async (
   // The envelope is level 1 and holds 8 values of its own: the root, the request id, the op, the
   // input, the context, the actor and its two fields.
   const cases: [string, unknown, string][] = [
-    ["32 levels", deep(31), needsId],
+    ["32 levels", deep(31), commentNeedsId],
     ["33 levels", deep(32), "maxDepth limit of 32"],
-    ["5000 values", new Array(4992).fill(0), needsId],
+    ["5000 values", new Array(4992).fill(0), commentNeedsId],
     ["5001 values", new Array(4993).fill(0), "maxNodes limit of 5000"],
-    ["brackets inside a string", `${"[".repeat(100)}\\"{`, needsId],
+    ["brackets inside a string", `${"[".repeat(100)}\\"{`, commentNeedsId],
   ];
   for (const [name, input, message] of cases) {
     const got = await f.send(
@@ -2545,7 +2552,7 @@ test("the server builds the effective context from what the operation declares",
   });
 }, 30_000);
 
-const WORK_PROBES = [TOKENS, "state_records", "state_leases"];
+const WORK_PROBES = [PRAGMA_TABLE, TOKENS, "state_records", "state_leases"];
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;
 const envelope = (result: unknown, op = "issue.show") =>
   JSON.stringify({
@@ -2746,7 +2753,7 @@ test("show refuses a missing issue, an unknown prefix, bad input and a corrupt r
     expect([name, got.status, got.code, got.exit]).toEqual([name, ...want]);
     expect(JSON.stringify(got.json)).not.toContain(marker);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     expect(f.snapshot()).toBe(before);
   }
 }, 30_000);
@@ -2763,7 +2770,7 @@ test("a missing or invalid configured prefix is UNAVAILABLE and no work table is
       expect([got.status, got.code, got.exit]).toEqual([503, "UNAVAILABLE", 1]);
       expect(got.json.error?.message).toBe("Server configuration is not valid");
       expect(strayCalls(got.touched)).toEqual([]);
-      expect(got.probes).toEqual([TOKENS]);
+      expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS]);
     }
     expect(f.snapshot()).toBe(before);
   }
@@ -2840,7 +2847,7 @@ for (const op of ["issue.show", "issue.list", "issue.comments", "issue.links"])
         { ...call, op, input: op === "issue.list" ? {} : call.input },
         // A comments or links read never builds the lease view.
         op === "issue.comments" || op === "issue.links"
-          ? [TOKENS, "state_records"]
+          ? [PRAGMA_TABLE, TOKENS, "state_records"]
           : WORK_PROBES,
       ),
     30_000,
@@ -2861,6 +2868,8 @@ const OWNER_READS = new Set([
   "SELECT body FROM state_records WHERE namespace=? AND key>=? AND key<? ORDER BY key",
   "SELECT body FROM state_records WHERE namespace=? AND key>=? ORDER BY key",
   "SELECT body FROM state_leases WHERE namespace=? AND subject=?",
+  "SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=? AND subject<? ORDER BY subject",
+  "SELECT subject,body FROM state_leases WHERE namespace=? AND subject>=? ORDER BY subject",
 ]);
 const readView = (db: Database, refused: string[]): SqlDatabase => {
   const deny = (what: string) => (): never => {
@@ -3248,7 +3257,7 @@ test("a missing table, a mode record, a mismatched row or a foreign namespace is
       exit,
     ]);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (message === undefined) expect(got.json.result).toEqual(shown(bad));
     else {
       expect(got.json.error?.message).toBe(message);
@@ -3374,7 +3383,7 @@ test("list refuses corrupt or oversized storage with a fixed 500, ignores other 
       exit,
     ]);
     expect(readCalls(got.touched)).toEqual([]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (message === undefined) expect(got.json.result).toEqual(result);
     else {
       expect(got.json.error?.message).toBe(message);
@@ -3416,7 +3425,7 @@ test("list checks every stored issue, even past limit, before it reads any lease
       "INTERNAL",
       notValid,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
   }
 }, 30_000);
 
@@ -3445,7 +3454,7 @@ test("a corrupt row is refused whatever the filter would exclude, and ready:true
       got.code,
       got.json.error?.message,
       got.probes,
-    ]).toEqual([name, 500, "INTERNAL", notValid, WORK_PROBES.slice(0, 2)]);
+    ]).toEqual([name, 500, "INTERNAL", notValid, WORK_PROBES.slice(0, 3)]);
   }
   const lease =
     "INSERT INTO state_leases(namespace,subject,generation,body) VALUES (?,?,2,?)";
@@ -4062,7 +4071,7 @@ test("ready refuses a corrupt row or a corrupt candidate lease with the fixed 50
       name,
       want,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (got.status === 500) {
       expect([got.code, got.exit, got.json.error?.message]).toEqual([
         "INTERNAL",
@@ -4109,7 +4118,7 @@ test("ready refuses stored issues over the schema-sized metadata cap as UNAVAILA
         1,
         "Issue forge-1 is over its read budget",
       ]);
-      expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+      expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
       // The bodies are never loaded: the row-with-body query does not run.
       expect(got.touched).not.toContain(ROWS);
     }
@@ -4387,7 +4396,7 @@ test("blocked and stale refuse a corrupt row, and a corrupt lease only where one
       label,
       want,
     ]);
-    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes));
+    expect(got.probes).toEqual(WORK_PROBES.slice(0, probes + 1));
     if (got.status === 500) {
       expect([got.code, got.exit, got.json.error?.message]).toEqual([
         "INTERNAL",
@@ -4437,7 +4446,7 @@ test("blocked and stale refuse stored issues over the schema-sized metadata cap 
           1,
           "Issue forge-1 is over its read budget",
         ]);
-        expect(got.probes).toEqual(WORK_PROBES.slice(0, 2));
+        expect(got.probes).toEqual(WORK_PROBES.slice(0, 3));
         // The bodies are never loaded: the row-with-body query does not run.
         expect(got.touched).not.toContain(ROWS);
       }
@@ -6094,7 +6103,7 @@ test("comments need no lease, claim or show: another session's lease and a compe
       expect([id, got.status, got.exit]).toEqual([id, 200, 0]);
       expect(suffixes(got.json.result)).toEqual(want);
       if (want.length === 0) expect(got.json.result).toEqual({ records: [] });
-      expect(got.probes).toEqual([TOKENS, "state_records"]);
+      expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
       expect(got.touched.filter((sql) => sql.includes("state_leases"))).toEqual(
         [],
       );
@@ -6107,15 +6116,15 @@ test("bad comments input is INPUT_INVALID with no scan, whatever the extra key n
   const { f, token } = await noteRows();
   const before = f.snapshot();
   const cases: [string, unknown, string][] = [
-    ["no id", {}, needsId],
-    ["an extra field", { id: "forge-12", extra: 1 }, needsId],
-    ["limit", { id: "forge-12", limit: 1 }, needsId],
-    ["cursor", { id: "forge-12", cursor: "c" }, needsId],
-    ["offset", { id: "forge-12", offset: 1 }, needsId],
-    ["an id that is not text", { id: 12 }, needsId],
-    ["an empty id", { id: "" }, needsId],
-    ["an id over 200 characters", { id: "f".repeat(201) }, needsId],
-    ["an input that is not an object", [marker], needsId],
+    ["no id", {}, commentNeedsId],
+    ["an extra field", { id: "forge-12", extra: 1 }, commentNeedsId],
+    ["limit zero", { id: "forge-12", limit: 0 }, commentNeedsId],
+    ["cursor", { id: "forge-12", cursor: "c" }, "Invalid comments cursor"],
+    ["offset", { id: "forge-12", offset: 1 }, commentNeedsId],
+    ["an id that is not text", { id: 12 }, commentNeedsId],
+    ["an empty id", { id: "" }, commentNeedsId],
+    ["an id over 200 characters", { id: "f".repeat(201) }, commentNeedsId],
+    ["an input that is not an object", [marker], commentNeedsId],
     ["an invalid id", { id: "forge-x" }, "Invalid issue id"],
     ["an unknown prefix", { id: "zzz-1" }, "Unknown issue id prefix"],
   ];
@@ -6202,7 +6211,7 @@ test("a comments response is capped at 1 MiB of UTF-8 bytes, measured on the who
   }
 }, 60_000);
 
-test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE before any body is loaded, and other issues' comments are not counted", async () => {
+test("an issue over 10,000 comments is refused as UNAVAILABLE before any comment body is loaded, and one comment that fills the response cap is refused by it", async () => {
   const cap = 1_048_576;
   const budget = "Issue comments are over their read budget";
   const start12 = async () => {
@@ -6244,12 +6253,10 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
     );
     return f.send(readNotes({ id: "forge-12" }), { token });
   };
-  // Even empty records are over 1 MiB well before 10,000 of them, so the byte bound decides first. At 1 MiB the bodies
-  // are loaded and the response cap decides; one byte over is refused unread.
-  for (const [name, got, fits] of [
-    ["10,001 rows", await rows(10_001), false],
-    ["1 MiB", await bytes(0), true],
-    ["1 MiB and one byte", await bytes(1), false],
+  for (const [name, got] of [
+    ["10,001 rows", await rows(10_001)],
+    ["1 MiB", await bytes(0)],
+    ["1 MiB and one byte", await bytes(1)],
   ] as const) {
     expect([
       name,
@@ -6257,15 +6264,17 @@ test("an issue over 10,000 comments or 1 MiB of them is refused as UNAVAILABLE b
       got.code,
       got.exit,
       got.json.error?.message,
-      got.touched.includes(ROWS),
     ]).toEqual([
       name,
       503,
       "UNAVAILABLE",
       1,
-      fits ? "response too large" : budget,
-      fits,
+      name === "10,001 rows" ? budget : "response too large",
     ]);
+    expect(
+      got.touched.filter((sql) => sql.includes("CASE WHEN")).length,
+      name,
+    ).toBe(name === "10,001 rows" ? 1 : 2);
   }
 }, 120_000);
 
@@ -6444,7 +6453,7 @@ test("issue.links passes the envelope and context checks and is answered by the 
     );
     expect([got.status, got.code, got.exit]).toEqual([404, "NOT_FOUND", 3]);
     expect(got.json.error?.message).toBe("Issue forge-1 was not found");
-    expect(got.probes).toEqual([TOKENS, "state_records"]);
+    expect(got.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
   }
   expect(f.snapshot()).toBe(before);
 }, 30_000);

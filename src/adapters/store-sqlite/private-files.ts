@@ -7,6 +7,8 @@ const SYSTEM = "S-1-5-18";
 const TRUSTED_INSTALLER =
   "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 const AUTHENTICATED_USERS = "S-1-5-11";
+const CREATOR_OWNER = "S-1-3-0";
+const OWNER_RIGHTS = "S-1-3-4";
 const DIRECTORY_READ_EXECUTE = 0xa01200a9;
 const ADD_SUBDIRECTORY = 0x4;
 
@@ -32,11 +34,47 @@ export function privateEntry(path: string, directory: boolean): boolean {
   return true;
 }
 
+export class NonPrivateDeviceFolder extends Error {}
+
+export const accessReasons = {
+  owner: "The folder has an untrusted owner",
+  unknown: "Forge cannot verify the folder permissions",
+  modify: "Other accounts can modify the folder",
+  delete: "Other accounts can delete the folder",
+  children: "Other accounts can delete child entries",
+  create: "Other accounts can create subfolders",
+  permissions: "Other accounts can change permissions",
+  ownership: "Other accounts can take ownership",
+  attributes: "Other accounts can change folder attributes",
+  write: "Other accounts can write to the folder",
+};
+type Report = (reason: keyof typeof accessReasons) => void;
+
+function deniedRight(rights: string): keyof typeof accessReasons {
+  const mask = Number(rights);
+  if (rights === "FA" || rights === "GA" || (mask & 0x301bf) === 0x301bf)
+    return "modify";
+  if (rights === "WD" || mask & 0x40000) return "permissions";
+  if (rights === "WO" || mask & 0x80000) return "ownership";
+  if (rights === "DT" || mask & 0x40) return "children";
+  if (rights === "SD" || mask & 0x10000) return "delete";
+  if (
+    rights === "FW" ||
+    rights === "GW" ||
+    rights === "DC" ||
+    mask & 0x40000002
+  )
+    return "write";
+  if (rights === "LC" || mask & 4) return "create";
+  if (rights === "CR" || rights === "SW" || mask & 0x110) return "attributes";
+  return "unknown";
+}
+
 export interface DeviceDirectory {
   readonly dev?: bigint;
   readonly ino?: bigint;
   readonly realPath: string;
-  safe(volumeRoot: boolean, childExists: boolean): boolean;
+  safe(volumeRoot: boolean, childExists: boolean, report?: Report): boolean;
   close(): void;
 }
 
@@ -93,6 +131,7 @@ function safeDeviceAncestor(
   path: string,
   volumeRoot: boolean,
   childExists: boolean,
+  report?: Report,
 ): boolean {
   const owner = native.owner(path);
   if (
@@ -100,8 +139,10 @@ function safeDeviceAncestor(
     owner !== SYSTEM &&
     owner !== ADMINISTRATORS &&
     !(volumeRoot && owner === TRUSTED_INSTALLER)
-  )
+  ) {
+    report?.("owner");
     return false;
+  }
   const entries = accessEntries(native.read(path));
   return (
     entries?.every((ace) => {
@@ -127,16 +168,23 @@ function safeDeviceAncestor(
       )
         return true;
       const inheritance: readonly string[] = flags.match(/../g) ?? [];
-      if (
-        inheritance.includes("IO") &&
-        (childExists || !inheritance.includes("CI"))
-      )
+      const inheritOnly = inheritance.includes("IO");
+      if (inheritOnly && (childExists || !inheritance.includes("CI")))
+        return true;
+      if (inheritOnly && (trustee === "CO" || trustee === CREATOR_OWNER))
+        return true;
+      if (!inheritOnly && (trustee === "OW" || trustee === OWNER_RIGHTS))
         return true;
       const allowVolumeRootSubdirectoryCreation =
         volumeRoot &&
         childExists &&
         (trustee === "AU" || trustee === AUTHENTICATED_USERS);
-      return safeDirectoryRights(rights, allowVolumeRootSubdirectoryCreation);
+      const allowed = safeDirectoryRights(
+        rights,
+        allowVolumeRootSubdirectoryCreation,
+      );
+      if (!allowed) report?.(deniedRight(rights));
+      return allowed;
     }) ?? false
   );
 }
@@ -192,6 +240,14 @@ export function privateFileGuard(
     try {
       if (!privateAcl(native.read(path))) {
         if (
+          directory &&
+          options.verifyOnly &&
+          options.requireOwner === "device"
+        )
+          throw new NonPrivateDeviceFolder(
+            "The device folder does not have a private access list.",
+          );
+        if (
           options.verifyOnly ||
           !directory ||
           (options.protectDirectories === false && !created)
@@ -205,6 +261,7 @@ export function privateFileGuard(
       const after = lstatSync(path, { bigint: true });
       if (after.dev !== info.dev || after.ino !== info.ino) fail(path);
     } catch (error) {
+      if (error instanceof NonPrivateDeviceFolder) throw error;
       const prefix = `Private ACL verification failed for ${path}.`;
       if (directory)
         throw new Error(
@@ -249,7 +306,7 @@ export function privateFileGuard(
           dev: folder.dev,
           ino: folder.ino,
           realPath: folder.realPath,
-          safe: (volumeRoot: boolean, childExists: boolean) =>
+          safe: (volumeRoot: boolean, childExists: boolean, report?: Report) =>
             safeDeviceAncestor(
               {
                 ...native,
@@ -259,6 +316,7 @@ export function privateFileGuard(
               path,
               volumeRoot,
               childExists,
+              report,
             ),
           close: () => folder.close(),
         };

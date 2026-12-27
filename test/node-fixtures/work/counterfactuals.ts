@@ -72,8 +72,8 @@ export const counterfactuals: readonly {
   },
   {
     file: "core/state/index.js",
-    from: "for (const read of readSet) {",
-    to: "for (const read of []) {",
+    from: "for (const [index, read] of batch.entries()) {",
+    to: "for (const [index, read] of [].entries()) {",
     journey: "dependency-race",
     evidence: "expected REVISION_CONFLICT",
   },
@@ -100,8 +100,8 @@ export const counterfactuals: readonly {
   },
   {
     file: "blocks/work/entry.cjs",
-    from: "records: appended(state, `comment:${id}:`)",
-    to: "records: state.list(`comment:${id}:`)",
+    from: "const remaining = all.slice(last + 1);",
+    to: "const remaining = state.list(`comment:${id}:`).slice(last + 1);",
     journey: "append-order",
     evidence: "comments must retain append order beyond nine",
   },

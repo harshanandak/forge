@@ -205,14 +205,13 @@ test("unknown-noun-still-records-missing", async () => {
   using f = reportFixture();
   f.configure({});
   mkdirSync(f.device, { recursive: true });
-  const op = "missingnoun.thing";
   await f.withAssembly(async ({ cli }) => {
     const reply = await cli(["missingnoun", "thing"]);
     expect(reply.envelope).toMatchObject({
       ok: false,
       error: {
         code: "UNKNOWN_COMMAND",
-        message: `Unknown operation: ${op}`,
+        message: "Unknown command",
       },
     });
   });
@@ -222,7 +221,7 @@ test("unknown-noun-still-records-missing", async () => {
     kind: "missing",
     op: "unknown",
     code: "UNKNOWN_COMMAND",
-    summary: "Unknown operation",
+    summary: "Unknown command",
     count: 1,
   });
 });

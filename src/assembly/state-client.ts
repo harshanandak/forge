@@ -26,10 +26,11 @@ import { jsonEqual } from "../contract/schema.ts";
 import { formatComment } from "../blocks/work/comment.ts";
 
 type ClientPutOptions = PutOptions &
-  Pick<WriteOptions, "readSet"> & { readonly subject?: string };
+  Pick<WriteOptions, "readSet" | "guard"> & { readonly subject?: string };
 type ClientBatchOptions = BatchOptions & {
   readonly subject?: string;
   readonly receiptKey?: string;
+  readonly guard?: () => void;
 };
 type Removal = { readonly key: string; readonly expectRevision: number };
 type ClientDeleteOptions = DeleteOptions & {
@@ -56,6 +57,7 @@ export interface LeaseStateClient extends DeletableStateClient {
   now(): number;
   formatComment(base: string, entries: readonly string[]): string;
   lease(subject: string): LeaseRecord | undefined;
+  leases?(prefix?: string): readonly LeaseRecord[] | undefined;
   acquire(
     subject: string,
     durationMs: number,
@@ -118,8 +120,26 @@ export function createStateClient(options: {
   readonly retryInput?: unknown;
   readonly allocated?: (key: string) => undefined;
   readonly onCommitted?: () => void;
+  readonly writeGuard?: (() => void) | undefined;
 }): LeaseStateClient & RemovingStateClient & RetryStateClient {
-  const { owner, namespace, context, write, requestId, onCommitted } = options;
+  const {
+    owner,
+    namespace,
+    context,
+    write,
+    requestId,
+    onCommitted,
+    writeGuard,
+  } = options;
+  const combineGuard = (local?: () => void): (() => void) | undefined =>
+    writeGuard === undefined
+      ? local
+      : local === undefined
+        ? writeGuard
+        : () => {
+            writeGuard();
+            local();
+          };
   const request =
     "retryInput" in options
       ? { id: requestId, input: options.retryInput }
@@ -194,6 +214,10 @@ export function createStateClient(options: {
         ...(batch?.readSet === undefined
           ? {}
           : { readSet: structuredClone(batch.readSet) }),
+        ...(() => {
+          const guard = combineGuard(batch?.guard);
+          return guard === undefined ? {} : { guard };
+        })(),
         ...(removals.length === 0
           ? {}
           : { removals: removals.map((removal) => ({ ...removal })) }),
@@ -224,6 +248,7 @@ export function createStateClient(options: {
     },
     now: () => Date.now(),
     formatComment,
+    namespaceRevision: () => owner?.namespaceRevision(namespace) ?? 0,
     get: (key: string) => owner?.get(namespace, key),
     list: (prefix?: string) => owner?.list(namespace, prefix) ?? [],
     count: (prefix: string) => owner?.count(namespace, prefix) ?? 0,
@@ -234,6 +259,7 @@ export function createStateClient(options: {
       owner?.history(namespace, options) ?? [],
     events: (key?: string) => owner?.events(namespace, key) ?? [],
     lease: (subject: string) => owner?.lease(namespace, subject),
+    leases: (prefix?: string) => owner?.leases(namespace, prefix) ?? [],
     appendLandingComment(input: LandingCommentInput, options?: BatchOptions) {
       const state = writable();
       const held = fence(`issue:${input.id}`);
@@ -345,6 +371,10 @@ export function createStateClient(options: {
           ...(put.readSet === undefined
             ? {}
             : { readSet: structuredClone(put.readSet) }),
+          ...(() => {
+            const guard = combineGuard(put.guard);
+            return guard === undefined ? {} : { guard };
+          })(),
           ...(context.variant === "leased"
             ? { fence: fence(put.subject ?? key) }
             : {}),

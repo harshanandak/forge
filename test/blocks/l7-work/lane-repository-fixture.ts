@@ -14,6 +14,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copySeededRoot } from "../../seed-copy.ts";
 import { acceptanceTable } from "./lane-brief-fixture.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 type LaneReply = {
   exit: number | null;
@@ -85,10 +86,14 @@ export function laneCli(
 }
 
 export function laneGit(args: string[], cwd: string) {
-  const result = childStdoutSync("git", args, {
-    cwd,
-    timeout: 10000,
-  });
+  const result = childStdoutSync(
+    "git",
+    [...NO_BACKGROUND_WORKTREE_PRUNE, ...args],
+    {
+      cwd,
+      timeout: 10000,
+    },
+  );
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }

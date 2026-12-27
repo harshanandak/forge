@@ -2,6 +2,7 @@
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 import {
   captureBlock,
   capturePackedBlock,
@@ -163,14 +164,23 @@ export function resolveConfiguredBlock(
   return folder;
 }
 
+export function blockSourceMissing(root: string, source: BlockSource): boolean {
+  try {
+    return !existsSync(resolveConfiguredBlock(root, source));
+  } catch (error) {
+    return (
+      error instanceof ForgeFailure && error.error.code === "PROVIDER_MISSING"
+    );
+  }
+}
+
+export const isPackageName = (name: string): boolean =>
+  /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(name);
+
 export function resolveBlock(root: string, source: BlockSource): string {
   if ("path" in source) return resolve(root, source.path);
   if ("package" in source) {
-    if (
-      !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(
-        source.package,
-      )
-    )
+    if (!isPackageName(source.package))
       refuse(
         "INPUT_INVALID",
         /[\\/]/.test(source.package)

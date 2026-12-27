@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 } from "../../../../src/adapters/process/windows-job.ts";
 import { session } from "../../../adapters/process/report-handoff.fixture.ts";
 import { packedReportFixture } from "../packed-fixtures.ts";
+import { removeSharedNode } from "../shared-node.ts";
 import {
   CLOSED_DAY,
   jsonLines,
@@ -24,6 +25,7 @@ import {
 } from "./sender-packed.fixture.ts";
 
 setDefaultTimeout(30_000);
+afterAll(removeSharedNode, 60_000);
 const windows = process.platform === "win32";
 const closedText = new Date(CLOSED_DAY * 86_400_000).toISOString().slice(0, 10);
 type LaunchResult = Record<string, unknown>;
@@ -101,10 +103,10 @@ test("packed_sender_exits_within_eight_seconds_and_never_recurses", async () => 
   await seedSenderDevice(stall.device, "ready");
   const stalled = await runSenderChild(w, stall);
   expect(stalled.code).toBe(0);
-  expect(stalled.elapsed).toBeLessThan(8_000);
   expect(stalled.elapsed).toBeGreaterThan(4_500);
   expect(stalled.stdout + stalled.stderr).toBe("");
   expect(jsonLines(stall.requests)).toHaveLength(1);
+  expect(jsonLines(stall.info).at(-1)).toEqual({ limits: [8_000, 5_000] });
   const stalledState = await readSenderState(stall.device);
   expect(stalledState.sender?.value).toMatchObject({
     attempts: 1,

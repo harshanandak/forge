@@ -1,3 +1,4 @@
+import { privateLocation } from "../adapters/fs/private-location.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
@@ -32,17 +33,19 @@ import { cloudReplyCacheSecurity } from "./cloud-replica.ts";
 import { CLOUD_REPLY_CACHED_READS } from "./cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_ACTOR,
-  CLOUD_REPLY_REFRESH_CYCLE_MS,
   CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
   CLOUD_REPLY_REFRESH_HOT_LIMIT,
   CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
   CLOUD_REPLY_REFRESH_IDLE_MS,
   cloudReplyChangedTargets,
+  cloudReplyRefreshPauseMs,
   cloudReplyResyncTargets,
   createCloudReplyRefreshCapacity,
+  createCloudReplyRefreshPause,
   createCloudReplyRefresher,
   validCloudReplyResult,
   type CloudReplyRefreshCapacity,
+  type CloudReplyRefreshWait,
   type CloudReplyRefresher,
 } from "./cloud-refresher.ts";
 import {
@@ -51,7 +54,10 @@ import {
   type SyncSocketTimers,
 } from "./sync-socket-client.ts";
 import {
+  CLOUD_REPLY_REFRESH_DEVICE,
   CLOUD_REPLY_REFRESH_ENV,
+  CLOUD_REPLY_REFRESH_RESPAWN_MS,
+  CLOUD_REPLY_REFRESH_SPAWN_META,
   type CloudReplyRefresherConfig,
 } from "./cloud-refresher-launch.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
@@ -69,7 +75,6 @@ export interface ParsedCloudReplyRefresherConfig extends CloudReplyRefresherConf
   readonly schema: 1 | 2;
 }
 
-const DEVICE = /^[^\s/\\]{1,256}$/;
 const MAX_PROJECTS = MAX_BOUND_PROJECTS;
 const AUTH_FAILURES: ReadonlySet<string> = new Set([
   "AUTH_REQUIRED",
@@ -107,7 +112,7 @@ export function readCloudReplyRefresherConfig(
         !PROJECT_ID_PATTERN.test(value.identity) ||
         validateProject(value.project) !== value.project ||
         !isAbsolute(value.home) ||
-        !DEVICE.test(value.device)
+        !CLOUD_REPLY_REFRESH_DEVICE.test(value.device)
       )
         return undefined;
       return {
@@ -125,7 +130,7 @@ export function readCloudReplyRefresherConfig(
       typeof value.device !== "string" ||
       validateStoredOrigin(value.origin) !== value.origin ||
       !isAbsolute(value.home) ||
-      !DEVICE.test(value.device) ||
+      !CLOUD_REPLY_REFRESH_DEVICE.test(value.device) ||
       !Array.isArray(value.projects) ||
       value.projects.length === 0 ||
       value.projects.length > MAX_PROJECTS
@@ -160,12 +165,25 @@ export function readCloudReplyRefresherConfig(
   }
 }
 
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const CLOUD_REPLY_REFRESH_STAMP_MS = CLOUD_REPLY_REFRESH_RESPAWN_MS / 2;
+const sleep: CloudReplyRefreshWait = (ms, signal) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => clearTimeout(timer), {
+      once: true,
+    });
+  });
 const swallow = (): void => {};
 const closeQuietly = (cache: ReplyCache): void => {
   try {
     cache.close();
+  } catch {
+    swallow();
+  }
+};
+const writeStampQuietly = (cache: ReplyCache, value: number): void => {
+  try {
+    cache.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, value);
   } catch {
     swallow();
   }
@@ -204,6 +222,7 @@ interface ManagedProject {
   readonly legacyLock: { release(): void } | undefined;
   active: ActiveProject | undefined;
   idleRead: number;
+  stampedAt: number | undefined;
   disabled: boolean;
 }
 
@@ -211,7 +230,7 @@ export async function runCloudReplyRefresherProcess(
   env: Readonly<Record<string, string | undefined>> = process.env,
   options: {
     readonly now?: () => number;
-    readonly wait?: (ms: number) => Promise<void>;
+    readonly wait?: CloudReplyRefreshWait;
     readonly fetch?: CloudFetch;
     readonly socketFactory?: SyncSocketFactoryPort;
     readonly syncTimers?: SyncSocketTimers;
@@ -222,8 +241,10 @@ export async function runCloudReplyRefresherProcess(
   const parsed = readCloudReplyRefresherConfig(env);
   if (parsed === undefined) return "ignored";
   const config: ParsedCloudReplyRefresherConfig = parsed;
+  const location = privateLocation(env, config.home)!;
   const now = options.now ?? Date.now;
   const wait = options.wait ?? sleep;
+  const supervisor = createCloudReplyRefreshPause(wait);
   const initialKeys: ReplyCacheKey[] = config.projects.map((project) => ({
     origin: config.origin,
     identity: project.identity,
@@ -233,8 +254,8 @@ export async function runCloudReplyRefresherProcess(
   try {
     acquired = lockDirectory(
       config.schema === 1
-        ? replyCacheRefresherLockPath(config.home, initialKeys[0]!)
-        : replyCacheOriginRefresherLockPath(config.home, config.origin),
+        ? replyCacheRefresherLockPath(location, initialKeys[0]!)
+        : replyCacheOriginRefresherLockPath(location, config.origin),
     );
   } catch (error) {
     return lockConflict(error) ? "attached" : "lock-unavailable";
@@ -245,7 +266,7 @@ export async function runCloudReplyRefresherProcess(
   let capacity: CloudReplyRefreshCapacity;
   let hub: SyncSocketHub;
   try {
-    credentials = cloudCredentialStore(openCloudFiles(config.home), {
+    credentials = cloudCredentialStore(openCloudFiles(location), {
       root: process.cwd(),
       home: config.home,
       env,
@@ -293,9 +314,7 @@ export async function runCloudReplyRefresherProcess(
     let legacyLock: { release(): void } | undefined;
     if (config.schema === 2) {
       try {
-        legacyLock = lockDirectory(
-          replyCacheRefresherLockPath(config.home, key),
-        );
+        legacyLock = lockDirectory(replyCacheRefresherLockPath(location, key));
       } catch (error) {
         return lockConflict(error) ? "attached" : "lock-unavailable";
       }
@@ -303,7 +322,7 @@ export async function runCloudReplyRefresherProcess(
     let cache: ReplyCache | undefined;
     try {
       cache = await openReplyCache(
-        config.home,
+        location,
         key,
         cloudReplyCacheSecurity(),
         true,
@@ -321,6 +340,7 @@ export async function runCloudReplyRefresherProcess(
       legacyLock,
       active: undefined,
       idleRead: servedUpTo.get(projectName(key)) ?? -1,
+      stampedAt: undefined,
       disabled: false,
     };
   }
@@ -342,17 +362,10 @@ export async function runCloudReplyRefresherProcess(
           ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         }),
       });
-      let stopped = false;
-      let wake!: () => void;
-      const waking = new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      const controlledWait = (ms: number): Promise<void> =>
-        stopped ? Promise.resolve() : Promise.race([wait(ms), waking]);
       const refresher = createCloudReplyRefresher({
         cache,
         now,
-        wait: controlledWait,
+        wait,
         fatal: authRefresherFailure,
         capacity,
         fetch: async (row, input) =>
@@ -360,7 +373,9 @@ export async function runCloudReplyRefresherProcess(
             {
               requestId: `refresh-${randomUUID()}`,
               op: row.op,
-              input,
+              ...(row.op === "issue.ready" && Array.isArray(input)
+                ? { input: input[0], labelOrder: input[1] as string[] }
+                : { input }),
               context: {
                 actor: { kind: "agent", id: CLOUD_REPLY_REFRESH_ACTOR },
                 device: { id: config.device },
@@ -385,7 +400,9 @@ export async function runCloudReplyRefresherProcess(
           }
         },
         selected: () => true,
+        onLive: (live) => refresher.live(live),
         onChanged: (change) => {
+          refresher.changed(change.issues);
           const targets = cloudReplyChangedTargets(
             cache.hot(
               now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
@@ -397,6 +414,7 @@ export async function runCloudReplyRefresherProcess(
           void refresher.refreshNow(targets).catch(swallow);
         },
         onResync: () => {
+          refresher.changed();
           const targets = cloudReplyResyncTargets(
             cache.hot(
               now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS,
@@ -421,15 +439,12 @@ export async function runCloudReplyRefresherProcess(
         refresher,
         sync,
         running,
-        stop: () => {
-          stopped = true;
-          refresher.stop();
-          wake();
-        },
+        stop: () => refresher.stop(),
         settled: false,
       };
       void running.then(() => {
         active.settled = true;
+        supervisor.end();
       });
       runtime.active = active;
       return "started";
@@ -470,7 +485,11 @@ export async function runCloudReplyRefresherProcess(
       setup.failed = true;
       return false;
     }
-    if (outcome === "idle") return false;
+    if (outcome === "idle") {
+      runtime.stampedAt = undefined;
+      writeStampQuietly(runtime.cache, 0);
+      return false;
+    }
     servedUpTo.set(projectName(runtime.key), runtime.idleRead);
     retryAt.set(
       projectName(runtime.key),
@@ -487,6 +506,15 @@ export async function runCloudReplyRefresherProcess(
     closeQuietly(runtime.cache);
     if (runtime.legacyLock !== undefined) releaseQuietly(runtime.legacyLock);
     runtimes.delete(projectName(runtime.key));
+  }
+
+  function stampActive(runtime: ManagedProject): void {
+    if (runtime.active === undefined || runtime.active.settled) return;
+    const at = now();
+    const elapsed = at - (runtime.stampedAt ?? -Infinity);
+    if (elapsed >= 0 && elapsed < CLOUD_REPLY_REFRESH_STAMP_MS) return;
+    runtime.stampedAt = at;
+    writeStampQuietly(runtime.cache, at);
   }
 
   function desiredProjects(): ReplyCacheKey[] {
@@ -568,15 +596,31 @@ export async function runCloudReplyRefresherProcess(
     }
   }
 
+  async function waitForNextScan(): Promise<void> {
+    const served = [...runtimes.values()];
+    if (served.some((runtime) => runtime.active?.settled === true)) return;
+    const at = now();
+    const stampTimes = served
+      .filter((runtime) => runtime.active !== undefined)
+      .map(
+        (runtime) => (runtime.stampedAt ?? at) + CLOUD_REPLY_REFRESH_STAMP_MS,
+      );
+    const retryTimes = [...retryAt.values()].filter((dueAt) => dueAt > at);
+    await supervisor.pause(
+      cloudReplyRefreshPauseMs(at, [...stampTimes, ...retryTimes]),
+    );
+  }
+
   let scanFailed = false;
   try {
     for (;;) {
       await reconcile();
+      for (const runtime of runtimes.values()) stampActive(runtime);
       if (
         ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
       )
         break;
-      await wait(CLOUD_REPLY_REFRESH_CYCLE_MS);
+      await waitForNextScan();
     }
   } catch {
     scanFailed = true;

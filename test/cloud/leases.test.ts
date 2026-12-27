@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { Dump } from "../../cloud/src/dump.ts";
@@ -17,6 +18,7 @@ import type {
   LeaseRecord,
   StateEvent,
 } from "../../src/generated/types.ts";
+import { stripGuardReads } from "./format-guard-reads.ts";
 import {
   PRE_WATERMARK,
   WATERMARK_SCHEMA,
@@ -87,18 +89,17 @@ function fixture(env?: unknown) {
         return { toArray: () => rows };
       },
     },
-    transactionSync: (body) => {
-      calls.push("transaction");
-      return db.transaction(body)();
-    },
+    ...transactionalKv(
+      values,
+      (body) => {
+        calls.push("transaction");
+        return db.transaction(body)();
+      },
+      (key) => calls.push(`put ${key}`),
+    ),
     get: (key) => {
       calls.push(`get ${key}`);
       return Promise.resolve(values.get(key));
-    },
-    put: (key, value) => {
-      calls.push(`put ${key}`);
-      values.set(key, value);
-      return Promise.resolve();
     },
     delete: (key) => {
       calls.push(`delete ${key}`);
@@ -1054,10 +1055,13 @@ const outcome = (
   allowed = TOKEN_READS,
 ) => {
   const probe = got.calls.indexOf(ROOT_OR_STAGE_PROBE);
+  const withoutProbe =
+    probe === -1 ? got.calls : got.calls.filter((_, at) => at !== probe);
+  const afterGuard = stripGuardReads(withoutProbe);
   return [
     got.status,
     got.body.error?.code ?? got.body.value,
-    got.calls.filter((sql, at) => at !== probe && !allowed.includes(sql)),
+    afterGuard.filter((sql) => !allowed.includes(sql)),
     f.snapshot() === was,
   ];
 };

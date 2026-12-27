@@ -1,5 +1,5 @@
 export function envValue(
-  env: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string | undefined>>,
   name: string,
   platform: NodeJS.Platform | undefined,
 ): string | undefined {

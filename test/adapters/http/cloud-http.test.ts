@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import {
   createCloudHttp,
   validateOrigin,
@@ -835,6 +836,63 @@ for (const [name, run] of routes)
     }
   }, 10_000);
 
+for (const [label, op, wantRetry] of [
+  ["read", "issue.show", "safe"],
+  ["write", "issue.create", "reconcile_first"],
+  ["unknown", "custom.unknown", "reconcile_first"],
+] as const) {
+  const cases: readonly [string, Step, number?][] = [
+    [
+      "500 bare INTERNAL",
+      () =>
+        Promise.resolve(json({ ok: false, error: { code: "INTERNAL" } }, 500)),
+    ],
+    [
+      "503 invalid body",
+      () => Promise.resolve(new Response("{bad", { status: 503 })),
+    ],
+    ["timeout", () => new Promise<Response>(() => undefined), 20],
+    ["lost connection", () => Promise.reject(new Error("socket closed"))],
+    ["unreadable answer", () => Promise.resolve(new Response("not-json"))],
+  ];
+  for (const [fault, fetch, timeoutMs] of cases) {
+    test(`command ${label} (${fault}) reports UNAVAILABLE with retry ${wantRetry}`, async () => {
+      const net = network(fetch);
+      const failed = await failure(() =>
+        http(net.fetch, timeoutMs === undefined ? {} : { timeoutMs }).command(
+          TOKEN,
+          { ...wire, op },
+        ),
+      );
+      expect(failed.error.code).toBe("UNAVAILABLE");
+      expect(failed.error.retry).toBe(wantRetry);
+      if (fault === "500 bare INTERNAL")
+        expect(failed.error.message).toBe(
+          "The Forge cloud had an internal error.",
+        );
+      expect(net.calls).toHaveLength(1);
+    }, 10_000);
+  }
+}
+
+test("leaseHolder reports safe and leaseWrite reports reconcile_first on lost connection", async () => {
+  const net = network(() => Promise.reject(new Error("reset")));
+  const readFailed = await failure(() =>
+    http(net.fetch).leaseHolder(TOKEN, SUBJECT),
+  );
+  const writeFailed = await failure(() =>
+    http(net.fetch).leaseWrite(TOKEN, "claim", bodies.claim),
+  );
+  expect([readFailed.error.code, readFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "safe",
+  ]);
+  expect([writeFailed.error.code, writeFailed.error.retry]).toEqual([
+    "UNAVAILABLE",
+    "reconcile_first",
+  ]);
+}, 10_000);
+
 // What a losing claim or a blocked claim carries: checked lease, blocker and repair details, never the server's words.
 const OWNER = {
   actor: { kind: "agent" as const, id: "a2" },
@@ -1305,3 +1363,46 @@ test("the widest fan-out credential, 63 projects with 64-character names, fits t
   );
   expect(over.error.code).toBe("UNAVAILABLE");
 }, 10_000);
+
+for (const outcome of ["success", "overflow", "stream error", "abort"]) {
+  test(`response body releases its abort listener on ${outcome}`, async () => {
+    const caller = new AbortController();
+    let duringRead = 0;
+    const net = network(
+      ({ init }) =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                duringRead = getEventListeners(init.signal, "abort").length;
+                if (outcome === "abort") caller.abort();
+                else if (outcome === "stream error")
+                  controller.error(new Error("broken"));
+                else {
+                  controller.enqueue(
+                    outcome === "overflow"
+                      ? new Uint8Array(1025)
+                      : new TextEncoder().encode(JSON.stringify(started)),
+                  );
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+    );
+    const run = () =>
+      http(net.fetch, { maxBytes: 1024 }).loginStart("dev-1", caller.signal);
+    if (outcome === "success") await run();
+    else {
+      expect((await failure(run)).error.code).toBe(
+        outcome === "abort" ? "INVOCATION_CANCELLED" : "UNAVAILABLE",
+      );
+    }
+    expect(duringRead).toBe(2);
+    const [call] = net.calls;
+    if (!call) throw new Error("expected a request");
+    expect(getEventListeners(call.init.signal, "abort")).toHaveLength(0);
+  });
+}

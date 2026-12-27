@@ -1,3 +1,4 @@
+import { closeWithoutSidecars } from "./closed-wal.fixture.ts";
 import { expect, spyOn, test } from "bun:test";
 import {
   copyFileSync,
@@ -488,6 +489,119 @@ for (const phase of ["acl", "sync"] as const)
     });
   }, 30_000);
 
+for (const mode of ["DELETE", "WAL"])
+  test(`inspection detects a same-size ${mode} commit with restored timestamps`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-inspection-tick-"));
+    const path = join(root, "state.sqlite");
+    const file = mode === "WAL" ? path + "-wal" : path;
+    writeFileSync(path, "");
+    const seed = api.connect(path, false);
+    try {
+      seed.exec(
+        `PRAGMA journal_mode=${mode}; CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own')`,
+      );
+      if (mode === "WAL")
+        seed.exec(
+          "PRAGMA wal_checkpoint(RESTART); UPDATE identity SET id='one'",
+        );
+      const stamp = () => {
+        utimesSync(file, 1700000000, 1700000000);
+        const { dev, ino, size, mtimeNs } = nodeFs.statSync(file, {
+          bigint: true,
+        });
+        return { dev, ino, size, mtimeNs };
+      };
+      const before = stamp();
+      let committed: ReturnType<typeof stamp> | undefined;
+      const result = await createSqliteStore(root, {
+        step(phase) {
+          if (phase !== "connected") return;
+          seed.exec("UPDATE identity SET id='bad'");
+          committed = stamp();
+        },
+      }).open({
+        path,
+        readOnly: false,
+        verifyExisting(db) {
+          expect(db.get("SELECT id FROM identity")?.id).not.toBe("bad");
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(committed).toEqual(before);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    } finally {
+      seed.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+for (const race of ["removed", "truncated", "short counter"])
+  test(`inspection reports a change when the WAL or counter is unstable: ${race}`, async () => {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "forge-inspection-race-")),
+    );
+    const path = join(root, "state.sqlite");
+    writeFileSync(path, "");
+    const seed = api.connect(path, false);
+    seed.exec("PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT)");
+    let connected = false;
+    let injected = false;
+    const lstat = nodeFs.lstatSync;
+    const read = nodeFs.readSync;
+    const stat = spyOn(nodeFs, "lstatSync").mockImplementation(((
+      name: string,
+      options?: Parameters<typeof lstat>[1],
+    ) => {
+      const file = lstat(name, options);
+      if (
+        connected &&
+        !injected &&
+        name === path + "-wal" &&
+        race !== "short counter"
+      ) {
+        injected = true;
+        if (race === "removed") seed.close();
+        else seed.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      }
+      return file;
+    }) as typeof lstat);
+    const reader = spyOn(nodeFs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => {
+      if (
+        connected &&
+        race === "short counter" &&
+        position === 24 &&
+        length === 4
+      ) {
+        injected = true;
+        return read(fd, buffer, offset, 3, position);
+      }
+      return read(fd, buffer, offset, length, position);
+    }) as typeof read);
+    try {
+      const result = await createSqliteStore(root, {
+        step(phase) {
+          if (phase === "connected") connected = true;
+        },
+      }).open({ path, readOnly: false, verifyExisting() {} });
+      if (result.ok) await result.handle.close();
+      expect(injected).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    } finally {
+      reader.mockRestore();
+      stat.mockRestore();
+      if (!injected || race !== "removed") seed.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
 for (const changed of [false, true])
   test(`inspection ${changed ? "refuses" : "admits"} the store after the connected hook`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-inspection-connected-"));
@@ -702,6 +816,200 @@ for (const drift of [
       if (afterWrite === undefined) throw new Error("Authority did not run");
       expect(readFileSync(path).equals(afterWrite)).toBe(true);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+test("inspection detects a same-size closed-WAL commit with restored timestamps in chunks", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-wal-closed-")));
+  const path = join(root, "state.sqlite");
+  writeFileSync(path, "");
+  const seed = api.connect(path, false);
+  try {
+    seed.exec(
+      "PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own'); CREATE TABLE padding (data BLOB); INSERT INTO padding VALUES (zeroblob(300000))",
+    );
+  } finally {
+    closeWithoutSidecars(path, seed);
+  }
+  const read = nodeFs.readSync;
+  let maxLength = 0;
+  let tracking = false;
+  const reader = spyOn(nodeFs, "readSync").mockImplementation(((
+    fd: number,
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number | null,
+  ) => {
+    if (tracking && length > maxLength) maxLength = length;
+    return read(fd, buffer, offset, length, position);
+  }) as typeof read);
+  try {
+    expect(existsSync(path + "-wal")).toBe(false);
+    const stamp = () => {
+      const was = tracking;
+      tracking = false;
+      try {
+        utimesSync(path, 1700000000, 1700000000);
+        const { dev, ino, size, mtimeNs } = nodeFs.statSync(path, {
+          bigint: true,
+        });
+        const header = readFileSync(path).subarray(0, 28);
+        return {
+          dev,
+          ino,
+          size,
+          mtimeNs,
+          format: [header[18], header[19]],
+          counter: header.readUInt32BE(24),
+        };
+      } finally {
+        tracking = was;
+      }
+    };
+    const before = stamp();
+    expect(before.format).toEqual([2, 2]);
+    expect(before.size).toBeGreaterThan(256n * 1024n);
+    let committed: ReturnType<typeof stamp> | undefined;
+    tracking = true;
+    const result = await createSqliteStore(root).open({
+      path,
+      readOnly: false,
+      verifyExisting(db) {
+        expect(db.get("SELECT id FROM identity")?.id).toBe("own");
+        if (committed !== undefined) return;
+        const writer = api.connect(path, false);
+        try {
+          writer.exec("UPDATE identity SET id='bad'");
+        } finally {
+          closeWithoutSidecars(path, writer);
+        }
+        expect(existsSync(path + "-wal")).toBe(false);
+        committed = stamp();
+      },
+    });
+    tracking = false;
+    if (result.ok) await result.handle.close();
+    expect(committed).toEqual(before);
+    expect(maxLength).toBeGreaterThan(65536);
+    expect(maxLength).toBeLessThanOrEqual(256 * 1024);
+    expect(maxLength).toBeLessThan(Number(before.size));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    expect([...readFileSync(path).subarray(18, 20)]).toEqual([2, 2]);
+  } finally {
+    reader.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("inspection does not read past the SQLite header for a DELETE store", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-delete-reads-")));
+  const path = join(root, "state.sqlite");
+  writeFileSync(path, "");
+  const seed = api.connect(path, false);
+  try {
+    seed.exec(
+      "PRAGMA journal_mode=DELETE; CREATE TABLE payload (data BLOB); INSERT INTO payload VALUES (zeroblob(262144))",
+    );
+  } finally {
+    seed.close();
+  }
+  const reads: { position: number | null; length: number; bytes: number }[] =
+    [];
+  const read = nodeFs.readSync;
+  let reader: ReturnType<typeof spyOn<typeof nodeFs, "readSync">> | undefined;
+  try {
+    expect(nodeFs.statSync(path).size).toBeGreaterThan(256 * 1024);
+    expect([...readFileSync(path).subarray(18, 20)]).toEqual([1, 1]);
+    reader = spyOn(nodeFs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => {
+      const bytes = read(fd, buffer, offset, length, position);
+      reads.push({ position, length, bytes });
+      return bytes;
+    }) as typeof read);
+    const result = await createSqliteStore(root).open({
+      path,
+      readOnly: false,
+      verifyExisting(db) {
+        expect(Number(db.get("SELECT length(data) AS n FROM payload")?.n)).toBe(
+          262144,
+        );
+      },
+    });
+    reader.mockRestore();
+    reader = undefined;
+    if (result.ok) await result.handle.close();
+    expect(result.ok).toBe(true);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const entry of reads) {
+      expect(entry.position).not.toBeNull();
+      expect((entry.position ?? 0) + entry.length).toBeLessThanOrEqual(100);
+    }
+    expect(
+      reads.reduce((sum, entry) => sum + entry.bytes, 0),
+    ).toBeLessThanOrEqual(200);
+  } finally {
+    reader?.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+for (const race of ["short read", "size growth"] as const)
+  test(`inspection counts a closed WAL store as changed on main-file hash ${race}`, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "forge-wal-race-")));
+    const path = join(root, "state.sqlite");
+    writeFileSync(path, "");
+    const seed = api.connect(path, false);
+    try {
+      seed.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE identity (id TEXT); INSERT INTO identity VALUES ('own')",
+      );
+    } finally {
+      closeWithoutSidecars(path, seed);
+    }
+    let active = false;
+    let injected = false;
+    const read = nodeFs.readSync;
+    const reader = spyOn(nodeFs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => {
+      if (active && !injected && position === 0 && length > 100) {
+        injected = true;
+        if (race === "short read") return 0;
+        const bytes = read(fd, buffer, offset, length, position);
+        const { atime, mtime } = nodeFs.statSync(path);
+        nodeFs.appendFileSync(path, Buffer.alloc(4096));
+        nodeFs.utimesSync(path, atime, mtime);
+        return bytes;
+      }
+      return read(fd, buffer, offset, length, position);
+    }) as typeof read);
+    try {
+      expect(existsSync(path + "-wal")).toBe(false);
+      const result = await createSqliteStore(root).open({
+        path,
+        readOnly: false,
+        verifyExisting() {
+          active = true;
+        },
+      });
+      if (result.ok) await result.handle.close();
+      expect(injected).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.unavailable.reason).toContain("changed");
+    } finally {
+      reader.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);

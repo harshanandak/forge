@@ -6,9 +6,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
 import { projectTemp } from "../support/project-temp.ts";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { dirname, join } from "node:path";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
@@ -26,10 +26,12 @@ import {
 } from "../../cloud/src/v3-restore.ts";
 import {
   importV3,
+  v3ImportFit,
   V3_IMPORT_FORMAT,
   v3ImportBundleSha256,
   type V3ImportBundle,
 } from "../../cloud/src/v3-import.ts";
+import { scanV3Records } from "../../cloud/src/v3-reads.ts";
 import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
 import { signManifest, type Seal } from "../../cloud/src/v3-seal.ts";
 import {
@@ -41,12 +43,14 @@ import {
   recoverPortableTranscript,
   recoverV3,
   unavailable,
+  VALUE_CACHE_BYTES_MAX,
 } from "../../cloud/src/v3-store.ts";
 import {
   buildFrames,
   convertV3,
   type V3LocalProjection,
 } from "../../tools/import-v3.ts";
+import * as importSource from "../../tools/import-source.ts";
 import { compareV3Import } from "../../tools/import-v3-compare.ts";
 import * as f from "./local-import.fixture.ts";
 import { guardFixture, newKey } from "./v3-project.fixture.ts";
@@ -397,6 +401,7 @@ function admissionFrames(
   count: number,
   bodyBytes: number,
   lastBodyBytes = bodyBytes,
+  links: Record<number, { dependsOn: string[]; parent?: string }> = {},
 ) {
   const at = new Date(f.at).toISOString();
   const source = {
@@ -427,7 +432,7 @@ function admissionFrames(
           kind: "task",
           status: "open",
           labels: [],
-          dependsOn: [],
+          ...(links[number] ?? { dependsOn: [] }),
           createdAt: at,
         },
         updatedAt: at,
@@ -674,7 +679,7 @@ async function expectRoundTripParity(
   s: ReturnType<typeof seed>,
   bundle: V3ImportBundle,
   prefix: string,
-  inspect?: (read: RestoreRead) => void,
+  inspect?: (read: RestoreRead, revision: number) => void,
 ) {
   const key = newKey();
   const fold = guardFixture(
@@ -724,7 +729,7 @@ async function expectRoundTripParity(
     expect(record50.dependsOn).toEqual(["work-49"]);
     expect(record50.parent).toBe("work-1");
   }
-  inspect?.(read);
+  inspect?.(read, restored.entries.record.get("r50")!.revision!);
   const report = await compareV3Import({
     backup: s.backup,
     manifest: s.manifest,
@@ -981,6 +986,44 @@ test("the seeded store file stays byte-identical after conversion", async () => 
   expect(after).toBe(before);
 });
 
+for (const removalFails of [false, true])
+  test(`a failed handle close is reported and leaves no copy of the source${removalFails ? ", even when removing the copy fails" : ""}`, async () => {
+    const s = seed({ count: 3 });
+    const closeError = new Error("synthetic close failure");
+    let copyDirectory = "";
+    const { opened } = importSource;
+    const spy = spyOn(importSource, "opened").mockImplementation(
+      async (path, readOnly, handles, security) => {
+        const db = await opened(path, readOnly, handles, security);
+        if (path === ":memory:") return db;
+        copyDirectory = dirname(path);
+        const handle = handles.pop()!;
+        handles.push({
+          ...handle,
+          close: async () => {
+            await handle.close();
+            if (removalFails) rmSync(copyDirectory, { recursive: true });
+            throw closeError;
+          },
+        });
+        return db;
+      },
+    );
+    try {
+      const outcome: unknown = await convertV3(s).catch(
+        (error: unknown) => error,
+      );
+      expect(copyDirectory).toContain(".forge-import-v3-");
+      expect(outcome).toBe(closeError);
+      expect(existsSync(copyDirectory)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      if (copyDirectory !== "")
+        rmSync(copyDirectory, { recursive: true, force: true });
+      s.cleanup();
+    }
+  });
+
 test("parity reports a different diff when a restored field is mutated", async () => {
   const s = seed({ count: 3 });
   using _s = { [Symbol.dispose]: () => s.cleanup() };
@@ -1129,6 +1172,126 @@ const localProjection = (issueFloor: number): V3LocalProjection => {
   };
 };
 
+async function importChunk() {
+  const exposed = (await import(
+    await f.moduleUrl("../../tools/import-v3.ts", [
+      "function chunk(frames",
+      "export function chunk(frames",
+    ])
+  )) as unknown as {
+    chunk: (frames: readonly Record<string, unknown>[]) => string[];
+  };
+  return exposed.chunk;
+}
+
+const frameOfBytes = (bytes: number, fill = "x") => {
+  const room = bytes - Buffer.byteLength(canonicalJson({ body: "" }));
+  const width = Buffer.byteLength(fill);
+  const frame = {
+    body: fill.repeat(Math.floor(room / width)) + "x".repeat(room % width),
+  };
+  expect(Buffer.byteLength(canonicalJson(frame))).toBe(bytes);
+  return frame;
+};
+
+function countSerialised(frames: readonly Record<string, unknown>[]) {
+  const reads = frames.map(() => 0);
+  const counted = frames.map((frame, index) =>
+    Object.defineProperty({ ...frame }, "time", {
+      enumerable: true,
+      get: () => {
+        reads[index] = (reads[index] ?? 0) + 1;
+        return frame.time;
+      },
+    }),
+  );
+  return {
+    counted,
+    most: () => reads.reduce((most, count) => Math.max(most, count), 0),
+  };
+}
+
+const MAX_SERIALISATIONS_PER_FRAME = 2;
+
+test("import pages equal the page-by-page reference for mixed sizes and multi-byte text", async () => {
+  const chunk = await importChunk();
+  const fills = ["x", "é", "漢", "😀", '"\\\n', "\ud800"];
+  const frames = Array.from({ length: 900 }, (_value, index) => ({
+    sequence: index + 1,
+    body: fills[index % fills.length]!.repeat((index * 37) % 700),
+  }));
+  const pages = chunk(frames);
+  expect(pages.length).toBeGreaterThan(2);
+  expect(pages).toEqual(chunkImportFrames(frames));
+  expect(chunk([])).toEqual(["[]"]);
+});
+
+test("an import page fills to exactly the cap in UTF-8 bytes and splits one byte over", async () => {
+  const chunk = await importChunk();
+  const brackets = 2;
+  const comma = 1;
+  const first = frameOfBytes(100);
+  const room = PAGE_BYTES - brackets - comma - 100;
+  for (const fill of ["x", "é", "漢", "😀"]) {
+    const exact = [first, frameOfBytes(room, fill)];
+    const over = [first, frameOfBytes(room + 1, fill)];
+    expect(chunk(exact).map((page) => Buffer.byteLength(page))).toEqual([
+      PAGE_BYTES,
+    ]);
+    expect(chunk(exact)).toEqual(chunkImportFrames(exact));
+    expect(chunk(over)).toHaveLength(2);
+    expect(chunk(over)).toEqual(chunkImportFrames(over));
+  }
+});
+
+test("a single import frame fits at the cap and refuses one byte over in any position", async () => {
+  const chunk = await importChunk();
+  const largest = frameOfBytes(PAGE_BYTES - 2, "é");
+  const oversized = frameOfBytes(PAGE_BYTES - 1, "é");
+  const small = frameOfBytes(100);
+  expect(chunk([largest])).toEqual([canonicalJson([largest])]);
+  expect(chunk([small, largest, small])).toHaveLength(3);
+  for (const frames of [[oversized], [small, oversized], [oversized, small]]) {
+    expect(refusalCode(() => chunk(frames))).toBe("INPUT_INVALID");
+    expect(() => chunk(frames)).toThrow(
+      "a single import frame exceeds the page cap",
+    );
+  }
+});
+
+test("each import frame is serialised a fixed number of times however many share a page", async () => {
+  const chunk = await importChunk();
+  for (const length of [10, 100, 1000]) {
+    const { counted, most } = countSerialised(
+      Array.from({ length }, (_value, index) => ({ time: index })),
+    );
+    expect(chunk(counted)).toHaveLength(1);
+    expect(most()).toBeGreaterThan(0);
+    expect(most()).toBeLessThanOrEqual(MAX_SERIALISATIONS_PER_FRAME);
+  }
+});
+
+test("a 12,500-issue project pages every frame in order with a fixed number of serialisations", async () => {
+  const chunk = await importChunk();
+  const frames = admissionFrames(12_500, 200);
+  const { counted, most } = countSerialised(frames);
+  const pages = chunk(counted);
+  expect(most()).toBeLessThanOrEqual(MAX_SERIALISATIONS_PER_FRAME);
+  const parsed = pages.map(
+    (page) => JSON.parse(page) as Record<string, unknown>[],
+  );
+  expect(digestValue(parsed.flat())).toBe(digestValue(frames));
+  for (const [index, page] of pages.entries()) {
+    const bytes = Buffer.byteLength(page);
+    expect(bytes).toBeLessThanOrEqual(PAGE_BYTES);
+    const next = parsed[index + 1]?.[0];
+    if (next !== undefined)
+      expect(
+        bytes + 1 + Buffer.byteLength(canonicalJson(next)),
+      ).toBeGreaterThan(PAGE_BYTES);
+  }
+});
+
 test("buildFrames refuses total frames beyond transcript capacity", async () => {
   const mutated = (await import(
     await f.moduleUrl("../../tools/import-v3.ts", [
@@ -1177,11 +1340,8 @@ test("buildFrames refuses an issue floor beyond transcript capacity", () => {
   expect(message).toMatch(/transcript capacity/);
 });
 
-test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
-  const s = seed({ count: 51 });
-  using _s = { [Symbol.dispose]: () => s.cleanup() };
-  const { bundle } = await bundleFor(s, "legacy-outcome-links");
-  const pages = bundle.pages.map((page) => {
+function legacyCreatePages(pages: readonly string[]) {
+  return pages.map((page) => {
     const frames = JSON.parse(page) as Record<string, unknown>[];
     for (const frame of frames) {
       if (frame.operation !== "issue.create") continue;
@@ -1201,6 +1361,13 @@ test("replays previously imported create frames whose outcome digest kept intern
     }
     return canonicalJson(frames);
   });
+}
+
+test("replays previously imported create frames whose outcome digest kept internal work ids", async () => {
+  const s = seed({ count: 51 });
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "legacy-outcome-links");
+  const pages = legacyCreatePages(bundle.pages);
   const unsigned = {
     format: bundle.format,
     source: bundle.source,
@@ -1248,4 +1415,137 @@ test("forward dependencies in local state round trip through import while live c
       () => undefined,
     ),
   ).toThrow("Cloud v3 root is unavailable");
+});
+
+function countPageReads(pages: readonly string[]) {
+  const reads = pages.map(() => 0);
+  const counted = new Proxy(pages, {
+    get: (target, property, receiver) => {
+      const ordinal = typeof property === "string" ? Number(property) : NaN;
+      if (reads[ordinal] !== undefined) reads[ordinal]++;
+      return Reflect.get(target, property, receiver) as unknown;
+    },
+  });
+  return { counted, reads };
+}
+
+test("fitting an import larger than the value cache reads each transcript page at most once", () => {
+  const issues = 3_000;
+  const frames = admissionFrames(issues, 2_000).slice(0, issues);
+  const { pages } = bundleForFrames(frames, issues);
+  const { counted, reads } = countPageReads(pages);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, counted, refuseAdmit);
+  expect(image.usage.snapshot).toBeGreaterThan(VALUE_CACHE_BYTES_MAX);
+  reads.fill(0);
+  const { items, chosen } = v3ImportFit(db, image, { pages });
+  expect(chosen).toBeDefined();
+  expect(items.length).toBeGreaterThanOrEqual(2 * issues);
+  expect(scanV3Records(db, image)).toHaveLength(issues);
+  expect(Math.max(...reads)).toBe(1);
+});
+
+for (const prefix of ["forge", "work"]) {
+  test(`import fitting reloads create outcomes with ${prefix} links from digest-only frames`, () => {
+    const frames = admissionFrames(4, 10, 10, {
+      2: { dependsOn: [], parent: "work-1" },
+      3: { dependsOn: ["work-1"] },
+      4: { dependsOn: ["work-3"], parent: "work-2" },
+    }).slice(0, 4);
+    const bundle = bundleForFrames(frames, 4);
+    const pages =
+      prefix === "work" ? legacyCreatePages(bundle.pages) : bundle.pages;
+    const host = guardFixture(
+      { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+      { key: newKey() },
+    );
+    using _db = host.db;
+    const db = writableStore(host.storage);
+    const { counted, reads } = countPageReads(pages);
+    const image = recoverPortableTranscript(db, counted, refuseAdmit);
+    reads.fill(0);
+    image.values.clear();
+    image.valueCacheBytes = 0;
+    v3ImportFit(db, image, { pages });
+    expect(reads).toContain(1);
+    const results = Array.from(
+      image.entries.outcome.keys(),
+      (key) => readV3Value(db, image, "outcome", key)?.outcome.result,
+    );
+    expect(results).toHaveLength(4);
+    const expected = expect.arrayContaining([
+      expect.objectContaining({ id: "forge-1", dependsOn: [] }),
+      expect.objectContaining({
+        id: "forge-2",
+        parent: `${prefix}-1`,
+        dependsOn: [],
+      }),
+      expect.objectContaining({ id: "forge-3", dependsOn: [`${prefix}-1`] }),
+      expect.objectContaining({
+        id: "forge-4",
+        parent: `${prefix}-2`,
+        dependsOn: [`${prefix}-3`],
+      }),
+    ]) as unknown[];
+    expect(results).toEqual(expected);
+  }, 10_000);
+}
+
+test("import fit reloads every create across pages and refuses a damaged outcome digest", () => {
+  const issues = 400;
+  const links = Object.fromEntries(
+    Array.from({ length: issues }, (_, index) => [
+      index + 1,
+      {
+        dependsOn: index % 4 >= 2 ? ["work-1"] : [],
+        ...(index % 2 ? { parent: "work-1" } : {}),
+      },
+    ]),
+  );
+  const frames = admissionFrames(issues, 2048, 2048, links).slice(0, issues);
+  const { pages } = bundleForFrames(frames, issues);
+  expect(pages.length).toBeGreaterThan(1);
+  const host = guardFixture(
+    { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
+    { key: newKey() },
+  );
+  using _db = host.db;
+  const db = writableStore(host.storage);
+  const image = recoverPortableTranscript(db, pages, refuseAdmit);
+  image.values.clear();
+  image.valueCacheBytes = 0;
+  const outcomes = image.entries.outcome;
+  expect(outcomes.size).toBe(issues);
+  expect(v3ImportFit(db, image, { pages }).chosen).toBeDefined();
+  for (const key of outcomes.keys())
+    expect(readV3Value(db, image, "outcome", key)?.outcome.id).toBe(key);
+  const [key, slot] = [...outcomes].at(-1)!;
+  if (!("digest" in slot)) throw new Error("Expected a digest pointer");
+  outcomes.set(key, { ...slot, digest: digestBytes("damaged") });
+  expect(() => v3ImportFit(db, image, { pages })).toThrow(
+    /^UNAVAILABLE: Cannot load import outcome for issue\.create$/,
+  );
+});
+
+test("source digest survives import with a different hosted revision", async () => {
+  const { issueDigest } =
+    await import("../../src/blocks/work/v3-issue-digest.ts");
+  const s = seed();
+  using _s = { [Symbol.dispose]: () => s.cleanup() };
+  const { bundle } = await bundleFor(s, "digest");
+  const { loadProjection } = await import("../../tools/import-v3.ts");
+  const local = (await loadProjection(s)).issues.find(
+    (row) => row.number === 50,
+  )!;
+  await expectRoundTripParity(s, bundle, "forge", (read, revision) => {
+    expect(revision).toBe(2);
+    expect(issueDigest({ ...local.value, revision: 1 }, "forge")).toBe(
+      issueDigest({ ...(read("record", "r50") as object), revision }, "forge"),
+    );
+  });
 });

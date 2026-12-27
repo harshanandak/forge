@@ -8,6 +8,7 @@ import {
   checkedCloudRefusalReason,
   type CloudRefusalReasonId,
 } from "../../blocks/work/cloud-refusal.ts";
+import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { parseRestoreJson } from "../../core/state/restore-json.ts";
@@ -17,6 +18,7 @@ import { validateLeaseRecord } from "../../generated/validators.ts";
 import {
   conflictOf,
   refusalDetails,
+  storageFields,
   type RefusalDetails,
 } from "./command-refusal.ts";
 import {
@@ -53,6 +55,7 @@ export type CloudFetch = (
 ) => Promise<Response>;
 
 export interface LoginChallenge {
+  readonly scope?: unknown;
   readonly deviceCode: string;
   readonly userCode: string;
   readonly expiresIn: number;
@@ -103,12 +106,19 @@ export type LeaseResult =
       /** Present for the four LEASE_* refusals, with the details the server named. */
       readonly lease?: LeaseConflict;
     };
+export function readyOrderHeader(order: readonly string[]): string | undefined {
+  const encoded = encodeURIComponent(JSON.stringify(order));
+  return encoded.length <= 4096 ? encoded : undefined;
+}
+
 /** What a typed command sends; the adapter sends exactly these fields. */
 export interface CommandWire {
+  readonly labelOrder?: readonly string[];
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;
   readonly context: AmbientContext;
+  readonly replayOnly?: true;
   readonly dryRun?: boolean;
   readonly closeRevision?: number | "replay";
   readonly includeDeliveryPolicy?: true;
@@ -140,6 +150,7 @@ export interface CloudHttp {
     signal?: AbortSignal,
     session?: string,
     fanout?: boolean,
+    deviceKeyId?: string,
   ): Promise<StartResult>;
   loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
   leaseWrite(
@@ -245,20 +256,33 @@ const REFUSALS = new Set([
   "UNKNOWN_COMMAND",
 ]);
 
+type Retry = "never" | "safe" | "reconcile_first";
+export const INTERNAL_UNAVAILABLE = "The Forge cloud had an internal error.";
+const CLOUD_READ_OPS = new Set(
+  "issue.show issue.orient issue.comments issue.links issue.list issue.preflight issue.ready issue.blocked issue.stale lane.control memory.search memory.show decision.list cloud.memory-list cloud.decision-show cloud.block-list cloud.block-show cloud.head-show".split(
+    " ",
+  ),
+);
+export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
+  CLOUD_READ_OPS.has(op) ? "safe" : "reconcile_first";
+
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
+const connectionFailures = new WeakSet<ForgeFailure>();
+export const isCloudConnectionFailure = (error: unknown): boolean =>
+  error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
   own.add(failure),
   failure
 );
 const invalid = (message: string): ForgeFailure => mine(inputInvalid(message));
-const unavailable = (why: string): ForgeFailure =>
+const unavailable = (why: string, retry: Retry = "never"): ForgeFailure =>
   mine(
     new ForgeFailure({
       code: "UNAVAILABLE",
       message: `The Forge cloud gave no usable answer: ${why}.`,
-      retry: "never",
+      retry,
     }),
   );
 const cancelled = (): ForgeFailure =>
@@ -324,10 +348,11 @@ async function readBody(
   }
   if (response.body === null) return "";
   const reader = response.body.getReader();
+  let onAbort: () => void = () => undefined;
   const stop = new Promise<never>((_, reject) => {
-    const on = () => reject(new Error("aborted"));
-    if (signal.aborted) on();
-    else signal.addEventListener("abort", on, { once: true });
+    onAbort = () => reject(new Error("aborted"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   stop.catch(() => undefined);
   const chunks: Uint8Array[] = [];
@@ -341,6 +366,7 @@ async function readBody(
       chunks.push(chunk.value);
     }
   } finally {
+    signal.removeEventListener("abort", onAbort);
     void reader.cancel().catch(() => undefined);
   }
   const bytes = new Uint8Array(total);
@@ -391,8 +417,10 @@ function decodeLease(
   { status, value: body }: Answer,
   subject: string,
   writes: boolean,
+  token: string,
 ): LeaseResult {
-  const bad = () => unavailable("the lease answer failed its checks");
+  const retry = writes ? "reconcile_first" : "safe";
+  const bad = () => unavailable("the lease answer failed its checks", retry);
   // Exactly { ok, value } or { ok, error }: an envelope that carries both is contradictory.
   const keys = Object.keys(body).sort().join();
   if (keys !== (body.ok === true ? "ok,value" : "error,ok")) throw bad();
@@ -412,6 +440,8 @@ function decodeLease(
     REFUSAL_STATUS[code] !== status
   )
     throw bad();
+  if (code === "STORAGE_LIMIT_EXCEEDED")
+    return { kind: "refused", code, ...storageFields(error ?? {}, token) };
   if (!code.startsWith("LEASE_")) return { kind: "refused", code };
   const lease = conflictOf(error?.lease, subject);
   if (lease === undefined) throw bad();
@@ -433,7 +463,8 @@ function decodeCommand(
   token: string,
 ): CommandResult {
   const { op } = call;
-  const bad = () => unavailable("the command answer failed its checks");
+  const retry = unknownCloudRetry(op);
+  const bad = () => unavailable("the command answer failed its checks", retry);
   const keys = Object.keys(body).sort().join();
   const result = object(body.result);
   if (body.ok === true) {
@@ -449,6 +480,19 @@ function decodeCommand(
     code === "APPROVAL_REQUIRED" &&
     keys === "error,ok,op,result,status,warnings";
   const bare = keys === "error,ok";
+  if (
+    body.ok === false &&
+    bare &&
+    code === "INTERNAL" &&
+    status === COMMAND_STATUS.INTERNAL
+  )
+    throw mine(
+      new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: INTERNAL_UNAVAILABLE,
+        retry,
+      }),
+    );
   if (
     body.ok !== false ||
     (!bare &&
@@ -469,7 +513,12 @@ function decodeCommand(
   const { reasonId: wireReasonId, ...errorDetails } = error ?? {};
   const details = refusalDetails(code, call, errorDetails, token);
   if (details === undefined) throw bad();
-  const reasonId = checkedCloudRefusalReason(wireReasonId, code, op);
+  const reasonId = checkedCloudRefusalReason(
+    wireReasonId,
+    code,
+    op,
+    isIntentRequest(call.requestId),
+  );
   const refused = {
     kind: "refused" as const,
     code,
@@ -496,6 +545,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     token: string | undefined,
     caller: AbortSignal | undefined,
     limit = maxBytes,
+    retry: Retry = "never",
+    order?: string,
   ): Promise<Answer> {
     // Commands include the server's GitHub read plus policy, commit and transport work.
     const deadline = AbortSignal.timeout(
@@ -514,6 +565,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         method,
         headers: {
           accept: "application/json",
+          ...(order ? { "x-forge-label-order": order } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
         },
@@ -568,10 +620,16 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       };
     } catch (error) {
       if (caller?.aborted === true) throw cancelled();
-      if (error instanceof ForgeFailure && own.has(error)) throw error;
-      throw unavailable(
+      if (error instanceof ForgeFailure && own.has(error))
+        throw error.error.code === "UNAVAILABLE"
+          ? mine(new ForgeFailure({ ...error.error, retry }))
+          : error;
+      const failure = unavailable(
         deadline.aborted ? "the request timed out" : "the request failed",
+        retry,
       );
+      connectionFailures.add(failure);
+      throw failure;
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
@@ -593,8 +651,17 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     if (!TOKEN.test(token))
       throw invalid("the device token is not well formed");
     const method = body === undefined ? "GET" : "POST";
-    const answer = await exchange(method, path, body, token, caller);
-    return decodeLease(answer, subject, body !== undefined);
+    const retry = body === undefined ? "safe" : "reconcile_first";
+    const answer = await exchange(
+      method,
+      path,
+      body,
+      token,
+      caller,
+      maxBytes,
+      retry,
+    );
+    return decodeLease(answer, subject, body !== undefined, token);
   }
   async function state<
     T extends State.StateReadResult | State.StateCommitResult,
@@ -607,6 +674,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       throw invalid("the device token is not well formed");
     const wire = JSON.stringify(body);
     const call = JSON.parse(wire) as typeof body;
+    const retry = call.kind === "read" ? "safe" : "reconcile_first";
     const answer = await exchange(
       "POST",
       `state/${call.kind}`,
@@ -614,8 +682,15 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       token,
       signal,
       Math.min(commandMax, 1_048_576),
+      retry,
     );
-    return decodeState<T>(answer.status, answer.value, call, project, token);
+    try {
+      return decodeState<T>(answer.status, answer.value, call, project, token);
+    } catch (error) {
+      if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
+        throw mine(new ForgeFailure({ ...error.error, retry }));
+      throw error;
+    }
   }
 
   return {
@@ -625,13 +700,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
       state<State.StateCommitResult>(token, body, signal),
-    async loginStart(device, signal, session, fanout) {
+    async loginStart(device, signal, session, fanout, deviceKeyId) {
       const body = await post(
         "loginstart",
         {
           device,
           ...(session === undefined ? {} : { session }),
           ...(fanout === true ? { fanout } : {}),
+          ...(deviceKeyId ? { deviceKeyId } : {}),
         },
         signal,
       );
@@ -660,6 +736,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       return {
         kind: "started",
         challenge: {
+          ...(body.scope === undefined ? {} : { scope: body.scope }),
           deviceCode: challenge.deviceCode,
           userCode: challenge.userCode,
           expiresIn: challenge.expiresIn,
@@ -691,7 +768,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
-      const wire = JSON.stringify(body);
+      const { labelOrder, ...command } = body;
+      const wire = JSON.stringify(command);
       const answer = await exchange(
         "POST",
         "command",
@@ -699,6 +777,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         token,
         signal,
         commandMax,
+        unknownCloudRetry(body.op),
+        labelOrder ? readyOrderHeader(labelOrder) : undefined,
       );
       return decodeCommand(answer, body, token);
     },

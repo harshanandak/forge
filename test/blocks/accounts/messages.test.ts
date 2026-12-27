@@ -99,6 +99,18 @@ function fixture({
     files: { root: "/clone", read: (path: string) => cloneFiles[path], lock },
     device: {
       read: (path: string) => deviceFiles[path],
+      scanAudit: (visit: (line: string, terminated: boolean) => void) => {
+        const text = deviceFiles["audit.jsonl"];
+        if (text === undefined) return;
+        const parts = text.split("\n");
+        for (let i = 0; i < parts.length; i++) {
+          if (parts[i]) visit(parts[i]!, i < parts.length - 1);
+        }
+      },
+      appendAudit: (line: string) => {
+        deviceFiles["audit.jsonl"] =
+          (deviceFiles["audit.jsonl"] ?? "") + line + "\n";
+      },
       lock,
       pin,
       scratch: () => ({ path: "/fixture-scratch", remove: () => undefined }),

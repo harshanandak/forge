@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -76,8 +76,8 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
-async function bundlePrEvidence(): Promise<string> {
-  const path = join(repo, "src/blocks/memory/pr-evidence.ts");
+async function bundleModule(relPath: string): Promise<string> {
+  const path = join(repo, relPath);
   const result = await Bun.build({
     entrypoints: [path],
     format: "cjs",
@@ -89,9 +89,19 @@ async function bundlePrEvidence(): Promise<string> {
     throw new Error(`${path} must be self-contained`);
   return `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
 }
-const prEvidenceBundle = await bundlePrEvidence();
+const prEvidenceBundle = await bundleModule("src/blocks/memory/pr-evidence.ts");
+const snapshotRevBundle = await bundleModule("src/contract/snapshot-rev.ts");
+const historyBundle = await bundleModule("src/blocks/memory/history.ts");
+const validityBundle = await bundleModule("src/blocks/memory/validity.ts");
 function inlineRequires(code: string): string {
-  return code.replace('require("./pr-evidence.ts")', () => prEvidenceBundle);
+  return code
+    .replace('require("./pr-evidence.ts")', () => prEvidenceBundle)
+    .replace(
+      'require("../../contract/snapshot-rev.ts")',
+      () => snapshotRevBundle,
+    )
+    .replace('require("./history.ts")', () => historyBundle)
+    .replace('require("./validity.ts")', () => validityBundle);
 }
 
 export type BlockName = "memory";
@@ -230,6 +240,20 @@ export function loadEntry(
       restore({
         ...args,
         services: { crypto: { randomUUID }, ...(args.services as object) },
+      });
+  const search = module.exports["memory.search"];
+  if (search)
+    module.exports["memory.search"] = (args) =>
+      search({
+        ...args,
+        services: {
+          crypto: {
+            randomUUID,
+            sha256: (text: string) =>
+              createHash("sha256").update(text).digest("hex"),
+          },
+          ...(args.services as object),
+        },
       });
   return module.exports;
 }
@@ -487,6 +511,7 @@ export function memoryState(
     caller: "agent",
     inProject: false,
     project: () => Promise.resolve(undefined),
+    projects: () => Promise.resolve([]),
     peer: (ref: string) => Promise.resolve({ status: "not_found", ref }),
     ...levels,
     counts,

@@ -1,11 +1,33 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/blocks/policy/team-verify.integration.test.ts":
+    "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/up.integration.test.ts":
+    "Runs the built setup CLI with Node for skills and block admission.",
+  "test/assembly/mesh-session.integration.test.ts":
+    "Checks TLS exporter proofs and stream cleanup in a Node process.",
+  "test/assembly/sync-dep.integration.test.ts":
+    "Runs the serve host and the CLI in separate Node processes.",
+  "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
+    "Checks POSIX lock retention with competing writers on Bun and Node.",
+  "test/assembly/private-store.integration.test.ts":
+    "Launches Node to interrupt or pause a project store publisher.",
+  "test/assembly/standalone-admin.integration.test.ts":
+    "Runs the standalone server and device administration CLI in separate Node processes.",
+  "test/assembly/mirror-source.integration.test.ts":
+    "Uses Node filesystem and resident memory measurements for synthetic stores.",
+  "test/adapters/l5-state/store-copy.integration.test.ts":
+    "Launches the running executable to copy synthetic stores outside the test process.",
   "test/assembly/agent-config/orientation.integration.test.ts":
     "Runs the packaged hook CLI and its issue commands with Node.",
+  "test/assembly/agent-config/session-start-daemon.integration.test.ts":
+    "Runs the packaged session-start hook CLI with Node against a running or absent daemon.",
   "test/adapters/l5-state/authority-lock.integration.test.ts":
     "Launches selected Node to verify authority exclusion and zero-byte lock identity.",
   "test/blocks/l7-work/lane-release.test.ts":
+    "Captures the work entry with the Node-targeted shared-check build helper.",
+  "test/blocks/l7-work/lane-release-recovery.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/id-prefix-on-demand.integration.test.ts":
     "Captures the work entry with the Node-targeted shared-check build helper.",
@@ -87,8 +109,12 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for installed cloud login coverage.",
   "test/assembly/cloud-reply-cache-hit-modules.integration.test.ts":
     "Launches selected Node to prove a reply-cache hit skips the http and cloud lease modules.",
+  "test/assembly/cloud-retry.integration.test.ts":
+    "Launches selected Node for the loopback host and isolated CLI delivery fault scenarios.",
   "test/assembly/daemon.integration.test.ts":
     "Launches selected Node to prove daemon shutdown drops unfinished connections and the forge bin prints a daemon reply or falls back in-process.",
+  "test/assembly/early-exit.integration.test.ts":
+    "Launches selected Node because the built CLI must print one result when Node exits early.",
   "test/assembly/engine-background.integration.test.ts":
     "Launches selected Node because Node async hooks observe warm-engine background work.",
   "test/assembly/command-graph.integration.test.ts":
@@ -101,6 +127,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for config fallback coverage.",
   "test/assembly/deleted-store.integration.test.ts":
     "Launches selected Node for deleted store coverage.",
+  "test/assembly/device-store-upgrade.integration.test.ts":
+    "Runs the packaged CLI under Node to upgrade a device store.",
   "test/assembly/device-store.integration.test.ts":
     "Launches selected Node for device record permission and path checks.",
   "test/assembly/first-run/stateless.integration.test.ts":
@@ -113,12 +141,20 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Captures the work entry with the Node-targeted shared-check build helper.",
   "test/assembly/l7-prereqs/leased.integration.test.ts":
     "Launches selected Node for leased coverage.",
+  "test/assembly/local-snapshot-rev.integration.test.ts":
+    "Launches selected Node to run the built CLI and check that stale decision snapshots are refused.",
   "test/assembly/memory-recovery.integration.test.ts":
     "Launches selected Node for memory recovery coverage.",
+  "test/assembly/project-trust-store-upgrade.integration.test.ts":
+    "Runs the packaged CLI under Node to upgrade the project and trust stores.",
+  "test/assembly/store-exclude.integration.test.ts":
+    "Runs the packaged CLI under Node to keep new and upgraded project stores out of Git.",
   "test/assembly/project-preflight.integration.test.ts":
     "Launches selected Node for project preflight CLI and stdio MCP coverage.",
   "test/assembly/memory-search-input.integration.test.ts":
     "Launches selected Node to compare memory search input from flags, stdin and inline JSON.",
+  "test/assembly/mcp-compact.integration.test.ts":
+    "Launches selected Node to run the built stdio MCP server with the compact tool list.",
   "test/assembly/mcp-setup-reuse.integration.test.ts":
     "Conservatively retains a Node command in the package-manager detection fixture.",
   "test/assembly/mcp-trust-lifetime.integration.test.ts":
@@ -133,6 +169,14 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for project init coverage.",
   "test/assembly/read-modules.integration.test.ts":
     "Launches selected Node for read modules coverage.",
+  "test/assembly/remote-hold.integration.test.ts":
+    "Launches selected Node to run the built remote hold command outside a checkout.",
+  "test/assembly/remote-ssh.integration.test.ts":
+    "Launches selected Node for the built serve and remote commands over real OpenSSH.",
+  "test/assembly/live-sync.integration.test.ts":
+    "Exercises the selected Node CLI and its detached refresher over loopback.",
+  "test/assembly/two-client-sync.integration.test.ts":
+    "Launches selected Node for the loopback host and two isolated CLI clients.",
   "test/assembly/report-sender-launch.integration.test.ts":
     "Verifies sender runtime environment filtering and Windows job admission.",
   "test/assembly/shared-store/shared-store.integration.test.ts":
@@ -193,6 +237,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to hold a writer lock on the device records store.",
   "test/blocks/report/debug-bundle.integration.test.ts":
     "Checks the diagnostic bundle against the host Node version.",
+  "test/blocks/report/fixture-cleanup.test.ts":
+    "Checks cleanup of the shared Node executable used by packed report fixtures.",
   "test/blocks/report/handler.integration.test.ts":
     "Reopens real device state through the platform-specific SQLite and ACL providers.",
   "test/blocks/report/reservation.integration.test.ts":
@@ -239,6 +285,12 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/backup.integration.test.ts":
+    "Launches Node to verify Serve backup and restore behavior.",
+  "test/serve/concurrent-open.integration.test.ts":
+    "Launches selected Node to start built Serve commands at the same time.",
+  "test/serve/reader.integration.test.ts":
+    "Launches Node to check SQLite reader versions containing an embedded NUL.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/ci-tiers.integration.test.ts":
@@ -305,6 +357,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane-run prompt and history coverage.",
   "test/tools/lane-run-detach.integration.test.ts":
     "Launches selected Node for lane-run detach and list coverage.",
+  "test/tools/lane-run-kill.integration.test.ts":
+    "Shares the lane-run fixture, whose fake harness shims launch selected Node.",
   "test/tools/lane-evidence.integration.test.ts":
     "Reserves lane evidence through the built Forge CLI on selected Node.",
   "test/tools/lane.integration.test.ts":
@@ -313,6 +367,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for bounded coverage.",
   "test/tools/pack-smoke/environment.integration.test.ts":
     "Launches selected Node for environment coverage.",
+  "test/tools/pack-smoke/offline.integration.test.ts":
+    "Packs and installs a sample package with npm under Node.",
   "test/tools/pack-smoke/pinned-artifact.integration.test.ts":
     "Launches the real smoke runner to prove both digest refusals precede npm install.",
   "test/tools/pack-smoke/signals.integration.test.ts":

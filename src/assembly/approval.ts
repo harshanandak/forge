@@ -246,6 +246,17 @@ export function attendedTerminal(
 ): boolean {
   return stdinTTY && stderrTTY && !agentSession(env);
 }
+export interface TerminalSession {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly terminal?:
+    { readonly stdin: boolean; readonly stderr: boolean } | undefined;
+}
+export const attendedSession = ({ env, terminal }: TerminalSession): boolean =>
+  attendedTerminal(
+    env,
+    terminal?.stdin ?? process.stdin.isTTY === true,
+    terminal?.stderr ?? process.stderr.isTTY === true,
+  );
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const ATTENDED_CODE_LIFETIME_MS = 60_000;
 export async function codeConfirmation(
@@ -463,7 +474,7 @@ function memoryAsk(
               ? "\nchanges scope: note will have no scope"
               : `\nchanges scope: ${field(item.changedScope)}`
             : "";
-        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}`;
+        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}${declaredOp === "memory.accept" && item?.changedValidTo !== undefined ? `\nchanges expiry: ${item.changedValidTo === null ? "no expiry" : field(item.changedValidTo)}` : ""}`;
       },
     );
     return declaredOp === "memory.accept"

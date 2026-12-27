@@ -103,7 +103,9 @@ const npmCode = /^npm error code ((?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+))\r?$/m;
 const npmHttp = /^npm error ([45]\d{2})(?:\s|$)/m;
 const npmAuthEntry =
   /(?:(?<![^\s"'([{<])\/\/[^\s]*?:|:)?(?<![A-Za-z0-9_])_(?:authToken|auth|password)[ \t]*=[ \t]*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r?\n)|$)|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?\n)|$)|(?:[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)?\S+)/g;
-function npmDetail(error: unknown): string {
+const npmAuthEnvEntry =
+  /(?<![A-Za-z0-9_])npm_config__(?:authToken|auth|password)[ \t]*=[ \t]*(?:"(?:\\.|[^"\\\r\n])*(?:"|(?=\r?\n)|$)|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r?\n)|$)|(?:Bearer[ \t]+)?\S+)/gi;
+export function npmDetail(error: unknown): string {
   const { status, signal, stdout, stderr } = error as {
     status?: number | null;
     signal?: string | null;
@@ -127,6 +129,7 @@ function npmDetail(error: unknown): string {
     : `exit ${status ?? "unknown"}`;
   const redacted = (errorText.trim() ? errorText : outputText)
     .replace(npmAuthEntry, "[redacted]")
+    .replace(npmAuthEnvEntry, "[redacted]")
     .replace(/\bBearer\s+\S+/gi, "[redacted]")
     .replace(/\bnpm_[A-Za-z0-9]+\b/g, "[redacted]")
     .replace(

@@ -51,9 +51,10 @@ into a digest before executing code.
 
 - `input` and `output` name the JSON schemas for the handler's argument and return.
   An output schema may set `"x-cli-output": "value"` to print the returned JSON
-  directly, with `null` producing no stdout. `"x-cli-output": "pretty"` prints
-  two-space JSON with a trailing newline. Failures still print the error envelope; MCP and hooks keep
-  their normal envelopes.
+  directly, with `null` producing no stdout; passing `--json` prints the common
+  result envelope instead, with `"result": null` for `null`. `"x-cli-output": "pretty"`
+  prints two-space JSON with a trailing newline even with `--json`. Failures still
+  print the error envelope; MCP and hooks keep their normal envelopes.
 - `context: stateless` requires no project state or lease.
 - `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.
 - `effects: []` declares no external effects; admission alone grants no effects.
@@ -63,6 +64,15 @@ into a digest before executing code.
   that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
 - `stability: stable` marks the public operation contract stable.
+
+A block may also declare `distribution`, an optional `forge.distribution/1`
+object saying what it wants to distribute: `manifest.publish` asks to publish
+the block's manifest, and `state` names the state the block wants shared with
+its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
+and a `schema` file captured inside the block directory; `containsSecrets`
+requires `e2ee`, and `state` requires `publish: true`. The declaration is a
+request only: it grants nothing, enables no sync and changes no runtime
+behaviour. Unknown fields, including any `rpc` declaration, are refused.
 
 For device-only records, declare `context: device` on the operation and obtain
 `forge.state@1` from core. That capability writes the device store. In Forge
@@ -175,6 +185,40 @@ Changing captured files changes the digest: check, add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
+
+If the block declares `distribution.state` with scope `project`, a person can also
+run `npx forge block enroll <block id>`. It approves the block's storage in this
+project on this device only, and syncs nothing yet. The request shows the number of records
+and their inline size against `runtime.sharedInlineBytes` in `.forge/config.yaml`
+(default 65536 bytes); being over the limit is reported, never blocked. Blocks that
+need `e2ee`, other effects or other interfaces are refused. `block reconcile` shows
+the result as `storageApproved`.
+
+## Second machine or resumed VM
+
+Git carries your block source files and relative-path configuration in
+`.forge/config.yaml`. Approval and effect grants stay per device in that
+machine's trust store, keyed by the captured digest. A rebuilt VM starts with an
+empty trust store, so every custom block starts unapproved there.
+
+After checking out the repository or waking a VM:
+
+1. Run `npx forge block reconcile` to see each configured custom block's status
+   (`ready`, `source_missing`, `invalid`, `admission_required`,
+   `grants_required` or `cloud_unsupported`), any missing effects, and the exact
+   commands to fix it. `reconcile` is read-only: it never runs block handlers or
+   changes config, trust or grants.
+2. Approve each block and grant any missing effects using the `next` commands
+   it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
+   On a cloud-connected project, `reconcile` also lists operations that save
+   project state in `cloudBlockedOperations`. Those are not supported there yet,
+   and grants do not fix them, so it prints no grant command for them. A block
+   with nothing else left to fix has the status `cloud_unsupported`; its other
+   operations still work.
+   The printed commands are quoted for POSIX shells and PowerShell 7.3 or later.
+   In Windows PowerShell 5.1, escape the inner quotes: `'[\"alpha:write\"]'`.
+3. Run your block command as usual. Running a block still rechecks trust itself
+   regardless of what `reconcile` reported.
 
 Forge's own built-in blocks follow the same manifest and schema rules, but
 they are checked once, at Forge build time, and shipped packed (metadata and

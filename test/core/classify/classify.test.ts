@@ -427,3 +427,147 @@ test("a decoded layer joining two nested encoded floors is secret-denied", () =>
   expect(result.label).toBe("secret-denied");
   expect(result.rendered).toBe("payload [redacted] arrived");
 }, 30_000);
+
+test.each([
+  ["base64", Buffer.from(fakeGithubToken + "!!").toString("base64") + "Z"],
+  ["hex", Buffer.from(fakeGithubToken).toString("hex") + "a"],
+])(
+  "a trailing partial byte cannot hide a %s secret",
+  (encoding, text) => {
+    const result = classify(text);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).toBe("[redacted]");
+    expect(result.findings[0]?.rule).toBe(`encoded/${encoding}`);
+  },
+  30_000,
+);
+
+const keyHeader = "-----BEGIN " + "RSA PRIVATE KEY-----";
+
+test("an unfinished private key is masked through the last byte", () => {
+  const result = classify("before\n" + keyHeader + "\n" + "abCD".repeat(12));
+  expect(result.rendered).toBe("before\n[redacted]");
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("repeated unfinished headers at the input limit", () => {
+  const text = (keyHeader + "\n")
+    .repeat(4000)
+    .slice(0, MAX_CLASSIFY_INPUT_LENGTH);
+  const start = performance.now();
+  const result = classify(text);
+  console.log("classify repeated headers ms", performance.now() - start);
+  expect(result.findings[0]?.rule).toBe("private-key");
+}, 30_000);
+
+test("a longer email preserves the presence of an overlapping secret", () => {
+  const result = classify(fakeGithubToken + "@example.test");
+  expect(result.findings.map(({ rule }) => rule)).toEqual([
+    "pii/EMAIL_ADDRESS",
+  ]);
+  expect(result).toMatchObject({ hasNonPiiFinding: true });
+}, 30_000);
+
+test.each([fakeEmail, fakePhone])(
+  "contact information alone has no non-PII finding",
+  (text) => {
+    expect(classify(text)).toMatchObject({ hasNonPiiFinding: false });
+  },
+  30_000,
+);
+
+test.each([
+  "The quick brown fox jumps over the lazy dog.",
+  "abcdef01".repeat(5),
+  "abcdef01".repeat(5) + "a",
+  "123e4567-e89b-12d3-a456-426614174000",
+  "sha512-" + Buffer.alloc(64, 173).toString("base64"),
+])(
+  "ordinary prose and identifiers remain clean: %s",
+  (text) => {
+    expect(classify(text).findings).toEqual([]);
+  },
+  30_000,
+);
+
+test.each(
+  ["A", "AB", "ABC", "config/", "x_"].flatMap((prefix) => [
+    ["base64", prefix, Buffer.from(fakeGithubToken).toString("base64")],
+    ["hex", prefix, Buffer.from(fakeGithubToken).toString("hex")],
+  ]),
+)(
+  "a %s secret is found behind the leading text %s",
+  (_encoding, prefix, encoded) => {
+    const result = classify(`${prefix}${encoded}`);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).not.toContain(encoded);
+  },
+  30_000,
+);
+
+test("normalizeForClassification preserves windows paths and regex backslashes", () => {
+  expect(normalizeForClassification(String.raw`C:\new\path`)).toBe(
+    String.raw`C:\new\path`,
+  );
+  expect(normalizeForClassification(String.raw`\"a\/b\\c\"`)).toBe(
+    String.raw`\"a\/b\\c\"`,
+  );
+}, 30_000);
+
+test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {
+  const prefix = "ab-".repeat(40);
+  expect(classify(prefix + "password=" + fakeSecretValue).label).toBe(
+    "secret-denied",
+  );
+  expect(
+    classify(prefix + "https://user:" + fakeSecretValue + "@example.test")
+      .label,
+  ).toBe("secret-denied");
+  expect(classify(prefix + fakeEmail).label).toBe("secret-denied");
+}, 30_000);
+
+test("classify capture callback reports raw and decoded findings", () => {
+  const captured: Array<[string, string]> = [];
+  const wrapped = Buffer.from(fakeAwsKey, "utf8").toString("base64");
+  classify(`see ${wrapped}`, {}, (rule, value) => {
+    captured.push([rule, value]);
+  });
+  expect(captured).toContainEqual(["aws-access-key-id", fakeAwsKey]);
+}, 30_000);
+
+const keyStart = "-----BEGIN " + "PRIVATE KEY-----";
+const wideGap = " ".repeat(40);
+
+test.each([
+  [
+    "unterminated key before a complete key",
+    `${keyStart}\npretendOne\n${keyStart}\npretendTwo\n-----END PRIVATE KEY-----`,
+    "[redacted]",
+  ],
+  [
+    "80-character email local part",
+    "v".repeat(80) + "@example.test",
+    "[redacted]",
+  ],
+  [
+    "quoted password ending in a backslash",
+    'password="toy\\"',
+    'password="[redacted]"',
+  ],
+  [
+    "secret flag with 40 spaces",
+    `--secret${wideGap}toyValue`,
+    `--secret${wideGap}[redacted]`,
+  ],
+  [
+    "URL password after a long scheme",
+    "s".repeat(70) + "://user:toyValue@localhost",
+    "[redacted]localhost",
+  ],
+])(
+  "fully hides %s",
+  (_, input, expected) => {
+    expect(classify(input).rendered).toBe(expected);
+  },
+  5000,
+);

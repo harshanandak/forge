@@ -402,6 +402,13 @@ export class Project extends Shipped {
             return { toArray: () => rows };
           },
         },
+        kv: {
+          put(key, value) {
+            inject(true);
+            ctx.storage.kv.put(key, value);
+            (current.getStore() ?? boot).kv++;
+          },
+        },
         transactionSync: (body) => ctx.storage.transactionSync(body),
         get: (key) => {
           inject(true);

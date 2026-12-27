@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "url": { "description": "Forge Cloud or forge serve origin." },
+    "project": { "description": "Project name on the host." },
+    "adminTokenEnv": {
+      "description": "Name of the environment variable containing the admin token."
+    },
+    "adminTokenFile": {
+      "description": "Private file containing the admin token."
+    },
+    "release": { "x-cli-switch": true, "description": "Release a plain hold." },
+    "confirmStopped": {
+      "x-cli-switch": true,
+      "description": "Confirm the earlier move stopped and the target is not accepting writes."
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,6 +1,9 @@
 import { expect, mock, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { recordOccurrence } from "../../../src/blocks/report/store.ts";
+import {
+  recordOccurrence,
+  recordOccurrenceWith,
+} from "../../../src/blocks/report/store.ts";
 import { showReport } from "../../../src/blocks/report/show.ts";
 import { topReport } from "../../../src/blocks/report/top.ts";
 import type {
@@ -8,6 +11,7 @@ import type {
   ReportServices,
 } from "../../../src/blocks/report/types.ts";
 import type { StateOwner } from "../../../src/core/state/index.ts";
+import type { BatchEntry } from "../../../src/ports/state.ts";
 
 setDefaultTimeout(30_000);
 
@@ -362,4 +366,127 @@ test("topReport_skips_non_report_keys_and_invalid_dimensions", () => {
     ],
   });
   expect(seenPrefix).toBe("fp1:");
+});
+
+test("mismatched_previous_row_fingerprint_refuses_recordOccurrence_before_write", () => {
+  const foreign = expectedFingerprint("Foreign row");
+  const put = mock<ReportServices["state"]["put"]>();
+  const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
+  const saveDebug = mock<
+    NonNullable<ReportServices["state"]["host"]["saveDebug"]>
+  >(() => false);
+  const services: ReportServices = {
+    crypto: {
+      sha256: (text) => createHash("sha256").update(text).digest("hex"),
+    },
+    state: {
+      host: { labels: [], context: {}, now: () => Date.parse(at), saveDebug },
+      get: () =>
+        ({
+          value: {
+            fingerprint: foreign,
+            count: 2,
+            firstSeen: at,
+            lastSeen: at,
+          },
+          revision: 3,
+        }) as never,
+      put,
+      putMany,
+    },
+  };
+  expect(() =>
+    recordOccurrence({ message: "Target row", auto: true }, services),
+  ).toThrow("Report fingerprint does not match key");
+  expect(() =>
+    recordOccurrence({ message: "Target row", auto: false }, services),
+  ).toThrow("Report fingerprint does not match key");
+  expect(put).toHaveBeenCalledTimes(0);
+  expect(putMany).toHaveBeenCalledTimes(0);
+  expect(saveDebug).toHaveBeenCalledTimes(0);
+});
+
+test("mismatched_previous_row_fingerprint_refuses_recordOccurrenceWith_before_write", () => {
+  const foreign = expectedFingerprint("Foreign row");
+  const put = mock<ReportServices["state"]["put"]>();
+  const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
+  const saveDebug = mock<
+    NonNullable<ReportServices["state"]["host"]["saveDebug"]>
+  >(() => false);
+  const extra: BatchEntry[] = [
+    { key: "extra/1", value: { ok: true }, expectRevision: 0 },
+  ];
+  const services: ReportServices = {
+    crypto: {
+      sha256: (text) => createHash("sha256").update(text).digest("hex"),
+    },
+    state: {
+      host: { labels: [], context: {}, now: () => Date.parse(at), saveDebug },
+      get: () =>
+        ({
+          value: {
+            fingerprint: foreign,
+            count: 2,
+            firstSeen: at,
+            lastSeen: at,
+          },
+          revision: 3,
+        }) as never,
+      put,
+      putMany,
+    },
+  };
+  expect(() =>
+    recordOccurrenceWith(
+      { message: "Target row", auto: true },
+      services,
+      extra,
+    ),
+  ).toThrow("Report fingerprint does not match key");
+  expect(() =>
+    recordOccurrenceWith(
+      { message: "Target row", auto: false },
+      services,
+      extra,
+    ),
+  ).toThrow("Report fingerprint does not match key");
+  expect(put).toHaveBeenCalledTimes(0);
+  expect(putMany).toHaveBeenCalledTimes(0);
+  expect(saveDebug).toHaveBeenCalledTimes(0);
+});
+
+test("matching_previous_row_fingerprint_still_increments", () => {
+  const fingerprint = expectedFingerprint("Matching row");
+  const put = mock<ReportServices["state"]["put"]>();
+  const result = recordOccurrence(
+    { message: "Matching row" },
+    {
+      crypto: {
+        sha256: (text) => createHash("sha256").update(text).digest("hex"),
+      },
+      state: {
+        host: { labels: [], context: {}, now: () => Date.parse(at) },
+        get: () =>
+          ({
+            value: {
+              fingerprint,
+              count: 2,
+              firstSeen: at,
+              lastSeen: at,
+            },
+            revision: 3,
+          }) as never,
+        put,
+      },
+    },
+  );
+  expect(result).toEqual({
+    fingerprint,
+    count: 3,
+    promotion: "unpromoted",
+  });
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(put.mock.calls[0]?.[0]).toBe(fingerprint);
+  expect(put.mock.calls[0]?.[1]).toMatchObject({ fingerprint, count: 3 });
+  expect(put.mock.calls[0]?.[2]).toEqual({ expectRevision: 3 });
 });

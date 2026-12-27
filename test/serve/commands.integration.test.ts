@@ -10,7 +10,7 @@ import type {
   ResultEnvelope,
 } from "../../src/generated/types.ts";
 import { head, merge } from "../cloud/merge-evidence.fixture.ts";
-import { freePort } from "./support.ts";
+import { freePort, makeDatabase } from "./support.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
 import initInput from "../../src/blocks/serve/schemas/init-input.json" with { type: "json" };
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
@@ -144,6 +144,27 @@ test("init, register, device-mint and device-revoke handlers run end to end", as
       id: mint.id,
     });
     expect(resultOf(revoked).revoked).toBe(mint.id);
+  });
+}, 30_000);
+
+test("register waits for another connection that refuses the registry WAL switch at once", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const holder = makeDatabase(join(dataDir, "serve-meta.sqlite"));
+    holder.exec("PRAGMA journal_mode=DELETE");
+    holder.exec("BEGIN IMMEDIATE");
+    const release = setTimeout(() => holder.exec("COMMIT"), 500);
+    try {
+      const registered = await invoke("serve.register", {
+        dataDir,
+        project: "proj",
+      });
+      expect(resultOf(registered).project).toBe("proj");
+    } finally {
+      clearTimeout(release);
+      holder.close();
+    }
   });
 }, 30_000);
 

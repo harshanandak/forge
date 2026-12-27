@@ -515,7 +515,7 @@ function thrown(run: () => unknown) {
   throw new Error("Expected a ForgeFailure");
 }
 
-test("the comments read refuses a reply past the 1 MiB envelope", async () => {
+test("the comments read pages histories past the 1 MiB envelope instead of failing", async () => {
   const backend = await commented();
   using _db = backend.f.db;
   const db = writableStore(backend.f.storage);
@@ -529,11 +529,19 @@ test("the comments read refuses a reply past the 1 MiB envelope", async () => {
         updatedBy: actor,
       },
     });
-  const error = thrown(directComments(backend, image));
-  expect(error).toMatchObject({
-    code: "UNAVAILABLE",
-    message: "response too large",
-  });
+  const response = directComments(backend, image)();
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(1_048_576);
+  const result = (
+    JSON.parse(text) as {
+      result: { records: unknown[]; truncated?: boolean; cursor?: string };
+    }
+  ).result;
+  expect(result.truncated).toBe(true);
+  expect(typeof result.cursor).toBe("string");
+  expect(result.records.length).toBeGreaterThan(0);
+  expect(result.records.length).toBeLessThan(18);
 });
 
 test("the comments read refuses a corrupt paged comment slot as one whole read", async () => {

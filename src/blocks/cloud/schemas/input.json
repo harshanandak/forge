@@ -9,6 +9,9 @@
     "bindSession": {
       "x-cli-switch": true,
       "description": "Bind the credential to the current Forge session."
+    },
+    "acceptHostChange": {
+      "description": "Accept a reviewed host signing key or organization change by passing the 64-character confirmation code printed by forge auth login. Needs a person at an attended terminal, who must then type a one-time code. It cannot stop a program that runs as you and drives a terminal."
     }
   },
   "additionalProperties": true

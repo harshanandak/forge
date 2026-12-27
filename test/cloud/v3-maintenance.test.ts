@@ -12,10 +12,15 @@ import {
   CHECKPOINT_TURN_ROWS,
   GROWTH_REQUEST_KEY,
   MAINTENANCE_KEY,
+  upkeepDue,
   V3_ARM_FLOOR_MS,
   V3_IDLE_CHECKPOINT_MS,
 } from "../../cloud/src/v3-maintenance.ts";
-import { bucketOf } from "../../cloud/src/v3-store.ts";
+import {
+  bucketOf,
+  PAGE_BYTES,
+  type V3Image,
+} from "../../cloud/src/v3-store.ts";
 import {
   guardFixture,
   noWrites,
@@ -331,6 +336,52 @@ test(
     } finally {
       f.db.close();
     }
+  },
+  timeout,
+);
+
+test(
+  "a commit dated slightly ahead of the clock waits for its idle window",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    setSystemTime(T0);
+    await provision(f);
+    const alarm = controlAlarm(f);
+    await appendRows(f, 1, 1, undefined, T0 + 1_000);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(0);
+    expect(tailRows(f)).toBe(1);
+    setSystemTime(T0 + 1_000 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(tailRows(f)).toBe(0);
+  },
+  timeout,
+);
+
+test(
+  "a future commit completes its checkpoint within one idle window",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    setSystemTime(T0);
+    await provision(f);
+    const alarm = controlAlarm(f);
+    await appendRows(f, 1, 1, undefined, T0 + 86_400_000);
+    expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(alarm.get()).toBeNull();
+    setSystemTime(T0 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(tailRows(f)).toBe(0);
+    expect(alarm.get()).toBeNull();
   },
   timeout,
 );
@@ -1147,3 +1198,20 @@ test(
   },
   timeout,
 );
+
+test("upkeep stays due on a long history tail when every bucket exists", () => {
+  const due = (rows: number, tailBytes: number) =>
+    upkeepDue({
+      bucketFillBytes: PAGE_BYTES,
+      bucketUsage: Array.from({ length: 32 }, () => ({
+        snapshot: 0,
+        directory: 0,
+      })),
+      head: rows + 5,
+      root: { coveredHead: 5 },
+      tailBytes,
+    } as unknown as V3Image);
+  expect(due(255, PAGE_BYTES - 1)).toBeFalse();
+  expect(due(256, 0)).toBeTrue();
+  expect(due(1, PAGE_BYTES)).toBeTrue();
+}, 30_000);

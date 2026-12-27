@@ -68,7 +68,7 @@ export function resolvePreflightProject(input: {
 
 type Invoke = (opName: string, payload: unknown) => Promise<unknown>;
 
-async function collectPages(
+export async function collectPages(
   op: string | undefined,
   base: Record<string, unknown>,
   field: string,
@@ -92,16 +92,17 @@ async function collectPages(
   );
 }
 
-async function collectStableDecisions(
+export async function collectStableDecisions(
   op: string | undefined,
   invoke: Invoke,
+  status: "adopted" | "superseded" = "adopted",
 ): Promise<unknown[]> {
   if (!op) return [];
   let prev: string | undefined;
   for (let i = 0; i < MAX_DECISION_READS; i += 1) {
     const { rows, pages } = await collectPages(
       op,
-      { status: "adopted" },
+      { status },
       "decisions",
       invoke,
     );

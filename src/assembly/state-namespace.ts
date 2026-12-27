@@ -10,6 +10,24 @@ type CapturedIdentity = Pick<CapturedBlock, "digest" | "shipped"> & {
   readonly manifest: Pick<CapturedBlock["manifest"], "id">;
 };
 
+export function operationWritesNamespace(
+  declaredOp: string,
+  effects: readonly string[],
+): boolean {
+  return effects.includes(`${declaredOp.split(".")[0]}:write`);
+}
+
+export function writesProjectState(
+  declaredOp: string,
+  context: string,
+  effects: readonly string[],
+): boolean {
+  return (
+    (context === "project" || context === "leased") &&
+    operationWritesNamespace(declaredOp, effects)
+  );
+}
+
 export function selectStateNamespace(
   block: CapturedIdentity,
   source: BlockSource,

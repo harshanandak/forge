@@ -137,7 +137,7 @@ test("alias changes between pages do not reorder or repeat baseline search resul
       limit: 1,
     }),
   ) as { hits: { id: string }[]; next: string };
-  expect(first.next).toBe("3:1");
+  expect(first.next).toMatch(/^[0-9a-f]{16}:3:1$/);
   alias("beta");
   expect(done(await harness.call("memory.scope", {}))).toEqual({
     scope: "beta",
@@ -155,7 +155,51 @@ test("alias changes between pages do not reorder or repeat baseline search resul
   expect(second.next).toBeUndefined();
 }, 60_000);
 
-test("default search keeps legacy device and project scopes in baseline relevance order", async () => {
+test("a forget proposal between pages does not repeat or skip an equally scored note", async () => {
+  harness = await openHarness(["memory"]);
+  const ids: string[] = [];
+  for (const scope of ["alpha", "beta"]) {
+    const added = done(
+      await harness.call("memory.add", {
+        level: "device",
+        scope,
+        text: "proposalneedle",
+      }),
+    ) as { id: string };
+    ids.push(added.id);
+    await Bun.sleep(5);
+  }
+  const page = async (cursor?: string) =>
+    done(
+      await harness!.call("memory.search", {
+        query: "proposalneedle",
+        limit: 1,
+        ...(cursor === undefined ? {} : { cursor }),
+      }),
+    ) as { hits: { id: string }[]; next?: string };
+  const first = await page();
+  expect(first.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
+  done(await harness.call("memory.propose-forget", { id: ids[0]! }));
+  expect(first.next).toBeDefined();
+  const refused = await harness.call("memory.search", {
+    query: "proposalneedle",
+    limit: 1,
+    cursor: first.next,
+  });
+  expect(refused.ok ? "accepted" : refused.error).toMatchObject({
+    code: "INPUT_INVALID",
+    message:
+      "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor",
+  });
+  const restarted = await page();
+  expect(restarted.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
+  expect(restarted.next).toBeDefined();
+  const second = await page(restarted.next);
+  expect(second.hits.map((hit) => hit.id)).toEqual([ids[0]!]);
+  expect(second.next).toBeUndefined();
+}, 60_000);
+
+test("default search keeps legacy device and project scopes and orders equal scores newest first", async () => {
   harness = await openHarness(["memory"], {}, { project: "legacy" });
   const ids: string[] = [];
   for (const [level, scope] of [
@@ -176,6 +220,7 @@ test("default search keeps legacy device and project scopes in baseline relevanc
       }),
     ) as { id: string };
     ids.push(added.id);
+    await Bun.sleep(5);
   }
   const search = async (extra: Record<string, unknown> = {}) =>
     done(
@@ -187,8 +232,8 @@ test("default search keeps legacy device and project scopes in baseline relevanc
   const found = await search();
   expect(found.hits.map((hit) => hit.id).sort()).toEqual([...ids].sort());
   expect(found.hits.map((hit) => hit.id)).toEqual([
-    ids[0]!,
     ids[1]!,
+    ids[0]!,
     ids[4]!,
     ids[3]!,
     ids[2]!,

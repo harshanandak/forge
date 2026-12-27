@@ -84,6 +84,7 @@ Discover block operations over the CLI, expose them to MCP clients over stdio, a
 - `forge/core` / `catalog.call` · CLI `forge catalog call` · MCP tool `catalog_call`
 - `forge/core` / `catalog.describe` · CLI `forge catalog describe` · MCP tool `catalog_describe`
 - `forge/core` / `catalog.list` · CLI `forge catalog list` · MCP tool `catalog_list`
+- `forge/core` / `catalog.search` · CLI `forge catalog search` · MCP conditional `catalog_search`
 - `forge/core` / `skills.sync` · CLI `forge skills sync` · MCP conditional `skills_sync`
 
 ### Cloud HTTP access
@@ -116,6 +117,7 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.orient-and-claim` · CLI `forge cloud orient-and-claim` · MCP conditional `cloud_orient-and-claim`
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
+- `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
@@ -176,6 +178,7 @@ Initialize a project identity and recover a missing local store with owner appro
 - Main witness `89bbe02e4b5ca702904d92e28cd113bbcf2e741b` · source `src/core/state/operations.ts` · tests `test/assembly/project-manifest.test.ts`
 - Docs `docs/reference/project-manifest.md`
 - `forge/core` / `project.init` · CLI `forge project init` · MCP human-only
+- `forge/core` / `project.up` · CLI `forge up` · MCP human-only
 - `forge/core` / `store.reinit` · CLI `forge store reinit` · MCP human-only
 
 ### Memory and decisions
@@ -195,10 +198,13 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `memory.accept` · CLI `forge memory accept` · MCP tool `memory_accept`
 - `forge/memory` / `memory.add` · CLI `forge memory add` · MCP tool `memory_add`
 - `forge/memory` / `memory.attach` · CLI `forge memory attach` · MCP tool `memory_attach`
+- `forge/memory` / `memory.blame` · CLI `forge memory blame` · MCP tool `memory_blame`
+- `forge/memory` / `memory.diff` · CLI `forge memory diff` · MCP tool `memory_diff`
 - `forge/memory` / `memory.export` · CLI `forge memory export` · MCP tool `memory_export`
 - `forge/memory` / `memory.forget` · CLI `forge memory forget` · MCP tool `memory_forget`
 - `forge/memory` / `memory.list` · CLI `forge memory list` · MCP tool `memory_list`
 - `forge/memory` / `memory.move` · CLI `forge memory move` · MCP tool `memory_move`
+- `forge/memory` / `memory.projects` · CLI `forge memory projects` · MCP tool `memory_projects`
 - `forge/memory` / `memory.proposals` · CLI `forge memory proposals` · MCP tool `memory_proposals`
 - `forge/memory` / `memory.propose-forget` · CLI `forge memory propose-forget` · MCP tool `memory_propose-forget`
 - `forge/memory` / `memory.reject` · CLI `forge memory reject` · MCP tool `memory_reject`
@@ -235,8 +241,27 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `block.add` · CLI `forge block add` · MCP tool `block_add`
 - `forge/core` / `block.admit` · CLI `forge block admit` · MCP human-only
 - `forge/core` / `block.check` · CLI `forge block check` · MCP tool `block_check`
+- `forge/core` / `block.dev` · CLI `forge block dev` · MCP human-only
+- `forge/core` / `block.enroll` · CLI `forge block enroll` · MCP human-only
+- `forge/core` / `block.new` · CLI `forge block new` · MCP conditional `block_new`
+- `forge/core` / `block.reconcile` · CLI `forge block reconcile` · MCP human-only
+- `forge/core` / `block.revoke` · CLI `forge block revoke` · MCP human-only
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only
 - `forge/core` / `owner.policy` · CLI `forge owner policy` · MCP human-only
+
+### Policy commands
+
+Record cooldowns or verify local team policies and audit logs without changing access.
+
+- ID `forge.policy`
+- Support limitation: Opt-in block. Commands require a human caller and are outside the supported release.
+- Main witness `4d8ed5db7dfd46e5b25b37940b99f8ffc0295d81` · source `src/blocks/policy/store.ts` · tests `test/blocks/policy/store.test.ts`
+- Docs `src/blocks/policy/docs.json`
+- `forge/policy` / `policy.audit-verify` · CLI `forge policy audit-verify` · MCP human-only
+- `forge/policy` / `policy.cool` · CLI `forge policy cool` · MCP human-only
+- `forge/policy` / `policy.lock` · CLI `forge policy lock` · MCP human-only
+- `forge/policy` / `policy.show` · CLI `forge policy show` · MCP human-only
+- `forge/policy` / `policy.team-verify` · CLI `forge policy team-verify` · MCP human-only
 
 ### Project capability detection
 

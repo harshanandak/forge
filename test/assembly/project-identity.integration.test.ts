@@ -16,6 +16,7 @@ import {
   projectStateRoot,
 } from "../../src/assembly/providers.ts";
 import { LocalState } from "../../src/assembly/state.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 const actor = { kind: "human" as const, id: "test" };
 const IDENTITY = "forge/core-project";
@@ -227,6 +228,7 @@ function git(cwd: string, ...args: string[]): void {
   const result = spawnSync(
     "git",
     [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
       "-c",
       "user.name=Forge Test",
       "-c",

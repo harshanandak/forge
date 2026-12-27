@@ -203,7 +203,11 @@ test("catalog_call preserves canonical dry-run, context and request identity wit
     };
     const direct = await runtime.invoke({ ...input, caller: "agent" });
     const handlers = createMcpHandlers(catalog);
-    assert.deepEqual(await handlers.callTool("catalog_call", input), direct);
+    assert.equal(direct.ok, false);
+    assert.deepEqual(await handlers.callTool("catalog_call", input), {
+      ...direct,
+      error: { ...direct.error, disposition: { retry: "unsafe" } },
+    });
     assert.partialDeepStrictEqual(direct, {
       ok: false,
       error: { code: "UNAVAILABLE" },
@@ -290,14 +294,14 @@ for (const [name, code, expected] of [
   ["output limit", "return 'x'.repeat(10000)", "LIMIT_EXCEEDED"],
 ] as const)
   test(`${name} fails closed and closes owned services`, async () => {
-    const f = fixture(code);
+    const f = fixture(code, name === "time limit" ? { timeoutMs: 20 } : {});
     let closed = 0;
     try {
       admit(f.trust, f.block.digest);
       const runtime = new Runtime(f.catalog, f.trust, {
         isolation: nodeRunIsolation,
         limits: {
-          timeoutMs: name === "time limit" ? 20 : 1000,
+          timeoutMs: 1000,
           maxOutputBytes: 1000,
         },
         services: () =>
@@ -1097,3 +1101,32 @@ test("missing evaluator fails closed after admission without activating code", a
     f.close();
   }
 }, 5000);
+
+test("input refusal before service use is permanent and a possible save still needs reconciliation", async () => {
+  for (const save of [false, true]) {
+    const f = fixture(
+      (save ? "services.save();" : "") + 'fail("INPUT_INVALID","invalid")',
+      { effects: ["sample:write"] },
+    );
+    let writes = 0;
+    try {
+      admit(f.trust, f.block.digest);
+      grant(f.trust, f.block.digest, ["sample:write"]);
+      const result = await new Runtime(f.catalog, f.trust, {
+        isolation: nodeRunIsolation,
+        services: () =>
+          Promise.resolve({
+            ownership: "borrowed",
+            value: { save: () => writes++ },
+          }),
+      }).invoke(f.request);
+      assert.equal(result.ok, false);
+      if (result.ok) throw Error("unexpected success");
+      assert.equal(result.error.code, "INPUT_INVALID");
+      assert.equal(result.error.retry, save ? "reconcile_first" : "never");
+      assert.equal(writes, Number(save));
+    } finally {
+      f.close();
+    }
+  }
+}, 10000);

@@ -4,7 +4,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { openBody, sealBody } from "./v3-rows.ts";
+import { openBody, PLAINTEXT_BODY_BYTES, sealBody } from "./v3-rows.ts";
 import { prepareReceipt } from "./command-write.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import {
@@ -32,6 +32,7 @@ import { advancePortableBacking } from "./v3-store.ts";
 import {
   COMMIT_FORMAT,
   COMMITS,
+  PAGE_BYTES,
   fail,
   readV3GlobalControl,
   readSealedRoot,
@@ -196,9 +197,10 @@ export function serveAdminPromotionMatches(
 }
 
 function activatedAt(db: SqlDatabase, sequence: number): number {
-  const row = db.get(`SELECT body FROM ${COMMITS} WHERE sequence=?`, [
-    sequence,
-  ]);
+  const row = db.get(
+    `SELECT CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${COMMITS} WHERE sequence=?`,
+    [sequence],
+  );
   const stored = row?.body;
   if (!(typeof stored === "string" || stored instanceof Uint8Array))
     throw unavailable();

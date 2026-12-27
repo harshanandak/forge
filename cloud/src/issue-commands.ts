@@ -45,6 +45,10 @@ import { listIssues } from "./issue-list.ts";
 import { updateIssue } from "./issue-update.ts";
 import { laneCommand } from "./lane-commands.ts";
 import { dispatchLane } from "./lane-dispatch.ts";
+import {
+  SNAPSHOT_REV_INVALID_MESSAGE,
+  SNAPSHOT_REV_PATTERN,
+} from "./mcp-idempotency.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 import { requireTokenSession } from "./token-session.ts";
 import { carriesToken } from "./tokens.ts";
@@ -66,8 +70,10 @@ const FIELDS = [
   "input",
   "context",
   "dryRun",
+  "replayOnly",
   "closeRevision",
   "includeDeliveryPolicy",
+  "snapshotRev",
 ];
 export const LIMITS = {
   maxBytes: MAX_COMMAND_BODY,
@@ -176,9 +182,11 @@ export interface PreparedCommand {
   readonly context: BoundContext;
   readonly dispatchSession?: string;
   readonly writerSession?: Session;
+  readonly replayOnly?: true;
   readonly dryRun?: true;
   readonly closeRevision?: WriteCall["closeRevision"];
   readonly includeDeliveryPolicy?: true;
+  readonly snapshotRev?: string;
 }
 
 /**
@@ -203,6 +211,9 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     "input" in call &&
     validateRequestId(call.requestId).ok &&
     validateOperationName(call.op).ok &&
+    (call.replayOnly === undefined ||
+      (call.replayOnly === true &&
+        (call.op === "issue.create" || call.op === "issue.comment"))) &&
     (call.dryRun === undefined || typeof call.dryRun === "boolean");
   const checked = closed ? validateAmbientContext(call.context) : undefined;
   if (!closed || !checked?.ok)
@@ -216,7 +227,12 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     declarationOf(op) === undefined
   )
     throw fail("UNKNOWN_COMMAND", "No such command");
-  const { closeRevision, includeDeliveryPolicy, input } = call;
+  const { closeRevision, includeDeliveryPolicy, snapshotRev, input } = call;
+  if (
+    snapshotRev !== undefined &&
+    (typeof snapshotRev !== "string" || !SNAPSHOT_REV_PATTERN.test(snapshotRev))
+  )
+    throw fail("INPUT_INVALID", SNAPSHOT_REV_INVALID_MESSAGE);
   if (
     closeRevision !== undefined &&
     (op !== "issue.close" ||
@@ -294,9 +310,11 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     ...(op === "cloud.head-write" && session !== undefined
       ? { writerSession: { ...session, device: host.device } }
       : {}),
+    ...(call.replayOnly === true ? { replayOnly: true as const } : {}),
     ...(call.dryRun === true ? { dryRun: true as const } : {}),
     ...(closeRevision === undefined ? {} : { closeRevision }),
     ...(includeDeliveryPolicy === undefined ? {} : { includeDeliveryPolicy }),
+    ...(snapshotRev === undefined ? {} : { snapshotRev }),
   };
 }
 
@@ -427,6 +445,8 @@ export function runCommand(
 ): Response | Promise<Response> {
   const call = parseCommand(text, host);
   const { requestId, op, input, context } = call;
+  if (call.snapshotRev !== undefined)
+    throw fail("INPUT_INVALID", "This project does not support snapshot_rev");
   const read =
     op === "issue.show"
       ? readIssue
@@ -460,6 +480,7 @@ export function runCommand(
     const { db, owner } = host.open();
     guardLegacy(db, requestId, scoped);
     const writeCall = {
+      ...(call.replayOnly ? { replayOnly: true as const } : {}),
       requestId,
       principal: host.principal,
       input,

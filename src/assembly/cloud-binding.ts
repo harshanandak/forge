@@ -1,3 +1,4 @@
+import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 // Whether a project's authority is Forge cloud, from the committed binding and the project manifest.
 // Read only: no binding or credential is written and no token is looked up. An unsafe binding, one
 // that disagrees with the manifest, or a saved credential with no binding is refused.
@@ -50,7 +51,7 @@ function readAuthority(base: string) {
 
 export function cloudBinding(
   root: string,
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   native?: () => PrivateFiles,
   stateRoot?: string,
 ): CloudBindingState {

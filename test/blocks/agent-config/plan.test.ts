@@ -607,3 +607,283 @@ harnessHygiene:
     result.ownership[hygieneOwnershipKey(".pi/agent/settings.json", id)],
   ).toMatch(/^sha256:/);
 });
+
+test("claude in profile.harnesses projects skills to .claude/skills alongside .agents/skills and drops them when removed", () => {
+  const v1 = buildFixture();
+  const paths = planTargetPaths(v1.bundle, v1.instructions, v1.mcp.rendered);
+  expect(paths).toContain(".agents/skills/review/SKILL.md");
+  expect(paths).toContain(".agents/skills/review/icon.bin");
+  expect(paths).toContain(".claude/skills/review/SKILL.md");
+  expect(paths).toContain(".claude/skills/review/icon.bin");
+
+  const initial = planApply({
+    bundle: v1.bundle,
+    instructions: v1.instructions,
+    mcp: v1.mcp.rendered,
+    requiredVariables: v1.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map(),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  expect(initial.ownership[".claude/skills/review/SKILL.md"]).toMatch(
+    /^sha256:/,
+  );
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: v1.bundle.bundleDigest,
+    sections: initial.sections,
+    files: initial.ownership,
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const disk = new Map<string, Uint8Array | "unreadable">(
+    initial.writes.map((write) => [write.path, write.content]),
+  );
+
+  const v2 = buildFixture({
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [hermes]
+  instructions: [instructions/shared/behavior.md]
+  routing: routing/policy.json
+  skills: [skills/*]
+  mcp: mcp/servers.json
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+  });
+  const updatedPaths = planTargetPaths(
+    v2.bundle,
+    v2.instructions,
+    v2.mcp.rendered,
+    applied,
+  );
+  expect(updatedPaths).toContain(".claude/skills/review/SKILL.md");
+  const removed = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: disk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(removed.ok).toBe(true);
+  if (!removed.ok) return;
+  const deletes = removed.writes
+    .filter((write) => write.action === "delete")
+    .map((write) => write.path)
+    .sort();
+  expect(deletes).toEqual([
+    ".claude/skills/review/SKILL.md",
+    ".claude/skills/review/icon.bin",
+  ]);
+  expect(removed.ownership[".claude/skills/review/SKILL.md"]).toBeUndefined();
+  expect(removed.ownership[".agents/skills/review/SKILL.md"]).toMatch(
+    /^sha256:/,
+  );
+}, 15_000);
+
+test("planApply deletes removed standalone skills, hooks and workflows, refuses local edits, and never deletes unowned or shared files", () => {
+  const v1 = buildFixture({
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude, hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/*]
+  workflows: [workflows/dispatch.ts]
+  hooks: [hooks/guard.js]
+`,
+    "skills/keep/SKILL.md":
+      "---\nname: keep\ndescription: Kept skill.\n---\nKeep.\n",
+  });
+  const initial = planApply({
+    bundle: v1.bundle,
+    instructions: v1.instructions,
+    mcp: v1.mcp.rendered,
+    requiredVariables: v1.mcp.variables,
+    envPresent: new Set(),
+    existing: new Map([
+      [".agents/skills/unowned/SKILL.md", encode("Unowned.\n")],
+    ]),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const applied: AppliedStateRecord = {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: v1.bundle.bundleDigest,
+    sections: initial.sections,
+    files: {
+      ...initial.ownership,
+      ".claude/CLAUDE.md": "sha256:" + "0".repeat(64),
+    },
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const disk = new Map<string, Uint8Array | "unreadable">(
+    initial.writes.map((write) => [write.path, write.content]),
+  );
+  disk.set(".agents/skills/unowned/SKILL.md", encode("Unowned.\n"));
+  disk.set(".claude/CLAUDE.md", encode("Owner shared notes.\n"));
+
+  const v2 = buildFixture({
+    "agent-config.yaml": `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [hermes]
+  instructions: [instructions/shared/behavior.md]
+  skills: [skills/keep]
+`,
+    "skills/keep/SKILL.md":
+      "---\nname: keep\ndescription: Kept skill.\n---\nKeep.\n",
+  });
+  const removed = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(),
+    existing: disk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(removed.ok).toBe(true);
+  if (!removed.ok) return;
+  const deletes = removed.writes
+    .filter((write) => write.action === "delete")
+    .map((write) => write.path)
+    .sort();
+  expect(deletes).toEqual([
+    ".agents/hooks/guard.js",
+    ".agents/skills/review/SKILL.md",
+    ".agents/skills/review/icon.bin",
+    ".claude/skills/keep/SKILL.md",
+    ".claude/skills/review/SKILL.md",
+    ".claude/skills/review/icon.bin",
+    ".t3/workflows/dispatch.ts",
+  ]);
+  expect(
+    removed.writes.some((write) => write.path === ".claude/CLAUDE.md"),
+  ).toBe(false);
+  expect(
+    removed.writes.some(
+      (write) => write.path === ".agents/skills/unowned/SKILL.md",
+    ),
+  ).toBe(false);
+
+  const editedDisk = new Map(disk);
+  editedDisk.set(".agents/hooks/guard.js", encode("edited locally\n"));
+  const drifted = planApply({
+    bundle: v2.bundle,
+    instructions: v2.instructions,
+    mcp: v2.mcp.rendered,
+    requiredVariables: v2.mcp.variables,
+    envPresent: new Set(),
+    existing: editedDisk,
+    previous: applied,
+    codec: yamlConfigCodec,
+  });
+  expect(drifted.ok).toBe(false);
+  if (drifted.ok) return;
+  expect(drifted.refusals).toEqual([
+    expect.objectContaining({
+      code: "DRIFT_LOCAL_EDIT",
+      path: ".agents/hooks/guard.js",
+    }),
+  ]);
+}, 15_000);
+
+test("planApply emits MANUAL_STEP notices for external skills and none for empty external.json", () => {
+  const empty = buildFixture({
+    "skills/external.json": '{"skills":[]}',
+  });
+  const emptyPlan = planApply({
+    bundle: empty.bundle,
+    instructions: empty.instructions,
+    mcp: empty.mcp.rendered,
+    requiredVariables: empty.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map(),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(emptyPlan.ok).toBe(true);
+  if (!emptyPlan.ok) return;
+  expect(emptyPlan.notices).toEqual([]);
+
+  const listed = buildFixture({
+    "skills/external.json": JSON.stringify({
+      skills: ["alpha-skill", { name: "beta-skill" }],
+    }),
+  });
+  const listedPlan = planApply({
+    bundle: listed.bundle,
+    instructions: listed.instructions,
+    mcp: listed.mcp.rendered,
+    requiredVariables: listed.mcp.variables,
+    envPresent: new Set(["DOCS_TOKEN"]),
+    existing: new Map(),
+    previous: undefined,
+    codec: yamlConfigCodec,
+  });
+  expect(listedPlan.ok).toBe(true);
+  if (!listedPlan.ok) return;
+  expect(listedPlan.notices).toHaveLength(1);
+  expect(listedPlan.notices[0]).toMatchObject({
+    code: "MANUAL_STEP",
+    flag: "externalSkills",
+  });
+  expect(listedPlan.notices[0]?.instruction).toContain("alpha-skill");
+  expect(listedPlan.notices[0]?.instruction).toContain("beta-skill");
+}, 15_000);
+
+test("parseAppliedState and parseApplyJournal accept old records without an action", () => {
+  const oldApplied = JSON.stringify({
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: "sha256:" + "a".repeat(64),
+    sections: {
+      routing: "sha256:" + "b".repeat(64),
+      instructions: "sha256:" + "b".repeat(64),
+      skills: "sha256:" + "b".repeat(64),
+      mcp: "sha256:" + "b".repeat(64),
+      workflows: "sha256:" + "b".repeat(64),
+      hooks: "sha256:" + "b".repeat(64),
+      hygiene: "sha256:" + "b".repeat(64),
+    },
+    files: { ".agents/skills/review/SKILL.md": "sha256:" + "c".repeat(64) },
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  });
+  expect(parseAppliedState(oldApplied)).toBeDefined();
+
+  const oldJournal = JSON.stringify({
+    schemaVersion: "forge.agent-config-journal/1",
+    status: "committed",
+    profile: "personal",
+    revision: 1,
+    bundleDigest: "sha256:" + "a".repeat(64),
+    entries: [
+      {
+        path: ".agents/skills/review/SKILL.md",
+        kind: "standalone",
+        expectedAfterSha256: "sha256:" + "c".repeat(64),
+      },
+    ],
+    startedAt: "2026-12-18T00:00:00.000Z",
+  });
+  expect(parseApplyJournal(oldJournal)).toBeDefined();
+}, 15_000);

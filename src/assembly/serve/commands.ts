@@ -14,8 +14,9 @@ import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { ProjectStore } from "../../serve/project-store.ts";
-import { Registry } from "../../serve/registry.ts";
+import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
+import { switchToWal } from "../../serve/wal.ts";
 import type { V3Host } from "#serve-bridge";
 import { createWsServerPort } from "../../adapters/ws-server/index.ts";
 import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
@@ -181,8 +182,14 @@ async function openMeta(dataDir: string): Promise<OpenMeta> {
   const binding = connect(metaPath, false);
   binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   const db = wrapBinding(binding);
-  db.exec("PRAGMA journal_mode=WAL");
-  return { registry: new Registry(db), dataDir, close: () => db.close() };
+  try {
+    requireCompatibleReader(db);
+    await switchToWal(db);
+    return { registry: new Registry(db), dataDir, close: () => db.close() };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 function projectStores(meta: OpenMeta): Promise<ProjectStore> {
@@ -516,15 +523,20 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.restore",
-    offlineHandler(async (args) => {
+    offlineHandler(async (args, warnings) => {
       const host = await createServeV3Host();
       try {
-        return await restoreServeData({
+        const { backupTime, ...result } = await restoreServeData({
           fromDir: stringArg(args, "from"),
           dataDir: stringArg(args, "dataDir"),
           openDatabase: openDatabaseAt,
           rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
         });
+        warnings.push({
+          code: "RESTORE_ROLLBACK",
+          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.`,
+        });
+        return result;
       } finally {
         await host.close();
       }

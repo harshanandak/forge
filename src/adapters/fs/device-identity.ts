@@ -1,23 +1,33 @@
+import { type PrivateLocation, privateRoot } from "./private-location.ts";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  ftruncateSync,
   realpathSync,
   fsyncSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { hostname } from "node:os";
 import type { DeviceIdentity } from "../../ports/device-identity.ts";
 import {
   createPrivateDirectory,
+  createPrivateEmptyFile,
   createPrivateFile,
-  publishExclusive,
+  publishExclusiveVisible,
   removeDurable,
   replaceDurable,
+  sameFile,
+  writeAllSync,
 } from "./durable-io.ts";
 
 function code(error: unknown): unknown {
@@ -54,7 +64,7 @@ function identity(value: string): string {
 /** Publish a fully synced private file exclusively; competing creators read the winner. */
 export function nodeDeviceIdentity(
   root: string,
-  publish: (from: string, to: string) => void = publishExclusive,
+  publish: (from: string, to: string) => void = publishExclusiveVisible,
 ): DeviceIdentity {
   const target = join(root, "device-id");
   function read(): string | undefined {
@@ -141,30 +151,51 @@ const refuse = (): never => {
   });
 };
 /** The private folder under ~/.forge: account files, or the cloud credential file. */
+const AUDIT_FILE = "audit.jsonl";
+const DEVICE_FILE_LIMIT = 1048576;
+const SCAN_CHUNK_BYTES = 64 * 1024;
+function isPlainObjectJson(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      Object.getPrototypeOf(value) === Object.prototype
+    );
+  } catch {
+    return false;
+  }
+}
 export type DeviceFilesDirectory = "accounts" | "cloud";
 export function createDeviceFiles(
-  home: string,
+  home: PrivateLocation,
   security?: {
     directory(path: string, created?: boolean): void;
     file(path: string): void;
   },
   folder: DeviceFilesDirectory = "accounts",
+  processStartTime?: (pid: number) => string | undefined,
 ): DeviceFiles {
-  const parent = join(home, ".forge"),
+  const parent = privateRoot(home),
     root = join(parent, folder);
-  // Cloud credentials get the stricter checks; account files keep their existing behaviour.
   const strict = folder === "cloud";
-  const foreign = (st: { readonly uid: number }) =>
-    strict &&
-    typeof process.getuid === "function" &&
-    st.uid !== process.getuid();
+  const permissions = (): never => {
+    throw new ForgeFailure({
+      code: "ACCOUNT_INTEGRITY",
+      message: `Files in the ${folder} folder inside Forge's private folder belong to the wrong user or are open to others.`,
+      repair:
+        "On Linux and macOS, set the current user as owner and use 0700 for folders and 0600 for files. On Windows, allow access for the current user only.",
+      retry: "never",
+    });
+  };
+  const foreign = (st: { readonly uid: number | bigint }) =>
+    typeof process.getuid === "function" && Number(st.uid) !== process.getuid();
   /** A native security failure is an integrity refusal, not an ordinary error that could name a path. */
   const secure = (check: () => void) => {
-    if (!strict) return check();
     try {
       check();
     } catch {
-      refuse();
+      permissions();
     }
   };
   // Temp roots are often symlinks (/var on macOS): compare real paths.
@@ -183,18 +214,23 @@ export function createDeviceFiles(
   };
   function directory(path: string, create: boolean, owned: boolean) {
     let created = false;
-    // Cloud: only a missing folder is absent; an inaccessible one is an integrity refusal, not "absent".
     if (!present(path)) {
       if (!create) return false;
+      if (
+        path === parent &&
+        typeof home !== "string" &&
+        !present(dirname(path))
+      )
+        privateDirectory(dirname(path));
       createPrivateDirectory(path);
       created = true;
     }
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
     if (owned) {
-      if (foreign(st)) refuse();
+      if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
-      else if ((st.mode & 0o077) !== 0) refuse();
+      else if ((st.mode & 0o077) !== 0) permissions();
     }
     return true;
   }
@@ -202,18 +238,99 @@ export function createDeviceFiles(
     return directory(parent, create, false) && directory(root, create, true);
   }
   /** A plain, single-link, owned, private file; the one check every read and replace shares. */
-  function checkFile(path: string) {
-    const st = lstatSync(path);
+  function checkFile(
+    path: string,
+    maxBytes: number | null = DEVICE_FILE_LIMIT,
+  ) {
+    const st = lstatSync(path, { bigint: true });
     if (
       !st.isFile() ||
       st.isSymbolicLink() ||
-      st.nlink !== 1 ||
-      st.size > 1048576 ||
-      foreign(st)
+      st.nlink !== 1n ||
+      (maxBytes !== null && st.size > BigInt(maxBytes))
     )
       refuse();
+    if (foreign(st)) permissions();
     if (security) secure(() => security.file(path));
-    else if ((st.mode & 0o077) !== 0) refuse();
+    else if ((Number(st.mode) & 0o077) !== 0) permissions();
+    return st;
+  }
+  function openVerified(
+    path: string,
+    flags: number,
+    maxBytes: number | null,
+  ): { fd: number; size: number } {
+    const before = checkFile(path, maxBytes);
+    const fd = openSync(
+      path,
+      flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (
+        !opened.isFile() ||
+        opened.nlink !== 1n ||
+        !sameFile(before, opened) ||
+        (maxBytes !== null && opened.size > BigInt(maxBytes))
+      )
+        refuse();
+      if (foreign(opened) || (!security && (Number(opened.mode) & 0o077) !== 0))
+        permissions();
+      return { fd, size: Number(opened.size) };
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+  }
+  function readVerified(path: string): string {
+    const { fd } = openVerified(path, constants.O_RDONLY, DEVICE_FILE_LIMIT);
+    try {
+      return readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  }
+  function findLastNewline(fd: number, size: number): number {
+    const chunk = Buffer.alloc(SCAN_CHUNK_BYTES);
+    let end = size;
+    while (end > 0) {
+      const start = Math.max(0, end - chunk.length);
+      const count = readSync(fd, chunk, 0, end - start, start);
+      if (count <= 0) refuse();
+      const index = chunk.subarray(0, count).lastIndexOf(0x0a);
+      if (index >= 0) return start + index + 1;
+      end = start;
+    }
+    return 0;
+  }
+  function repairAuditTail(
+    fd: number,
+    size: number,
+  ): { offset: number; prefix: string } {
+    if (size === 0) return { offset: 0, prefix: "" };
+    const last = Buffer.alloc(1);
+    if (readSync(fd, last, 0, 1, size - 1) !== 1) refuse();
+    if (last[0] === 0x0a) return { offset: size, prefix: "" };
+    const start = findLastNewline(fd, size);
+    const tailBytes = size - start;
+    if (tailBytes > DEVICE_FILE_LIMIT) refuse();
+    const tail = Buffer.alloc(tailBytes);
+    let filled = 0;
+    while (filled < tailBytes) {
+      const count = readSync(
+        fd,
+        tail,
+        filled,
+        tailBytes - filled,
+        start + filled,
+      );
+      if (count <= 0) refuse();
+      filled += count;
+    }
+    if (isPlainObjectJson(tail.toString("utf8")))
+      return { offset: size, prefix: "\n" };
+    ftruncateSync(fd, start);
+    return { offset: start, prefix: "" };
   }
   /** Cloud files: any filesystem failure is an integrity refusal, never an error that could name a path. */
   const guarded = <T>(run: () => T): T => {
@@ -226,7 +343,6 @@ export function createDeviceFiles(
     }
   };
   const present = (path: string) => {
-    if (!strict) return existsSync(path);
     try {
       lstatSync(path);
       return true;
@@ -245,27 +361,13 @@ export function createDeviceFiles(
         if (!ready(false)) return undefined;
         const path = target(name);
         if (!present(path)) return undefined;
-        checkFile(path);
-        return readFileSync(path, "utf8");
+        return readVerified(path);
       });
     },
     write(name, text) {
       return guarded(() => {
         ready(true);
         const path = target(name);
-        if (!strict) {
-          const temporary = path + ".new";
-          const fd = createPrivateFile(temporary, false);
-          try {
-            writeFileSync(fd, text);
-            fsyncSync(fd);
-          } finally {
-            closeSync(fd);
-          }
-          replaceDurable(temporary, path);
-          return;
-        }
-        // Cloud: check the file being replaced, stage a private file, check what was staged, then publish.
         // The replace can fail after the rename (the directory sync), so a caller that needs the old
         // document back compares what is on disk; it never assumes a failed write changed nothing.
         if (present(path)) checkFile(path);
@@ -278,8 +380,7 @@ export function createDeviceFiles(
           } finally {
             closeSync(fd);
           }
-          checkFile(temporary);
-          if (readFileSync(temporary, "utf8") !== text) refuse();
+          if (readVerified(temporary) !== text) refuse();
           replaceDurable(temporary, path);
         } catch (error) {
           try {
@@ -296,19 +397,93 @@ export function createDeviceFiles(
         if (!ready(false)) return;
         const path = target(name);
         if (!present(path)) return;
-        if (strict) checkFile(path);
+        checkFile(
+          path,
+          !strict && name === AUDIT_FILE ? null : DEVICE_FILE_LIMIT,
+        );
         removeDurable(path);
       });
+    },
+    scanAudit(visit) {
+      if (strict) refuse();
+      if (!ready(false)) return;
+      const path = target(AUDIT_FILE);
+      if (!present(path)) return;
+      const { fd, size } = openVerified(path, constants.O_RDONLY, null);
+      try {
+        const chunk = Buffer.alloc(SCAN_CHUNK_BYTES);
+        let pending = Buffer.alloc(0);
+        let position = 0;
+        while (position < size) {
+          const count = readSync(
+            fd,
+            chunk,
+            0,
+            Math.min(chunk.length, size - position),
+            position,
+          );
+          if (count <= 0) refuse();
+          position += count;
+          let start = 0;
+          while (start < count) {
+            const nl = chunk.subarray(0, count).indexOf(0x0a, start);
+            const end = nl < 0 ? count : nl;
+            const part = chunk.subarray(start, end);
+            if (pending.length + part.length > DEVICE_FILE_LIMIT) refuse();
+            if (nl < 0) {
+              pending = pending.length
+                ? Buffer.concat([pending, part])
+                : Buffer.from(part);
+              break;
+            }
+            const line = pending.length ? Buffer.concat([pending, part]) : part;
+            pending = Buffer.alloc(0);
+            if (line.length > 0) visit(line.toString("utf8"), true);
+            start = nl + 1;
+          }
+        }
+        if (pending.length > 0) visit(pending.toString("utf8"), false);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    appendAudit(line) {
+      if (
+        strict ||
+        /[\r\n]/.test(line) ||
+        Buffer.byteLength(line, "utf8") + 1 > DEVICE_FILE_LIMIT
+      )
+        refuse();
+      ready(true);
+      const path = target(AUDIT_FILE);
+      if (!present(path)) {
+        try {
+          createPrivateEmptyFile(path);
+        } catch (error) {
+          if (code(error) !== "EEXIST") throw error;
+        }
+      }
+      const { fd, size } = openVerified(path, constants.O_RDWR, null);
+      try {
+        const { offset, prefix } = repairAuditTail(fd, size);
+        const payload = Buffer.from(`${prefix}${line}\n`);
+        writeAllSync(fd, payload, (targetFd, buffer, written, length) =>
+          writeSync(targetFd, buffer, written, length, offset + written),
+        );
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
     },
     lock() {
       if (!strict) {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       }
       // A held lock stays INPUT_CONFLICT; any other failure to take or free it is an integrity refusal.
       const held = guarded(() => {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       });
       return { release: () => guarded(() => held.release()) };
     },

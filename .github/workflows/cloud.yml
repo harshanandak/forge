@@ -636,11 +636,23 @@ jobs:
             ${{ runner.temp }}/command-cost*.json
             ${{ runner.temp }}/v3-cost*.json
           if-no-files-found: error
+      - name: Redact worker logs
+        id: redact-worker-logs
+        if: failure() || cancelled()
+        run: node cloud/scripts/redact-worker-logs.mjs "$RUNNER_TEMP" "$RUNNER_TEMP/worker-logs"
       - name: wrangler log
-        if: failure()
+        if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
         run: |
-          tail -n 100 "$RUNNER_TEMP"/wrangler-*.log || true
-          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/oauth-*.log || true
+          tail -n 100 "$RUNNER_TEMP"/worker-logs/wrangler-*.log || true
+          grep -Eih 'signal|SIGSEGV|Segmentation|panic|workerd.*exit.*[0-9]+' "$RUNNER_TEMP"/worker-logs/oauth-*.log || true
+      - name: Upload worker logs
+        if: ${{ (failure() || cancelled()) && steps.redact-worker-logs.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: worker-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/worker-logs
+          retention-days: 7
+          if-no-files-found: warn
 
   capacity:
     name: Cloud restore capacity (heap cap, CPU)
@@ -730,7 +742,7 @@ jobs:
       - name: Preflight refuses placeholders and missing values
         working-directory: cloud
         run: |
-          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' wrangler.example.jsonc > wrangler.ci.jsonc
+          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' -e '/"GITHUB_/d' wrangler.example.jsonc > wrangler.ci.jsonc
           cat > "$RUNNER_TEMP/stub.mjs" <<'EOF'
           import { appendFileSync, readFileSync } from "node:fs";
           const a = process.argv.slice(2);

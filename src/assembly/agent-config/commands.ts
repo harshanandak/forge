@@ -1,4 +1,9 @@
-import { sessionStart, preToolUse, postToolUse, stop } from "./orientation.ts";
+import {
+  sessionStart,
+  preToolUse,
+  postToolUse,
+  stopHook,
+} from "./orientation.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -8,7 +13,10 @@ import {
   nodeFallbackFiles,
 } from "../../adapters/fs/durable-io.ts";
 import {
+  entryKind,
   nodeConfigFiles,
+  pointsToSamePath,
+  resolveIn,
   writeDurableIfExpected,
 } from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
@@ -31,12 +39,14 @@ import {
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
+  isRemovableStandalonePath,
   parseAppliedState,
   parseApplyJournal,
   planApply,
   planKeyStates,
   planTargetPaths,
   type AppliedStateRecord,
+  type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
 import {
   parseQuotaSnapshot,
@@ -172,35 +182,42 @@ async function requireApproval(
     );
 }
 
-function check(root: string, deviceRoot: string): object {
+function check(root: string, deviceRoot: string) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const trust = readDeviceTrust(deviceRoot);
+  const applied = readAppliedState(deviceRoot);
+  const pinBytes = files.get(PIN_PATH);
   const state = verifyBundleTrust({
-    trust: readDeviceTrust(deviceRoot),
+    trust,
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
-    pinBytes: files.get(PIN_PATH),
-    appliedRevision: readAppliedState(deviceRoot)?.revision,
+    pinBytes,
+    appliedRevision: applied?.revision,
   });
   return {
-    profile: bundle.manifest.profile.name,
-    digest: bundle.bundleDigest,
-    files: instructions.files.map((file) => ({
-      agent: file.harness,
-      path: file.path,
-      owns: file.owns,
-      state: installedState(file),
-    })),
-    servers: mcp.rendered.map(({ harness, path, servers }) => ({
-      agent: harness,
-      path,
-      names: Object.keys(servers),
-    })),
-    skills: bundle.skills.map(({ name }) => name),
-    variables: mcp.variables,
-    unsupported: mcp.unsupported,
-    trust: state.ok
-      ? { state: "trusted", source: state.source, revision: state.revision }
-      : { state: state.code.toLowerCase(), message: state.message },
+    report: {
+      profile: bundle.manifest.profile.name,
+      digest: bundle.bundleDigest,
+      files: instructions.files.map((file) => ({
+        agent: file.harness,
+        path: file.path,
+        owns: file.owns,
+        state: installedState(file),
+      })),
+      servers: mcp.rendered.map(({ harness, path, servers }) => ({
+        agent: harness,
+        path,
+        names: Object.keys(servers),
+      })),
+      skills: bundle.skills.map(({ name }) => name),
+      variables: mcp.variables,
+      unsupported: mcp.unsupported,
+      trust: state.ok
+        ? { state: "trusted", source: state.source, revision: state.revision }
+        : { state: state.code.toLowerCase(), message: state.message },
+    },
+    configured:
+      trust !== undefined || applied !== undefined || pinBytes !== undefined,
   };
 }
 
@@ -536,16 +553,82 @@ function restorePreviousAppliedState(
   else writeAppliedState(deviceRoot, journal.previousApplied);
 }
 
+export function assertDeleted(home: string, path: string): void {
+  let missing: boolean;
+  try {
+    missing = entryKind(home, path, true) === "missing";
+  } catch {
+    missing = false;
+  }
+  if (!missing)
+    refuse(
+      "ACCOUNT_INTEGRITY",
+      "Post-delete verification failed; inspect agent-config-journal.json.",
+    );
+}
+
+function claudeSkillNamesFromPaths(paths: Iterable<string>): Set<string> {
+  const names = new Set<string>();
+  for (const path of paths) {
+    if (!path.startsWith(".claude/skills/")) continue;
+    const name = path.slice(".claude/skills/".length).split("/", 1)[0];
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+function pathKind(home: string, path: string): string | undefined {
+  try {
+    return entryKind(home, path);
+  } catch {
+    return undefined;
+  }
+}
+
+function sameOwnership(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const paths = Object.keys(a);
+  return (
+    paths.length === Object.keys(b).length &&
+    paths.every((path) => a[path] === b[path])
+  );
+}
+
+function detectLinkedClaudeSkills(
+  home: string,
+  skillNames: ReadonlySet<string>,
+): LinkedClaudeSkills {
+  const names = new Set<string>();
+  const linked = (suffix: string): boolean =>
+    pathKind(home, `.claude/skills${suffix}`) === "link" &&
+    pointsToSamePath(
+      join(home, `.claude/skills${suffix}`),
+      join(home, `.agents/skills${suffix}`),
+    );
+  if (pathKind(home, ".claude/skills") !== "directory")
+    return { allLinked: linked(""), names };
+  for (const name of skillNames) if (linked(`/${name}`)) names.add(name);
+  return { allLinked: false, names };
+}
+
 function recoverPendingApply(
   deviceRoot: string,
   journal: NonNullable<ReturnType<typeof readApplyJournal>>,
   force = false,
 ): void {
+  const home = homedir();
+  const linkedClaudeSkills = detectLinkedClaudeSkills(
+    home,
+    claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
+  );
   const recovered = restoreApplyJournal({
     deviceRoot,
-    home: homedir(),
+    home,
     journal,
     force,
+    linkedClaudeSkills,
   });
   if (recovered.length > 0)
     refuse("INPUT_CONFLICT", "Previous apply could not be unwound cleanly.", {
@@ -651,13 +734,20 @@ async function apply(
       envPresent,
       profile,
     } = prepared;
-    const homeFiles = nodeConfigFiles(homedir(), { strict: true });
+    const home = homedir();
+    const skillNames = claudeSkillNamesFromPaths([
+      ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
+      ...Object.keys(applied?.files ?? {}),
+    ]);
+    const linkedClaudeSkills = detectLinkedClaudeSkills(home, skillNames);
+    const homeFiles = nodeConfigFiles(home, { strict: true });
     const existing = new Map<string, Uint8Array | "unreadable">();
     for (const path of planTargetPaths(
       bundle,
       instructions.files,
       mcp.rendered,
       applied,
+      linkedClaudeSkills,
     )) {
       try {
         const bytes = homeFiles.read(path, INSTALLED_BYTES);
@@ -675,6 +765,7 @@ async function apply(
       existing,
       previous: applied,
       codec: yamlConfigCodec,
+      linkedClaudeSkills,
     });
     if (!plan.ok)
       throw new ForgeFailure({
@@ -702,7 +793,8 @@ async function apply(
     const unchangedState =
       changedWrites.length === 0 &&
       applied?.bundleDigest === bundle.bundleDigest &&
-      applied.revision === verified.revision;
+      applied.revision === verified.revision &&
+      sameOwnership(applied.files, plan.ownership);
     if (!unchangedState) {
       const now = new Date().toISOString();
       const backup = createApplyBackup(deviceRoot, changedWrites, existing);
@@ -747,6 +839,18 @@ async function apply(
 
       for (const write of changedWrites) {
         const before = existing.get(write.path);
+        if (write.action === "delete") {
+          if (before instanceof Uint8Array) {
+            if (!isRemovableStandalonePath(write.path))
+              refuse(
+                "ACCOUNT_INTEGRITY",
+                "Refused to delete outside removable standalone roots.",
+              );
+            resolveIn(homedir(), write.path, "refuse-all");
+            homeFiles.remove(write.path, before);
+          }
+          continue;
+        }
         writeDurableIfExpected(
           homedir(),
           write.path,
@@ -756,6 +860,10 @@ async function apply(
         );
       }
       for (const write of changedWrites) {
+        if (write.action === "delete") {
+          assertDeleted(home, write.path);
+          continue;
+        }
         let actual: Uint8Array | undefined;
         try {
           actual = homeFiles.read(write.path, INSTALLED_BYTES);
@@ -812,11 +920,17 @@ async function rollback(
     const journal = readApplyJournal(deviceRoot);
     if (!journal || journal.backupId !== selected.backupId)
       refuse("ACCOUNT_INTEGRITY", "Apply journal changed during approval.");
+    const home = homedir();
+    const linkedClaudeSkills = detectLinkedClaudeSkills(
+      home,
+      claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
+    );
     const refused = restoreApplyJournal({
       deviceRoot,
-      home: homedir(),
+      home,
       journal,
       force: args.force === true,
+      linkedClaudeSkills,
     });
     if (refused.length > 0)
       refuse("INPUT_CONFLICT", "Rollback refused changed entries.", {
@@ -831,7 +945,7 @@ function migrate(
   _root: string,
   _deviceRoot: string,
   args: Record<string, unknown>,
-): object {
+) {
   if (args.dryRun !== false) {
     const harnesses = Array.isArray(args.harnesses)
       ? args.harnesses.filter(
@@ -1061,16 +1175,26 @@ async function push(
   return { commit, committed, pushed: true };
 }
 
-type Execute = (
+type Execute<T extends object> = (
   root: string,
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
   signal?: AbortSignal,
-) => Promise<object> | object;
+) => Promise<T> | T;
 
 const handler =
-  (execute: Execute): ForegroundHandler =>
+  <T extends object>(
+    execute: Execute<T>,
+    outcome?: (value: T) =>
+      | {
+          status: "FAIL" | "INCOMPLETE";
+          code: string;
+          message: string;
+        }
+      | undefined,
+    unwrap?: (value: T) => object,
+  ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -1086,25 +1210,54 @@ const handler =
     signal?.throwIfAborted();
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
-    const result = await execute(
+    const value = await execute(
       paths.root,
       paths.deviceRoot,
       input as Record<string, unknown>,
       approve,
       signal,
     );
+    const result = unwrap ? unwrap(value) : value;
+    const problem = outcome?.(value);
+    if (problem)
+      return {
+        ok: false,
+        op,
+        status: problem.status,
+        result,
+        warnings: [],
+        error: { code: problem.code, message: problem.message, retry: "never" },
+      };
     return { ok: true, op, status: "OK", result, warnings: [] };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["hook.post-tool-use", handler(postToolUse)],
-  ["hook.stop", handler(stop)],
+  ["hook.stop", handler(stopHook)],
   ["hook.session-start", handler(sessionStart)],
   [
     "hook.pre-tool-use",
     handler((root, device, input) => preToolUse(root, device, input)),
   ],
-  ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  [
+    "setup.check",
+    handler(
+      check,
+      ({ report, configured }) =>
+        report.files.some((file) => file.state === "unreadable") ||
+        (configured &&
+          (report.trust.state !== "trusted" ||
+            report.files.some((file) => file.state === "missing")))
+          ? {
+              status: "FAIL",
+              code: "SETUP_CHECK_FAILED",
+              message:
+                "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
+            }
+          : undefined,
+      ({ report }) => report,
+    ),
+  ],
   ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
@@ -1122,6 +1275,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push)],
   ["setup.rollback", handler(rollback)],
-  ["setup.migrate", handler(migrate)],
+  [
+    "setup.migrate",
+    handler(migrate, (audit) =>
+      audit.truncated ||
+      audit.sources.some((source) => source.state === "incomplete")
+        ? {
+            status: "INCOMPLETE",
+            code: "MIGRATION_SCAN_INCOMPLETE",
+            message:
+              "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
+          }
+        : undefined,
+    ),
+  ],
   ["setup.backup-delete", handler(backupDelete)],
 ]);

@@ -13,6 +13,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
 import {
+  checkoutTunnelFiles,
   cloudflaredTunnelArgs,
   readTunnelState,
   resolveRemote,
@@ -159,17 +160,19 @@ function fakeHandoff(
     calls,
     start: (_executable, argv, options2) => {
       calls.push({ argv: [...argv], env: options2.env });
-      options2.onStarted?.(options.pid ?? SUPERVISOR_PID);
+      const pid = (options.pid ?? SUPERVISOR_PID) + calls.length - 1;
+      options2.onStarted?.(pid);
       if (options.writeState === false) return Promise.resolve();
-      options.alive?.add(options.pid ?? SUPERVISOR_PID);
+      options.alive?.add(pid);
       const config = JSON.parse(options2.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
         transport?: string;
         localPort?: number;
         servePort?: number;
+        stateFile: string;
       };
-      writeTunnelStateFile(sb.home, {
+      writeTunnelStateFile(sb.home, config.stateFile, {
         schema: 1,
-        pid: options.pid ?? SUPERVISOR_PID,
+        pid,
         transport: config.transport ?? "ssh",
         state: "ready",
         servePort: config.servePort ?? 8787,
@@ -560,7 +563,9 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
       localPort: 18787,
       servePort: 8787,
     });
-    expect(readTunnelState(r.sb.home)?.state).toBe("ready");
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0])?.state,
+    ).toBe("ready");
     const status = await service.remoteStatus({});
     expect(status).toMatchObject({
       status: "connected",
@@ -572,7 +577,9 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     const gone = await service.remoteDisconnect({});
     expect(gone.tunnelStopped).toBe(true);
     expect(r.killed).toEqual([SUPERVISOR_PID]);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
   } finally {
     r.sb.close();
   }
@@ -1237,17 +1244,19 @@ test("an SSH connect without --project leaves no supervisor running and stores n
     ).toBe(true);
     expect(existsSync(r.sb.credentials)).toBe(false);
     expect(existsSync(r.sb.binding)).toBe(false);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
   } finally {
     r.sb.close();
   }
 }, 10_000);
 
-test("a stale ready state from a previous supervisor is refused when that supervisor cannot be stopped", async () => {
+test("the ready state of an earlier supervisor is never taken for the replacement, and that supervisor is left alone", async () => {
   const proc = fakeProcess();
   const probe = rig({ process: proc.port });
   const r = probe.rig;
-  writeTunnelStateFile(r.sb.home, {
+  writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
     schema: 1,
     pid: SUPERVISOR_PID,
     transport: "ssh",
@@ -1259,7 +1268,10 @@ test("a stale ready state from a previous supervisor is refused when that superv
     startedAt: FAKE_STARTED_AT,
     command: FAKE_COMMAND,
   });
-  const handoff = fakeHandoff(r.sb, { writeState: false });
+  const handoff = fakeHandoff(r.sb, {
+    pid: SUPERVISOR_PID + 1,
+    writeState: false,
+  });
   const service = createCloudLogin({
     root: r.sb.root,
     home: r.sb.home,
@@ -1275,7 +1287,7 @@ test("a stale ready state from a previous supervisor is refused when that superv
     readStdin: () => Promise.resolve(`${TOKEN}\n`),
     readTokenFile: () => TOKEN,
     healthCheck: () => Promise.resolve(true),
-    pickPort: () => Promise.resolve(18787),
+    pickPort: () => Promise.resolve(18788),
     processAlive: (pid) => r.alive.has(pid),
     processIdentity: () => ({
       startedAt: FAKE_STARTED_AT,
@@ -1297,7 +1309,11 @@ test("a stale ready state from a previous supervisor is refused when that superv
       }),
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
-    expect(handoff.calls).toHaveLength(0);
+    expect(handoff.calls).toHaveLength(1);
+    expect(r.killed).toEqual([]);
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0])?.pid,
+    ).toBe(SUPERVISOR_PID);
     expect(existsSync(r.sb.binding)).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
   } finally {
@@ -1352,9 +1368,13 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
     });
     expect(second.origin).toBe("http://127.0.0.1:18788");
     expect(handoff.calls).toHaveLength(2);
-    expect(r.killed).toContain(SUPERVISOR_PID);
-    expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
-    expect(readTunnelState(r.sb.home)?.pid).toBe(SUPERVISOR_PID);
+    expect(r.killed).toEqual([SUPERVISOR_PID]);
+    expect([...r.alive]).toEqual([SUPERVISOR_PID + 1]);
+    expect(
+      checkoutTunnelFiles(r.sb.root).map(
+        (file) => readTunnelState(r.sb.home, file)?.pid,
+      ),
+    ).toEqual([undefined, SUPERVISOR_PID + 1]);
     const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
       string,
       unknown
@@ -1443,6 +1463,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     expect(first.origin).toBe("https://first-unit.trycloudflare.com");
     rotated = "https://second-unit.trycloudflare.com";
     const rotatingHandoff = fakeHandoff(r.sb, {
+      pid: SUPERVISOR_PID + 1,
       cloudflaredOrigin: rotated,
       alive: r.alive,
     });
@@ -1562,7 +1583,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "cloudflared",
@@ -1592,7 +1613,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "ssh",
@@ -1632,7 +1653,9 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
     expect(gone.tunnelStopped).toBe(false);
     expect(r.killed).toEqual([]);
     expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
     expect(existsSync(r.sb.binding)).toBe(false);
     expect(
       credentialStore(openCloudFiles(r.sb.home)).lookup(
@@ -1681,7 +1704,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "ssh",
@@ -1917,6 +1940,34 @@ test("an SSH connect whose supervisor never writes state still kills the launche
   }
 }, 10_000);
 
+test("remote connect reports a tunnel process that ended before recording any state", async () => {
+  const { rig: r, service } = rig({
+    process: fakeProcess().port,
+    handoff: {
+      start: (_executable, _argv, options) => {
+        options.onStarted?.(SUPERVISOR_PID);
+        return Promise.resolve();
+      },
+    },
+    processAlive: () => false,
+    readyTimeoutMs: 2_000,
+  });
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(failed.error.message).toContain("The tunnel did not become ready");
+    expect(existsSync(r.sb.binding)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
 test("the tunnel process refuses to run invisibly when its first state write fails", async () => {
   const { rig: r } = rig();
   try {
@@ -1934,6 +1985,7 @@ test("the tunnel process refuses to run invisibly when its first state write fai
         servePort: 8787,
         home: homeFile,
         cwd: r.sb.root,
+        stateFile: checkoutTunnelFiles(r.sb.root)[0],
       }),
     };
     await expect(

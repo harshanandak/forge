@@ -1,3 +1,4 @@
+import { privateLocation } from "../../adapters/fs/private-location.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { warmFileSecurity } from "../state.ts";
@@ -192,10 +193,7 @@ export async function serveBoard(
   if (!url && allowHost) return invalid("Use --public-url with --allow-host.");
   const unavailable = (message: string) => failure("UNAVAILABLE", message);
   try {
-    const binding = cloudBinding(
-      root,
-      process.env.HOME ?? process.env.USERPROFILE,
-    );
+    const binding = cloudBinding(root, privateLocation(process.env));
     if (binding.kind === "bound")
       return unavailable("Board cannot serve a Forge cloud-bound project.");
   } catch {

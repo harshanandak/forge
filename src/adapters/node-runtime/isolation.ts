@@ -70,7 +70,10 @@ const evaluator: RunIsolation = {
           if (remaining <= 0)
             options.fail("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
           script.runInContext(context, {
-            timeout: Math.max(1, Math.floor(remaining)),
+            timeout: Math.max(
+              1,
+              Math.floor(Math.min(remaining, options.timeoutMs)),
+            ),
           });
         } catch (error) {
           if (

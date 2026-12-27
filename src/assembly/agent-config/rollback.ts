@@ -21,10 +21,12 @@ import {
 } from "../../blocks/agent-config/instructions.ts";
 import {
   digestJournalKeys,
+  isLinkedClaudeSkillPath,
   removeManagedBlock,
   type ApplyJournalRecord,
   type JournalEntry,
   type JournalKeyValue,
+  type LinkedClaudeSkills,
   type PlannedWrite,
   deleteNestedKey,
 } from "../../blocks/agent-config/plan.ts";
@@ -347,6 +349,12 @@ function restoreStandaloneEntry(
   current: Uint8Array | undefined,
 ): void {
   const digest = current ? digestBytes(current) : undefined;
+  if (entry.action === "delete") {
+    if (digest === entry.beforeSha256) return;
+    if (current !== undefined && !context.force) return conflict(entry.path);
+    writeRestored(context, entry, backupBytes(context, entry), current);
+    return;
+  }
   const created = entry.backupFile === undefined;
   if ((current === undefined && created) || digest === entry.beforeSha256)
     return;
@@ -378,11 +386,28 @@ export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
   removeDurable(directory, { recursive: true });
 }
 
+function sharedSkillRestored(
+  context: RestoreContext,
+  entry: JournalEntry,
+): boolean {
+  if (entry.beforeSha256 === undefined) return true;
+  try {
+    const bytes = context.homeFiles.read(
+      entry.path.replace(".claude/", ".agents/"),
+      1_048_576,
+    );
+    return bytes !== undefined && digestBytes(bytes) === entry.beforeSha256;
+  } catch {
+    return false;
+  }
+}
+
 export function restoreApplyJournal(options: {
   readonly deviceRoot: string;
   readonly home: string;
   readonly journal: ApplyJournalRecord;
   readonly force?: boolean;
+  readonly linkedClaudeSkills?: LinkedClaudeSkills;
 }): string[] {
   const backupId = options.journal.backupId;
   if (backupId === undefined)
@@ -397,10 +422,15 @@ export function restoreApplyJournal(options: {
   };
   const refused: string[] = [];
   const deferred: Array<() => void> = [];
+  const linked: JournalEntry[] = [];
   const entries = [...options.journal.entries].sort(
     (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
   );
   for (const entry of entries) {
+    if (isLinkedClaudeSkillPath(entry.path, options.linkedClaudeSkills)) {
+      linked.push(entry);
+      continue;
+    }
     if ((entry.beforeSha256 === undefined) !== (entry.backupFile === undefined))
       integrity("Agent-config journal backup metadata is inconsistent.");
     let current: Uint8Array | undefined;
@@ -434,6 +464,9 @@ export function restoreApplyJournal(options: {
       } else throw error;
     }
   }
+  if (!context.force)
+    for (const entry of linked)
+      if (!sharedSkillRestored(context, entry)) refused.push(entry.path);
   if (!refused.length) for (const restore of deferred) restore();
   return refused;
 }

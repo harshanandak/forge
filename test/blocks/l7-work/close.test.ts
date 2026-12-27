@@ -44,7 +44,7 @@ const merged = {
   mergeCommit: { oid: merge },
 };
 
-test("lane close retries an injected landing-comment write failure exactly once", async () => {
+function laneCloseFixture(interrupt: "comment" | "close") {
   type Row = {
     key: string;
     value: Record<string, unknown>;
@@ -71,7 +71,15 @@ test("lane close retries an injected landing-comment write failure exactly once"
   put("link:work-1:1", { relation: "delivers", url: pr });
   const lane = { issue: "work-1", branch: "b", worktree: "/w", brief: "" };
   const files = new Map([["forge-lanes.json", JSON.stringify([lane])]]);
-  const flags = { fail: true, present: true, branch: true };
+  const flags = {
+    failComment: interrupt === "comment",
+    failClose: interrupt === "close",
+    present: true,
+    branch: true,
+  };
+  const blockerRef: {
+    current: { id: string; status: string; subject: string } | undefined;
+  } = { current: undefined };
   const services = {
     state: {
       formatComment,
@@ -95,11 +103,21 @@ test("lane close retries an injected landing-comment write failure exactly once"
           put(prefix + (comments.length + 1), { id: input.id, body: note })
         );
       },
-      put: (key: string, value: Record<string, unknown>) => put(key, value),
+      put: (key: string, value: Record<string, unknown>) => {
+        if (
+          key === "issue:work-1" &&
+          value.status === "closed" &&
+          flags.failClose
+        ) {
+          flags.failClose = false;
+          throw new Error("injected close failure");
+        }
+        return put(key, value);
+      },
       // The landing note is a numbered write, so the injected failure fires at the numbered-write seam.
       putNext: (prefix: string, build: Parameters<typeof fakeNext>[2]) => {
-        if (prefix.startsWith("comment:") && flags.fail) {
-          flags.fail = false;
+        if (prefix.startsWith("comment:") && flags.failComment) {
+          flags.failComment = false;
           throw new Error("injected comment failure");
         }
         return fakeNext(
@@ -120,7 +138,10 @@ test("lane close retries an injected landing-comment write failure exactly once"
         );
       },
     },
-    receipts: { get: () => ({ id: "proof", status: "PASS", subject: merge }) },
+    receipts: {
+      get: () => ({ id: "proof", status: "PASS", subject: merge }),
+      supersededBy: () => blockerRef.current,
+    },
     crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
     files: {
       root: "/project",
@@ -185,22 +206,70 @@ test("lane close retries an injected landing-comment write failure exactly once"
     signal: new AbortController().signal,
     deadline: Number.MAX_SAFE_INTEGER,
   };
+  return { rows, files, flags, blockerRef, services, call };
+}
+
+test("lane close retries an injected landing-comment write failure exactly once", async () => {
+  const { rows, flags, blockerRef, services, call } =
+    laneCloseFixture("comment");
   await expect(operations["lane.close"]!(call)).rejects.toThrow(
     "injected comment failure",
   );
   expect(rows.get("issue:work-1")?.value.status).toBe("closed");
   expect(services.state.count("comment:")).toBe(0);
+  blockerRef.current = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: merge,
+  };
   await operations["lane.close"]!(call);
   expect(services.state.count("comment:")).toBe(1);
   expect(flags.present).toBe(false);
   expect(flags.branch).toBe(false);
 });
+test("lane close interrupted before issue close refuses a newer FAIL then succeeds after a newer PASS", async () => {
+  const { rows, files, flags, blockerRef, call } = laneCloseFixture("close");
+  await expect(operations["lane.close"]!(call)).rejects.toThrow(
+    "injected close failure",
+  );
+  expect(rows.get("issue:work-1")?.value.status).toBe("open");
+  expect([...files.keys()].some((name) => name !== "forge-lanes.json")).toBe(
+    true,
+  );
+  blockerRef.current = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: merge,
+  };
+  const previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await operations["lane.close"]!(call);
+    throw new Error("Expected superseded lane close resume to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+  } finally {
+    globals.fail = previous;
+  }
+  expect(rows.get("issue:work-1")?.value.status).toBe("open");
+  blockerRef.current = undefined;
+  await operations["lane.close"]!(call);
+  expect(rows.get("issue:work-1")?.value.status).toBe("closed");
+  expect(flags.present).toBe(false);
+  expect(flags.branch).toBe(false);
+});
+type ReceiptBlocker = { id: string; status: string; subject: string };
 type Options = {
   links?: readonly { relation: string; url: string }[];
   pr?: unknown;
   process?: "missing" | "unbound" | "throw";
   environment?: "unbound";
   result?: Partial<ProcessResult>;
+  blocker?: ReceiptBlocker;
+  blockerDuringPr?: ReceiptBlocker;
 };
 function project(
   receipt?: { id: string; status: string; subject?: string },
@@ -227,7 +296,7 @@ function project(
       calls.push({ executable, args, spawn });
       if (options.process === "throw")
         return Promise.reject(new Error("network failure"));
-      return Promise.resolve({
+      const result = {
         exitCode: 0,
         signal: null,
         stdout: JSON.stringify(options.pr ?? merged),
@@ -236,7 +305,14 @@ function project(
         truncated: false,
         durationMs: 0,
         ...options.result,
-      });
+      };
+      const blocker = options.blockerDuringPr;
+      if (blocker)
+        return Promise.resolve().then(() => {
+          options.blocker = blocker;
+          return result;
+        });
+      return Promise.resolve(result);
     },
   };
   let record = {
@@ -307,6 +383,7 @@ function project(
             get: (id: string) => {
               return receipt?.id === id ? receipt : undefined;
             },
+            supersededBy: () => options.blocker,
           },
         },
       }),
@@ -389,6 +466,91 @@ for (const subject of [head, merge]) {
     });
   });
 }
+
+test("close refuses a PASS receipt superseded by a newer FAIL and stays open", async () => {
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    {
+      blocker: {
+        id: "newer-fail-receipt",
+        status: "FAIL",
+        subject: head,
+      },
+    },
+  );
+  const before = harness.stored(),
+    previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await harness.call({ receipt: "receipt" });
+    throw new Error("Expected superseded close to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+    expect((error as ForgeFailure).error.message).toContain(
+      "newer-fail-receipt",
+    );
+  } finally {
+    globals.fail = previous;
+  }
+  expect(harness.stored()).toEqual(before);
+  expect(harness.read().status).toBe("open");
+}, 10000);
+
+test("close refuses a receipt superseded while the delivered PR lookup is in flight", async () => {
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    {
+      blockerDuringPr: {
+        id: "newer-fail-receipt",
+        status: "FAIL",
+        subject: head,
+      },
+    },
+  );
+  const before = harness.stored(),
+    previous = globals.fail;
+  globals.fail = refuse;
+  try {
+    await harness.call({ receipt: "receipt" });
+    throw new Error("Expected late superseded close to refuse");
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeFailure);
+    expect((error as ForgeFailure).error).toMatchObject({
+      code: "RECEIPT_SUPERSEDED",
+    });
+  } finally {
+    globals.fail = previous;
+  }
+  expect(harness.calls[1]).toMatchObject({
+    args: ["pr", "view", pr, "--json", "state,headRefOid,mergeCommit"],
+  });
+  expect(harness.stored()).toEqual(before);
+  expect(harness.read().status).toBe("open");
+}, 10000);
+
+test("an issue already closed with a receipt can be closed again when superseded", async () => {
+  const options: Options = {};
+  const harness = project(
+    { id: "receipt", status: "PASS", subject: head },
+    options,
+  );
+  expect(await harness.call({ receipt: "receipt" })).toMatchObject({
+    status: "closed",
+    receipt: "receipt",
+  });
+  options.blocker = {
+    id: "newer-fail-receipt",
+    status: "FAIL",
+    subject: head,
+  };
+  expect(await harness.call({ receipt: "receipt" })).toMatchObject({
+    status: "closed",
+    receipt: "receipt",
+  });
+}, 10000);
 
 async function closeFailure(options: Options) {
   const harness = project(

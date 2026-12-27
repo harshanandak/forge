@@ -25,16 +25,23 @@ export async function withGithubPrEvidence<T>(
   ports: Parameters<typeof withGithubHttp>[1],
   read: (session: Session, initialPr: Pr) => Promise<T>,
 ) {
-  type Code = "INPUT_INVALID" | "UNAVAILABLE";
-  const failure = { code: "UNAVAILABLE" as Code };
+  type Code = "INPUT_INVALID" | "INPUT_CONFLICT" | "UNAVAILABLE";
+  const failure = {
+    code: "UNAVAILABLE" as Code,
+    reason: undefined as string | undefined,
+  };
   const refuse = (c: Code) => ({
     ok: false as const,
     code: c,
     reason:
-      c === "INPUT_INVALID" ? "Invalid GitHub evidence" : "GitHub unavailable",
+      failure.reason ??
+      (c === "INPUT_INVALID"
+        ? "Invalid GitHub evidence"
+        : "GitHub unavailable"),
   });
-  function fail(c: Code = "INPUT_INVALID"): never {
+  function fail(c: Code = "INPUT_INVALID", reason?: string): never {
     failure.code = c;
+    failure.reason = reason;
     throw new Error("GitHub evidence refused");
   }
   function object(v: unknown): Record<string, unknown> {
@@ -143,7 +150,17 @@ export async function withGithubPrEvidence<T>(
     const result = await withGithubHttp(l, ports, async (session) => {
       const path = ["pulls", String(binding.prNumber)],
         initialPr = pr(await session.get(path), true);
-      if (initialPr.mergeSha === null) fail("UNAVAILABLE");
+      if (initialPr.mergeSha === null)
+        fail(
+          initialPr.state === "OPEN" || initialPr.state === "CLOSED"
+            ? "INPUT_CONFLICT"
+            : "UNAVAILABLE",
+          initialPr.state === "OPEN"
+            ? `Pull request #${binding.prNumber} is not merged (it is open)`
+            : initialPr.state === "CLOSED"
+              ? `Pull request #${binding.prNumber} is not merged (it was closed without merging)`
+              : undefined,
+        );
       const branch = object(
           await session.get(["git", "ref", "heads", policy.baseBranch]),
         ),
@@ -199,7 +216,7 @@ export async function withGithubPrEvidence<T>(
         evidence,
       };
     });
-    return !result.ok && failure.code === "INPUT_INVALID"
+    return !result.ok && failure.code !== "UNAVAILABLE"
       ? refuse(failure.code)
       : result;
   } catch {

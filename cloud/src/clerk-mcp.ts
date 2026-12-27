@@ -24,10 +24,17 @@ import {
   type CustomBlockTarget,
 } from "./mcp-blocks.ts";
 import {
+  CATALOG_TOOL_NAMES,
+  compactProfileTools,
+  parseToolListProfile,
+  withCatalogProfile,
+} from "./mcp-catalog.ts";
+import {
   explainIntentConflict,
   resolveIntent,
-  withIntentId,
+  resolveSnapshotRev,
 } from "./mcp-idempotency.ts";
+import { PINNED_ALL_MCP_TOOLS, PINNED_MCP_TOOLS } from "./mcp-pinned-tools.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,
@@ -155,14 +162,8 @@ export function isClerkMcpRoute(request: Request): boolean {
   );
 }
 
-const PINNED_TOOLS: readonly McpTool[] = [
-  ...MCP_TOOLS,
-  ...MEMORY_TOOLS,
-  ...BLOCK_TOOLS,
-  PROJECT_PREFLIGHT_TOOL,
-].map(withIntentId);
-
-const PINNED_ALL_TOOLS: readonly McpTool[] = [...PINNED_TOOLS, FEEDBACK_TOOL];
+const PINNED_TOOLS: readonly McpTool[] = PINNED_MCP_TOOLS;
+const PINNED_ALL_TOOLS: readonly McpTool[] = PINNED_ALL_MCP_TOOLS;
 const PINNED_READONLY_TOOLS: readonly McpTool[] = PINNED_ALL_TOOLS.filter(
   (tool) => tool.annotations.readOnlyHint,
 );
@@ -205,6 +206,9 @@ export function hostedMcpTools(
     : [...PINNED_ALL_TOOLS, ...customTools];
 }
 
+const UNIFIED_COMPACT_TOOLS = compactProfileTools(UNIFIED_TOOLS);
+const PINNED_COMPACT_TOOLS = compactProfileTools(PINNED_ALL_TOOLS);
+
 const json = (
   body: unknown,
   status: number,
@@ -240,6 +244,9 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "head_write",
   "project_preflight",
   "submit_feedback",
+  "catalog_search",
+  "catalog_describe",
+  "catalog_call",
 ]);
 
 interface Projects {
@@ -473,6 +480,11 @@ export async function clerkMcpRoute(
   }
   if (request.method !== "POST")
     return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
+  const profile = parseToolListProfile(url);
+  if (profile === undefined) {
+    drop();
+    return json({ error: "invalid_profile" }, 400);
+  }
   const metadataUrl = isUnified
     ? `${config.origin}${UNIFIED_METADATA_PATH}`
     : `${config.origin}/.well-known/oauth-protected-resource/p/${project}/mcp`;
@@ -575,6 +587,7 @@ export async function clerkMcpRoute(
     op: string,
     input: unknown,
     requestId?: string,
+    snapshotRev?: string,
   ): Promise<Response> => {
     const projects = projectsOf(env);
     if (projects === undefined)
@@ -587,7 +600,7 @@ export async function clerkMcpRoute(
           "X-Forge-Owner": owner,
           "X-Forge-Owner-Expires": String(Date.now() + OWNER_TTL_MS),
         },
-        body: mcpCommandBody(op, input, owner, requestId),
+        body: mcpCommandBody(op, input, owner, requestId, snapshotRev),
       }),
     );
   };
@@ -596,12 +609,24 @@ export async function clerkMcpRoute(
     op: string,
     input: Record<string, unknown>,
   ): Promise<Response> => {
-    const intent = await resolveIntent(targetProject, op, input);
+    const snapshot = resolveSnapshotRev(op, input);
+    if (snapshot.kind === "invalid")
+      return toolError(400, "INPUT_INVALID", snapshot.message);
+    const snapshotRev =
+      snapshot.kind === "valid" ? snapshot.snapshotRev : undefined;
+    const intent = await resolveIntent(targetProject, op, snapshot.input);
     if (intent.kind === "invalid")
       return toolError(400, "INPUT_INVALID", intent.message);
-    if (intent.kind === "none") return forward(targetProject, op, input);
+    if (intent.kind === "none")
+      return forward(targetProject, op, snapshot.input, undefined, snapshotRev);
     return explainIntentConflict(
-      await forward(targetProject, op, intent.input, intent.requestId),
+      await forward(
+        targetProject,
+        op,
+        intent.input,
+        intent.requestId,
+        snapshotRev,
+      ),
     );
   };
   const agent = result.agent;
@@ -612,7 +637,7 @@ export async function clerkMcpRoute(
   if (!isUnified) {
     {
       parsedBody = await parseBoundedMcpBody(request);
-      let peeked: { method?: string; name?: string } = {};
+      let peeked: { method?: string; name?: string; op?: unknown } = {};
       if (parsedBody.kind === "ok" && isObject(parsedBody.message)) {
         const parsed = parsedBody.message;
         peeked = {
@@ -622,18 +647,28 @@ export async function clerkMcpRoute(
           ...(isObject(parsed.params) && typeof parsed.params.name === "string"
             ? { name: parsed.params.name }
             : {}),
+          ...(isObject(parsed.params) && isObject(parsed.params.arguments)
+            ? { op: parsed.params.arguments.op }
+            : {}),
         };
       }
       const staticNames = STATIC_TOOL_NAMES;
-      if (
-        peeked.method === "tools/list" ||
-        (peeked.method !== undefined &&
-          (SKILL_RESOURCE_METHODS.has(peeked.method) ||
-            PROMPT_METHODS.has(peeked.method))) ||
-        (peeked.method === "tools/call" &&
-          peeked.name !== undefined &&
-          !staticNames.has(peeked.name))
-      ) {
+      const shouldFetchBlocks =
+        profile === "compact"
+          ? peeked.method === "tools/call" &&
+            peeked.name !== undefined &&
+            CATALOG_TOOL_NAMES.has(peeked.name) &&
+            !PINNED_ALL_TOOLS.some(
+              (tool) => tool.name === peeked.op || tool.op === peeked.op,
+            )
+          : peeked.method === "tools/list" ||
+            (peeked.method !== undefined &&
+              (SKILL_RESOURCE_METHODS.has(peeked.method) ||
+                PROMPT_METHODS.has(peeked.method))) ||
+            (peeked.method === "tools/call" &&
+              peeked.name !== undefined &&
+              !staticNames.has(peeked.name));
+      if (shouldFetchBlocks) {
         try {
           const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
           let complete = false;
@@ -724,6 +759,11 @@ export async function clerkMcpRoute(
     const allowedProjects = authorized!;
     const admittedList = admittedProjects(env);
     const unifiedTools = hostedMcpTools("unified");
+    const exposedTools =
+      profile === "compact" ? UNIFIED_COMPACT_TOOLS : unifiedTools;
+    const canWrite = [...allowedProjects.values()].some((role) =>
+      roleAllows(role, "write"),
+    );
     const run: McpRun = (op, input, toolName) => {
       if (!isObject(input))
         return Promise.resolve(
@@ -753,14 +793,24 @@ export async function clerkMcpRoute(
         ? submit(resolved.project, withoutProject(input))
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
-    return mcpRpc(request, run, policy, {
-      tools: unifiedTools,
-      visibleTools: visibleTools(unifiedTools, [...allowedProjects.values()]),
+    const routed = withCatalogProfile(
+      profile,
+      unifiedTools,
+      customTargets,
+      canWrite,
+      policy,
+      run,
+    );
+    return mcpRpc(request, routed, policy, {
+      tools: exposedTools,
+      visibleTools: visibleTools(exposedTools, [...allowedProjects.values()]),
       projectArg: allowedProjects.size > 1 ? "required" : "optional",
     });
   }
   const pinnedProject = project!;
   const pinnedTools = hostedMcpTools("pinned", customTools);
+  const exposedTools =
+    profile === "compact" ? PINNED_COMPACT_TOOLS : pinnedTools;
   const run: McpRun = (op, input, toolName) => {
     if (writeTool(pinnedTools, toolName) && !roleAllows(pinnedRole!, "write"))
       return Promise.resolve(viewerWriteRefusal());
@@ -776,9 +826,17 @@ export async function clerkMcpRoute(
         ? forwardIntent(pinnedProject, op, input)
         : forward(pinnedProject, op, input);
   };
-  return mcpRpc(request, run, policy, {
-    tools: pinnedTools,
-    visibleTools: visibleTools(pinnedTools, [pinnedRole!]),
+  const routed = withCatalogProfile(
+    profile,
+    pinnedTools,
+    customTargets,
+    roleAllows(pinnedRole!, "write"),
+    policy,
+    run,
+  );
+  return mcpRpc(request, routed, policy, {
+    tools: exposedTools,
+    visibleTools: visibleTools(exposedTools, [pinnedRole!]),
     ...(parsedBody === undefined ? {} : { parsedBody }),
     ...(refusal === undefined ? {} : { refusal }),
   });

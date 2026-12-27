@@ -31,11 +31,13 @@ import {
   type Manifest,
 } from "../../cloud/src/v3-seal.ts";
 import {
+  append,
   appendV3Frames,
   archive,
   BUCKET_FILL_BYTES,
   bucketCountOf,
   bucketOf,
+  COLLECTIONS,
   COMMIT_FORMAT,
   observeV3Work,
   PAGE_BYTES,
@@ -51,6 +53,7 @@ import {
   VALUE_CACHE_BYTES_MAX,
   type Frame,
   type PortableBackingPages,
+  type V3Image,
 } from "../../cloud/src/v3-store.ts";
 import {
   canonicalJson,
@@ -113,7 +116,7 @@ function keysInBucket(
 const maxRecordNumber = (keys: readonly string[]) =>
   Math.max(...keys.map((key) => Number(key.slice(1))));
 
-function packTranscriptFrames(frames: readonly Record<string, unknown>[]) {
+function packTranscriptFrames(frames: readonly object[]) {
   const bodies: string[] = [];
   let current: unknown[] = [];
   let currentBytes = 2;
@@ -196,10 +199,98 @@ function seedBatchedRecords(
   }
   return frames;
 }
+
+function spreadCommentedIssues(
+  count: number,
+  buckets: number,
+  startNumber = 1,
+) {
+  const perBucket = Math.ceil(count / buckets);
+  const bucketCounts = new Array<number>(buckets).fill(0);
+  const chosen: number[] = [];
+  for (let number = startNumber; chosen.length < count; number++) {
+    const ordinal = bucketOf("comment", `c${number}.1`, buckets);
+    if (bucketCounts[ordinal]! >= perBucket) continue;
+    bucketCounts[ordinal]! += 1;
+    chosen.push(number);
+  }
+  return chosen;
+}
+
+function issueFrames(numbers: readonly number[], batchSize: number): Frame[] {
+  const frames: Frame[] = [];
+  const createdAt = new Date(BASE_TIME).toISOString();
+  for (let start = 0; start < numbers.length; start += batchSize) {
+    const events = numbers.slice(start, start + batchSize).map((number) => ({
+      key: `r${number}`,
+      revision: 1,
+      value: {
+        id: `work-${number}`,
+        prefix: PREFIX,
+        title: `seed ${number}`,
+        status: "open",
+        labels: [],
+        dependsOn: [],
+        createdAt,
+      },
+    }));
+    frames.push({
+      operation: "fixture.put",
+      time: BASE_TIME,
+      events,
+      changes: events.map(({ key, revision, value }) => ({
+        key,
+        value: { revision, value },
+      })),
+    });
+  }
+  return frames;
+}
+
+function commentFrame(number: number, body: string, time: number): Frame {
+  const effect = commentEffect({
+    id: `work-${number}`,
+    body,
+    actor: ACTOR,
+    floor: 0,
+    time,
+    prefix: PREFIX,
+  });
+  const input = digestValue(`gate-comment-${number}`);
+  return {
+    operation: "issue.comment",
+    time,
+    events: effect.events,
+    outcome: {
+      id: `c2:${input.slice(7)}`,
+      fingerprint: canonicalJson({
+        scope: { principal: PRINCIPAL, version: 2 },
+        input,
+      }),
+      scope: { family: "command", principal: PRINCIPAL, version: 2 },
+      status: "ok",
+      result: effect.result,
+      retryUntil: BASE_TIME + 3_600_000,
+    },
+  };
+}
+
+function cacheValuesInTranscriptOrder(image: V3Image) {
+  image.valueCacheMaxBytes = Infinity;
+  const stored = COLLECTIONS.flatMap((collection) =>
+    [...image.entries[collection]].flatMap(([key, slot]) =>
+      "sequence" in slot && slot.sequence !== undefined
+        ? [{ collection, key, sequence: slot.sequence }]
+        : [],
+    ),
+  ).sort((a, b) => a.sequence - b.sequence);
+  for (const { collection, key } of stored) image.load(collection, key);
+}
+
 function writeSeedCheckpoint(
   target: Fixture,
   buckets: number,
-  frames: readonly Record<string, unknown>[],
+  frames: readonly object[],
   transcriptPages = TRANSCRIPT_PAGES,
 ) {
   const db = writableStore(target.storage);
@@ -211,6 +302,7 @@ function writeSeedCheckpoint(
   const { bodies, count } = packTranscriptFrames(frames);
   const image = recoverPortableTranscript(db, bodies, refuseAdmit);
   expect(image.head).toBe(count);
+  cacheValuesInTranscriptOrder(image);
   const items = inventory(image, new Map());
   const packed = pack(items, buckets);
   const allPages = new Map(packed);
@@ -878,7 +970,7 @@ test(
       1,
       maxRecordNumber(keys256) + 1,
     );
-    const initialFrames = seedBatchedRecords(keys256, 60_000, 2);
+    const initialFrames = seedBatchedRecords(keys256, 64_000, 2);
     const seeded = writeSeedCheckpoint(source, 128, initialFrames);
     expect(seeded.snapshotBytes).toBeGreaterThan(14 * MiB);
     expect(seeded.snapshotBytes).toBeLessThan(16 * MiB);
@@ -896,22 +988,41 @@ test(
         changes: [{ key, value: { revision: 1, value } }],
       };
     });
-    appendV3Frames(sourceDb, source.seal(), skewFrames, () => sourceImage);
+    const commentedIssues = spreadCommentedIssues(
+      48,
+      256,
+      maxRecordNumber(skewBucketKeys) + 1,
+    );
+    appendV3Frames(
+      sourceDb,
+      source.seal(),
+      [...skewFrames, ...issueFrames(commentedIssues, 48)],
+      () => sourceImage,
+    );
     publishV3(sourceImage);
     await drainCheckpoints(source);
     sourceImage = recovered(sourceDb, source.seal());
     expect(bucketCountOf(sourceImage.root)).toBe(256);
 
-    const growSlice = spreadKeys(84, 256, maxRecordNumber(skewBucketKeys) + 1);
-    for (let start = 0; start < growSlice.length; start += 8) {
-      const batch = growSlice.slice(start, start + 8);
-      const batchFrames = seedBatchedRecords(batch, 55_000, 2).map(
-        (frame, index) => ({
-          ...frame,
-          time: BASE_TIME + 1000 + start + index,
-        }),
-      ) as Frame[];
-      appendV3Frames(sourceDb, source.seal(), batchFrames, () => sourceImage);
+    const growSlice = spreadKeys(8, 256, Math.max(...commentedIssues) + 1);
+    const growFrames = commentedIssues.map((number, index) =>
+      commentFrame(
+        number,
+        paddedValue(index + 1, 63_800),
+        BASE_TIME + 1000 + index,
+      ),
+    );
+    const growBatches = [
+      growFrames.slice(0, 16),
+      growFrames.slice(16, 32),
+      growFrames.slice(32),
+      seedBatchedRecords(growSlice, 64_000, 2).map((frame, index) => ({
+        ...frame,
+        time: BASE_TIME + 2000 + index,
+      })) as Frame[],
+    ];
+    for (const batch of growBatches) {
+      append(sourceDb, source.seal(), sourceImage, batch);
       publishV3(sourceImage);
       await drainCheckpoints(source);
       sourceImage = recovered(sourceDb, source.seal());
@@ -968,26 +1079,24 @@ test(
     expect(readV3Value(targetDb, restored, "record", growSlice.at(-1)!)).toBe(
       readV3Value(sourceDb, sourceImage, "record", growSlice.at(-1)!),
     );
+    const lastComment = `c${commentedIssues.at(-1)!}.1`;
+    expect(readV3Value(targetDb, restored, "comment", lastComment)).toEqual(
+      readV3Value(sourceDb, sourceImage, "comment", lastComment),
+    );
 
     const tamperedTarget = guardFixture(env, {
       key: sharedKey,
       id: "c".repeat(64),
     });
     using _tamperedDb = tamperedTarget.db;
-    const tamperedExport = exportV3Stream(
-      sourceDb,
-      source.seal(),
-      "20mib-roundtrip",
-      Project.admitLeaseRequest,
-    );
-    const iter = tamperedExport.pages[Symbol.iterator]();
+    const iter = exported.pages[Symbol.iterator]();
     const firstPage = nextPortablePage(iter);
     const secondPage = nextPortablePage(iter);
     restoreV3Page(
       writableStore(tamperedTarget.storage),
       tamperedTarget.seal(),
-      pagePayload(0, firstPage, tamperedExport.manifest),
-      tamperedExport.pin,
+      pagePayload(0, firstPage, exported.manifest),
+      exported.pin,
       false,
       Project.admitLeaseRequest,
     );
@@ -998,7 +1107,7 @@ test(
         pagePayload(
           1,
           { id: secondPage.id, body: `${secondPage.body} ` },
-          tamperedExport.manifest,
+          exported.manifest,
         ),
         null,
         false,
@@ -1131,71 +1240,17 @@ test(
       perBucket: number,
       commentBytes: number,
     ) => {
-      const target = buckets * perBucket;
-      const bucketCounts = new Array<number>(buckets).fill(0);
-      const chosen: number[] = [];
-      for (let number = 1; chosen.length < target; number++) {
-        const ordinal = bucketOf("comment", `c${number}.1`, buckets);
-        if (bucketCounts[ordinal]! >= perBucket) continue;
-        bucketCounts[ordinal]! += 1;
-        chosen.push(number);
-      }
-      const frames: Record<string, unknown>[] = [];
-      const createdAt = new Date(BASE_TIME).toISOString();
-      for (let start = 0; start < chosen.length; start += 300) {
-        const chunk = chosen.slice(start, start + 300);
-        const events = chunk.map((number) => ({
-          key: `r${number}`,
-          revision: 1,
-          value: {
-            id: `work-${number}`,
-            prefix: PREFIX,
-            title: `seed ${number}`,
-            status: "open",
-            labels: [],
-            dependsOn: [],
-            createdAt,
-          },
-        }));
-        frames.push({
-          operation: "fixture.put",
-          time: BASE_TIME,
-          events,
-          changes: events.map(({ key, revision, value }) => ({
-            key,
-            value: { revision, value },
-          })),
-        });
-      }
-      for (const [index, number] of chosen.entries()) {
-        const id = `work-${number}`;
-        const body = paddedValue(index + 1, commentBytes);
-        const effect = commentEffect({
-          id,
-          body,
-          actor: ACTOR,
-          floor: 0,
-          time: BASE_TIME + index + 1,
-          prefix: PREFIX,
-        });
-        frames.push({
-          operation: "issue.comment",
-          time: BASE_TIME + index + 1,
-          events: effect.events,
-          outcome: {
-            id: `c2:${digestValue(`gate-comment-${number}`).slice(7)}`,
-            fingerprint: canonicalJson({
-              scope: { principal: PRINCIPAL, version: 2 },
-              input: digestValue(`gate-comment-${number}`),
-            }),
-            scope: { family: "command", principal: PRINCIPAL, version: 2 },
-            status: "ok",
-            result: effect.result,
-            retryUntil: BASE_TIME + 3_600_000,
-          },
-        });
-      }
-      return { frames, expectedReconcileVisits: target };
+      const chosen = spreadCommentedIssues(buckets * perBucket, buckets);
+      return [
+        ...issueFrames(chosen, 300),
+        ...chosen.map((number, index) =>
+          commentFrame(
+            number,
+            paddedValue(index + 1, commentBytes),
+            BASE_TIME + index + 1,
+          ),
+        ),
+      ];
     };
 
     const cases = [
@@ -1215,7 +1270,7 @@ test(
         minSnapshotBytes: 64 * MiB,
         transcriptPages: TRANSCRIPT_PAGES * 2,
         bucketFillBytes: BUCKET_FILL_BYTES * 2,
-        buildFrames: () => build64MiBFrames(512, 15, 8300).frames,
+        buildFrames: () => build64MiBFrames(512, 15, 8300),
       },
     ] as const;
 

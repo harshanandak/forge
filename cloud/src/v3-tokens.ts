@@ -2,7 +2,14 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { TABLE_PROBE } from "./store.ts";
 import { pseudonymizeTokenAudit } from "./safe-log.ts";
-import { type DeviceInput, holderOf, mint, same, sha256 } from "./tokens.ts";
+import {
+  type DeviceInput,
+  holderOf,
+  isReservedDevice,
+  mint,
+  same,
+  sha256,
+} from "./tokens.ts";
 import * as store from "./v3-store.ts";
 import {
   type Seal,
@@ -289,6 +296,8 @@ export function liveV3Token(
     });
     return fail(code, message);
   };
+  if (isReservedDevice(token.device))
+    throw refuse("AUTH_INVALID", "Token device label is reserved");
   if (token.revokedAt !== null)
     throw refuse("AUTH_REVOKED", "Token was revoked");
   if (token.expiresAt <= now) throw refuse("AUTH_EXPIRED", "Token expired");
@@ -339,6 +348,8 @@ export async function issueV3Token(
       (value === "" || /\p{Surrogate}/u.test(value) || [...value].length > max)
     )
       throw fail("INPUT_INVALID", "device labels must be well-formed text");
+  if (isReservedDevice(device))
+    throw fail("INPUT_INVALID", "device label is reserved");
   const { id, secret } = mint();
   const fields: TokenFields = {
     id,
@@ -379,6 +390,25 @@ export async function issueV3Token(
   return { id, token: `fct_${id}.${secret}`, ...holder(fields) };
 }
 
+function siblingExpiry(
+  rows: ReturnType<typeof tokenInventory>,
+  token: TokenFields,
+  excluded: ReadonlySet<string>,
+  now: number,
+) {
+  let until = now;
+  for (const { fields } of rows) {
+    if (
+      fields.device === token.device &&
+      fields.session === token.session &&
+      fields.revokedAt === null &&
+      !excluded.has(fields.id)
+    )
+      until = Math.max(until, fields.expiresAt);
+  }
+  return until;
+}
+
 export function revokeV3Token(
   db: SqlDatabase,
   seal: Seal,
@@ -399,15 +429,18 @@ export function revokeV3Token(
       !activationDigest && token.revokedAt === null
         ? tokenInventory(db, seal)
         : [];
-    const sibling = peers.some(({ fields: f }) => {
-      if (f.id === id || f.device !== device || f.session !== session)
-        return false;
-      return f.revokedAt === null && f.expiresAt > now;
-    });
+    const coveredUntil = siblingExpiry(peers, token, new Set([id]), now);
+    const sibling = coveredUntil > now;
     if (token.revokedAt === null && !sibling) left = [device, session];
     const released =
-      !activationDigest && !sibling
-        ? store.revokeV3Leases(db, seal, (image = loadImage()), token, now)
+      !activationDigest && (!sibling || coveredUntil < token.expiresAt)
+        ? store.revokeV3Leases(
+            db,
+            seal,
+            (image = loadImage()),
+            { ...token, coveredUntil },
+            now,
+          )
         : [];
     if (token.revokedAt === null) {
       token = { ...token, revokedAt: now };
@@ -444,19 +477,21 @@ export function revokeV3TokensByApprover(
     );
     if (targets.length === 0) return [];
     const targetIds = new Set(targets.map(({ fields }) => fields.id));
-    const releasing = new Map<string, TokenFields>();
+    const releasing = new Map<string, TokenFields & { coveredUntil: number }>();
     for (const { fields: found } of targets) {
       let token = authenticV3Token(db, seal, found.id);
       if (token === undefined) throw unavailable();
       const { device, session } = token;
-      const sibling = rows.some(({ fields: f }) => {
-        if (targetIds.has(f.id) || f.device !== device || f.session !== session)
-          return false;
-        return f.revokedAt === null && f.expiresAt > now;
-      });
+      const coveredUntil = siblingExpiry(rows, token, targetIds, now);
+      const sibling = coveredUntil > now;
       const key = JSON.stringify([device, session]);
       if (!sibling) leaving.set(key, [device, session]);
-      if (!activationDigest && !sibling) releasing.set(key, token);
+      if (
+        !activationDigest &&
+        token.expiresAt >
+          (releasing.get(key)?.expiresAt ?? (sibling ? coveredUntil : 0))
+      )
+        releasing.set(key, { ...token, coveredUntil });
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
         `UPDATE ${V3_TOKENS} SET revoked_at=?, mac=? WHERE id=? AND revoked_at IS NULL`,

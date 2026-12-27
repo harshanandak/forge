@@ -289,7 +289,7 @@
     },
     "issue.renew": {
       "title": "Renew",
-      "summary": "Renew live generation/reacquire expired; ttlSeconds overrides claimTtlSeconds (3600s default).",
+      "summary": "Extend this session's live claim; claim again once expired. ttlSeconds overrides claimTtlSeconds (3600s default).",
       "examples": [
         {
           "input": {

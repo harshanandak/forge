@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { powerShellArgs } from "../../powershell.ts";
+import { killOwned } from "../../tools/owned-process.ts";
 
 setDefaultTimeout(40_000);
 
@@ -25,25 +26,18 @@ writeFileSync(
       ),
     ).href,
   )};
+import { processStartTime } from ${JSON.stringify(import.meta.resolve("../../tools/owned-process.ts"))};
 await createProcessHandoff().start(
   { kind: "resolved", path: process.execPath },
   ["-e", "setTimeout(() => {}, ${CHILD_LIFETIME_MS})"],
   {
     cwd: ${JSON.stringify(tmpdir())},
     env: { SystemRoot: process.env.SystemRoot },
-    onStarted: (pid) => process.stdout.write(String(pid)),
+    onStarted: (pid) => process.stdout.write(JSON.stringify({ pid, started: processStartTime(pid) })),
   },
 );
 `,
 );
-
-function alive(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-}
 
 test.skipIf(process.platform !== "win32").each([
   ["node", node, [launcher]],
@@ -61,11 +55,17 @@ test.skipIf(process.platform !== "win32").each([
     child.stdout.on("data", (data) => (stdout += data));
     child.stderr.on("data", (data) => (stderr += data));
     await once(child, "close");
+    const { pid, started } = JSON.parse(stdout || '{"pid":0}') as {
+      pid: number;
+      started?: string;
+    };
+    const stillRunning = killOwned(pid, started);
     expect(stderr).toBe("");
-    const pid = Number(stdout.trim());
     expect(pid).toBeGreaterThan(0);
-    const stillRunning = alive(pid);
-    if (stillRunning) process.kill(pid);
+    expect(
+      started,
+      `start time unread, so PID ${pid} was left running`,
+    ).toBeString();
     expect(stillRunning).toBe(true);
   },
 );

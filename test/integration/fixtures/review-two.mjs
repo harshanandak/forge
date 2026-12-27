@@ -582,7 +582,13 @@ try {
       ];
       rewrite(join(root, "provider"), "forge.block.json", provider);
       const entries = [
-        ["client", { source: { path: "./client" } }],
+        [
+          "client",
+          {
+            source: { path: "./client" },
+            ...(order === "unbound" ? {} : { bind: { cache: "provider" } }),
+          },
+        ],
         ...(order === "unbound"
           ? []
           : [["provider", { source: { path: "./provider" } }]]),

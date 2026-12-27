@@ -7,6 +7,9 @@ import {
 async function main(): Promise<void> {
   const deviceRoot = parseReportSenderArgv(process.argv.slice(2));
   if (deviceRoot === undefined) {
+    process.stderr.write(
+      "forge-report-sender: expected one argument, the Forge device folder. Forge starts this program itself.\n",
+    );
     process.exitCode = 2;
     return;
   }

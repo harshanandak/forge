@@ -16,8 +16,12 @@
     "id": {
       "$ref": "defs.json#/$defs/NoteId"
     },
+    "connected": { "const": true },
     "note": {
-      "$ref": "defs.json#/$defs/Note"
+      "anyOf": [
+        { "$ref": "defs.json#/$defs/Note" },
+        { "$ref": "defs.json#/$defs/SharedNote" }
+      ]
     }
   },
   "additionalProperties": false,

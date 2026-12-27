@@ -1,4 +1,11 @@
-import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
+import { stampFormat } from "./format-guard.ts";
+import { checkedDepInput } from "./issue-dep.ts";
+import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
+import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
+import {
+  checkedCloudRefusalReason,
+  laneRefusalMessages,
+} from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
@@ -21,6 +28,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -40,6 +48,7 @@ import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
+import { checkReplayExpiry } from "./lease-ttl.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
 import { requireLeaseGeneration } from "./mcp-lease.ts";
 import { readMergePolicyEntry } from "./merge-policy.ts";
@@ -121,7 +130,7 @@ import {
 } from "./v3-issue-head.ts";
 import { showV3IssueHead } from "./v3-issue-head-reads.ts";
 import { orientMcpV3Issue } from "./v3-orient.ts";
-import { preflightV3Project } from "./v3-preflight.ts";
+import { assertSnapshotRev, preflightV3Project } from "./v3-preflight.ts";
 import {
   type Links,
   shownLinks,
@@ -129,6 +138,7 @@ import {
   commentEffect,
   commentGeneration,
   linkEffect,
+  depEffect,
   updateEffect,
 } from "./v3-record-transitions.ts";
 import {
@@ -157,6 +167,7 @@ import {
   releaseDecision,
   RENEW_INVALID,
   renewDecision,
+  linkDecision,
   updateDecision,
 } from "./v3-refusals.ts";
 import type { Seal } from "./v3-seal.ts";
@@ -180,6 +191,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -655,19 +667,20 @@ const commands: Readonly<Record<string, Command>> = {
   },
   "issue.claim": {
     refusalCodes: CLAIM_REFUSALS,
-    write({ image, call, device, principal, prefix, now, expiresAt }) {
+    write(state) {
+      const { image, call, principal, prefix, now, expiresAt } = state;
       store.countWork(image, "decisions.typed");
-      const { op, requestId, input, context } = call;
+      const { requestId, input, context } = call;
       const checked = validateClaimInput(input);
       if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       storedId(given, prefix, () => true);
-      const identity = prepareReceipt("command", principal, requestId, {
-        op,
-        input,
-        context,
-        device,
-      });
+      const identity = prepareReceipt(
+        "command",
+        principal,
+        requestId,
+        receiptPayload(call, state),
+      );
       const basis = {
         stage: "state",
         id: given,
@@ -713,7 +726,7 @@ const commands: Readonly<Record<string, Command>> = {
         },
       };
     },
-    replay({ image, call, now }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, generation } = result as LeaseGrant;
       const subject = `issue:work-${id.replace(/^.*-/, "")}`;
       const lease = image.load("lease", subject) as store.Frame["lease"];
@@ -730,6 +743,7 @@ const commands: Readonly<Record<string, Command>> = {
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
+      checkReplayExpiry(lease!.expiresAt, tokenExpiry);
     },
   },
   "issue.renew": {
@@ -782,7 +796,7 @@ const commands: Readonly<Record<string, Command>> = {
         };
       return decided.effect;
     },
-    replay({ image, call, now }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, expiresAt } = result as LeaseGrant;
       const stored = `work-${id.replace(/^.*-/, "")}`;
       const held = fence(call.context, stored, "issue.renew");
@@ -795,7 +809,10 @@ const commands: Readonly<Record<string, Command>> = {
         mode: "held",
         nowMs: now,
       });
-      if (decision.ok && lease?.expiresAt === expiresAt) return;
+      if (decision.ok && lease) {
+        checkReplayExpiry(lease.expiresAt, tokenExpiry);
+        if (lease.expiresAt === expiresAt) return;
+      }
       throw new ForgeFailure({
         code: "LEASE_STALE",
         message: `Request no longer matches the current lease on ${subject}`,
@@ -835,6 +852,49 @@ const commands: Readonly<Record<string, Command>> = {
           ? new CommandRefusal(decided.refusal, basis)
           : new ForgeFailure(decided.refusal);
       return decided.effect;
+    },
+  },
+  "issue.dep": {
+    refusalCodes: [],
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      const {
+        id: given,
+        target,
+        action,
+        expectRevision,
+      } = checkedDepInput(call.input);
+      const basis = { stage: "state", id: given, prefix } as const;
+      const exists = linkDecision(image, basis);
+      if ("refusal" in exists) throw new CommandRefusal(exists.refusal, basis);
+      const id = storedId(given, prefix, minted(image));
+      const patch = { target: storedId(target, prefix, minted(image)), action };
+      const { holder, generation } = fence(call.context, id, call.op);
+      const decided = updateDecision(
+        image,
+        { ...basis, expectRevision, holder, generation },
+        now,
+      );
+      if ("refusal" in decided) throw new ForgeFailure(decided.refusal);
+      const { key, current, lease } = decided;
+      try {
+        return depEffect(
+          { key, prefix, expectRevision, patch },
+          current,
+          now,
+          lease,
+          image.load,
+        );
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          throw new CommandRefusal(error.error, basis, false);
+        throw error;
+      }
+    },
+    replay(state) {
+      const { id } = checkedDepInput(state.call.input);
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
     },
   },
   "issue.update": {
@@ -889,9 +949,32 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
+  "lane.control": (db, image, input, _now, prefix) => {
+    if (validateWithSchema(ControlInput, input).length > 0)
+      throw store.fail(
+        "INPUT_INVALID",
+        "Expected a canonical issue id or all lanes",
+      );
+    const { id: given } = input as { id?: string };
+    let id = given;
+    if (given !== undefined && !/^work-[1-9][0-9]*$/.test(given)) {
+      configured(prefix);
+      id = storedId(given, prefix, minted(image));
+    }
+    const result = readLaneControl(
+      store.readV3GlobalControl(db, image),
+      id === undefined
+        ? undefined
+        : store.readV3Value(db, image, "control", `issue:${id}`),
+      id === undefined ? {} : { id },
+    );
+    if (!result.ok) throw new ForgeFailure(result.error);
+    return result.result;
+  },
   "issue.show": showV3Issue,
   "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
@@ -942,6 +1025,9 @@ function receiptPayload(call: api.PreparedCommand, host: Host) {
     ...(call.op === "issue.close" && typeof call.closeRevision === "number"
       ? { closeRevision: call.closeRevision }
       : {}),
+    ...(call.snapshotRev === undefined
+      ? {}
+      : { snapshotRev: call.snapshotRev }),
   };
 }
 
@@ -1083,7 +1169,27 @@ export function commandV3(
         ? reads[op]
         : undefined;
   if (read) {
-    const value = read(db, image, input, now, prefix, host.project);
+    if (call.snapshotRev !== undefined)
+      throw store.fail(
+        "INPUT_INVALID",
+        "snapshot_rev is only supported on write commands",
+      );
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
+      const header = host.labelOrderHeader;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header)) as string[];
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
+      if (
+        !order ||
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
@@ -1122,12 +1228,27 @@ export function commandV3(
     );
   if (host.readOnly === true)
     throw store.fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+  if (op === "lane.stop" || op === "lane.dispatch" || op === "lane.resume") {
+    const reason = `${op}_unsupported` as const;
+    throw new ForgeFailure(
+      {
+        code: "INPUT_INVALID",
+        message: laneRefusalMessages[reason],
+        retry: "never",
+      },
+      reason,
+    );
+  }
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const { requestId: id, fingerprint } = prepareReceipt(
+  const {
+    requestId: id,
+    fingerprint,
+    intent,
+  } = prepareReceipt(
     "command",
     principal,
     requestId,
@@ -1138,8 +1259,9 @@ export function commandV3(
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
     const { result, retryUntil, status } = prior.outcome;
     if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
-      expiredReplay(status !== "ok");
-    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+      expiredReplay(status !== "ok", intent);
+    if (prior.outcome.fingerprint !== fingerprint)
+      throw requestConflict(intent);
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
@@ -1147,6 +1269,9 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (requestId === "resume" || requestId === "promotion")
+    throw store.fail("INPUT_INVALID", "requestId is reserved");
+  if (call.replayOnly) expiredReplay(false, intent);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {
@@ -1174,15 +1299,25 @@ export function commandV3(
     result,
     retryUntil: expiresAt,
   };
-  store.append(db, seal, image, [
-    {
-      operation: op,
-      time: now,
-      ...changes,
-      outcome,
-      ...(refusal && { basis: refusal.basis }),
+  store.append(
+    db,
+    seal,
+    image,
+    [
+      {
+        operation: op,
+        time: now,
+        ...changes,
+        outcome,
+        ...(refusal && { basis: refusal.basis }),
+      },
+    ],
+    (txDb, txImage, incarnation) => {
+      if (call.snapshotRev !== undefined)
+        assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
+      if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
     },
-  ]);
+  );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
@@ -1227,6 +1362,9 @@ export async function prepareCloseProof(
       ...(typeof call.closeRevision === "number"
         ? { closeRevision: call.closeRevision }
         : {}),
+      ...(call.snapshotRev === undefined
+        ? {}
+        : { snapshotRev: call.snapshotRev }),
     },
   );
   if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)
@@ -1256,23 +1394,24 @@ export async function prepareCloseProof(
     return undefined;
   }
   const link = newestDelivery(image, id);
-  if (
-    link !== undefined &&
-    (!ports.repository.owner || !ports.repository.repo)
-  ) {
-    const p0 = await ports.mergePolicy();
+  const binding = ports.mergePolicyBinding();
+  const p0 = await ports.mergePolicy();
+  if (!p0.ok || !ports.repository.owner || !ports.repository.repo)
     throw store.fail(
       p0.ok ? "UNAVAILABLE" : p0.code,
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
-  }
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
   const proof = await prepareMergeProof({
     id,
     pr: fields.pr,
     link,
     repository: ports.repository,
-    ports,
+    ports: {
+      ...ports,
+      mergePolicy: () => Promise.resolve(p0),
+      mergePolicyBinding: () => binding,
+    },
   });
   const p1 = await ports.mergePolicy();
   return { proof, p1, repository: ports.repository };

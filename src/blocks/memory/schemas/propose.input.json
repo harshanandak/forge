@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "level": {
+      "enum": ["device", "project"],
+      "description": "On a connected project, explicitly choose project to share this decision. Device proposals are unsupported."
+    },
     "title": {
       "type": "string",
       "minLength": 1,
@@ -70,6 +74,11 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 2000 },
       "maxItems": 32,
       "description": "References to the raw trail behind the decision: issue ids, URLs or note ids."
+    },
+    "snapshot_rev": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Decision revision token returned by forge preflight."
     }
   },
   "additionalProperties": false,

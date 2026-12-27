@@ -210,6 +210,7 @@ async function promoteCallback(
   let decider:
     { readonly issuer: string; readonly subject: string } | undefined;
   if (row.usedAt === null) {
+    liveApproval(context, row.approvalId, Date.now(), row.payloadDigest);
     const callbackRejection = (error: unknown) => {
       if (error instanceof ForgeFailure) throw error;
       return undefined;

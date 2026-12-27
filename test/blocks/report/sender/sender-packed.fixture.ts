@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SHARING_ORIGIN } from "../../../../src/assembly/report-sharing.ts";
 import { withDeviceReportState } from "../fixtures.ts";
+import { sharedNode } from "../shared-node.ts";
 
 const DAY_MS = 86_400_000;
 export const SENDER_NOW = Date.UTC(2026, 11, 3, 12 * 3_600_000);
@@ -98,6 +99,12 @@ import { Readable } from "node:stream";
 const { FORGE_SENDER_TEST_REQUESTS: logFile, FORGE_SENDER_TEST_INFO: infoFile, FORGE_SENDER_TEST_RELEASE: releaseFile, FORGE_SENDER_TEST_MODE: mode } = process.env;
 const now = Number(process.env.FORGE_SENDER_TEST_NOW);
 if (now > 0) Date.now = () => now;
+const limits = [];
+for (const [owner, name, at] of [[globalThis, "setTimeout", 1], [AbortSignal, "timeout", 0]]) {
+  const original = owner[name];
+  owner[name] = (...args) => { if (args[at] >= 1_000) limits.push(args[at]); return original.apply(owner, args); };
+}
+if (infoFile && mode === "stall") process.on("exit", () => appendFileSync(infoFile, JSON.stringify({ limits }) + "\\n"));
 if (infoFile) appendFileSync(infoFile, JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, ipc: typeof process.send === "function", stdinTTY: process.stdin.isTTY ?? null, stdoutTTY: process.stdout.isTTY ?? null }) + "\\n");
 globalThis.senderTestHttpsRequest = (url, options, cb) => {
   const req = new EventEmitter();
@@ -164,11 +171,13 @@ export function senderWorkspace(f: {
 }) {
   const windows = process.platform === "win32";
   const work = dirname(f.root);
-  const runtimeDir = join(work, "runtime Ω node");
-  fs.mkdirSync(runtimeDir, { recursive: true });
-  const spacedNode = join(runtimeDir, basename(f.node));
-  if (windows) fs.copyFileSync(f.node, spacedNode);
-  else fs.symlinkSync(f.node, spacedNode);
+  const spacedNode = windows
+    ? sharedNode(f.node)
+    : join(work, "runtime Ω node", basename(f.node));
+  if (!windows) {
+    fs.mkdirSync(dirname(spacedNode), { recursive: true });
+    fs.symlinkSync(f.node, spacedNode);
+  }
   const packageLink = join(work, "package Ω forge");
   fs.symlinkSync(f.installed, packageLink, windows ? "junction" : "dir");
   const files = join(work, "files Ω sender");

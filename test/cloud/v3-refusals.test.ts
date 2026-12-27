@@ -256,6 +256,10 @@ test(
     const overBudget =
       "File declarations and issue fields exceed the 80 KiB JSON budget";
     expect(m.INPUT_REFUSALS).toEqual({
+      "issue.apply": [
+        never("INPUT_INVALID", "Invalid issue batch"),
+        never("INPUT_CONFLICT", "Issue batch conflicts with stored records"),
+      ],
       "issue.create": list(
         "Parent and dependencies are not supported in cloud yet",
         "input must be a valid issue.create input",
@@ -290,6 +294,7 @@ test(
         "issue.close with a receipt is not supported in cloud yet",
         "Invalid issue id",
       ),
+      "issue.dep": [],
       "issue.link": list(
         "input must be { id, relation, url } with a valid issue id, relation and URL",
         "Invalid issue id",

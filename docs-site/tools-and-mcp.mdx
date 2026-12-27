@@ -15,6 +15,7 @@ This site does not hand-copy the command catalog, because the installed build is
 
 ```sh
 forge catalog list
+forge catalog search "<words>"
 forge catalog describe <noun.verb>
 ```
 
@@ -29,7 +30,7 @@ mcp:
   expose: [issue, check]
 ```
 
-Configure your MCP client to start `forge --mcp` as a stdio server from the project folder. Only exposed blocks reach the client; protocol checks, tool listing, and `catalog_list` and `catalog_describe` stay available even while the server is busy. See the [MCP section of the README](https://github.com/harshanandak/forge/blob/main/README.md#mcp) for concurrency and cancellation behaviour.
+Configure your MCP client to start `forge --mcp` as a stdio server from the project folder. Only exposed blocks reach the client; protocol checks, tool listing, `catalog_list`, `catalog_describe` and `catalog_search` stay available even while the server is busy. See the [MCP section of the README](https://github.com/harshanandak/forge/blob/main/README.md#mcp) for concurrency and cancellation behaviour.
 
 Recent additions on `main` (unreleased in the last published npm release): `memory list` and `decision show` read locally and over MCP (`memory_list`, `decision_show`), and the local daemon answers read commands by default — set `FORGE_DAEMON=0` to run every command in-process.
 

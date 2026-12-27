@@ -413,13 +413,15 @@ test(
     const third = await add("third shrike procedure");
     const input = { query: "shrike", limit: 1 };
     const start = (await call("memory.search", input)) as { next: string };
-    expect(start).toMatchObject({ hits: [{ id: third.id }], next: "4:1" });
+    expect(start).toMatchObject({ hits: [{ id: third.id }] });
+    expect(start.next).toMatch(/^[0-9a-f]{16}:4:1$/);
     await add("current shrike procedure", { replaces: [third.id] });
     const middle = (await call("memory.search", {
       ...input,
       cursor: start.next,
     })) as { next: string };
-    expect(middle).toMatchObject({ hits: [{ id: second.id }], next: "4:2" });
+    expect(middle).toMatchObject({ hits: [{ id: second.id }] });
+    expect(middle.next).toMatch(/^[0-9a-f]{16}:4:2$/);
     expect(
       await call("memory.search", { ...input, cursor: middle.next }),
     ).toMatchObject({

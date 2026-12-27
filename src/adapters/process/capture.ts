@@ -47,7 +47,6 @@ export class StreamCapture {
     if (!Number.isSafeInteger(this.total))
       throw new RangeError("Output byte count exceeds safe integer range");
     this.hash?.update(chunk);
-    this.observe?.(chunk);
     const take = Math.min(chunk.length, this.headLimit - this.head.length);
     if (take > 0)
       this.head = Buffer.concat([this.head, chunk.subarray(0, take)]);
@@ -60,6 +59,7 @@ export class StreamCapture {
               Buffer.concat([this.tail, rest]).subarray(-this.tailLimit),
             );
     }
+    this.observe?.(chunk);
   }
 
   get truncated(): boolean {

@@ -5,6 +5,34 @@ import type { DurableStorage } from "../src/store.ts";
 import { V3_DATA_PROBE } from "../src/v3-store.ts";
 type SQLite = Database | DatabaseSync;
 
+export function transactionalKv(
+  values: Map<string, unknown>,
+  transaction: DurableStorage["transactionSync"],
+  onPut?: (key: string) => void,
+) {
+  function put(key: string, value: unknown) {
+    onPut?.(key);
+    values.set(key, value);
+  }
+  return {
+    kv: { put },
+    put(key: string, value: unknown) {
+      put(key, value);
+      return Promise.resolve();
+    },
+    transactionSync<T>(body: () => T): T {
+      const before = new Map(values);
+      try {
+        return transaction(body);
+      } catch (error) {
+        values.clear();
+        for (const [key, value] of before) values.set(key, value);
+        throw error;
+      }
+    },
+  };
+}
+
 export function scratchStorage<T extends SQLite>(
   Driver: new (path: string) => T,
 ) {
@@ -40,7 +68,7 @@ export function storageOf(
         }
       },
     },
-    transactionSync: (body) => {
+    ...transactionalKv(values, (body) => {
       const outer = depth === 0;
       if (outer) db.exec("BEGIN");
       depth += 1;
@@ -54,12 +82,8 @@ export function storageOf(
       } finally {
         depth -= 1;
       }
-    },
+    }),
     get: (key) => Promise.resolve(values.get(key)),
-    put: (key, value) => {
-      values.set(key, value);
-      return Promise.resolve();
-    },
     delete: (key) => Promise.resolve(values.delete(key)),
   };
   return { storage, values };

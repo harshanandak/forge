@@ -6,6 +6,7 @@ import {
 import type { Duplex } from "node:stream";
 import type { V3Sync } from "#serve-bridge";
 import { ForgeFailure } from "../contract/failure.ts";
+import { HOLD_DEVICE_HEADER } from "../contract/hold-placement.ts";
 import type { SqlDatabase } from "../ports/store.ts";
 import type { WsServerPort, WsServerSocket } from "../ports/ws-server.ts";
 import {
@@ -18,7 +19,7 @@ import {
 } from "./errors.ts";
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
-import { sha256Hex, type Registry } from "./registry.ts";
+import type { Registry } from "./registry.ts";
 import { INVITE_REDEEM_ROUTE, parseRoute, type Route } from "./router.ts";
 import {
   changedFrames,
@@ -35,12 +36,8 @@ import {
 export type ServeAuth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
 
-export function scrubServeSweepError(
-  projectId: string,
-  error: unknown,
-): {
+export function scrubServeSweepError(error: unknown): {
   readonly event: "serve.sync_sweep_failed";
-  readonly projectHash: string;
   readonly errorName: string;
 } {
   const errorName =
@@ -49,7 +46,6 @@ export function scrubServeSweepError(
       : "UnknownError";
   return {
     event: "serve.sync_sweep_failed",
-    projectHash: sha256Hex(projectId),
     errorName,
   };
 }
@@ -66,7 +62,10 @@ export interface ServeCall {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
+  readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export type ServeHandler = (call: ServeCall) => Promise<ServeReply>;
@@ -109,6 +108,11 @@ export interface ServeOptions {
   readonly testV3?: boolean;
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
+  readonly onBodyRead?: (route: string) => void;
+  readonly uploadCap?: number;
+  readonly uploadTimeoutMs?: number;
+  readonly refusalDiscardMaxBytes?: number;
+  readonly refusalDiscardTimeoutMs?: number;
 }
 
 export interface ServeServer {
@@ -134,7 +138,9 @@ async function readBounded(
     throw fail(code, `body is over ${max} bytes`);
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request as AsyncIterable<Uint8Array>) {
+  for await (const chunk of request.iterator({
+    destroyOnReturn: false,
+  }) as AsyncIterable<Uint8Array>) {
     const buffer = Buffer.from(chunk);
     size += buffer.byteLength;
     if (size > max) throw fail(code, `body is over ${max} bytes`);
@@ -143,15 +149,102 @@ async function readBounded(
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
-function send(response: ServerResponse, reply: ServeReply): void {
+function uploadDeadline(timeoutMs: number) {
+  let passed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      passed = true;
+      reject(
+        fail(
+          "INPUT_INVALID",
+          `Request body did not arrive within ${timeoutMs} ms`,
+        ),
+      );
+    }, timeoutMs);
+  });
+  return {
+    expired,
+    passed: () => passed,
+    stop: () => clearTimeout(timer),
+  };
+}
+
+const REFUSAL_DISCARD_MAX_BYTES = 4 * 1024 * 1024;
+const REFUSAL_DISCARD_TIMEOUT_MS = 2_000;
+
+interface DiscardPolicy {
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly active: Set<() => void>;
+}
+
+function discardRequestBody(
+  request: IncomingMessage,
+  response: ServerResponse,
+  policy: DiscardPolicy,
+): void {
+  let done = false;
+  let discarded = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = (complete: boolean): void => {
+    if (done) return;
+    done = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    policy.active.delete(abort);
+    request.off("data", onData);
+    request.off("end", onEnd);
+    request.off("close", abort);
+    response.off("close", abort);
+    if (complete) {
+      if (!response.destroyed && !response.writableEnded) response.end();
+      return;
+    }
+    if (!request.destroyed) request.destroy();
+    if (!response.destroyed) response.destroy();
+  };
+  const abort = (): void => finish(false);
+  const onEnd = (): void => finish(true);
+  const onData = (chunk: Buffer | string): void => {
+    discarded +=
+      typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+    if (discarded >= policy.maxBytes) finish(false);
+  };
+  timer = setTimeout(abort, policy.timeoutMs);
+  timer.unref?.();
+  policy.active.add(abort);
+  request.on("data", onData);
+  request.once("end", onEnd);
+  request.once("close", abort);
+  response.once("close", abort);
+  request.resume();
+}
+
+function send(
+  request: IncomingMessage,
+  response: ServerResponse,
+  reply: ServeReply,
+  discard: DiscardPolicy,
+): void {
   if (response.destroyed || response.writableEnded) return;
-  const body = JSON.stringify(reply.body);
+  const body = reply.body === undefined ? "" : JSON.stringify(reply.body);
+  const bodyLength = Buffer.byteLength(body);
   response.writeHead(reply.status, {
     "content-type": "application/json; charset=utf-8",
+    ...(reply.headers ?? {}),
+    "content-length": String(bodyLength),
     "cache-control": "no-store",
     connection: "close",
   });
-  response.end(body);
+  if (request.complete || request.destroyed || request.readableEnded) {
+    response.end(body);
+    return;
+  }
+  response.write(body);
+  discardRequestBody(request, response, discard);
 }
 
 const UPGRADE_STATUS_TEXT: Readonly<Record<number, string>> = {
@@ -180,6 +273,7 @@ function refuseUpgrade(
     `HTTP/1.1 ${status} ${UPGRADE_STATUS_TEXT[status] ?? "Error"}\r\n` +
     "content-type: application/json; charset=utf-8\r\n" +
     `content-length: ${Buffer.byteLength(body)}\r\n` +
+    "cache-control: no-store\r\n" +
     "connection: close\r\n\r\n";
   try {
     socket.write(head + body, () => socket.destroy());
@@ -188,13 +282,89 @@ function refuseUpgrade(
   }
 }
 
+function uploadKey(project: string, auth: ServeAuth, route: string): string {
+  return auth.kind === "device"
+    ? JSON.stringify([project, "device", auth.tokenId])
+    : JSON.stringify([project, "admin", route]);
+}
+
+function waitForDrain(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const resume = () => {
+      response.off("drain", resume);
+      response.off("close", resume);
+      request.off("aborted", resume);
+      resolve();
+    };
+    response.once("drain", resume);
+    response.once("close", resume);
+    request.once("aborted", resume);
+  });
+}
+
+export async function sendStream(
+  request: IncomingMessage,
+  response: ServerResponse,
+  reply: ServeReply,
+): Promise<void> {
+  const stream = reply.stream!;
+  if (response.destroyed || response.writableEnded) {
+    await stream.cancel().catch(() => undefined);
+    return;
+  }
+  const reader = stream.getReader();
+  let stopped = false;
+  const cancel = () => {
+    if (stopped) return;
+    stopped = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const onClose = () => {
+    if (!response.writableEnded) cancel();
+  };
+  response.once("close", onClose);
+  request.once("aborted", cancel);
+  try {
+    response.writeHead(reply.status, {
+      "content-type": "application/x-ndjson",
+      ...(reply.headers ?? {}),
+      "cache-control": "no-store",
+      connection: "close",
+    });
+    while (!stopped && !response.destroyed) {
+      const chunk = await reader.read();
+      if (chunk.done || stopped || response.destroyed) break;
+      if (!response.write(chunk.value) && !stopped && !response.destroyed)
+        await waitForDrain(request, response);
+    }
+    if (!stopped && !response.destroyed && !response.writableEnded)
+      response.end();
+  } catch {
+    cancel();
+    if (!response.destroyed) response.destroy();
+  } finally {
+    response.off("close", onClose);
+    request.off("aborted", cancel);
+    reader.releaseLock();
+  }
+}
+
 function manifestDigestOf(request: IncomingMessage) {
   const value = request.headers["x-forge-manifest-digest"];
   return typeof value === "string" ? { manifestDigest: value } : {};
 }
 
+function holdDeviceOf(request: IncomingMessage) {
+  const value = request.headers[HOLD_DEVICE_HEADER];
+  return typeof value === "string" ? { holdDevice: value } : {};
+}
+
 export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
+  const uploads = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
   const nowOf = options.now ?? Date.now;
   const inFlight = new Set<Promise<void>>();
@@ -212,6 +382,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     readonly device: string;
     readonly session: string | null;
     readonly expiresAt: number;
+    tokenReadFailed: boolean;
     helloed: boolean;
     alive: boolean;
     frames: number[];
@@ -227,9 +398,60 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const maxFrames = options.syncMaxFrames ?? 60;
   const frameWindowMs = options.syncFrameWindowMs ?? 10_000;
   const socketCap = options.syncSocketCap ?? SYNC_SOCKET_CAP;
+  const uploadCap = options.uploadCap ?? 16;
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 60_000;
+  const discard: DiscardPolicy = {
+    maxBytes: options.refusalDiscardMaxBytes ?? REFUSAL_DISCARD_MAX_BYTES,
+    timeoutMs: options.refusalDiscardTimeoutMs ?? REFUSAL_DISCARD_TIMEOUT_MS,
+    active: new Set<() => void>(),
+  };
+  const cancelDiscards = (): void => {
+    for (const abort of [...discard.active]) abort();
+  };
+  const openUploads = new Map<string, number>();
+  const readUpload = async (
+    key: string,
+    read: () => Promise<string>,
+    abandon: () => void,
+  ): Promise<string> => {
+    const open = openUploads.get(key) ?? 0;
+    if (open >= uploadCap)
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "Too many unfinished request bodies for this token",
+        retry: "safe",
+      });
+    openUploads.set(key, open + 1);
+    const deadline = uploadDeadline(uploadTimeoutMs);
+    const receive = () =>
+      deadline.passed()
+        ? deadline.expired
+        : Promise.race([read(), deadline.expired]);
+    try {
+      return await Promise.race([uploads.run(key, receive), deadline.expired]);
+    } catch (error) {
+      if (deadline.passed()) abandon();
+      throw error;
+    } finally {
+      deadline.stop();
+      const left = (openUploads.get(key) ?? 1) - 1;
+      if (left === 0) openUploads.delete(key);
+      else openUploads.set(key, left);
+    }
+  };
+
+  const failTokenRead = (record: SyncRecord): void => {
+    record.tokenReadFailed = true;
+    closeSyncSocket(record.socket, "internalError");
+  };
 
   const sendText = (record: SyncRecord, text: string): void => {
-    if (record.closed || record.socket.readyState !== 1) return;
+    if (
+      record.closed ||
+      record.tokenReadFailed ||
+      record.socket.readyState !== 1
+    )
+      return;
     try {
       record.socket.send(text);
     } catch {
@@ -254,7 +476,30 @@ export function createServeServer(options: ServeOptions): ServeServer {
     } catch {
       return;
     }
-    for (const text of frames) sendText(record, text);
+    for (const text of frames) {
+      if (
+        record.closed ||
+        record.tokenReadFailed ||
+        record.socket.readyState !== 1
+      )
+        return;
+      let state: string;
+      try {
+        const now = nowOf();
+        state = record.expiresAt <= now ? "expired" : tokenStateOf(record, now);
+      } catch {
+        failTokenRead(record);
+        return;
+      }
+      if (state !== "live") {
+        closeSyncSocket(
+          record.socket,
+          state === "expired" ? "expired" : "revoked",
+        );
+        return;
+      }
+      sendText(record, text);
+    }
   };
 
   const allSyncRecords = (): SyncRecord[] => [
@@ -280,7 +525,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         try {
           syncService.sweep(handle.db, handle.seal, now);
         } catch (error) {
-          console.error(JSON.stringify(scrubServeSweepError(projectId, error)));
+          console.error(JSON.stringify(scrubServeSweepError(error)));
           knownHandles.delete(projectId);
           const records = syncRecords.get(projectId);
           if (records !== undefined)
@@ -295,13 +540,14 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
     }
     for (const record of allSyncRecords()) {
-      if (record.closed) continue;
+      if (record.closed || record.tokenReadFailed) continue;
       try {
         let state: string;
         try {
           state = tokenStateOf(record, now);
         } catch {
-          state = "revoked";
+          failTokenRead(record);
+          continue;
         }
         if (state === "revoked" || state === "missing") {
           closeSyncSocket(record.socket, "revoked");
@@ -346,14 +592,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
     unsubscribePush = syncService.onPush((push) => {
       const records = syncRecords.get(push.project);
       if (records === undefined) return;
-      const now = nowOf();
       for (const record of [...records]) {
         if (record.closed || record.socket.readyState !== 1) continue;
         if (push.db !== record.db) continue;
-        if (record.expiresAt <= now) {
-          closeSyncSocket(record.socket, "expired");
-          continue;
-        }
         sendChanged(record, push.epoch, push.head, push.issues);
       }
     });
@@ -393,16 +634,47 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
   };
 
+  const openProject = async (
+    route: Extract<Route, { kind: "project" | "test-v3" }>,
+    presented: string | undefined | null,
+  ) => {
+    const adminOnly = route.kind === "test-v3" || route.admin;
+    if (presented === undefined)
+      throw fail("AUTH_REQUIRED", "A bearer token is required");
+    if (presented === null) {
+      if (adminOnly || route.directory)
+        throw fail("AUTH_REQUIRED", "A bearer token is required");
+      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+    }
+    const admin = options.registry.isAdmin(presented);
+    if (!admin && (adminOnly || !tokens.wellFormed(presented))) {
+      if (adminOnly || route.directory)
+        throw fail("AUTH_INVALID", "An admin token is required");
+      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
+    }
+    try {
+      const handle = await options.projects.open(route.project);
+      knownHandles.set(route.project, handle);
+      return { handle, presented };
+    } catch (error) {
+      if (
+        !admin &&
+        error instanceof ForgeFailure &&
+        error.error.code === "NOT_FOUND"
+      )
+        throw fail("AUTH_INVALID", "Token is not valid");
+      throw error;
+    }
+  };
+
   const authorize = async (
     route: Extract<Route, { kind: "project" }>,
     handle: ProjectHandle,
-    presented: string | undefined | null,
+    presented: string,
     now: number,
   ): Promise<ServeAuth> => {
     const { db, seal } = handle;
     if (route.admin || route.directory) {
-      if (presented === undefined || presented === null)
-        throw fail("AUTH_REQUIRED", "A bearer token is required");
       if (options.registry.isAdmin(presented)) return { kind: "admin" };
       if (route.admin || !tokens.wellFormed(presented))
         throw fail("AUTH_INVALID", "An admin token is required");
@@ -417,10 +689,6 @@ export function createServeServer(options: ServeOptions): ServeServer {
         )),
       };
     }
-    if (presented === undefined)
-      throw fail("AUTH_REQUIRED", "A bearer token is required");
-    if (presented === null)
-      throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     if (!tokens.wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
@@ -455,22 +723,27 @@ export function createServeServer(options: ServeOptions): ServeServer {
     data: unknown,
     isBinary: boolean,
   ): void => {
-    if (record.closed) return;
+    if (record.closed || record.tokenReadFailed) return;
     if (isBinary) {
       closeSyncSocket(record.socket, "badFrame");
       return;
     }
     let now: number;
-    let state: string;
     try {
       now = nowOf();
-      state = tokenStateOf(record, now);
     } catch {
       try {
         record.socket.terminate();
       } catch {
         return;
       }
+      return;
+    }
+    let state: string;
+    try {
+      state = tokenStateOf(record, now);
+    } catch {
+      failTokenRead(record);
       return;
     }
     if (state === "revoked" || state === "missing") {
@@ -559,6 +832,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       device: args.auth.device,
       session: args.auth.session,
       expiresAt: args.auth.expiresAt,
+      tokenReadFailed: false,
       helloed: false,
       alive: true,
       frames: [],
@@ -639,10 +913,8 @@ export function createServeServer(options: ServeOptions): ServeServer {
       refuseUpgrade(socket, 403, "AUTH_FORBIDDEN", "Sync needs a device token");
       return;
     }
-    const presented = bearerOf(request);
     const projectId = route.project;
-    const handle = await options.projects.open(projectId);
-    knownHandles.set(projectId, handle);
+    const { handle, presented } = await openProject(route, bearerOf(request));
     const syncService = options.sync;
     const socketsPort = options.sockets;
     await queue.run(projectId, async () => {
@@ -687,67 +959,112 @@ export function createServeServer(options: ServeOptions): ServeServer {
     const search = queryAt >= 0 ? rawUrl.slice(queryAt) : "";
     const route = parseRoute(request.method ?? "", pathname);
     if (route.kind === "healthz") {
-      send(response, { status: 200, body: { ok: true } });
+      send(request, response, { status: 200, body: { ok: true } }, discard);
       return;
     }
     if (route.kind === "unknown") {
-      send(response, unknownCommand(route.state));
+      send(request, response, unknownCommand(route.state), discard);
       return;
     }
     const projectId = route.project;
-    const presented = bearerOf(request);
-    if (route.kind === "test-v3") {
-      if (!options.testV3) {
-        send(response, unknownCommand());
+    const bearer = bearerOf(request);
+    const mcp =
+      route.kind === "project" && route.route === "mcp" && !route.state;
+    if (
+      mcp &&
+      (request.headers.origin !== undefined ||
+        request.headers["x-forge-owner"] !== undefined ||
+        request.headers["x-forge-owner-expires"] !== undefined)
+    ) {
+      send(
+        request,
+        response,
+        refusal("AUTH_FORBIDDEN", "MCP needs a device token"),
+        discard,
+      );
+      return;
+    }
+    if (mcp) {
+      if (bearer === undefined) {
+        send(
+          request,
+          response,
+          refusal("AUTH_REQUIRED", "A bearer token is required"),
+          discard,
+        );
         return;
       }
-      if (presented === undefined || presented === null) {
-        send(response, refusal("AUTH_REQUIRED", "A bearer token is required"));
-        return;
-      }
-      if (!options.registry.isAdmin(presented)) {
-        send(response, refusal("AUTH_INVALID", "An admin token is required"));
+      if (
+        bearer === null ||
+        (!options.registry.isAdmin(bearer) && !tokens.wellFormed(bearer))
+      ) {
+        send(
+          request,
+          response,
+          refusal("AUTH_FORBIDDEN", "MCP needs a device token"),
+          discard,
+        );
         return;
       }
     }
+    if (route.kind === "test-v3" && !options.testV3) {
+      send(request, response, unknownCommand(), discard);
+      return;
+    }
     try {
-      const handle = await options.projects.open(projectId);
-      knownHandles.set(projectId, handle);
-      const reply = await queue.run(projectId, async () => {
+      const { handle, presented } = await openProject(route, bearer);
+      if (mcp && !tokens.wellFormed(presented)) {
+        send(
+          request,
+          response,
+          refusal("AUTH_FORBIDDEN", "MCP needs a device token"),
+          discard,
+        );
+        return;
+      }
+      const routeName =
+        route.kind === "test-v3"
+          ? route.route === ""
+            ? "test-v3"
+            : `test-v3/${route.route}`
+          : route.route;
+      const state = route.kind === "project" && route.state;
+      const maxBody = route.kind === "test-v3" ? 8192 : route.maxBody;
+      const bodyCode =
+        route.kind === "test-v3" ? "INPUT_INVALID" : route.bodyCode;
+      const authorizeRequest = async (): Promise<ServeAuth> => {
         if (route.kind === "test-v3") {
-          const auth: ServeAuth = { kind: "admin" };
-          const body =
-            request.method === "POST"
-              ? await readBounded(request, 8192, "INPUT_INVALID")
-              : "";
-          if (options.handler === undefined) return unknownCommand();
-          return options.handler({
-            project: projectId,
-            route: route.route === "" ? "test-v3" : `test-v3/${route.route}`,
-            state: false,
-            body,
-            db: handle.db,
-            seal: handle.seal,
-            auth,
-            now: nowOf(),
-            method: request.method ?? "",
-            search,
-            presented: presented ?? undefined,
-          });
+          if (!options.registry.isAdmin(presented))
+            throw fail("AUTH_INVALID", "An admin token is required");
+          return { kind: "admin" };
         }
-        const first = await authorize(route, handle, presented, nowOf());
-        const body =
-          request.method === "POST"
-            ? await readBounded(request, route.maxBody, route.bodyCode)
-            : "";
-        const auth = await authorize(route, handle, presented, nowOf());
-        if (auth.kind !== first.kind)
+        if (!mcp) return authorize(route, handle, presented, nowOf());
+        try {
+          return await authorize(route, handle, presented, nowOf());
+        } catch (error) {
+          if (
+            error instanceof ForgeFailure &&
+            error.error.code.startsWith("AUTH_")
+          )
+            throw fail("AUTH_INVALID", "Token is not valid");
+          throw error;
+        }
+      };
+      const finish = async (
+        first: ServeAuth | undefined,
+        body: string,
+      ): Promise<ServeReply> => {
+        const auth = await authorizeRequest();
+        if (first !== undefined && auth.kind !== first.kind)
           throw fail("AUTH_INVALID", "Token is not valid");
-        if (options.handler === undefined) return unknownCommand(route.state);
+        if (options.handler === undefined) return unknownCommand(state);
         return options.handler({
           project: projectId,
-          route: route.route,
-          state: route.state,
+          route: routeName,
+          ...(typeof request.headers["x-forge-label-order"] === "string"
+            ? { labelOrderHeader: request.headers["x-forge-label-order"] }
+            : {}),
+          state,
           body,
           db: handle.db,
           seal: handle.seal,
@@ -755,24 +1072,55 @@ export function createServeServer(options: ServeOptions): ServeServer {
           now: nowOf(),
           method: request.method ?? "",
           search,
-          presented: presented ?? undefined,
-          ...manifestDigestOf(request),
+          presented,
+          ...(route.kind === "project" ? manifestDigestOf(request) : {}),
+          ...(routeName === "hold" ? holdDeviceOf(request) : {}),
+          ...(routeName === "export" &&
+          typeof request.headers.accept === "string"
+            ? { accept: request.headers.accept }
+            : {}),
         });
-      });
-      send(response, reply);
+      };
+      let reply: ServeReply;
+      if (request.method === "POST") {
+        const first = await queue.run(projectId, async () => {
+          const auth = await authorizeRequest();
+          return auth;
+        });
+        const body = await readUpload(
+          uploadKey(projectId, first, routeName),
+          () => {
+            options.onBodyRead?.(routeName);
+            return readBounded(request, maxBody, bodyCode);
+          },
+          () => response.once("close", () => request.destroy()),
+        );
+        reply = await queue.run(projectId, () => finish(first, body));
+      } else {
+        reply = await queue.run(projectId, () => finish(undefined, ""));
+      }
+      if (reply.stream !== undefined)
+        await sendStream(request, response, reply);
+      else send(request, response, reply, discard);
     } catch (error) {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
-        send(response, fromFailure(error, state));
+        const failure =
+          mcp && error.error.code.startsWith("AUTH_")
+            ? fail("AUTH_INVALID", "Token is not valid")
+            : error;
+        send(request, response, fromFailure(failure, state), discard);
         return;
       }
-      send(response, refusal("INTERNAL", "Internal error"));
+      send(request, response, refusal("INTERNAL", "Internal error"), discard);
     }
   };
 
+  const closeFollowsRequestError = (): void => undefined;
   const server = createServer((request, response) => {
+    request.on("error", closeFollowsRequestError);
     const dispatched = dispatch(request, response).catch(() => {
-      send(response, refusal("INTERNAL", "Internal error"));
+      send(request, response, refusal("INTERNAL", "Internal error"), discard);
     });
     inFlight.add(dispatched);
     void dispatched.then(
@@ -830,6 +1178,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       server.close(() => resolveClose());
     });
     server.closeIdleConnections?.();
+    cancelDiscards();
     const errors: unknown[] = [];
     timers.clearInterval(timerHandle);
     unsubscribePush?.();
@@ -875,6 +1224,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         errors.push(error);
       }
     }
+    cancelDiscards();
     server.closeIdleConnections?.();
     try {
       await serverClosed;

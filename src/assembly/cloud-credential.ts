@@ -9,6 +9,9 @@ import {
 } from "./cloud-profile.ts";
 import { isUnavailable } from "./secret-provider.ts";
 
+const missingCredential =
+  "No usable cloud credential is stored. Check FORGE_DEVICE_ROOT and run forge auth login or forge remote connect.";
+
 const failure = (code: string, message: string) =>
   new ForgeFailure({ code, message, retry: "never" });
 
@@ -30,11 +33,7 @@ export function requireCredential(
   nowMs: number,
 ): NonNullable<ReturnType<CredentialStore["lookup"]>> {
   const found = credentials.lookup(key, nowMs);
-  if (found === undefined)
-    throw failure(
-      "AUTH_REQUIRED",
-      "No usable cloud credential is stored; run forge auth login.",
-    );
+  if (found === undefined) throw failure("AUTH_REQUIRED", missingCredential);
   return found;
 }
 
@@ -66,11 +65,21 @@ async function resolveStoredCredential(
     throw credentialStoreUnavailable();
   }
   if (isUnavailable(value)) throw credentialStoreUnavailable(value);
-  if (value === undefined)
-    throw failure(
-      "AUTH_REQUIRED",
-      "No usable cloud credential is stored; run forge auth login.",
-    );
+  if (value === undefined) throw failure("AUTH_REQUIRED", missingCredential);
+  if (value.startsWith("[")) {
+    try {
+      const bundle: unknown = JSON.parse(value);
+      value =
+        Array.isArray(bundle) &&
+        bundle.length === 2 &&
+        typeof bundle[0] === "string" &&
+        typeof bundle[1] === "string"
+          ? bundle[0]
+          : "";
+    } catch {
+      value = "";
+    }
+  }
   if (!inlineCloudToken(value, found.id))
     throw new ForgeFailure({
       code: "UNAVAILABLE",
@@ -99,10 +108,6 @@ export async function resolveProjectCredential(
   nowMs: number,
 ): Promise<DeviceCredential> {
   const found = credentials.lookupProject(key, nowMs);
-  if (found === undefined)
-    throw failure(
-      "AUTH_REQUIRED",
-      "No usable cloud credential is stored; run forge auth login.",
-    );
+  if (found === undefined) throw failure("AUTH_REQUIRED", missingCredential);
   return resolveStoredCredential(found, credentials.handles);
 }

@@ -166,6 +166,42 @@ test("the report sender is found from its own module and from the bundle", () =>
   expect(senders).toEqual([sender, sender]);
 }, 60_000);
 
+test("Node copies a store from its own module and from the bundle", async () => {
+  await packaged(async (copy) => {
+    const assembly = join(copy, "dist/src/assembly");
+    const built = await Bun.build({
+      entrypoints: [join(assembly, "store-copy.js")],
+      outdir: assembly,
+      target: "node",
+      format: "esm",
+      packages: "external",
+      naming: "cli-[name].[ext]",
+    });
+    expect(built.success).toBe(true);
+    for (const module of ["store-copy.js", "cli-store-copy.js"]) {
+      const store = join(copy, `${module}.sqlite`);
+      const read = run(copy, [
+        "--input-type=module",
+        "--eval",
+        `import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(${JSON.stringify(store)});
+db.exec("CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES (42)");
+db.close();
+const { readStoreCopy } = await import(${JSON.stringify(
+          pathToFileURL(join(assembly, module)).href,
+        )});
+console.log(await readStoreCopy(${JSON.stringify(store)}, (copy) => Number(copy.get("SELECT value FROM sample").value)));`,
+      ]);
+      expect([module, read.exitCode, read.stdout.trim()]).toEqual([
+        module,
+        0,
+        "42",
+      ]);
+      expect(read.modules).toContain(`src/assembly/${module}`);
+    }
+  });
+}, 60_000);
+
 test("the daemon client loads one file besides the version", async () => {
   await packaged(async (copy) => {
     await bundleCli(join(copy, "dist"));

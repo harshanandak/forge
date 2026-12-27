@@ -87,6 +87,7 @@ function pattern(text: string): RegExp {
       .split(/\s+/)
       .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
       .join("\\s+"),
+    "g",
   );
 }
 
@@ -147,14 +148,13 @@ test("integration: packed memory journeys, each failing with its fix removed", a
               const path = join(isolated, "dist/src", mutation.file);
               const original = readFileSync(path, "utf8");
               const find = pattern(mutation.from);
-              expect(
-                original,
-                `${mutation.file} still contains ${mutation.from}`,
-              ).toMatch(find);
+              const matches = original.match(find) ?? [];
+              const target = `${mutation.file} matches ${mutation.from}`;
+              if (mutation.all)
+                expect(matches.length, target).toBeGreaterThan(0);
+              else expect(matches, target).toHaveLength(1);
               try {
-                const changed = mutation.all
-                  ? original.replace(new RegExp(find.source, "g"), mutation.to)
-                  : original.replace(find, mutation.to);
+                const changed = original.replace(find, mutation.to);
                 expect(changed).not.toBe(original);
                 writeFileSync(path, changed);
                 const result = await launch(

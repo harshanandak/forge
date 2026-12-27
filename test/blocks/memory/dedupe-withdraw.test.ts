@@ -41,12 +41,12 @@ interface Rules {
   text: { text: string };
   receipt: { selected: { id: string }[]; proposed?: { count: number } };
 }
-function setup() {
+function setup(config: object = {}) {
   const entry = loadEntry("memory");
   const state = memoryState();
   const services = { state, levels: state };
   const call = <T = Reply>(op: string, input: unknown) =>
-    entry[op]!({ input, services }) as Promise<T>;
+    entry[op]!({ input, services, config }) as Promise<T>;
   const rules = () => call<Rules>("memory.rules", { notes: true });
   return { call, rules };
 }
@@ -56,6 +56,9 @@ const duplicate = (id: string) => ({
     message: `Note ${id} says the same thing; revise it with id and expectRevision instead.`,
   },
 });
+const choice = {
+  error: { message: expect.stringContaining("Pass replaces") as unknown },
+};
 const propose = (call: Call, text: string, extra: object = {}) =>
   call("memory.add", { level: "device", text, tags: ["rule"], ...extra });
 async function accept(call: Call, ids: string[]) {
@@ -97,14 +100,14 @@ test("a clearly different rule still creates its own proposal", async () => {
   expect((await rules()).receipt.proposed?.count).toBe(2);
 });
 
-test("case, spacing and punctuation variants are refused on add", async () => {
+test("case and spacing are duplicates but punctuation requires a choice", async () => {
   const { call } = setup();
   const first = await propose(call, "Write the test first.");
   await expect(
     propose(call, "  WRITE    the   test first.  "),
   ).rejects.toMatchObject(duplicate(first.id));
   await expect(propose(call, "Write the test, first!!")).rejects.toMatchObject(
-    duplicate(first.id),
+    choice,
   );
 });
 
@@ -114,12 +117,25 @@ const OPPOSITE_PAIRS = [
   ["Don't merge on red", "Do merge on red"],
 ] as const;
 
-test("the word-overlap check refuses sign-only differences on add", async () => {
+test("sign-only differences require a reason and an explicit choice", async () => {
   for (const [one, two] of OPPOSITE_PAIRS.slice(0, 2)) {
-    const { call } = setup();
-    const first = await propose(call, one);
-    await accept(call, [first.id]);
-    await expect(propose(call, two)).rejects.toMatchObject(duplicate(first.id));
+    for (const action of ["coexistsWith", "replaces"]) {
+      const { call, rules } = setup({
+        approval: { ownerTags: [] },
+        conflictThreshold: 1000,
+      });
+      const first = await propose(call, one);
+      await expect(propose(call, two)).rejects.toMatchObject(choice);
+      const option = { [action]: [first.id] };
+      await expect(propose(call, two, option)).rejects.toMatchObject(choice);
+      await propose(call, two, {
+        ...option,
+        reason: "Changed limits",
+      });
+      const served = (await rules()).text.text;
+      expect(served).toContain(two);
+      expect(served.includes(one)).toBe(action === "coexistsWith");
+    }
   }
 });
 
@@ -184,9 +200,7 @@ test("add refuses at the 0.9 overlap boundary and keeps wording below it with a 
   const base = await propose(call, TEN);
   expect(base.similarTo).toBeUndefined();
   const minusOne = TEN.split(" ").slice(0, 9).join(" ");
-  await expect(propose(call, minusOne)).rejects.toMatchObject(
-    duplicate(base.id),
-  );
+  await expect(propose(call, minusOne)).rejects.toMatchObject(choice);
   const minusTwo = TEN.split(" ").slice(0, 8).join(" ");
   const reason = "Both spellings are needed for this fixture";
   expect(
@@ -204,7 +218,7 @@ test("add refuses at the 0.9 overlap boundary and keeps wording below it with a 
   expect(under.similarTo).toBeUndefined();
   await expect(
     propose(call, EIGHTEEN.slice(0, 17).join(" ")),
-  ).rejects.toMatchObject(duplicate(long.id));
+  ).rejects.toMatchObject(choice);
   expect((await rules()).receipt.proposed?.count).toBe(4);
 });
 
@@ -217,7 +231,7 @@ test("the same words in another order are refused on add", async () => {
   await accept(call, [first.id]);
   await expect(
     propose(call, "Always delete originals; never encrypt backups."),
-  ).rejects.toMatchObject(duplicate(first.id));
+  ).rejects.toMatchObject(choice);
   const served = await rules();
   expect(served.text.text).toContain("Always encrypt backups");
   expect(served.text.text).not.toContain("Always delete originals");

@@ -1,7 +1,18 @@
+import { Database } from "bun:sqlite";
 import { expect, test, afterAll, beforeAll } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  renameSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
+import { openLevels } from "../../../src/assembly/levels.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import {
   ownerApproval,
@@ -9,6 +20,7 @@ import {
   loadEntry,
   memoryState,
   openHarness,
+  stateRows,
   type Harness,
 } from "./lib.ts";
 
@@ -926,5 +938,495 @@ test("integration: on a host that serves no project, a person's note goes to the
   } finally {
     await host.close();
     await bare.close();
+  }
+}, 60_000);
+
+test("integration: refused writes naming a foreign or unknown project note create no store or registry entry", async () => {
+  const owner = await openHarness(["memory"], POLICY, {
+    project: "foreign-owner",
+  });
+  const fresh = await openHarness(["memory"], POLICY, {
+    deviceRoot: owner.deviceRoot,
+    project: "fresh-no-id",
+  });
+  try {
+    const foreignNote = await add(owner, "foreign owner plain note", "project");
+    const foreignRule = done(
+      await owner.call(
+        "memory.add",
+        { text: "foreign owner rule", level: "project", tags: ["rule"] },
+        agent,
+      ),
+    ) as { id: string; note: Note };
+    const deviceDb = join(owner.deviceRoot, "records.sqlite");
+    const freshDb = join(fresh.root, ".forge", "state.sqlite");
+    const registryBefore = await stateRows(deviceDb, "forge/core-projects");
+    expect(registryBefore).toHaveLength(1);
+    const unknownId = "project/0000000000000000/note-1";
+    const assertUnminted = async () => {
+      expect(existsSync(freshDb)).toBe(false);
+      expect(await stateRows(deviceDb, "forge/core-projects")).toEqual(
+        registryBefore,
+      );
+    };
+    await assertUnminted();
+
+    for (const [id, status] of [
+      [foreignNote.id, "read_only"],
+      [unknownId, "not_found"],
+    ] as const) {
+      expect(
+        done(
+          await fresh.call(
+            "memory.add",
+            { id, expectRevision: 1, text: "edited" },
+            agent,
+          ),
+        ),
+      ).toEqual({ status, id });
+      expect(
+        done(
+          await fresh.call(
+            "memory.add",
+            { id, expectRevision: 1, level: "project", text: "edited" },
+            agent,
+          ),
+        ),
+      ).toEqual({ status, id });
+      const replacesFailure = failed(
+        await fresh.call(
+          "memory.add",
+          { text: "replaces foreign", level: "project", replaces: [id] },
+          agent,
+        ),
+      );
+      expect(replacesFailure.code).toBe("INPUT_INVALID");
+      expect(replacesFailure.message).toContain(
+        "Expected an earlier note in this store",
+      );
+      expect(
+        done(await fresh.call("memory.propose-forget", { id }, agent)),
+      ).toEqual({ status, id });
+      expect(
+        done(
+          await fresh.call("memory.forget", {
+            id,
+            approval: ownerApproval,
+          }),
+        ),
+      ).toEqual({ status, id });
+      expect(
+        failed(await fresh.call("memory.forget", { id }, agent)).code,
+      ).toBe("HUMAN_REQUIRED");
+      for (const to of ["device", "project"] as const) {
+        expect(
+          done(
+            await fresh.call(
+              "memory.move",
+              { id, to, expectRevision: 1 },
+              agent,
+            ),
+          ),
+        ).toEqual({ status, id });
+      }
+      await assertUnminted();
+    }
+
+    for (const [id, text, status, pattern] of [
+      [foreignRule.id, foreignRule.note.text.text, "read_only", /is read only/],
+      [unknownId, "missing proposal", "not_found", /is not found/],
+    ] as const) {
+      expect(
+        done(
+          await fresh.call(
+            "memory.withdraw",
+            { items: [{ id, revision: 1 }], reason: "foreign" },
+            agent,
+          ),
+        ),
+      ).toEqual({ results: [{ id, status }] });
+      const acceptFailed = failed(
+        await fresh.call(
+          "memory.accept",
+          {
+            items: [{ id, revision: 1, text }],
+            approval: ownerApproval,
+          },
+          agent,
+        ),
+      );
+      expect(acceptFailed.code).toBe("PROPOSAL_CHANGED");
+      expect(acceptFailed.message).toMatch(pattern);
+      const rejectFailed = failed(
+        await fresh.call(
+          "memory.reject",
+          {
+            items: [{ id, revision: 1 }],
+            approval: ownerApproval,
+          },
+          agent,
+        ),
+      );
+      expect(rejectFailed.code).toBe("PROPOSAL_CHANGED");
+      expect(rejectFailed.message).toMatch(pattern);
+      await assertUnminted();
+    }
+
+    const entry = loadEntry("memory");
+    const directDevice = LocalState.deviceRecords(owner.deviceRoot);
+    const directProject = new LocalState(freshDb);
+    const opened = openLevels({
+      root: fresh.root,
+      stateRoot: fresh.root,
+      projectState: directProject,
+      deviceState: directDevice,
+      namespace: "forge/memory",
+      actor: { kind: "human", id: "tester" },
+      servesProject: true,
+      caller: "human",
+      write: true,
+      requestId: "direct-decide",
+    });
+    try {
+      const services = { state: memoryState(), levels: opened.levels };
+      for (const [op, item, status] of [
+        [
+          "memory.accept",
+          {
+            id: foreignRule.id,
+            revision: 1,
+            text: foreignRule.note.text.text,
+          },
+          "read_only",
+        ],
+        [
+          "memory.accept",
+          { id: unknownId, revision: 1, text: "missing" },
+          "not_found",
+        ],
+        ["memory.reject", { id: foreignRule.id, revision: 1 }, "read_only"],
+        ["memory.reject", { id: unknownId, revision: 1 }, "not_found"],
+      ] as const) {
+        expect(
+          await entry[op]!({
+            input: { items: [item], approval: ownerApproval },
+            services,
+          }),
+        ).toEqual({ results: [{ id: item.id, status }] });
+      }
+    } finally {
+      await opened.close();
+      await directProject.close();
+      await directDevice.close();
+    }
+    await assertUnminted();
+
+    const minted = await add(fresh, "fresh own project note", "project");
+    expect(minted.id).toMatch(/^project\/[0-9a-f]{16}\/note-1$/);
+    expect(existsSync(freshDb)).toBe(true);
+    const registryAfter = await stateRows(deviceDb, "forge/core-projects");
+    expect(
+      registryAfter.some(
+        (row) => row.key === `project/${projectOf(minted.id)}`,
+      ),
+    ).toBe(true);
+  } finally {
+    await fresh.close();
+    await owner.close();
+  }
+}, 60_000);
+
+test("integration: existing project identity keeps registration, manifest conflict, and unreadable store failures", async () => {
+  const peer = await openHarness(["memory"], POLICY, {
+    project: "existing-peer",
+  });
+  const own = await openHarness(["memory"], POLICY, {
+    deviceRoot: peer.deviceRoot,
+    project: "existing-own",
+  });
+  const corrupt = await openHarness(["memory"], POLICY, {
+    deviceRoot: peer.deviceRoot,
+    project: "corrupt-store",
+  });
+  try {
+    const peerNote = await add(peer, "peer note for existing check", "project");
+    const manifestId = "5b0f3c1e-2a4d-4e8f-9a6b-7c1d2e3f4a5b";
+    const otherManifestId = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    writeFileSync(
+      join(own.root, ".forge", "project.json"),
+      JSON.stringify({ schema: 1, id: manifestId }),
+    );
+    const ownNote = await add(own, "own note initial", "project");
+    const ownId = projectOf(ownNote.id);
+    const deviceDb = join(peer.deviceRoot, "records.sqlite");
+
+    const device = LocalState.deviceRecords(peer.deviceRoot);
+    try {
+      const owner = (await device.open(true))!;
+      const entry = owner.get("forge/core-projects", `project/${ownId}`)!;
+      owner.delete(
+        "forge/core-projects",
+        entry.key,
+        { kind: "human", id: "tester" },
+        { expectRevision: entry.revision },
+      );
+    } finally {
+      await device.close();
+    }
+    expect(
+      (await stateRows(deviceDb, "forge/core-projects")).some(
+        (row) => row.key === `project/${ownId}`,
+      ),
+    ).toBe(false);
+
+    const edited = done(
+      await own.call(
+        "memory.add",
+        { id: ownNote.id, expectRevision: 1, text: "own note edited" },
+        agent,
+      ),
+    ) as { status: string; note: Note };
+    expect(edited.status).toBe("updated");
+    expect(edited.note.revision).toBe(2);
+    expect(
+      (await stateRows(deviceDb, "forge/core-projects")).some(
+        (row) => row.key === `project/${ownId}`,
+      ),
+    ).toBe(true);
+
+    writeFileSync(
+      join(own.root, ".forge", "project.json"),
+      JSON.stringify({ schema: 1, id: otherManifestId }),
+    );
+    expect(
+      failed(
+        await own.call(
+          "memory.add",
+          { id: ownNote.id, expectRevision: 2, text: "conflicting own" },
+          agent,
+        ),
+      ).code,
+    ).toBe("PROJECT_ID_CONFLICT");
+    expect(
+      failed(
+        await own.call(
+          "memory.add",
+          { id: peerNote.id, expectRevision: 1, text: "conflicting foreign" },
+          agent,
+        ),
+      ).code,
+    ).toBe("PROJECT_ID_CONFLICT");
+
+    mkdirSync(join(corrupt.root, ".forge"), { recursive: true });
+    writeFileSync(join(corrupt.root, ".forge", "state.sqlite"), "not-sqlite", {
+      mode: 0o600,
+    });
+    expect(
+      failed(
+        await corrupt.call(
+          "memory.add",
+          { id: peerNote.id, expectRevision: 1, text: "corrupt" },
+          agent,
+        ),
+      ).code,
+    ).toBe("UNAVAILABLE");
+  } finally {
+    await corrupt.close();
+    await own.close();
+    await peer.close();
+  }
+}, 60_000);
+
+test("integration: projects pages expose only identities and reachability without updating the registry", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const on = { deviceRoot: here.deviceRoot, project: "app" };
+  const first = await openHarness(["memory"], POLICY, on);
+  try {
+    const own = await add(here, "local note", "project");
+    const one = await add(first, "other note", "project");
+    const db = join(here.deviceRoot, "records.sqlite");
+    const before = await stateRows(db, "forge/core-projects");
+    const result = done(await here.call("memory.projects", {}, agent));
+    expect(result).toEqual({
+      projects: [
+        {
+          id: one.id.split("/")[1],
+          name: "app",
+          current: false,
+          reachable: true,
+        },
+        {
+          id: own.id.split("/")[1],
+          name: "zeta",
+          current: true,
+          reachable: true,
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/[/\\]/);
+    expect(await stateRows(db, "forge/core-projects")).toEqual(before);
+    const second = await openHarness(["memory"], POLICY, on);
+    const two = await add(second, "missing note", "project").finally(() =>
+      second.close(),
+    );
+    expect(existsSync(second.root)).toBe(false);
+    const ids = [one.id.split("/")[1], two.id.split("/")[1]].sort();
+    let cursor = {};
+    for (const id of ids) {
+      expect(
+        done(
+          await here.call("memory.projects", { ...cursor, limit: 1 }, agent),
+        ),
+      ).toEqual({
+        projects: [
+          {
+            id,
+            name: "app",
+            current: false,
+            reachable: id === one.id.split("/")[1],
+            hint: "Multiple projects share this name. Use the project id.",
+          },
+        ],
+        next: `app!${id}`,
+      });
+      cursor = { cursor: `app!${id}` };
+    }
+    expect(
+      done(await here.call("memory.projects", { ...cursor, limit: 1 }, agent)),
+    ).toEqual({
+      projects: [
+        {
+          id: own.id.split("/")[1],
+          name: "zeta",
+          current: true,
+          reachable: true,
+        },
+      ],
+    });
+  } finally {
+    await first.close();
+    await here.close();
+  }
+}, 60_000);
+
+for (const failure of ["corrupt", "locked", "unreadable"]) {
+  const chmodHasNoEffect =
+    process.platform === "win32" || process.getuid?.() === 0;
+  test.skipIf(failure === "unreadable" && chmodHasNoEffect)(
+    `integration: projects isolate a ${failure} store`,
+    async () => {
+      const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+      const peer = await openHarness(["memory"], POLICY, {
+        deviceRoot: here.deviceRoot,
+        project: "app",
+      });
+      const path = join(peer.root, ".forge", "state.sqlite");
+      let lock: Database | undefined;
+      try {
+        await add(here, "here", "project");
+        await add(peer, "there", "project");
+        if (failure === "corrupt") {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "not sqlite", { mode: 0o600 });
+        } else if (failure === "locked") {
+          renameSync(path, path + ".old");
+          copyFileSync(path + ".old", path);
+          lock = new Database(path);
+          lock.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+        } else chmodSync(path, 0);
+        const start = performance.now();
+        const response = await here.call("memory.projects", {}, agent);
+        expect(performance.now() - start).toBeLessThan(1500);
+        const result = done(response) as { projects: unknown[] };
+        expect(JSON.stringify(result)).not.toMatch(
+          /[/\\]|sqlite|EACCES|permission denied/i,
+        );
+        expect(result.projects).toMatchObject([
+          { name: "app", reachable: false },
+          { name: "zeta", reachable: true },
+        ]);
+      } finally {
+        lock?.close();
+        if (failure === "unreadable" && existsSync(path))
+          chmodSync(path, 0o600);
+        await peer.close();
+        await here.close();
+      }
+    },
+    60_000,
+  );
+}
+
+test("integration: projects still lists the others when the current store is damaged", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const peer = await openHarness(["memory"], POLICY, {
+    deviceRoot: here.deviceRoot,
+    project: "app",
+  });
+  const path = join(here.root, ".forge", "state.sqlite");
+  try {
+    await add(here, "here", "project");
+    await add(peer, "there", "project");
+    renameSync(path, path + ".old");
+    writeFileSync(path, "not sqlite", { mode: 0o600 });
+    expect(done(await here.call("memory.projects", {}, agent))).toMatchObject({
+      projects: [
+        { name: "app", current: false, reachable: true },
+        { name: "zeta", current: true, reachable: false },
+      ],
+    });
+  } finally {
+    await peer.close();
+    await here.close();
+  }
+}, 60_000);
+
+test("integration: projects resume after insertions and deletions before the cursor", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const peer = async (project: string) => {
+    const h = await openHarness(["memory"], POLICY, {
+      deviceRoot: here.deviceRoot,
+      project,
+    });
+    try {
+      return projectOf((await add(h, "note", "project")).id);
+    } finally {
+      await h.close();
+    }
+  };
+  try {
+    await add(here, "here", "project");
+    const id = await peer("bee");
+    await peer("cat");
+    const first = done(
+      await here.call("memory.projects", { limit: 1 }, agent),
+    ) as { next: string };
+    await peer("ant");
+    const second = done(
+      await here.call(
+        "memory.projects",
+        { cursor: first.next, limit: 1 },
+        agent,
+      ),
+    ) as { next: string; projects: unknown[] };
+    expect(second.projects).toMatchObject([{ name: "cat" }]);
+    const device = LocalState.deviceRecords(here.deviceRoot);
+    try {
+      const owner = (await device.open(true))!;
+      const entry = owner.get("forge/core-projects", `project/${id}`)!;
+      owner.delete(
+        "forge/core-projects",
+        entry.key,
+        { kind: "human", id: "tester" },
+        { expectRevision: entry.revision },
+      );
+    } finally {
+      await device.close();
+    }
+    expect(
+      done(await here.call("memory.projects", { cursor: second.next }, agent)),
+    ).toMatchObject({ projects: [{ name: "zeta" }] });
+  } finally {
+    await here.close();
   }
 }, 60_000);

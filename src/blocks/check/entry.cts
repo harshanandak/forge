@@ -1,7 +1,15 @@
 import type { CryptoService, CatalogServices } from "./services.ts";
-declare const fail: (code: string, message: string) => never;
-function failure(code: string, message: string): never {
-  if (typeof fail === "function") return fail(code, message);
+declare const fail: (
+  code: string,
+  message: string,
+  details?: { repair: string },
+) => never;
+function failure(
+  code: string,
+  message: string,
+  details?: { repair: string },
+): never {
+  if (typeof fail === "function") return fail(code, message, details);
   throw Object.assign(new Error(`${code}: ${message}`), { code });
 }
 function copy<T>(value: T): T {
@@ -210,6 +218,74 @@ function verify(
     return false;
   const { digest: stored, ...body } = value;
   return value.inputsDigest === expected && stored === digest(body, crypto);
+}
+
+type ReceiptSummary = {
+  readonly id: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly checkedAt: string;
+  readonly reason?: string;
+  readonly checked: readonly {
+    readonly name: string;
+    readonly status: string;
+  }[];
+};
+function compareReceipts(a: ReceiptSummary, b: ReceiptSummary): number {
+  return (
+    Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
+    Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
+    b.id.localeCompare(a.id)
+  );
+}
+function rejectingReceipt(receipt: ReceiptSummary): boolean {
+  return (
+    receipt.status !== "PASS" ||
+    (receipt.reason?.startsWith("TRACKED_INPUTS_DIRTY:") ?? false)
+  );
+}
+function newestRejectingReceipt(
+  candidates: readonly ReceiptSummary[],
+  checkNames: readonly string[] | null,
+): ReceiptSummary | undefined {
+  const sorted = [...candidates].sort(compareReceipts);
+  if (checkNames === null || checkNames.length === 0) {
+    const newest = sorted[0];
+    return newest !== undefined && rejectingReceipt(newest)
+      ? newest
+      : undefined;
+  }
+  const rejecting = checkNames
+    .map((name) =>
+      sorted.find((receipt) =>
+        receipt.checked.some((check) => check.name === name),
+      ),
+    )
+    .filter(
+      (receipt): receipt is ReceiptSummary =>
+        receipt !== undefined && rejectingReceipt(receipt),
+    )
+    .sort(compareReceipts);
+  return rejecting[0];
+}
+function newestBlockingReceipt(
+  presented: ReceiptSummary,
+  candidates: readonly ReceiptSummary[],
+): ReceiptSummary | undefined {
+  const names = [...new Set(presented.checked.map((check) => check.name))];
+  const sameSubject = candidates.filter(
+    (receipt) =>
+      receipt.subject.toLowerCase() === presented.subject.toLowerCase(),
+  );
+  const blocker = newestRejectingReceipt(
+    sameSubject,
+    names.length ? names : null,
+  );
+  return blocker !== undefined &&
+    blocker.id !== presented.id &&
+    compareReceipts(blocker, presented) < 0
+    ? blocker
+    : undefined;
 }
 
 function blank(
@@ -516,7 +592,9 @@ function createCheck(
         frozenInput.checks,
       );
       validateBudgets(budgetConfig);
-      const before = structuredClone(await services.snapshot());
+      const { trackedFiles, ...before } = structuredClone(
+        await services.snapshot(),
+      );
       active();
       const declarations = names.map((name) => {
         const command = Object.hasOwn(frozenConfig.commands, name)
@@ -696,13 +774,20 @@ function createCheck(
       const changed =
         before.head !== after.head || before.filesDigest !== after.filesDigest;
       const inputs = frozenConfig.inputs.map((path) => path.toLowerCase());
+      const eligiblePath = (path: string) =>
+        path !== ".forge/config.yaml" || inputs.includes(path);
       const dirtyPaths = [
         ...new Set([...(before.dirtyPaths ?? []), ...(after.dirtyPaths ?? [])]),
       ]
-        .filter(
-          (path) => path !== ".forge/config.yaml" || inputs.includes(path),
-        )
+        .filter(eligiblePath)
         .sort();
+      const changedFile = Object.keys(trackedFiles ?? {}).find(
+        (path) =>
+          eligiblePath(path) &&
+          trackedFiles?.[path] !== after.trackedFiles?.[path],
+      );
+      if (changedFile && !dirtyPaths.includes(changedFile))
+        dirtyPaths.unshift(changedFile);
       const status = changed ? "INCOMPLETE" : aggregate(runs);
       let reason = changed
         ? "Project inputs changed while checks ran"
@@ -1050,33 +1135,19 @@ async function gate(
     });
     const current = verified
       .filter((value) => value.subject === head)
-      .sort(
-        (a, b) =>
-          Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-          Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
-          b.id.localeCompare(a.id),
-      );
+      .sort(compareReceipts);
     const passing = current.filter((value) => value.status === "PASS");
     const receiptChecks = config.gate?.receiptChecks ?? [];
-    const latest = receiptChecks.length
-      ? receiptChecks.map((name) =>
-          current.find((value) =>
-            value.checked.some((check) => check.name === name),
-          ),
-        )
-      : [current[0]];
-    const rejected = latest.find(
-      (value) =>
-        value &&
-        (value.status !== "PASS" ||
-          value.reason.startsWith("TRACKED_INPUTS_DIRTY:")),
+    const rejected = newestRejectingReceipt(
+      current,
+      receiptChecks.length ? receiptChecks : null,
     );
     if (rejected)
       refuse(
-        rejected.reason.startsWith("TRACKED_INPUTS_DIRTY:")
+        rejected.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
           ? "TRACKED_INPUTS_DIRTY"
           : "RECEIPT_NOT_PASS",
-        rejected.reason,
+        rejected.reason ?? rejected.status,
       );
     const eligible = passing.filter(
       (value) =>
@@ -1088,11 +1159,7 @@ async function gate(
           ),
         ),
     );
-    eligible.sort(
-      (a, b) =>
-        Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-        b.id.localeCompare(a.id),
-    );
+    eligible.sort(compareReceipts);
     receipt = rejected ? undefined : eligible[0]?.id;
     if (!hostedHead && !receipt && !rejected) {
       const code = !candidates.length
@@ -1321,16 +1388,22 @@ async function gate(
         "UNRESOLVED_THREADS",
         `${unresolvedThreads} unresolved review thread(s)`,
       );
-    const filePages: unknown = JSON.parse(
+    const compareJq =
+      '{status, base_commit: {sha: .base_commit.sha}} + (if has("files") then {files: (.files | if type == "array" then map({filename, status} + (if has("previous_filename") then {previous_filename} else {} end)) else . end)} else {} end)';
+    const filePages: unknown = (
       await gh([
         "api",
         `repos/${repository[2]}/${repository[3]}/compare/${pr.baseRefOid}...${head}?per_page=100`,
         "--paginate",
-        "--slurp",
         "--hostname",
         repository[1]!,
-      ]),
-    );
+        "--jq",
+        compareJq,
+      ])
+    )
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as unknown);
     if (!Array.isArray(filePages) || filePages.length === 0) invalid();
     const filenames = new Set<string>();
     for (const [index, page] of filePages.entries()) {
@@ -1879,6 +1952,37 @@ function checksAtHead(pages: unknown[], head: string) {
   return [checks, checks.filter((check) => check.required)] as const;
 }
 
+type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
+  Record<"p" | "c", boolean> &
+  Record<"f" | "i", string[]> & { n: number };
+function readCursor(token: string): Cursor {
+  const invalid = (): never =>
+    failure(
+      "INPUT_INVALID",
+      "Invalid pull request state cursor. Run pr.state again without since.",
+    );
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(watchToken(token, true));
+  } catch {
+    invalid();
+  }
+  const strings = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (
+    !isRecord(parsed) ||
+    !(["r", "h", "t", "v", "u"] as const).every(
+      (key) => typeof parsed[key] === "string",
+    ) ||
+    !(["p", "c"] as const).every((key) => typeof parsed[key] === "boolean") ||
+    !(["f", "i"] as const).every((key) => strings(parsed[key])) ||
+    !integer(parsed.n) ||
+    parsed.n < 0
+  )
+    invalid();
+  return parsed as Cursor;
+}
 async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
   const address =
@@ -1888,6 +1992,8 @@ async function prState(args: Call<PrStateInput>) {
   const number = address?.number ?? input.pr;
   if (number === undefined)
     failure("INPUT_INVALID", "Expected a pull request.");
+  const previous =
+    input.since === undefined ? undefined : readCursor(input.since);
   const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
   const selected = services.environment.select([
     ...args.config.environment,
@@ -1910,7 +2016,11 @@ async function prState(args: Call<PrStateInput>) {
     limit = Infinity,
   ): Promise<T> {
     const executable = services.process.resolve("gh", env);
-    if (executable.kind !== "resolved") throw new Error("gh unavailable");
+    if (executable.kind !== "resolved")
+      failure(
+        "UNAVAILABLE",
+        "GitHub CLI unavailable. Install gh and run gh auth status.",
+      );
     const result = await services.process.run(executable, argv, {
       cwd: services.files.root,
       env,
@@ -1927,8 +2037,30 @@ async function prState(args: Call<PrStateInput>) {
       /^no (?:required )?checks reported on the '[^\r\n]*' branch\r?\n?$/;
     const absent = checks && !result.stdout && empty.test(result.stderr);
     if (absent && result.exitCode === 1) return [] as T;
-    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1))
-      throw new Error("GitHub read failed");
+    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1)) {
+      if (
+        !address &&
+        /no (?:git )?remotes? (?:found|configured)/i.test(result.stderr)
+      )
+        failure("INPUT_INVALID", "This project has no Git remote.", {
+          repair: `Run git remote add origin <repository-url> or use forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+        });
+      if (
+        !address &&
+        /none of the git remotes|not a git repository/i.test(result.stderr)
+      )
+        failure(
+          "INPUT_INVALID",
+          "GitHub CLI could not identify the repository.",
+          {
+            repair: `Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+          },
+        );
+      failure(
+        "UNAVAILABLE",
+        "GitHub read failed. Run gh auth status and check the pull request with gh pr view.",
+      );
+    }
     if (argv.includes("--paginate"))
       return result.stdout
         .split("\n")
@@ -1966,14 +2098,11 @@ async function prState(args: Call<PrStateInput>) {
     mismatch();
   const [, , host, owner, repo] = pr.url!.split("/");
   const hash = (v: unknown) => services.crypto.sha256(JSON.stringify(v));
-  type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
-    Record<"p" | "c", boolean> &
-    Record<"f" | "i", string[]> & { n: number };
-  const previous = input.since
-    ? (JSON.parse(watchToken(input.since, true)) as Cursor)
-    : undefined;
   if (previous && previous.r !== hash(pr.url))
-    throw new Error("Wrong pull request");
+    failure(
+      "INPUT_INVALID",
+      "Pull request state cursor belongs to another pull request. Run pr.state again without since.",
+    );
   const old = previous?.h === pr.head ? previous : undefined;
   const checkArgs = ["pr", "checks", String(number), "--json", "name,bucket"];
   const paging = ["--hostname", host!, "--paginate", "--jq"];
@@ -2351,6 +2480,7 @@ module.exports = {
   canonical,
   digest,
   verify,
+  newestBlockingReceipt,
   validateBudgets,
   runTimeoutMs,
   finalizationTimeoutMs,

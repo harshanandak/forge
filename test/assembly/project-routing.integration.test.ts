@@ -17,6 +17,7 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runLocalCli } from "../local-cli.ts";
 import { copySeededRoot } from "../seed-copy.ts";
 import { removeQuietly, spawnBudget } from "../spawn-budget.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
 const config = JSON.stringify({
@@ -102,7 +103,13 @@ function fixture() {
   const a = join(sandbox, "project-a");
   const b = join(sandbox, "project-b");
   function git(cwd: string, ...args: string[]) {
-    return budget.run("git " + args.join(" "), "git", args, { cwd, env }, 0);
+    return budget.run(
+      "git " + args.join(" "),
+      "git",
+      [...NO_BACKGROUND_WORKTREE_PRUNE, ...args],
+      { cwd, env },
+      0,
+    );
   }
   function project(root: string, origin: string) {
     mkdirSync(root, { recursive: true });
@@ -272,7 +279,7 @@ for (const fault of ["config", "store"] as const) {
           fault === "config"
             ? {
                 code: "INPUT_INVALID",
-                retry: "reconcile_first",
+                retry: "never",
                 reconcileWith: "config.show",
               }
             : { code: "UNAVAILABLE", retry: "never" },

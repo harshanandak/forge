@@ -1,8 +1,9 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { packedReportFixture } from "../packed-fixtures.ts";
+import { removeSharedNode } from "../shared-node.ts";
 import {
   jsonLines,
   seedSenderDevice,
@@ -12,6 +13,7 @@ import {
 } from "../sender/sender-packed.fixture.ts";
 
 setDefaultTimeout(30_000);
+afterAll(removeSharedNode, 60_000);
 const windows = process.platform === "win32";
 const hostFixture = join(import.meta.dirname, "host.mjs");
 async function runHost(f: ReturnType<typeof packedReportFixture>) {

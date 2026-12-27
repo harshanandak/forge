@@ -1,3 +1,4 @@
+import { privateLocation } from "../src/adapters/fs/private-location.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { gitExecutable } from "./git-executable.ts";
 import { randomUUID } from "node:crypto";
@@ -20,10 +21,7 @@ import { cloudBinding } from "../src/assembly/cloud-binding.ts";
 import type { openBoundRunner } from "./lane-control.ts";
 
 export function refuseBoundRunner(root: string) {
-  const binding = cloudBinding(
-    root,
-    process.env.HOME ?? process.env.USERPROFILE,
-  );
+  const binding = cloudBinding(root, privateLocation(process.env));
   if (binding.kind === "bound")
     throw new Error(
       "Bound lane dispatch requires the fresh control boundary in PR 2b.",
@@ -585,8 +583,8 @@ export async function laneRun(
     if (!lane) throw new Error(`no active lane for ${id}; use start first`);
     const classification = laneTier(lane.worktree),
       attached =
-        cloudBinding(lane.worktree, process.env.HOME ?? process.env.USERPROFILE)
-          .kind === "bound";
+        cloudBinding(lane.worktree, privateLocation(process.env)).kind ===
+        "bound";
     tier = classification.tier;
     unlock = context.lock(id);
     interruptLaneRuns(context.common, id);

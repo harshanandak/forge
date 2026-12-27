@@ -140,3 +140,145 @@ test("Board read requests acquire only the reader stores, and writes only the wr
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+for (const existing of [false, true]) {
+  test(`Board authority refusal preserves registry (existing=${existing})`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-board-registration-"));
+    const base = createSqliteStore(tmpdir());
+    const deviceState = new LocalState(":memory:", base);
+    let bound = false;
+    const check = () => {
+      if (bound) throw new Error("cloud binding published");
+    };
+    const projectState = new LocalState(
+      ":memory:",
+      base,
+      undefined,
+      undefined,
+      undefined,
+      check,
+      undefined,
+      () =>
+        Promise.resolve({
+          enter(verify) {
+            verify();
+            return () => {};
+          },
+          close() {},
+        }),
+    );
+    const device = await deviceState.acquire(true);
+    const project = await projectState.acquire(true);
+    try {
+      const actor = { kind: "agent", id: "board" } as const;
+      const id = "0123456789abcdef";
+      const namespace = "forge/core-projects";
+      const key = "project/" + id;
+      project.value!.put("forge/core-project", "identity", { id }, actor, {
+        expectRevision: 0,
+      });
+      if (existing)
+        device.value!.put(namespace, key, { name: "old", root }, actor, {
+          expectRevision: 0,
+        });
+      const before = device.value!.get(namespace, key);
+      let checks = 0;
+      const store = boardStore({
+        root,
+        stateRoot: root,
+        deviceState,
+        projectState,
+        requestId: "registration",
+        beforeRegistration() {
+          check();
+          if (++checks === 2) bound = true;
+        },
+      });
+      const write = () =>
+        store(true, actor, new AbortController().signal, (state) =>
+          state!.put("message", {}, { expectRevision: 0 }),
+        );
+      await expect(write()).rejects.toThrow("cloud binding published");
+      expect(device.value!.get(namespace, key)).toEqual(before);
+      bound = false;
+      await write();
+      expect(device.value!.get(namespace, key)?.revision).toBe(
+        existing ? 2 : 1,
+      );
+    } finally {
+      await device.close();
+      await project.close();
+      await deviceState.close();
+      await projectState.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+}
+
+test.each(["another registration", "a new cloud binding"])(
+  "a saved Board write keeps its result when %s stops device registration",
+  async (cause) => {
+    const root = mkdtempSync(join(tmpdir(), "forge-board-registration-"));
+    const base = createSqliteStore(tmpdir());
+    const deviceState = new LocalState(":memory:", base);
+    const projectState = new LocalState(":memory:", base);
+    const device = await deviceState.acquire(true);
+    const project = await projectState.acquire(true);
+    try {
+      const actor = { kind: "agent", id: "board" } as const;
+      const id = "0123456789abcdef";
+      project.value!.put("forge/core-project", "identity", { id }, actor, {
+        expectRevision: 0,
+      });
+      const notes: string[] = [];
+      let bound = false;
+      const store = boardStore(
+        {
+          root,
+          stateRoot: root,
+          deviceState,
+          projectState,
+          requestId: "registration",
+          beforeRegistration() {
+            if (bound) throw new Error("cloud binding published");
+          },
+        },
+        undefined,
+        (warning) => notes.push(warning.message),
+      );
+      const saved = await store(
+        true,
+        actor,
+        new AbortController().signal,
+        (state) => {
+          const message = state!.put("message", {}, { expectRevision: 0 });
+          if (cause === "a new cloud binding") bound = true;
+          else
+            device.value!.put(
+              "forge/core-projects",
+              `project/${id}`,
+              { name: "other", root: join(root, "elsewhere") },
+              actor,
+              { expectRevision: 0 },
+            );
+          return message;
+        },
+      );
+      expect(saved.revision).toBe(1);
+      if (bound)
+        expect(
+          device.value!.get("forge/core-projects", `project/${id}`),
+        ).toBeUndefined();
+      expect(notes).toEqual([
+        "The Board operation was saved, but this project could not be registered on this device. The next Board write tries again.",
+      ]);
+    } finally {
+      await device.close();
+      await project.close();
+      await deviceState.close();
+      await projectState.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);

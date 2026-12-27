@@ -90,6 +90,7 @@ test("scoped CLI help includes the built-in catalog declarations", async () => {
             ? [
                 { op: "catalog.describe" },
                 { op: "catalog.list" },
+                { op: "catalog.search" },
                 { op: "catalog.call" },
               ]
             : [{ op: "catalog.list" }],
@@ -133,6 +134,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     status: "INCOMPLETE" as const,
   };
   const catalog = fakeCatalog([entry], refusal);
+  const displayed = {
+    ...refusal,
+    error: { ...refusal.error, disposition: { retry: "unsafe" as const } },
+  };
   expect((await runCli(catalog, ["--help"])).stdout).not.toContain(entry.op);
   expect((await runCli(catalog, ["catalog.list"])).stdout).not.toContain(
     entry.op,
@@ -163,10 +168,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     error: { code: "UNKNOWN_COMMAND" },
   });
   expect(await handlers.callTool("catalog_call", { op: entry.op })).toEqual(
-    refusal,
+    displayed,
   );
   expect((await runCli(catalog, [entry.op, "--input", "{}"])).envelope).toEqual(
-    refusal,
+    displayed,
   );
   expect(
     (
@@ -176,7 +181,7 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
         JSON.stringify({ op: entry.op }),
       ])
     ).envelope,
-  ).toEqual(refusal);
+  ).toEqual(displayed);
   expect(catalog.calls).toHaveLength(3);
 }, 30_000);
 
@@ -322,9 +327,13 @@ test("05538ad7: failures retain their full envelope and contract exit, batches s
     const mcp = await createMcpHandlers(catalog).callTool("sample_echo", {
       value: "x",
     });
-    expect(JSON.parse(cli.stdout)).toEqual(answer);
-    expect(hook.envelope).toEqual(answer);
-    expect(mcp).toEqual(answer);
+    const displayed = {
+      ...answer,
+      error: { ...answer.error, disposition: { retry: "unsafe" as const } },
+    };
+    expect(JSON.parse(cli.stdout)).toEqual(displayed);
+    expect(hook.envelope).toEqual(displayed);
+    expect(mcp).toEqual(displayed);
     expect(cli.exitCode).toBe(exit);
     expect(hook.exitCode).toBe(exit);
     expect(exitCode(answer)).toBe(exit);
@@ -465,3 +474,199 @@ for (const transport of ["mcp", "unadmitted-cli"] as const) {
     expect(catalog.calls).toHaveLength(0);
   }, 30_000);
 }
+
+test("catalog_search finds an operation beyond the MCP budget and catalog_call runs it", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.alpha"),
+    {
+      ...candidate("sample.zeta"),
+      docs: {
+        title: "Archive widget",
+        summary: "Archive stale widgets cleanly.\nExtra detail.",
+        description: "Supports dry-run archival for custom blocks.",
+      },
+    },
+  ]);
+  const handlers = createMcpHandlers(catalog, { budget: 1 });
+  expect(handlers.listTools().map((tool) => tool.name)).not.toContain(
+    "sample_zeta",
+  );
+  const searched = await handlers.callTool("catalog_search", {
+    query: "archive widgets",
+    limit: 5,
+  });
+  expect(searched).toMatchObject({
+    ok: true,
+    op: "catalog.search",
+    result: [
+      {
+        op: "sample.zeta",
+        summary: "Archive stale widgets cleanly.",
+        effects: [],
+        call: 'catalog.call { op: "sample.zeta" }',
+      },
+    ],
+  });
+  const first = (searched?.ok ? searched.result : []) as Array<{
+    op: string;
+    inputSchema?: unknown;
+  }>;
+  expect(first[0]?.inputSchema).toBeUndefined();
+  expect(
+    await handlers.callTool("catalog_call", {
+      op: first[0]!.op,
+      input: { value: "ran" },
+    }),
+  ).toMatchObject({
+    ok: true,
+    op: "sample.zeta",
+    result: { value: "ran" },
+  });
+}, 30_000);
+
+test("catalog_search names catalog commands directly because catalog_call refuses them", async () => {
+  const handlers = createMcpHandlers(fakeCatalog([]), { budget: 0 });
+  const searched = await handlers.callTool("catalog_search", {
+    query: "catalog",
+    limit: 20,
+  });
+  const found = (
+    (searched?.ok ? searched.result : []) as Array<{ op: string; call: string }>
+  ).filter((item) => item.op.startsWith("catalog."));
+  expect(found.map((item) => item.op).sort()).toEqual([
+    "catalog.call",
+    "catalog.describe",
+    "catalog.list",
+    "catalog.search",
+  ]);
+  for (const item of found) {
+    expect(item.call).toBe(item.op);
+    expect(
+      await handlers.callTool("catalog_call", { op: item.op, input: {} }),
+    ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+  }
+}, 30_000);
+
+test("catalog_search enforces visibility, readOnly, caller and admission rules", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.allowed"),
+    candidate("sample.hidden"),
+    {
+      ...candidate("sample.mutating"),
+      declaration: {
+        ...candidate("sample.mutating").declaration,
+        effects: ["sample:write"],
+      },
+    },
+    candidate("sample.private", { callers: ["human"] }),
+    { ...candidate("sample.unadmitted"), admitted: false },
+  ]);
+  const exposed = createMcpHandlers(catalog, {
+    expose: ["sample.allowed", "sample.mutating", "sample.private"],
+    readOnly: true,
+  });
+  const searched = await exposed.callTool("catalog_search", {
+    query: "sample",
+    limit: 20,
+  });
+  const ops = (
+    (searched?.ok ? searched.result : []) as Array<{ op: string }>
+  ).map((item) => item.op);
+  expect(ops).toContain("sample.allowed");
+  expect(ops).not.toContain("sample.hidden");
+  expect(ops).not.toContain("sample.mutating");
+  expect(ops).not.toContain("sample.private");
+  expect(ops).not.toContain("sample.unadmitted");
+  const listResult = await exposed.callTool("catalog_list", {});
+  const listedOps = new Set(
+    ((listResult?.ok ? listResult.result : []) as Array<{ op: string }>).map(
+      (item) => item.op,
+    ),
+  );
+  for (const op of ops) expect(listedOps.has(op)).toBe(true);
+}, 30_000);
+
+test("catalog_search refuses empty queries, returns empty on no match, caps output and ranks deterministically", async () => {
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    ...candidate(`sample.item-${String(i).padStart(2, "0")}`),
+    docs: {
+      title: `Item ${i}`,
+      summary: "Widget batch helper.",
+      ...(i === 12 ? { description: "Matches zebra token in docs." } : {}),
+    },
+  }));
+  const catalog = fakeCatalog([
+    ...many,
+    {
+      ...candidate("custom.renamed"),
+      declaredOp: "vendor.special",
+      docs: {
+        title: "Custom helper",
+        summary: "Handles custom block task.",
+      },
+    },
+  ]);
+  const handlers = createMcpHandlers(catalog, { budget: 0 });
+  for (const query of ["", "   "]) {
+    expect(await handlers.callTool("catalog_search", { query })).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+  }
+  expect(
+    await handlers.callTool("catalog_search", { query: "nonexistentzzz" }),
+  ).toMatchObject({
+    ok: true,
+    op: "catalog.search",
+    result: [],
+  });
+  expect(
+    await handlers.callTool("catalog_search", { query: "!!!" }),
+  ).toMatchObject({
+    ok: true,
+    op: "catalog.search",
+    result: [],
+  });
+  const docMatch = await handlers.callTool("catalog_search", {
+    query: "zebra",
+  });
+  expect(
+    ((docMatch?.ok ? docMatch.result : []) as Array<{ op: string }>).map(
+      (item) => item.op,
+    ),
+  ).toEqual(["sample.item-12"]);
+  const declaredMatch = await handlers.callTool("catalog_search", {
+    query: "vendor",
+  });
+  expect(declaredMatch).toMatchObject({
+    ok: true,
+    result: [
+      {
+        op: "custom.renamed",
+        declaredOp: "vendor.special",
+      },
+    ],
+  });
+  const cappedDefault = await handlers.callTool("catalog_search", {
+    query: "widget",
+  });
+  expect(
+    (cappedDefault?.ok ? cappedDefault.result : []) as unknown[],
+  ).toHaveLength(10);
+  const cappedMax = await handlers.callTool("catalog_search", {
+    query: "widget",
+    limit: 20,
+  });
+  expect((cappedMax?.ok ? cappedMax.result : []) as unknown[]).toHaveLength(20);
+  expect(
+    await handlers.callTool("catalog_search", { query: "widget", limit: 21 }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  const secondRun = await handlers.callTool("catalog_search", {
+    query: "widget",
+    limit: 20,
+  });
+  expect(secondRun).toEqual(cappedMax);
+}, 30_000);

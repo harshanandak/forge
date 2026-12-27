@@ -1,5 +1,5 @@
 import type { McpCandidate } from "../contract/mcp.ts";
-import { cliWords, flagName } from "../contract/naming.ts";
+import { cliWords, inputFlag } from "../contract/naming.ts";
 import { renderExample } from "../contract/example.ts";
 import { record } from "./dispatch.ts";
 
@@ -61,17 +61,19 @@ function synopsis(entry: McpCandidate): string {
   const schema = entry.argumentSchema ?? entry.inputSchema;
   const required = Array.isArray(schema.required) ? schema.required : [];
   const positional = entry.declaration.args ?? [];
+  const words = cliWords(entry.op) ?? [entry.op];
+  const flagged = required.filter(
+    (key): key is string =>
+      typeof key === "string" && !positional.includes(key),
+  );
+  if (flagged.some((key) => inputFlag(key) === undefined))
+    return [...words, "--input <JSON>"].join(" ");
   return [
-    ...(cliWords(entry.op) ?? [entry.op]),
+    ...words,
     ...positional.map((key) =>
       required.includes(key) ? `<${key}>` : `[${key}]`,
     ),
-    ...required
-      .filter(
-        (key): key is string =>
-          typeof key === "string" && !positional.includes(key),
-      )
-      .map((key) => `--${flagName(key)} <${key}>`),
+    ...flagged.map((key) => `--${inputFlag(key)} <${key}>`),
   ].join(" ");
 }
 
@@ -93,12 +95,13 @@ export function renderHelp(
   op?: string,
   coreNouns?: readonly string[],
   rootDescription?: string,
+  note?: string,
 ): string {
   const lines = [
     ...(op === undefined && rootDescription !== undefined
       ? [rootDescription, ""]
       : []),
-    `Usage: forge${op === undefined ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
+    `Usage: forge${op === undefined || entries.length === 0 ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];
   if (op === undefined) {
@@ -136,17 +139,30 @@ export function renderHelp(
               ? property.description.replace(/\s+/g, " ").trim()
               : `Set ${key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}.`;
           const argument =
-            property?.["x-cli-switch"] === true
+            property?.const === true || property?.["x-cli-switch"] === true
               ? ""
               : ` <${schemaType(value)}>`;
+          const flag = inputFlag(key);
+          const name = flag === undefined ? key : `--${flag}`;
+          const how =
+            flag !== undefined
+              ? ""
+              : entry.declaration.args?.includes(key)
+                ? ", positional"
+                : ", --input only";
           lines.push(
-            `  --${flagName(key)}${argument} (${required.includes(key) ? "required" : "optional"})  ${meaning}`,
+            `  ${name}${argument} (${required.includes(key) ? "required" : "optional"}${how})  ${meaning}`,
           );
         }
       }
       lines.push("");
     }
-    if (entries.length === 0) lines.push("  No matching commands.", "");
+    if (entries.length === 0)
+      lines.push(
+        "  No matching commands.",
+        ...(note === undefined ? [] : [`  ${note}`]),
+        "",
+      );
     else if (!op.endsWith("."))
       lines.push(
         "Use existing records and files in examples; read current ids and revisions first.",

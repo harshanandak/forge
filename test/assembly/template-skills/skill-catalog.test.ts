@@ -12,8 +12,10 @@ import { join } from "node:path";
 import {
   renderSkillCatalog,
   syncSkills,
+  type TemplateSkills,
 } from "../../../src/assembly/skills.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { GENERATED_MARKER } from "../../../src/surface/skills.ts";
 import { candidate } from "../../surface/fixtures/catalog.ts";
 
 test("renders the same skill bytes as a fresh sync", () => {
@@ -66,31 +68,84 @@ test("renders the same skill bytes as a fresh sync", () => {
   }
 }, 30_000);
 
-test("catalog refuses a companion name that would split its ownership entry", () => {
+function withCompanion(
+  name: string,
+  run: (root: string, templates: TemplateSkills) => void,
+): void {
   const root = mkdtempSync(join(tmpdir(), "forge-skill-catalog-name-"));
   try {
     const source = join(root, "tpl", "skills", "review");
     mkdirSync(source, { recursive: true });
     const frontmatter = '---\nname: review\ndescription: "Review."\n---\n';
     writeFileSync(join(source, "SKILL.md"), frontmatter);
-    writeFileSync(join(source, "notes, appendix.txt"), "notes");
-    const templates = {
+    writeFileSync(join(source, name), "notes");
+    run(root, {
       sources: [{ root, file: "tpl/forge.template.json" }],
       values: undefined,
-    };
-    for (const render of [
-      () => syncSkills(root, [], undefined, undefined, templates),
-      () => renderSkillCatalog([], undefined, templates),
-    ]) {
-      try {
-        render();
-        throw new Error("Expected invalid companion path refusal");
-      } catch (error) {
-        expect(error).toBeInstanceOf(ForgeFailure);
-        expect(error).toMatchObject({ error: { code: "INPUT_INVALID" } });
-      }
-    }
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+}
+
+for (const name of [
+  "notes, appendix.txt",
+  "notes\u2028appendix.txt",
+  "notes\u2029appendix.txt",
+])
+  test(`sync and catalog refuse companion ${encodeURIComponent(name)} before writing`, () => {
+    withCompanion(name, (root, templates) => {
+      for (const { render, origin } of [
+        {
+          render: () => syncSkills(root, [], undefined, undefined, templates),
+          origin: ".agents/skills/review/SKILL.md",
+        },
+        {
+          render: () => renderSkillCatalog([], undefined, templates),
+          origin: "review/SKILL.md",
+        },
+      ]) {
+        let failure: unknown;
+        try {
+          render();
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure).toBeInstanceOf(ForgeFailure);
+        expect(failure).toMatchObject({
+          error: {
+            code: "INPUT_INVALID",
+            message: `Invalid companion path ${name} in ${origin}`,
+          },
+        });
+        expect(existsSync(join(root, ".agents"))).toBe(false);
+      }
+    });
+  }, 30_000);
+
+for (const name of ["draft$'.txt", "a$&b.txt", "$1.txt", "a$$b.txt"])
+  test(`companion ${name} is listed literally and syncs twice`, () => {
+    withCompanion(name, (root, templates) => {
+      const paths = [
+        ".agents/skills/review/SKILL.md",
+        `.agents/skills/review/${name}`,
+      ];
+      const sync = () => syncSkills(root, [], undefined, undefined, templates);
+      const first = sync();
+      expect(first.errors).toEqual([]);
+      expect([...first.written].sort()).toEqual([...paths].sort());
+      const skill = readFileSync(join(root, paths[0]!), "utf8");
+      const lines = skill.split("\n");
+      expect(lines[lines.indexOf(GENERATED_MARKER) + 1]).toBe(
+        `<!-- forge companions: ${name} -->`,
+      );
+      const second = sync();
+      expect(second.errors).toEqual([]);
+      expect(second.written).toEqual([]);
+      expect([...second.unchanged].sort()).toEqual([...paths].sort());
+      const rendered = renderSkillCatalog([], undefined, templates).find(
+        ({ path }) => path === "review/SKILL.md",
+      );
+      expect(new TextDecoder().decode(rendered?.bytes)).toBe(skill);
+    });
+  }, 30_000);

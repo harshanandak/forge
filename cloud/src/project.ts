@@ -1,3 +1,7 @@
+import { applyV3 } from "./v3-apply.ts";
+import { inventoryPageV3 } from "./v3-inventory.ts";
+import { authorize as authorizePublisher, publisher } from "./v3-publisher.ts";
+import { reserved, refused } from "./mirror/index.ts";
 // One Durable Object per project: Forge's state owner and lease contract behind four endpoints.
 //   POST claim    { subject, holder, ttlMs, requestId }
 //   POST renew    { subject, holder, generation, ttlMs, requestId }
@@ -16,7 +20,7 @@ import {
   type CommandRateLimiter,
 } from "./command-rate-limit.ts";
 import { safeErrorLog } from "./safe-log.ts";
-import { storageFailure } from "./storage-failure.ts";
+import { storageFailure, storageResponse } from "./storage-failure.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -68,6 +72,12 @@ import {
   type DurableStorage,
 } from "./store.ts";
 import {
+  checkStoredFormat,
+  formatStampedStorage,
+  storageFormatRefusal,
+  STORAGE_READER_VERSION,
+} from "./format-guard.ts";
+import {
   deviceCallbackProject,
   deviceProjectOf,
   deviceRoute,
@@ -88,6 +98,8 @@ import {
   MEMBER_ROLE,
   roleAllows,
   type DirectoryPort,
+  type DirectoryIdentity,
+  memberAllowed,
   type MemberRole,
 } from "./auth/directory.ts";
 import {
@@ -160,6 +172,7 @@ import {
   approverOf,
   authorize,
   authorizeToken,
+  isReservedDevice,
   issueToken,
   revokeToken,
   revokeTokensByApprover,
@@ -170,6 +183,8 @@ import {
   TOKEN_MIGRATION,
   TOKENS,
   tokenParts,
+  sha256,
+  carriesPublisher,
   bearer,
   wellFormed,
   ownedToken,
@@ -212,6 +227,7 @@ import {
   guardedCheckpoint,
   maintainV3,
   requestV3Growth,
+  storageLimitReporter,
   retentionNextAt,
 } from "./v3-maintenance.ts";
 import { exportV3 } from "./v3-export.ts";
@@ -226,7 +242,8 @@ import {
   restoreV3Object,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdActionOf, setV3Hold } from "./v3-hold.ts";
+import { HOLD_DEVICE_HEADER } from "../../src/contract/hold-placement.ts";
+import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -242,8 +259,10 @@ import {
 } from "./v3-seal.ts";
 import {
   admittedProjects,
+  idPrefixOf,
   isAdmitted,
   parseV3Projects,
+  isLocalSourceProject,
 } from "./v3-selector.ts";
 import {
   changedFrameText,
@@ -262,11 +281,14 @@ import {
 } from "./v3-push.ts";
 import {
   appendV3Frames,
+  withV3WritePolicy,
+  checkLocalSourceWrite,
   hasV2Data,
   hasV3Root,
   leaseV3,
   PROVISIONED,
   provisionV3,
+  PAGE_BYTES,
   publishV3,
   readV3GlobalControl,
   readV3Root,
@@ -383,10 +405,13 @@ export const STATUS: Record<string, number> = {
   QUOTA_EXHAUSTED: 503,
   RATE_LIMITED: 429,
   STORAGE_LIMIT_EXCEEDED: 503,
+  BATCH_TOO_LARGE: 413,
+  ISSUE_TOO_LARGE: 413,
   INPUT_CONFLICT: 409,
   WRONG_SCOPE: 403,
   APPROVAL_REQUIRED: 409,
   REVISION_CONFLICT: 409,
+  STALE_SNAPSHOT: 409,
   DUMP_TOO_LARGE: 413,
   DUMP_CHANGED: 409,
   RESTORE_INVALID_ROW: 400,
@@ -441,8 +466,11 @@ function deviceFields(input: Record<string, unknown>) {
       );
     approver = rawApprover;
   }
+  const device = text(input, "device");
+  if (isReservedDevice(device))
+    throw fail("INPUT_INVALID", "device label is reserved");
   return {
-    device: text(input, "device"),
+    device,
     session: optional(input, "session"),
     agent: optional(input, "agent"),
     harness: optional(input, "harness"),
@@ -475,8 +503,8 @@ function revokeV2Token(
       continue;
     if (
       db.get(
-        `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
-        [String(token.device), session.id, now],
+        `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>=?`,
+        [String(token.device), session.id, Date.parse(lease.expiresAt)],
       ) !== undefined
     )
       continue;
@@ -533,7 +561,6 @@ async function bounded(
   request: Request,
   max = MAX_BODY,
   code = "INPUT_INVALID",
-  strictUtf8 = false,
 ): Promise<string> {
   const tooBig = (): ForgeFailure => fail(code, `body is over ${max} bytes`);
   if (Number(request.headers.get("content-length")) > max) throw tooBig();
@@ -557,7 +584,7 @@ async function bounded(
   }
   const bytes = await new Blob(chunks).arrayBuffer();
   try {
-    return new TextDecoder("utf-8", { fatal: strictUtf8 }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw fail("INPUT_INVALID", "body must be valid UTF-8");
   }
@@ -588,8 +615,7 @@ export async function validateUpgrade(request: Request): Promise<void> {
     );
   if (
     request.method === "POST" &&
-    Object.keys(object(await bounded(request, 64, "INPUT_INVALID", true)))
-      .length !== 0
+    Object.keys(object(await bounded(request, 64))).length !== 0
   )
     throw fail("INPUT_INVALID", "Upgrade body must be an empty JSON object");
 }
@@ -761,6 +787,7 @@ const V3_CHECKPOINT_TABLES = [
   "cloud_v3_retired_pages",
 ];
 const V3_ROOTLESS_TABLES = [
+  "cloud_v3_publisher",
   V3_TOKENS,
   V3_APPROVALS,
   V3_APPROVAL_BROWSER,
@@ -769,9 +796,25 @@ const V3_ROOTLESS_TABLES = [
 ];
 const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
+const MEMBER_CACHE_LIMIT = 4096;
 const MEMBER_RECHECK_MS = 60_000;
-const ADMIN_ROUTE =
-  /^(devices|revoke|status|dump|export|restore(?:\/verify)?|upgrade|provision|invites(?:\/revoke)?|members(?:\/revoke)?)$/;
+export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
+  "devices",
+  "revoke",
+  "status",
+  "dump",
+  "export",
+  "restore",
+  "restore/verify",
+  "upgrade",
+  "invites",
+  "members",
+  "invites/revoke",
+  "members/revoke",
+  "provision",
+  "hold",
+  "publisher",
+]);
 
 type RuntimeSocketState = DurableState & {
   acceptWebSocket?: (socket: DurableSocket, tags: readonly string[]) => void;
@@ -860,6 +903,12 @@ export function syncCommitIssues(
     .map((number) => `${prefix}-${number}`);
 }
 
+const repliesTyped = (request: Request): boolean =>
+  isStatePath(request) ||
+  commandProject(request) !== undefined ||
+  mcpProject(request) !== undefined ||
+  feedbackBucketProject(request) !== undefined;
+
 export interface ProjectOptions {
   readonly commandRateLimit?: CommandRateLimitOptions;
   readonly clock?: () => number;
@@ -867,6 +916,7 @@ export interface ProjectOptions {
 
 export class Project {
   readonly #storage: DurableStorage;
+  readonly #format: number;
   readonly #commandRateLimit: CommandRateLimiter;
   readonly #clock: () => number;
   #opened: { db: SqlDatabase; owner: StateOwner } | undefined;
@@ -894,8 +944,16 @@ export class Project {
   readonly #ownProjects: readonly string[];
   readonly #memberCache = new Map<
     string,
-    { until: number; role: MemberRole | undefined }
+    {
+      until: number;
+      role: MemberRole | undefined;
+      started: number;
+      invalidated: number;
+    }
   >();
+  #memberSequence = 0;
+  readonly #membershipReads = createCommandRateLimiter();
+  #configuredOwner: string | undefined;
   #ownerApprover: Promise<string> | undefined;
   #v3Rearm = false;
   #probe:
@@ -922,7 +980,8 @@ export class Project {
     browser: DeviceBrowserOptions = {},
     options: ProjectOptions = {},
   ) {
-    this.#storage = ctx.storage;
+    this.#format = ctx.formatVersion ?? STORAGE_READER_VERSION;
+    this.#storage = formatStampedStorage(ctx.storage);
     this.#commandRateLimit = createCommandRateLimiter(options.commandRateLimit);
     this.#clock = options.clock ?? (() => Date.now());
     this.#limits = limitsFrom(env);
@@ -933,7 +992,7 @@ export class Project {
     this.#kmsFetch = ctx.kmsFetch;
     this.#objects = portableObjectStore(
       env,
-      ctx.storage,
+      this.#storage,
       () => this.#dekScope(),
       ctx.kmsFetch,
     );
@@ -942,6 +1001,11 @@ export class Project {
     this.#id = ctx.id;
     this.#selection = v3SelectionOf(this.#env, ctx.id);
     this.#ownProjects = ownProjectsOf(this.#env, ctx.id);
+    if (this.#env.FORGE_CLOUD_ID_PREFIXES !== undefined)
+      this.#env = {
+        ...this.#env,
+        FORGE_CLOUD_ID_PREFIX: idPrefixOf(this.#env, this.#ownProjects[0]),
+      };
     this.#sockets = ctx.sockets ?? runtimeSockets(ctx);
     this.#socketPair =
       ctx.socketPair ??
@@ -965,8 +1029,10 @@ export class Project {
   }
 
   async alarm(): Promise<void> {
+    if (reserved(this.#id?.name)) return;
     this.#probe = undefined;
     try {
+      if (!checkStoredFormat(this.#storage, this.#format).ok) return;
       const { root, stage } = this.#v3Data();
       await this.#loadRowCipher(root || stage, true);
       await this.#maintain();
@@ -996,7 +1062,16 @@ export class Project {
     if (!this.#selection.selected) return;
     this.#maintenanceAt = undefined;
     try {
+      const now = Date.now();
+      for (const socket of this.#sockets.open()) {
+        if (socket.readyState !== 1) continue;
+        const attachment = this.#readAttachment(socket);
+        if (!attachment) this.#closeSyncSocket(socket, "badFrame");
+        else if (attachment.expiresAt <= now)
+          this.#closeSyncSocket(socket, "expired");
+      }
       const { next } = await maintainV3({
+        image: this.#v3Image,
         db: writableStore(this.#storage),
         seal: this.#seal(),
         storage: this.#storage,
@@ -1038,9 +1113,9 @@ export class Project {
     }
   }
 
-  async #armV3WriteMaintenance(): Promise<void> {
+  async #armV3WriteMaintenance(): Promise<boolean> {
     try {
-      if (!this.#selection.selected || !this.#hasV3Root()) return;
+      if (!this.#selection.selected || !this.#hasV3Root()) return true;
       const at = await checkpointArmAt({
         db: writableStore(this.#storage),
         seal: this.#seal(),
@@ -1050,10 +1125,13 @@ export class Project {
         checkpointBucketsMax: this.#checkpointBucketsMax,
       });
       if (at !== null) await this.#armV3Maintenance(at);
+      return true;
     } catch {
-      return;
+      return false;
     }
   }
+
+  readonly #reportStorageLimit = storageLimitReporter();
 
   async #armV3Refusal(error: ForgeFailure): Promise<void> {
     try {
@@ -1065,6 +1143,7 @@ export class Project {
     const observed = error.error.observed;
     if (!isObject(observed)) return;
     const { dimension, buckets } = observed;
+    this.#reportStorageLimit(dimension, observed.limitBytes, Date.now());
     if (
       dimension !== "snapshot" &&
       dimension !== "bucket" &&
@@ -1317,7 +1396,63 @@ export class Project {
     )
       return false;
     this.#ownerApprover ??= approverOf({ issuer, subject });
-    return same(approver, await this.#ownerApprover);
+    this.#configuredOwner = await this.#ownerApprover;
+    return same(approver, this.#configuredOwner);
+  }
+
+  #revokeApprover(project: string, input: Record<string, unknown>) {
+    const hasId = input.id !== undefined,
+      hasApprover = input.approver !== undefined;
+    if (hasId === hasApprover)
+      throw fail("INPUT_INVALID", "Exactly one of id or approver is required");
+    const presented = input.approver;
+    if (
+      hasApprover &&
+      (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
+    )
+      throw fail(
+        "INPUT_INVALID",
+        "approver must be 64 lowercase hex characters",
+      );
+    if (typeof presented === "string")
+      this.#invalidateMember(project, presented);
+    return presented;
+  }
+
+  #invalidateMember(project: string, approver: string): void {
+    const entry = this.#memberCache.get(`${project}\0${approver}`);
+    if (entry) {
+      entry.invalidated = this.#memberSequence;
+      entry.role = undefined;
+      entry.until = 0;
+    }
+  }
+
+  #cachedReadOnly(
+    project: string,
+    approver: string | null | undefined,
+  ): boolean | undefined {
+    if (approver == null || approver === this.#configuredOwner) return false;
+    const entry = this.#memberCache.get(`${project}\0${approver}`);
+    if (entry?.role === undefined || Date.now() >= entry.until)
+      return undefined;
+    return !roleAllows(entry.role, "write");
+  }
+
+  #currentReadOnly(
+    project: string,
+    approver: string | null | undefined,
+  ): boolean {
+    const current = this.#cachedReadOnly(project, approver);
+    if (current === undefined) throw this.#membershipExpired();
+    return current;
+  }
+  #membershipExpired() {
+    return new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: "Membership check expired. Try again.",
+      retry: "safe",
+    });
   }
 
   async #assertApproverCurrent(
@@ -1334,15 +1469,9 @@ export class Project {
         "Membership is no longer granted for this project",
       );
     const cacheKey = `${project}\0${approver}`;
-    const now = Date.now();
     const cached = fresh ? undefined : this.#memberCache.get(cacheKey);
-    if (cached !== undefined && now < cached.until) {
-      if (cached.role !== undefined) return cached.role;
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    }
+    if (cached?.role !== undefined && Date.now() < cached.until)
+      return cached.role;
     if (
       directory.approverRole === undefined &&
       directory.isApproverMember === undefined
@@ -1352,31 +1481,60 @@ export class Project {
         message: "The member directory is unavailable",
         retry: "safe",
       });
-    let role: MemberRole | undefined;
-    try {
-      role =
-        directory.approverRole !== undefined
-          ? await directory.approverRole(project, approver)
-          : (await directory.isApproverMember!(project, approver))
-            ? MEMBER_ROLE
-            : undefined;
-    } catch {
-      throw new ForgeFailure({
-        code: "UNAVAILABLE",
-        message: "The member directory is unavailable",
-        retry: "safe",
-      });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!this.#membershipReads.take(cacheKey, Date.now(), false).allowed)
+        throw this.#membershipExpired();
+      let entry = this.#memberCache.get(cacheKey);
+      if (!entry) {
+        if (this.#memberCache.size >= MEMBER_CACHE_LIMIT) {
+          const oldest = this.#memberCache.keys().next();
+          if (!oldest.done) this.#memberCache.delete(oldest.value);
+        }
+        entry = { until: 0, role: undefined, started: 0, invalidated: 0 };
+        this.#memberCache.set(cacheKey, entry);
+      }
+      const started = ++this.#memberSequence;
+      let role: MemberRole | undefined;
+      try {
+        role =
+          directory.approverRole !== undefined
+            ? await directory.approverRole(project, approver)
+            : (await directory.isApproverMember!(project, approver))
+              ? MEMBER_ROLE
+              : undefined;
+      } catch {
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message: "The member directory is unavailable",
+          retry: "safe",
+        });
+      }
+      if (
+        this.#memberCache.get(cacheKey) !== entry ||
+        started <= entry.invalidated
+      )
+        continue;
+      if (started > entry.started) {
+        entry.started = started;
+        entry.role = role;
+        entry.until = Date.now() + MEMBER_RECHECK_MS;
+      }
+      if (entry.role === undefined)
+        throw fail(
+          "AUTH_FORBIDDEN",
+          "Membership is no longer granted for this project",
+        );
+      if (Date.now() < entry.until) return entry.role;
     }
-    this.#memberCache.set(cacheKey, {
-      until: Date.now() + MEMBER_RECHECK_MS,
-      role,
-    });
-    if (role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    return role;
+    throw this.#membershipExpired();
+  }
+
+  #requireCurrentWriter(
+    project: string,
+    approver: string | null | undefined,
+  ): void {
+    if (this.#currentReadOnly(project, approver))
+      throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
   }
 
   #requireRole(
@@ -1537,7 +1695,7 @@ export class Project {
           } finally {
             this.#closeSockets("revoked", `token:${String(token.id)}`);
             if (opened !== undefined)
-              void this.#afterCommit(opened, openedHead);
+              void this.#afterCommit(opened, openedHead).catch(() => undefined);
           }
         },
       };
@@ -1610,6 +1768,25 @@ export class Project {
     };
   }
 
+  #isBootstrapProject(): boolean {
+    const bootstrap = this.#env.FORGE_CLOUD_PROJECT;
+    if (
+      typeof bootstrap !== "string" ||
+      bootstrap === "" ||
+      this.#id === undefined
+    )
+      return false;
+    const projects = this.#env.PROJECTS as
+      Partial<ProjectNamespace> | undefined;
+    if (typeof projects?.idFromName !== "function") return false;
+    try {
+      const id = this.#id.toString();
+      return id !== "" && projects.idFromName(bootstrap)?.toString() === id;
+    } catch {
+      return false;
+    }
+  }
+
   #portalDevices(local: LocalPortalDevices): webLogin.WebLoginDevices {
     const own =
       this.#ownProjects[0] ??
@@ -1627,10 +1804,28 @@ export class Project {
     const listProjects = async (
       approver: string,
       now: number,
+      identity: DirectoryIdentity,
     ): Promise<readonly webLogin.PortalProject[]> => {
+      const directory = this.#browser.directory;
+      const owner = await this.#isConfiguredOwner(approver);
+      const roles = owner
+        ? undefined
+        : await directory?.memberRoles?.(
+            projects,
+            identity.issuer,
+            identity.subject,
+          );
       const out: webLogin.PortalProject[] = [];
       let calls = 0;
       for (const project of projects) {
+        if (
+          !owner &&
+          !(
+            roles?.has(project) ??
+            (await memberAllowed(directory, project, identity))
+          )
+        )
+          continue;
         if (project !== own && calls >= MAX_FANOUT_PROJECTS) {
           out.push(stale(project));
           continue;
@@ -1695,9 +1890,13 @@ export class Project {
       ownProject: own,
       listProjects,
       revokeIn,
-      revokeAll: async (approver) => {
+      revokeAll: async (approver, identity) => {
         const out: webLogin.PortalRevokeOutcome[] = [];
-        for (const entry of await listProjects(approver, Date.now())) {
+        for (const entry of await listProjects(
+          approver,
+          Date.now(),
+          identity,
+        )) {
           if (entry.stale) {
             out.push({ project: entry.project, status: "stale", count: 0 });
             continue;
@@ -1797,14 +1996,20 @@ export class Project {
       request.headers.has("X-Forge-Owner-Expires")
     )
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
-    if (!this.#selection.selected || !this.#hasV3Root())
-      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const presented = bearer(request);
     if (presented === undefined)
       throw fail("AUTH_REQUIRED", "A device token is required");
     if (!wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
     const parts = await tokenParts(presented);
+    if (!this.#hasV3Root() && !(await this.#isProvisioned()))
+      throw fail("AUTH_INVALID", "Token is not valid");
+    if (!this.#hasV3Root()) {
+      const view = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
+      if (view === undefined) throw fail("AUTH_INVALID", "Token is not valid");
+      authorize(view, parts, Date.now(), this.#auditKey());
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
+    }
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
@@ -1813,6 +2018,8 @@ export class Project {
       checked.approver,
     );
     const token = authorizeV3Token(db, seal, parts, Date.now());
+    if (!this.#selection.selected || !this.#hasV3Root())
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const tag = `token:${token.id}`;
     const own = this.#sockets
       .open(tag)
@@ -1985,8 +2192,11 @@ export class Project {
   }
 
   async #afterCommit(image: V3Image, head: number): Promise<void> {
-    this.#pushChanged(image, head);
-    if (image.head !== head) await this.#armV3WriteMaintenance();
+    try {
+      this.#pushChanged(image, head);
+    } finally {
+      if (image.head !== head) await this.#armV3WriteMaintenance();
+    }
   }
 
   #liveAttachment(
@@ -2026,6 +2236,11 @@ export class Project {
   }
 
   webSocketMessage(socket: DurableSocket, message: unknown): void {
+    if (reserved(this.#id?.name)) return;
+    if (!checkStoredFormat(this.#storage, this.#format).ok) {
+      this.#closeSyncSocket(socket, "superseded");
+      return;
+    }
     if (this.#pendingRevokes > 0) {
       const pending = this.#pendingFor(socket);
       const frame = parseSyncFrame(message);
@@ -2074,7 +2289,10 @@ export class Project {
       this.#closeSyncSocket(socket, "restored");
       return;
     }
-    if (frame.epoch !== "" && frame.epoch !== epoch) {
+    if (
+      attachment.epoch !== epoch ||
+      (frame.epoch !== "" && frame.epoch !== epoch)
+    ) {
       this.#closeSyncSocket(socket, "restored");
       return;
     }
@@ -2144,35 +2362,103 @@ export class Project {
     }
   }
 
+  #formatRefusal(request: Request): Response | undefined {
+    try {
+      return storageFormatRefusal(request, this.#storage, this.#format);
+    } catch (error) {
+      const reply = repliesTyped(request)
+        ? undefined
+        : storageResponse(error, false, undefined, STATUS);
+      if (reply === undefined) throw error;
+      void request.body?.cancel().catch(() => undefined);
+      return reply;
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
-    const routeName = new URL(request.url).pathname.split("/")[3] ?? "";
+    const route = new URL(request.url).pathname.split("/")[3];
+    const response =
+      carriesPublisher(request) &&
+      !(route === "inventory" && request.method === "GET") &&
+      !(route === "apply" && request.method === "POST")
+        ? Response.json(
+            failed(fail("AUTH_FORBIDDEN", "Publisher token refused").error),
+            { status: 403 },
+          )
+        : await this.#fetchProject(request);
+    if (route === "publisher" || route === "inventory" || route === "apply")
+      response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
+  async #fetchProject(request: Request): Promise<Response> {
+    if (
+      reserved(this.#id?.name) ||
+      /^\/p\/(?:~|%7e)/i.test(new URL(request.url).pathname)
+    )
+      return refused();
+    const segments = new URL(request.url).pathname.split("/");
+    const routeName = segments[3] ?? "";
+    const deferRowCipher =
+      request.method === "POST" &&
+      routeName === "publisher" &&
+      segments[1] === "p" &&
+      Boolean(segments[2]) &&
+      segments.length === 4;
     const revoking = request.method === "POST" && routeName === "revoke";
     if (revoking) this.#pendingRevokes++;
     this.#probe = undefined;
     try {
+      let localSource: string | undefined;
       let backing: PortableBackingPages | undefined;
-      const sqlOnly = request.method === "GET" && routeName === "devices";
+      const readingHold = request.method === "GET" && routeName === "hold";
+      const sqlOnly =
+        routeName === "publisher" ||
+        readingHold ||
+        (request.method === "GET" && routeName === "devices");
       try {
-        await this.#loadRowCipher(this.#mintsKey(request));
+        const formatRefusal = this.#formatRefusal(request);
+        if (formatRefusal !== undefined) return formatRefusal;
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        if (isLocalSourceProject(this.#env, project)) localSource = project;
+        if (!deferRowCipher) await this.#loadRowCipher(this.#mintsKey(request));
         backing = sqlOnly ? undefined : await this.#backingPages();
       } catch (caught) {
         const error = storageFailure(caught) ?? caught;
-        if (!(error instanceof ForgeFailure)) throw error;
         await discard(request);
+        if (!(error instanceof ForgeFailure)) {
+          safeErrorLog("project.internal_error", error);
+          return Response.json(
+            {
+              ok: false,
+              error: {
+                code: "INTERNAL",
+                message: "Server error",
+                retry: "safe",
+              },
+            },
+            { status: 500 },
+          );
+        }
         return Response.json(failed(error.error, error.reasonId), {
           status: STATUS[error.error.code] ?? 500,
         });
       }
       return await portableContext.run(backing, async () => {
-        const response = await this.#serve(request);
+        const response = await withV3WritePolicy({ localSource }, () =>
+          this.#serve(request),
+        );
         if (
           response.status < 400 &&
+          routeName !== "publisher" &&
+          routeName !== "inventory" &&
+          !readingHold &&
           !this.#v3Rearm &&
           new URL(request.url).pathname.split("/")[3] !== "test-v3" &&
           this.#v3Data().root
         ) {
-          this.#v3Rearm = true;
-          await this.#armV3WriteMaintenance();
+          if (await this.#armV3WriteMaintenance()) this.#v3Rearm = true;
         }
         return response;
       });
@@ -2202,14 +2488,106 @@ export class Project {
           "AUTH_FORBIDDEN",
           "The requested project does not match this object",
         );
-        if (
-          isStatePath(request) ||
-          commandProject(request) !== undefined ||
-          mcpProject(request) !== undefined ||
-          feedbackBucketProject(request) !== undefined
-        )
+        if (repliesTyped(request))
           return Response.json(failed(refusal.error), { status: 403 });
         throw refusal;
+      }
+      if (route === "inventory" || route === "apply") {
+        const method = route === "apply" ? "POST" : "GET";
+        if (request.method !== method || segments.length !== 4 || !pathProject)
+          throw fail("UNKNOWN_COMMAND", `Unknown ${route} route`);
+        const project =
+          this.#ownProjects.length === 1 ? this.#ownProjects[0] : undefined;
+        const prefix = idPrefixOf(this.#env, project);
+        if (
+          !project ||
+          !data.root ||
+          !this.#selection.selected ||
+          typeof prefix !== "string" ||
+          !prefix
+        )
+          throw fail("INPUT_CONFLICT", "A selected v3 project is required");
+        const token = bearer(request);
+        if (!token) throw fail("AUTH_REQUIRED", "A bearer token is required");
+        if (!token.startsWith("fpt_") || token === this.#env.ADMIN_TOKEN)
+          throw fail("AUTH_FORBIDDEN", "Publisher login required");
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const source = request.headers.get("X-Forge-Publisher-Source") ?? "";
+        const authorize = () =>
+          authorizePublisher(db, seal, project, source, token, Date.now());
+        authorize();
+        if (route === "apply") {
+          if (!isLocalSourceProject(this.#env, project))
+            throw fail(
+              "INPUT_CONFLICT",
+              "This project is not published from a local Forge store",
+            );
+          const input = object(
+            await bounded(request, PAGE_BYTES, "BATCH_TOO_LARGE"),
+          );
+          const image = this.#image(db, seal);
+          const head = image.head;
+          const now = this.#clock();
+          const host = { project, source, prefix, now, authorize };
+          try {
+            const value = applyV3(db, seal, image, input, host);
+            return Response.json({ ok: true, value: settled(value) });
+          } finally {
+            if (image.head !== head) await this.#afterCommit(image, head);
+          }
+        }
+        const value = inventoryPageV3(
+          db,
+          this.#image(db, seal),
+          prefix,
+          url.searchParams,
+        );
+        return Response.json({ ok: true, value });
+      }
+      if (route === "publisher" && pathProject && segments.length === 4) {
+        if (!data.root) throw fail("INPUT_CONFLICT", "A v3 root is required");
+        if (request.method !== "POST" && request.method !== "GET")
+          throw fail("UNKNOWN_COMMAND", "Unknown publisher method");
+        const token = bearer(request);
+        const forbidden = fail("AUTH_FORBIDDEN", "Configured owner required");
+        if (!token) throw forbidden;
+        const db = writableStore(this.#storage);
+        const seal = this.#seal();
+        const secret = this.#env.ADMIN_TOKEN;
+        let recheck: () => string | undefined;
+        if (
+          typeof secret === "string" &&
+          secret &&
+          same(await sha256(secret), await sha256(token))
+        ) {
+          recheck = () => undefined;
+        } else {
+          const parts = await tokenParts(token);
+          const { approver } = authorizeV3Token(db, seal, parts, Date.now());
+          if (!approver || !(await this.#isConfiguredOwner(approver)))
+            throw forbidden;
+          recheck = () => {
+            if (
+              authorizeV3Token(db, seal, parts, Date.now()).approver !==
+              approver
+            )
+              throw forbidden;
+            return approver;
+          };
+        }
+        const input =
+          request.method === "POST"
+            ? object(await bounded(request))
+            : undefined;
+        if (request.method === "POST" && input?.action !== "revoke")
+          await this.#loadRowCipher(false);
+        const value = db.transaction(() => {
+          const approver = recheck();
+          if (!approver && input?.action !== "revoke") throw forbidden;
+          return publisher(db, seal, pathProject, approver, input, Date.now());
+        });
+        return Response.json({ ok: true, value });
       }
       if (route === "sync") return await this.#sync(request, url);
       if (data.root || data.stage) {
@@ -2221,14 +2599,9 @@ export class Project {
               isDeviceRoute(request) ||
               url.pathname === "/callback";
             if (publicRoute) throw fail("AUTH_FORBIDDEN", LOGIN_REFUSAL);
-            if (ADMIN_ROUTE.test(subroute) || !this.#id?.toString()) {
+            if (ADMIN_ROUTES.has(subroute) || !this.#id?.toString()) {
               const refusal = this.#refusal();
-              if (
-                isStatePath(request) ||
-                commandProject(request) !== undefined ||
-                mcpProject(request) !== undefined ||
-                feedbackBucketProject(request) !== undefined
-              )
+              if (repliesTyped(request))
                 return Response.json(failed(refusal.error), {
                   status: STATUS[refusal.error.code] ?? 500,
                 });
@@ -2386,17 +2759,26 @@ export class Project {
         }
       }
       if (route === "hold" && this.#selection.selected) {
+        if (request.method === "GET" && segments[4] === undefined) {
+          const db = writableStore(this.#storage);
+          if (!hasV3Root(db))
+            throw fail("INPUT_CONFLICT", "A v3 root is required");
+          const value = readV3Hold(db, this.#seal());
+          return Response.json({ ok: true, value });
+        }
         if (request.method !== "POST")
           throw fail("UNKNOWN_COMMAND", `No route for ${request.method} /hold`);
         if (!this.#hasV3Root())
           throw fail("INPUT_CONFLICT", "A v3 root is required");
-        const action = holdActionOf(object(await bounded(request)));
-        const held = setV3Hold(
+        const { action, move } = holdRequestOf(object(await bounded(request)));
+        const value = setV3Hold(
           writableStore(this.#storage),
           this.#seal(),
           action === "hold",
+          move,
+          { device: request.headers.get(HOLD_DEVICE_HEADER) },
         );
-        return Response.json({ ok: true, value: { held } });
+        return Response.json({ ok: true, value });
       }
       if (
         route === "export" &&
@@ -2405,7 +2787,7 @@ export class Project {
         this.#hasV3Root()
       ) {
         const projectIdentity = exportIdentityOf(
-          await bounded(request, EXPORT_BODY_MAX, "INPUT_INVALID", true),
+          await bounded(request, EXPORT_BODY_MAX),
         );
         const exported = exportV3(
           writableStore(this.#storage),
@@ -2528,7 +2910,6 @@ export class Project {
           request,
           2 * 1024 * 1024,
           "RESTORE_TOO_LARGE",
-          true,
         );
         const legacy = await this.#v2Data(db);
         this.#v3Root = this.#v3Image = undefined;
@@ -2657,22 +3038,7 @@ export class Project {
         if (route === "revoke") {
           const gone = (device: string, session: string) =>
             this.#presence.drop(device, session);
-          const hasId = input.id !== undefined,
-            hasApprover = input.approver !== undefined;
-          if (hasId === hasApprover)
-            throw fail(
-              "INPUT_INVALID",
-              "Exactly one of id or approver is required",
-            );
-          const presented = input.approver;
-          if (
-            hasApprover &&
-            (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
-          )
-            throw fail(
-              "INPUT_INVALID",
-              "approver must be 64 lowercase hex characters",
-            );
+          const presented = this.#revokeApprover(segments[2]!, input);
           let value:
             | { revoked: string[] }
             | ReturnType<typeof revokeV3Token>
@@ -2702,20 +3068,36 @@ export class Project {
             return Response.json({ ok: true, value });
           } finally {
             if (typeof presented === "string") {
-              const ids =
-                value !== undefined && "revoked" in value
-                  ? value.revoked
-                  : tokenInventoryReadOnly(db, seal)
-                      .filter(
-                        ({ fields }) =>
-                          fields.approver === presented &&
-                          fields.revokedAt !== null,
-                      )
-                      .map(({ fields }) => fields.id);
+              let ids: string[];
+              try {
+                ids =
+                  value !== undefined && "revoked" in value
+                    ? value.revoked
+                    : tokenInventoryReadOnly(db, seal)
+                        .filter(
+                          ({ fields }) =>
+                            fields.approver === presented &&
+                            fields.revokedAt !== null,
+                        )
+                        .map(({ fields }) => fields.id);
+              } catch {
+                this.#closeSockets("revoked");
+                ids = [];
+              }
               for (const id of ids)
                 this.#closeSockets("revoked", `token:${id}`);
-            } else if (typeof input.id === "string")
-              this.#closeSockets("revoked", `token:${input.id}`);
+            } else if (typeof input.id === "string") {
+              let close = true;
+              if (value === undefined) {
+                try {
+                  close =
+                    authenticV3Token(db, seal, input.id)?.revokedAt !== null;
+                } catch {
+                  close = true;
+                }
+              }
+              if (close) this.#closeSockets("revoked", `token:${input.id}`);
+            }
             if (opened !== undefined)
               await this.#afterCommit(opened, openedHead);
           }
@@ -2891,7 +3273,28 @@ export class Project {
         (webLogin.isWebLoginRoute(request) ||
           webLogin.isWebLoginCallback(request))
       ) {
-        const v3 = this.#selection.selected && this.#hasV3Root();
+        const bootstrapAdmitted = isAdmitted(
+          this.#env,
+          this.#env.FORGE_CLOUD_PROJECT,
+        );
+        const recovery =
+          !bootstrapAdmitted &&
+          this.#isBootstrapProject() &&
+          webLogin.isRecoveryRoute(request);
+        if (
+          !bootstrapAdmitted &&
+          webLogin.isRecoveryPath(url.pathname) &&
+          (!recovery ||
+            !(await webLogin.hasLiveWebSession(
+              readOnlyStore(this.#storage, LOGIN, [webLogin.LOGIN_SELECT]),
+              request,
+            )))
+        )
+          throw fail(
+            "AUTH_FORBIDDEN",
+            "Sign-in is not available for this project",
+          );
+        const v3 = (recovery || this.#selection.selected) && this.#hasV3Root();
         if (!v3 && !(await this.#isProvisioned()))
           throw fail(
             "AUTH_FORBIDDEN",
@@ -2932,6 +3335,7 @@ export class Project {
           request,
           this.#browser,
           request.method === "POST" ? await bounded(request, 2048) : "",
+          (project, approver) => this.#invalidateMember(project, approver),
         );
       }
       // The owner's browser pages: public, and every decision still needs the Clerk proof of the exact owner.
@@ -2999,22 +3403,8 @@ export class Project {
         const input = object(await bounded(request));
         if (!(await this.#isProvisioned()))
           throw fail("INPUT_INVALID", "No such device token");
-        const hasId = input.id !== undefined,
-          hasApprover = input.approver !== undefined;
-        if (hasId === hasApprover)
-          throw fail(
-            "INPUT_INVALID",
-            "Exactly one of id or approver is required",
-          );
-        const presented = input.approver;
-        if (
-          hasApprover &&
-          (typeof presented !== "string" || !/^[0-9a-f]{64}$/.test(presented))
-        )
-          throw fail(
-            "INPUT_INVALID",
-            "approver must be 64 lowercase hex characters",
-          );
+        const presented = this.#revokeApprover(segments[2]!, input);
+        const hasId = input.id !== undefined;
         const id = hasId ? text(input, "id") : undefined;
         const { db, owner } = this.#openWrite(),
           now = Date.now();
@@ -3042,8 +3432,12 @@ export class Project {
                 continue;
               if (
                 db.get(
-                  `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>?`,
-                  [String(token.device), session.id, now],
+                  `SELECT id FROM ${TOKENS} WHERE device=? AND (session IS NULL OR session=?) AND revoked_at IS NULL AND expires_at>=?`,
+                  [
+                    String(token.device),
+                    session.id,
+                    Date.parse(lease.expiresAt),
+                  ],
                 ) !== undefined
               )
                 continue;
@@ -3142,7 +3536,7 @@ export class Project {
           subject,
           admin.approver,
         );
-        this.#memberCache.delete(`${project}\0${member.approver}`);
+        this.#invalidateMember(project, member.approver);
         return Response.json({
           ok: true,
           value: {
@@ -3252,8 +3646,9 @@ export class Project {
         const sealV3 = this.#seal();
         const dbV3 = writableStore(this.#storage);
         const checkedV3 = authorizeV3Token(dbV3, sealV3, partsV3, Date.now());
+        const project = url.pathname.split("/")[2]!;
         const roleV3 = await this.#assertApproverCurrent(
-          url.pathname.split("/")[2]!,
+          project,
           checkedV3.approver,
         );
         if (!reads)
@@ -3274,6 +3669,8 @@ export class Project {
           return Response.json({ ok: true, value: lease ?? null });
         }
         const bodyV3 = await bounded(request);
+        await this.#assertApproverCurrent(project, checkedV3.approver);
+        this.#requireCurrentWriter(project, checkedV3.approver);
         const nowV3 = Date.now();
         const tokenV3 = authorizeV3Token(dbV3, sealV3, partsV3, nowV3);
         this.#presence.touch(tokenV3.device, tokenV3.session, nowV3);
@@ -3400,15 +3797,12 @@ export class Project {
         token?.expiresAt ??
           Number(request.headers.get("X-Forge-Owner-Expires")),
       );
-      if (owner !== null && !this.#provisioned) {
-        this.#provisioned = true;
-        await this.#storage.put(PROVISIONED, true);
-      }
       return Response.json({ ok: true, value });
     } catch (caught) {
       const reconcile =
         request.method !== "GET" ||
         isDeviceCallback(request) ||
+        isPromoteCallback(request) ||
         isInviteCallback(request) ||
         webLogin.isWebLoginCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;
@@ -3476,12 +3870,7 @@ export class Project {
       );
       if (route.kind === "commit")
         this.#requireRole(stateRole, "write", "Viewer role is read-only");
-      const body = await bounded(
-        request,
-        MAX_COMMAND_BODY,
-        "INPUT_INVALID",
-        true,
-      );
+      const body = await bounded(request, MAX_COMMAND_BODY);
       // Recheck after the stream; no writable owner is opened by admission.
       const token = authorizeToken(db, parts, Date.now(), this.#auditKey());
       const input = parseStateInput(body);
@@ -3505,6 +3894,7 @@ export class Project {
         );
       }
       const epoch = await this.#storage.get(STATE_EPOCH);
+      await this.#assertApproverCurrent(route.project, checked.approver);
       return commitState(input, {
         ...token,
         project: route.project,
@@ -3514,6 +3904,7 @@ export class Project {
           (this.#env as { FORGE_STATE_NAMESPACES?: unknown })
             .FORGE_STATE_NAMESPACES,
         recheck: () => {
+          this.#requireCurrentWriter(route.project, checked.approver);
           authorizeToken(db, parts, Date.now(), this.#auditKey());
         },
         open: () => this.#openWrite(),
@@ -3668,11 +4059,13 @@ export class Project {
       const subject = input.subject;
       if (typeof subject !== "string" || subject === "" || subject.length > 256)
         throw fail("INPUT_INVALID", "subject must be a bounded string");
-      const now = this.#clock();
-      tokenLive(expiresAt, now);
       const approver = owner.startsWith("oauth-owner:")
         ? owner.slice("oauth-owner:".length)
         : owner;
+      await this.#assertApproverCurrent(project, approver);
+      this.#requireCurrentWriter(project, approver);
+      const now = this.#clock();
+      tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(
         mcpRateLimitKey(approver),
         now,
@@ -3721,17 +4114,21 @@ export class Project {
       const approver = owner.startsWith("oauth-owner:")
         ? owner.slice("oauth-owner:".length)
         : owner;
-      const mcpRole = await this.#assertApproverCurrent(project, approver);
-      const mcpReadOnly =
-        mcpRole !== undefined && !roleAllows(mcpRole, "write");
+      await this.#assertApproverCurrent(project, approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
+      await this.#assertApproverCurrent(project, approver);
+      const mcpReadOnly = this.#currentReadOnly(project, approver);
       let op: unknown;
       try {
         op = (JSON.parse(body) as { op?: unknown }).op;
       } catch {
         throw fail("INPUT_INVALID", "body must be JSON");
       }
-      if (!isMcpOp(op)) throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      if (!isMcpOp(op)) {
+        if (op === "issue.link" || op === "issue.renew")
+          checkLocalSourceWrite();
+        throw fail("UNKNOWN_COMMAND", "No such MCP command");
+      }
       const now = this.#clock();
       tokenLive(expiresAt, now);
       const rate = this.#commandRateLimit.take(
@@ -3801,13 +4198,11 @@ export class Project {
         const seal = this.#seal();
         const db = writableStore(this.#storage);
         const checked = authorizeV3Token(db, seal, parts, Date.now());
-        const commandRole = await this.#assertApproverCurrent(
-          commandProject(request)!,
-          checked.approver,
-        );
-        const readOnly =
-          commandRole !== undefined && !roleAllows(commandRole, "write");
+        const project = commandProject(request)!;
+        await this.#assertApproverCurrent(project, checked.approver);
         const body = await bounded(request, MAX_COMMAND_BODY);
+        await this.#assertApproverCurrent(project, checked.approver);
+        const readOnly = this.#currentReadOnly(project, checked.approver);
         const now = this.#clock();
         const token = authorizeV3Token(db, seal, parts, now);
         const kind = commandKind(body);
@@ -3843,7 +4238,15 @@ export class Project {
             ? undefined
             : await prepareCloseProof(db, image, body, host);
           let fresh: { now: number; expiresAt: number } | undefined;
-          if (closeProof !== undefined) {
+          const refreshed =
+            this.#cachedReadOnly(project, checked.approver) === undefined;
+          if (refreshed)
+            await this.#assertApproverCurrent(project, checked.approver);
+          const currentReadOnly = this.#currentReadOnly(
+            project,
+            checked.approver,
+          );
+          if (refreshed || closeProof !== undefined) {
             const after = Date.now();
             const token = authorizeV3Token(db, seal, parts, after);
             fresh = { now: after, expiresAt: token.expiresAt };
@@ -3851,7 +4254,10 @@ export class Project {
             head = image.head;
           }
           return commandV3(db, seal, image, body, {
+            labelOrderHeader:
+              request.headers.get("x-forge-label-order") ?? undefined,
             ...host,
+            readOnly: currentReadOnly,
             ...(fresh === undefined ? {} : fresh),
             ...(closeProof === undefined ? {} : { closeProof }),
           });
@@ -3866,12 +4272,11 @@ export class Project {
       const db = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
       if (db === undefined) throw fail("AUTH_INVALID", "Token is not valid");
       const checked = authorizeToken(db, parts, Date.now(), this.#auditKey());
-      const v2Role = await this.#assertApproverCurrent(
-        commandProject(request)!,
-        checked.approver,
-      );
-      const v2ReadOnly = v2Role !== undefined && !roleAllows(v2Role, "write");
+      const project = commandProject(request)!;
+      await this.#assertApproverCurrent(project, checked.approver);
       const body = await bounded(request, MAX_COMMAND_BODY);
+      await this.#assertApproverCurrent(project, checked.approver);
+      const v2ReadOnly = this.#currentReadOnly(project, checked.approver);
       // Synchronous commands stay current; PR verification rechecks inside its commit transaction.
       const now = this.#clock();
       const token = authorizeToken(db, parts, now, this.#auditKey());
@@ -3896,6 +4301,12 @@ export class Project {
           now,
           recheck: () => {
             authorize(db, parts, Date.now(), this.#auditKey());
+            const readOnly = this.#currentReadOnly(project, checked.approver);
+            if (kind !== "read" && readOnly)
+              throw fail(
+                "AUTH_FORBIDDEN",
+                "Write permission is no longer current",
+              );
           },
           open: () => {
             if (v2ReadOnly)
@@ -4021,6 +4432,7 @@ export class Project {
         expiresAt,
       ),
       checkExpiry,
+      principal[0] === "owner" && !this.#provisioned,
       requireArm,
       expiresAt,
     );
@@ -4093,6 +4505,7 @@ export class Project {
   #lease(
     command: LeaseCommand,
     checkExpiry: () => void,
+    provision: boolean,
     requireArm: () => void,
     expiresAt?: number,
   ): LeaseRecord {
@@ -4110,17 +4523,34 @@ export class Project {
       if (Date.now() >= Number(prior.created_at) + RETENTION_MS)
         expiredReplay(prior.outcome !== "ok");
       if (prior.fingerprint !== fingerprint) throw requestConflict();
+      if (provision) {
+        this.#storage.kv.put(PROVISIONED, true);
+        this.#provisioned = true;
+      }
       return replayLease(
         command,
         prior.outcome,
         JSON.parse(String(prior.result)),
         () => this.#open().owner.lease(NAMESPACE, subject),
         Date.now(),
+        expiresAt,
       );
     }
     requireArm();
-    const commit = <T>(work: () => T) =>
-      withDenialCapacity(this.#open().db, expiresAt, checkExpiry, work);
+    const commit = <T>(work: () => T) => {
+      const result = withDenialCapacity(
+        this.#open().db,
+        expiresAt,
+        checkExpiry,
+        () => {
+          const value = work();
+          if (provision) this.#storage.kv.put(PROVISIONED, true);
+          return value;
+        },
+      );
+      if (provision) this.#provisioned = true;
+      return result;
+    };
     try {
       // The change and its receipt commit together: if the receipt insert fails, the change rolls
       // back, so a retry after the 500 starts from the state the caller last saw.

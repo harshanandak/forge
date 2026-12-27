@@ -246,6 +246,7 @@ test("memory tools combine the memory block catalog with cloud reads", async () 
     "id",
     "intent_id",
     "project",
+    "snapshot_rev",
     "withdraw",
   ]);
   expect(forgetTool.inputSchema.required).toEqual(["id"]);

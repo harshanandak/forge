@@ -40,6 +40,8 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup apply` acquires `<FORGE_DEVICE_ROOT>/agent-config.lock`, verifies the whole-bundle digest and monotonic revision on every run, refuses missing HTTP MCP environment variables or unowned local edits (`DRIFT_LOCAL_EDIT`), writes a pre-write journal under `FORGE_DEVICE_ROOT`, atomically updates targets, verifies post-write digests, and returns `agent-config.changed`.
 
+Skills are written to `~/.agents/skills/`, and when `claude` is listed in `profile.harnesses` they are also written to `~/.claude/skills/` under the same ownership, journal, drift and rollback rules. Hooks are written to `~/.agents/hooks/` and workflows to `~/.t3/workflows/`. When a standalone file previously owned by Forge under one of those four folders is dropped from the bundle (or when `claude` is removed from `profile.harnesses`), apply deletes it if its content still matches the owned digest and refuses with `DRIFT_LOCAL_EDIT` if it was edited locally. Files Forge never owned, shared files such as `CLAUDE.md`, and files reached through links are never deleted. Rollback restores deleted files byte for byte from the private backup, and an interrupted apply unwinds deletions. Entries listed in `skills/external.json` are not installed by Forge; apply returns a `MANUAL_STEP` notice naming them.
+
 `forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
 
 Run `forge setup route --role build --json` from the trusted configuration folder after applying it. The result contains a primary target and ordered eligible fallbacks. Each target includes its provider, model and options. Unknown roles exit 6. Missing or inconsistent trust, placement, installed policy or committed state exits 4. The command writes nothing.
@@ -110,7 +112,7 @@ Both operations refuse when this device is bound to a different profile, and ref
 
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.
 
-A stdio MCP server whose environment uses declared references is started through a secret provider. Doppler is the default and needs its project and config:
+A stdio MCP server whose environment uses declared references is started through a secret provider. Choose a provider explicitly in `secretBlock`. Doppler requires both project and config:
 
 ```yaml
 secretBlock:
@@ -133,8 +135,10 @@ Deadbolt's documented install and release targets are macOS and Linux, so treat 
 
 ## Session orientation
 
-Enable the work and agent-config blocks. Send the session JSON with an absolute cwd and session_id to `forge --hook hook.session-start`. It runs the packaged issue commands with Node, reads up to 1,000 open issues for a live session claim, and returns its orientation pack or up to five ready issues. Retry the same hook after a failure.
+Enable the work and agent-config blocks. Send the session JSON with an absolute cwd and session_id to `forge --hook hook.session-start`. It runs the packaged issue commands with Node, reads up to 1,000 open issues for a live session claim, and returns its orientation pack or up to five ready issues. When the memory block is enabled, the project preflight comes first; if it cannot be read, one line says so and the session still starts. Retry the same hook after a failure.
 
 Send tool events to `forge --hook hook.pre-tool-use`. Check `result.decision` for allow or deny and show `result.message` on denial. The exit code reports invocation success. Each destination needs its own project and session stamp in the device orientation directory. Reads need none.
 
 Send completed tool events to `forge --hook hook.post-tool-use` with the Forge JSON result in tool_response.stdout or tool_response.structuredContent. Run `forge --hook hook.stop` before stopping. A block decision at Stop or deny before git push names an issue that needs a successful comment or close for its latest claim generation. Use the same session and project for all events. Only JSON results carrying the current generation count. Comments report the live generation and closes include it in the lease. Push checks follow Git?s -C directory changes.
+
+Snapshot pools can use any configured pool name, provider/model pair or provider, in that order of precedence. Missing usage, usage older than six hours and usage past reset produce `state: "unknown"` unless a live cooldown excludes the pool. `quota.chosenWithoutUsage` flags an unknown primary.

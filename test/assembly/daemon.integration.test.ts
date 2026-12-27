@@ -8,6 +8,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -25,9 +27,8 @@ type Reply = import("../../src/assembly/daemon-protocol.ts").DaemonReply;
 const built = (path: string) =>
   new URL(`../../dist/src/assembly/${path}`, import.meta.url).href;
 const protocol = (await import(built("daemon-protocol.js"))) as Protocol;
-const { publishDaemonKey, startDaemonServer } = (await import(
-  built("daemon-server.js")
-)) as Server;
+const { daemonStartFailure, publishDaemonKey, startDaemonServer } =
+  (await import(built("daemon-server.js"))) as Server;
 const { createForgeEngine } = (await import(built("engine.js"))) as Engine;
 const { daemonCliCall, readDaemonKey, requestDaemon } = (await import(
   built("daemon-client.js")
@@ -40,7 +41,8 @@ const found = Bun.which("node");
 if (!found) throw new Error("Node runtime required");
 const node: string = found;
 const bin = resolve("dist/bin/forge.js");
-const shortRoot = process.platform === "win32" ? tmpdir() : "/tmp";
+const shortRoot =
+  process.platform === "win32" ? tmpdir() : realpathSync("/tmp");
 const workConfig = (enabled: boolean) =>
   `schemaVersion: forge.config/1\nblocks:\n  work:\n    source:\n      builtin: forge/work\n    enabled: ${enabled}\n`;
 
@@ -442,6 +444,170 @@ test("integration: the forge bin prints the daemon reply and falls back in-proce
   ]);
 }, 120_000);
 
+test.each([
+  {
+    name: "explains an empty failed daemon reply",
+    reply: "",
+    reported:
+      "forge: the Forge daemon returned exit code 1 with an empty reply. Set FORGE_DAEMON=0 to run without the daemon.\n",
+  },
+  {
+    name: "adds nothing to a failed daemon reply that has output",
+    reply: '{"ok":false}\n',
+    reported: "",
+  },
+])(
+  "integration: issue show $name",
+  async ({ reply, reported }) => {
+    const { device, project } = fixture();
+    const alpha = await project("alpha", ["a1"]);
+    const { address, keyPath } = protocol.daemonEndpoint(device);
+    publishDaemonKey(keyPath, key);
+    const server = await startDaemonServer({
+      address,
+      key,
+      engine: {
+        run: () =>
+          Promise.resolve({ v: 1, kind: "done", exitCode: 1, stdout: reply }),
+      },
+      onIdle: () => undefined,
+    });
+    cleanups.push(() => server.close());
+    const child = Bun.spawn([node, bin, "issue", "show", "forge-1"], {
+      cwd: alpha,
+      env: withoutDaemonEnv({ FORGE_DEVICE_ROOT: device }),
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    });
+    const [stdout, stderr, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ stdout, stderr, status }).toEqual({
+      stdout: reply,
+      stderr: reported,
+      status: 1,
+    });
+  },
+  120_000,
+);
+
+test("unrelated missing files do not suggest creating a device folder", () => {
+  expect(
+    daemonStartFailure(
+      Object.assign(new Error("missing file"), { code: "ENOENT" }),
+    ),
+  ).toBe(
+    "Check that the Forge device folder exists and is private to your account.",
+  );
+}, 30_000);
+
+test("integration: a daemon leaves a missing device folder absent and explains how to create it", () => {
+  const { root } = fixture();
+  const result = spawnSync(node, [resolve("dist/bin/forge-daemon.js")], {
+    env: { ...process.env, FORGE_DEVICE_ROOT: join(root, "missing") },
+    encoding: "utf8",
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(existsSync(join(root, "missing"))).toBe(false);
+  expect(result.stderr).toBe(
+    `forge-daemon: could not start. The device folder is missing. Let Forge create it by saving a note, then start the daemon. In PowerShell or sh, run: echo '{"text":"Device initialized","level":"device"}' | forge memory add --input -\n`,
+  );
+  expect(result.stderr).not.toContain(root);
+}, 30_000);
+
+function runBackground(
+  entry: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+) {
+  const result = spawnSync(node, [resolve(`dist/bin/${entry}.js`), ...args], {
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  expect(result.error).toBeUndefined();
+  const { status, stdout, stderr } = result;
+  return { status, stdout, stderr };
+}
+
+test("integration: a daemon that cannot publish its key says so without naming the path", async () => {
+  const { root, device } = fixture();
+  await createDevice(root, device);
+  publishDaemonKey(protocol.daemonEndpoint(device).keyPath, key);
+  const keyFiles = readdirSync(device).filter((name) =>
+    /^daemon-[0-9a-f]+\.key$/.test(name),
+  );
+  expect(keyFiles).toHaveLength(1);
+  rmSync(join(device, keyFiles[0]!));
+  mkdirSync(join(device, keyFiles[0]!));
+  const result = runBackground("forge-daemon", [], {
+    FORGE_DEVICE_ROOT: device,
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(
+    /^forge-daemon: could not start \((?:EISDIR|EPERM|EACCES)\)\. Check that the Forge device folder exists and is private to your account\.\n$/,
+  );
+  expect(result.stderr).not.toContain(root);
+}, 60_000);
+
+test("integration: a daemon that finds its address taken stays silent because another daemon serves it", async () => {
+  const { root, device } = fixture();
+  await createDevice(root, device);
+  await occupy(protocol.daemonEndpoint(device).address);
+  expect(
+    runBackground("forge-daemon", [], { FORGE_DEVICE_ROOT: device }),
+  ).toEqual({ status: 0, stdout: "", stderr: "" });
+}, 60_000);
+
+test.each([{ args: [] }, { args: ["first-folder", "second-folder"] }])(
+  "integration: the report sender says what it expected when given $args",
+  ({ args }) => {
+    expect(runBackground("forge-report-sender", args)).toEqual({
+      status: 2,
+      stdout: "",
+      stderr:
+        "forge-report-sender: expected one argument, the Forge device folder. Forge starts this program itself.\n",
+    });
+  },
+  30_000,
+);
+
+test("integration: the cloud reply refresher names a fixed cause when it cannot run", () => {
+  const { root } = fixture();
+  const settings = JSON.stringify({
+    schema: 2,
+    origin: "https://forge.example.test",
+    home: join(root, "missing"),
+    device: "dev-1",
+    projects: [
+      { identity: "11111111-1111-4111-8111-111111111111", project: "proj" },
+    ],
+  });
+  const run = (value: string) =>
+    runBackground("cloud-reply-refresher", [], {
+      FORGE_CLOUD_REPLY_REFRESH: value,
+    });
+  expect(run("{}")).toEqual({
+    status: 1,
+    stdout: "",
+    stderr:
+      "cloud-reply-refresher: stopped because it has no valid settings; Forge starts this program itself.\n",
+  });
+  expect(run(settings)).toEqual({
+    status: 1,
+    stdout: "",
+    stderr:
+      "cloud-reply-refresher: stopped because its lock in the Forge cache folder could not be created.\n",
+  });
+}, 60_000);
+
 test("integration: the forge bin substitutes input stdin before a daemon call", async () => {
   const { device, project } = fixture();
   const alpha = await project("alpha", ["a1"]);
@@ -572,4 +738,60 @@ test("integration: FORGE_DAEMON=0 runs in-process without launching a daemon", a
   expect(result.stdout).toContain('"ok":true');
   await Bun.sleep(250);
   expect(existsSync(probe.probeLog)).toBe(false);
+}, 120_000);
+
+test("integration: FORGE_DAEMON=existing reuses a running daemon and never launches one when absent", async () => {
+  const { root, device, project } = fixture();
+  const alpha = await project("alpha", ["a1"]);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  const probe = daemonProbe(root, device);
+  const absent = runCatalog(alpha, { ...probe.env, FORGE_DAEMON: "existing" });
+  expect(absent.error).toBeUndefined();
+  expect(absent.status, absent.stderr).toBe(0);
+  expect(absent.stdout).toContain('"ok":true');
+  await Bun.sleep(250);
+  expect(existsSync(probe.probeLog)).toBe(false);
+  expect(existsSync(daemonLaunchMarkerPath(keyPath))).toBe(false);
+
+  const seen: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    engine: {
+      run(call) {
+        seen.push([...call.argv]);
+        return Promise.resolve({
+          v: 1,
+          kind: "done",
+          exitCode: 0,
+          stdout: "reused-daemon\n",
+        });
+      },
+    },
+    onIdle: () => undefined,
+  });
+  publishDaemonKey(keyPath, key);
+  cleanups.push(() => server.close());
+
+  const child = Bun.spawn([node, bin, "issue", "list", "--json"], {
+    cwd: alpha,
+    env: withoutDaemonEnv({
+      FORGE_DEVICE_ROOT: device,
+      FORGE_DAEMON: "existing",
+    }),
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
+  });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect({ stdout, stderr, status }).toEqual({
+    stdout: "reused-daemon\n",
+    stderr: "",
+    status: 0,
+  });
+  expect(seen).toEqual([["issue", "list", "--json"]]);
 }, 120_000);

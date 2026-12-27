@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LocalState } from "../../../src/assembly/state.ts";
 import {
   memoryOwnerAsk,
   memoryOwnerDisplayAsk,
@@ -1568,3 +1569,224 @@ test("doc-sync schemas validate expected shapes", () => {
     }),
   ).toEqual([]);
 }, 30_000);
+
+async function snapshotStores(harness: Harness) {
+  const project = new LocalState(join(harness.root, ".forge", "state.sqlite"));
+  const device = LocalState.deviceRecords(harness.deviceRoot);
+  const projectLease = await project.acquire(false);
+  const deviceLease = await device.acquire(false);
+  try {
+    return {
+      records: projectLease.value?.list("forge/memory") ?? [],
+      events: projectLease.value?.events("forge/memory") ?? [],
+      approvals: deviceLease.value?.list("forge/core-approvals") ?? [],
+    };
+  } finally {
+    await projectLease.close();
+    await deviceLease.close();
+  }
+}
+
+async function sendWithActor(
+  harness: Harness,
+  op: string,
+  input: Record<string, unknown>,
+  caller: "agent" | "human",
+  actorId: string,
+) {
+  return dispatch(harness.assembly.catalog, op, input, {
+    caller,
+    context: {
+      actor: { kind: caller, id: actorId },
+      project: { id: harness.root, root: harness.root },
+      device: { id: harness.deviceRoot },
+    },
+  });
+}
+
+test("replay of committed supersede returns original result without fresh approval or writes", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    approval: ownerApproval,
+    docTargets: ["docs/a.md"],
+    intent_id: "replay-approved-1",
+  };
+  const ask = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "human",
+    "tester",
+  );
+  expect(ask.ok).toBe(false);
+  if (ask.ok) return;
+  expect(ask.error.code).toBe("APPROVAL_REQUIRED");
+  const relayed = {
+    ...payload,
+    approval: approvalReply(
+      ask,
+      { harness: "packed-fixture", thread: "packed-owner-chat" },
+      "yes",
+    ),
+  };
+  const committed = done(
+    await sendWithActor(
+      harness,
+      "decision.supersede",
+      relayed,
+      "human",
+      "tester",
+    ),
+  );
+  const before = await snapshotStores(harness);
+  const otherApproval = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "human",
+    "tester",
+  );
+  const retryRelayed = done(
+    await sendWithActor(
+      harness,
+      "decision.supersede",
+      relayed,
+      "human",
+      "tester",
+    ),
+  );
+  const after = await snapshotStores(harness);
+  expect(otherApproval).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(retryRelayed).toEqual(committed);
+  expect(after).toEqual(before);
+}, 60_000);
+
+test("replay of committed supersede with changed input refuses without consuming approval", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    approval: ownerApproval,
+    docTargets: ["docs/a.md"],
+    intent_id: "replay-conflict-1",
+  };
+  done(await dispatchCall(harness, "decision.supersede", payload));
+  const before = await snapshotStores(harness);
+  const changed = await sendWithActor(
+    harness,
+    "decision.supersede",
+    { ...payload, title: "Changed" },
+    "human",
+    "tester",
+  );
+  const after = await snapshotStores(harness);
+  expect(changed.ok).toBe(false);
+  if (!changed.ok) expect(changed.error.code).toBe("INPUT_CONFLICT");
+  expect(after).toEqual(before);
+}, 60_000);
+
+test("supersede with a new intent_id still requires approval", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    approval: ownerApproval,
+    docTargets: ["docs/a.md"],
+    intent_id: "replay-new-1",
+  };
+  done(await dispatchCall(harness, "decision.supersede", payload));
+  const next = await sendWithActor(
+    harness,
+    "decision.supersede",
+    { ...payload, intent_id: "replay-new-2" },
+    "human",
+    "tester",
+  );
+  expect(next.ok).toBe(false);
+  if (!next.ok) expect(next.error.code).toBe("APPROVAL_REQUIRED");
+}, 60_000);
+
+test("supersede replay does not leak across callers or projects", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    approval: ownerApproval,
+    docTargets: ["docs/a.md"],
+    intent_id: "replay-scope-1",
+  };
+  done(await dispatchCall(harness, "decision.supersede", payload));
+  const otherCaller = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "agent",
+    "agent-one",
+  );
+  expect(otherCaller.ok).toBe(false);
+  if (!otherCaller.ok) {
+    expect(otherCaller.error.code).toBe("INPUT_CONFLICT");
+    expect(otherCaller.result).toBeUndefined();
+  }
+  const other = await openHarness(["memory"], {
+    "memory.decisions": { idPattern: "D-NNN" },
+  });
+  try {
+    const otherProject = await sendWithActor(
+      other,
+      "decision.supersede",
+      payload,
+      "human",
+      "tester",
+    );
+    expect(otherProject.ok).toBe(false);
+    if (!otherProject.ok)
+      expect(otherProject.error.code).toBe("APPROVAL_REQUIRED");
+  } finally {
+    await other.close();
+  }
+}, 60_000);
+
+test("uncommitted supersede with intent_id still requires approval", async () => {
+  const { h: harness, adopted } = await setupAdopted();
+  const payload = {
+    id: adopted.id,
+    expectRevision: adopted.revision,
+    title: "Second",
+    text: "Two.",
+    approval: ownerApproval,
+    docTargets: ["docs/a.md"],
+    intent_id: "replay-uncommitted-1",
+  };
+  const first = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "human",
+    "tester",
+  );
+  const second = await sendWithActor(
+    harness,
+    "decision.supersede",
+    payload,
+    "human",
+    "tester",
+  );
+  expect(first.ok).toBe(false);
+  expect(second.ok).toBe(false);
+  if (!first.ok) expect(first.error.code).toBe("APPROVAL_REQUIRED");
+  if (!second.ok) expect(second.error.code).toBe("APPROVAL_REQUIRED");
+}, 60_000);

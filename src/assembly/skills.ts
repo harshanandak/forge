@@ -1,3 +1,4 @@
+import { nodeProjectFiles } from "../adapters/fs/project-files.ts";
 import {
   entryKind,
   nodeConfigFiles,
@@ -95,7 +96,7 @@ function accessFailure(error: unknown): boolean {
 function checkCompanionPath(path: string, origin: string): readonly string[] {
   const parts = path.split("/");
   if (
-    /[\\:,\r\n]/.test(path) ||
+    /[\\:,\r\n\u2028\u2029]/.test(path) ||
     path !== path.trim() ||
     parts.some((part) => ["", ".", ".."].includes(part)) ||
     key(path) === key("SKILL.md")
@@ -183,7 +184,8 @@ function skillBytes(copy: Copy, adopted: readonly string[]): Uint8Array {
     new TextEncoder().encode(
       copy.text.replace(
         GENERATED_MARKER,
-        `${GENERATED_MARKER}${adopted.length ? `\n${companionLine(adopted)}` : ""}`,
+        () =>
+          `${GENERATED_MARKER}${adopted.length ? `\n${companionLine(adopted)}` : ""}`,
       ),
     )
   );
@@ -391,9 +393,22 @@ export function syncSkills(
         };
         const path = `${folder}/SKILL.md`;
         const skillKind = inspect("SKILL.md");
+        accessed = path;
         const current =
-          skillKind === "file" ? local.read("SKILL.md") : undefined;
-        const listed = companions(current, path);
+          skillKind !== "file"
+            ? undefined
+            : copies.some((copy) => !copy.template)
+              ? nodeProjectFiles(localRoot).read(
+                  "SKILL.md",
+                  SKILL_MAX_BYTES + 1,
+                  true,
+                )
+              : local.read("SKILL.md");
+        const header =
+          current && current.length > SKILL_MAX_BYTES
+            ? current.subarray(0, current.lastIndexOf(10) + 1)
+            : current;
+        const listed = companions(header, path);
         if (listed === undefined && skillKind !== "missing") {
           if (copies.length) skipped.push(path);
           for (const copy of copies.filter(
@@ -478,7 +493,10 @@ export function syncSkills(
           if (copy.bytes !== undefined && !adopted.includes(relative)) continue;
           const bytes = skillBytes(copy, adopted);
           const target = `${folder}/${relative}`;
-          const existing = readFile(local, relative);
+          const existing =
+            relative === "SKILL.md" && !copy.template
+              ? current
+              : readFile(local, relative);
           if (existing !== undefined && equal(existing, bytes))
             unchanged.push(target);
           else {

@@ -277,6 +277,26 @@ test(
 );
 
 test(
+  "a project shows its issues under its own listed prefix",
+  async () => {
+    for (const [prefixes, id] of [
+      ["a=sidenote", "sidenote-1"],
+      ["other=sidenote", "forge-1"],
+    ] as const) {
+      const { f, run, restart } = await open("v3");
+      using _db = f.db;
+      f.env.FORGE_CLOUD_ID_PREFIXES = prefixes;
+      restart();
+      const created = await run(create(1));
+      expect(created).toMatchObject({ status: 200, body: { result: { id } } });
+      const listed = await run(read("issue.list"));
+      expect(resultOf(listed).items.map((item) => item.id)).toEqual([id]);
+    }
+  },
+  timeout,
+);
+
+test(
   "ready, blocked, stale, filters, leases, order and limits agree with v2",
   async () => {
     const { v2, v3 } = await seeded();
@@ -336,7 +356,8 @@ test(
   async () => {
     const b = await open("v3");
     using _db = b.f.db;
-    await seed(b, graph);
+    const rows = [...graph, { n: 7, over: { labels: ["b"] } }, { n: 8 }];
+    await seed(b, rows);
     const globals = globalThis as Record<string, unknown>;
     const hadFail = "fail" in globals;
     const previousFail = globals.fail;
@@ -348,14 +369,16 @@ test(
         resolve(import.meta.dirname, "../../src/blocks/work/entry.cts"),
       ) as Record<
         string,
-        (call: { input: Record<string, unknown>; services: unknown }) => {
-          items: { id: string }[];
-        }
+        (call: {
+          input: Record<string, unknown>;
+          services: unknown;
+          config?: unknown;
+        }) => Listed
       >;
       let localNow = time;
       const leases: Record<string, { expiresAt: string; releasedAt?: string }> =
         {};
-      const records = graph.map((row) => {
+      const records = rows.map((row) => {
         const value = seedValue(row);
         return {
           key: `issue:${value.id}`,
@@ -384,6 +407,27 @@ test(
           now: () => localNow,
         },
       };
+      for (const labelOrder of [undefined, ["b", "a"], ["a", "b"]]) {
+        for (const input of [{ limit: 1 }, { limit: 3 }, {}]) {
+          const local = operations["issue.ready"]!({
+            input,
+            services,
+            config: { labelOrder },
+          });
+          const remote = await b.f.send("command", read("issue.ready", input), {
+            ...bearer(b.token),
+            ...(labelOrder
+              ? {
+                  "x-forge-label-order": encodeURIComponent(
+                    JSON.stringify(labelOrder),
+                  ),
+                }
+              : {}),
+          });
+          expect(remote.status).toBe(200);
+          expect(idsOf(resultOf(remote))).toBe(idsOf(local));
+        }
+      }
       const localIds = (input: Record<string, unknown>) =>
         operations["issue.list"]!({ input, services })
           .items.map((item) => item.id.slice(item.id.lastIndexOf("-") + 1))
@@ -528,7 +572,7 @@ test(
           "SELECT name FROM sqlite_schema WHERE name GLOB 'state_*' OR name GLOB 'domain_cloud_*'",
         )
         .all(),
-    ).toEqual([]);
+    ).toEqual([{ name: "domain_cloud_pragma" }]);
   },
   timeout,
 );
@@ -554,6 +598,50 @@ test(
     expect(effects()).toEqual(noWrites);
     expect((await b.run(read("issue.stale"), fresh)).status).toBe(200);
     expect(imageReads(seen).length).toBeGreaterThan(0);
+  },
+  timeout,
+);
+
+test(
+  "only v3 ready reads a validated label order header",
+  async () => {
+    for (const kind of ["v2", "v3"] as const) {
+      const b = await open(kind);
+      using _db = b.f.db;
+      const label = "优先, high";
+      await seed(b, [...graph, { n: 7, over: { labels: [label] } }]);
+      const body = read("issue.ready", { limit: 1 });
+      const send = (header: string, command: object = body) =>
+        b.f.send("command", command, {
+          ...bearer(b.token),
+          "x-forge-label-order": header,
+        });
+      const answer = await send(encodeURIComponent(JSON.stringify([label])));
+      expect(idsOf(resultOf(answer))).toBe(kind === "v2" ? "1+" : "7+");
+      expect((await send("%", read("issue.list", {}))).body).toEqual(
+        (await b.run(read("issue.list", {}))).body,
+      );
+      if (kind === "v2") continue;
+      expect(codeOf(await b.run({ ...body, labelOrder: ["b"] }))).toBe(
+        "INPUT_INVALID",
+      );
+      for (const header of [
+        "%",
+        "bad",
+        "%20".repeat(1400) + "[]",
+        ...[
+          null,
+          1,
+          "b",
+          [""],
+          [false],
+          ["x", "x"],
+          ["x".repeat(101)],
+          Array.from({ length: 65 }, (_, i) => String(i)),
+        ].map((value) => encodeURIComponent(JSON.stringify(value))),
+      ])
+        expect(codeOf(await send(header))).toBe("INPUT_INVALID");
+    }
   },
   timeout,
 );

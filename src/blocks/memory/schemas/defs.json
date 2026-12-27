@@ -1,6 +1,36 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "SharedNote": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "defs.json#/$defs/NoteId" },
+        "level": { "const": "project" },
+        "origin": { "$ref": "defs.json#/$defs/Origin" },
+        "kind": { "$ref": "defs.json#/$defs/Note/properties/kind" },
+        "date": { "$ref": "defs.json#/$defs/Note/properties/date" },
+        "scope": { "$ref": "defs.json#/$defs/Scope" },
+        "tags": { "$ref": "defs.json#/$defs/Tags" },
+        "links": { "$ref": "defs.json#/$defs/Links" },
+        "rawTrail": { "$ref": "defs.json#/$defs/Note/properties/rawTrail" },
+        "text": { "$ref": "defs.json#/$defs/Untrusted" },
+        "createdAt": { "$ref": "defs.json#/$defs/Note/properties/createdAt" },
+        "updatedAt": { "$ref": "defs.json#/$defs/Note/properties/updatedAt" },
+        "proposedForget": { "$ref": "defs.json#/$defs/ProposedForget" }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "level",
+        "origin",
+        "kind",
+        "tags",
+        "links",
+        "text",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Untrusted": {
       "type": "object",
       "properties": {
@@ -36,6 +66,12 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9][a-z0-9._:/-]*$",
       "description": "A label that groups notes, for example repo:forge."
+    },
+    "ValidTo": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$",
+      "maxLength": 24,
+      "description": "Strict UTC ISO-8601 timestamp when the note becomes softly superseded."
     },
     "Tag": {
       "type": "string",
@@ -95,6 +131,9 @@
       "properties": {
         "text": { "$ref": "defs.json#/$defs/Untrusted" },
         "scope": { "$ref": "defs.json#/$defs/Scope" },
+        "validTo": {
+          "anyOf": [{ "$ref": "defs.json#/$defs/ValidTo" }, { "type": "null" }]
+        },
         "kind": {
           "type": "string",
           "enum": ["note", "brainstorm"]
@@ -161,6 +200,9 @@
         },
         "scope": {
           "$ref": "defs.json#/$defs/Scope"
+        },
+        "validTo": {
+          "$ref": "defs.json#/$defs/ValidTo"
         },
         "kind": {
           "type": "string",

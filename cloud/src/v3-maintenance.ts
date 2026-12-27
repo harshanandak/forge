@@ -20,6 +20,7 @@ import type { Seal } from "./v3-seal.ts";
 import {
   ADMISSION_BASE_RESERVE,
   BUCKET_FILL_BYTES,
+  DIRECTORY_BYTES,
   bucketCountOf,
   COMMITS,
   MINIMUM_SNAPSHOT_BUCKETS,
@@ -28,6 +29,7 @@ import {
   TAIL_ROWS,
   TRANSCRIPT_PAGES,
   readSealedRoot,
+  type V3Image,
 } from "./v3-store.ts";
 import { purgeExpiredTokens, tokenRetentionPlan } from "./v3-tokens.ts";
 
@@ -45,7 +47,34 @@ const RETENTION = "retention";
 const RESEAL = "reseal";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
 const EVENT = "forge.v3.maintenance";
+
 const MINUTE_MS = 60_000;
+
+export function storageLimitReporter(
+  log: (line: string) => void = console.log,
+) {
+  const last = new Map<string, number>();
+  return (dimension: unknown, limit: unknown, now: number) => {
+    const settings =
+      dimension === "transcript"
+        ? ["FORGE_CLOUD_V3_TRANSCRIPT_PAGES"]
+        : dimension === "snapshot"
+          ? [
+              "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX",
+              "FORGE_CLOUD_V3_BUCKET_FILL_BYTES",
+            ]
+          : dimension === "directory" &&
+              typeof limit === "number" &&
+              limit < DIRECTORY_BYTES
+            ? ["FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX"]
+            : undefined;
+    if (!settings || typeof dimension !== "string") return;
+    const previous = last.get(dimension);
+    last.set(dimension, now);
+    if (previous !== undefined && now - previous < MINUTE_MS) return;
+    log(JSON.stringify({ event: EVENT, dimension, settings }));
+  };
+}
 
 const activeCheckpoints = new WeakSet<DurableStorage>();
 
@@ -140,7 +169,24 @@ export interface MaintenanceReport {
   readonly nextIn: "1s" | "<1m" | "<1h" | "1h" | "none";
 }
 
+export function needsBucketGrowth(image: V3Image): boolean {
+  return (
+    image.bucketUsage.length < MINIMUM_SNAPSHOT_BUCKETS &&
+    image.bucketUsage.some(
+      (bucket) =>
+        bucket.snapshot > image.bucketFillBytes ||
+        bucket.directory > image.bucketFillBytes,
+    )
+  );
+}
+
+export const upkeepDue = (image: V3Image): boolean =>
+  needsBucketGrowth(image) ||
+  image.head - image.root.coveredHead >= CHECKPOINT_TAIL_ROWS ||
+  image.tailBytes >= CHECKPOINT_TAIL_BYTES;
+
 export interface MaintainV3Input {
+  readonly image?: V3Image | undefined;
   readonly db: SqlDatabase;
   readonly seal: Seal;
   readonly storage: DurableStorage;
@@ -317,7 +363,10 @@ const snapshotOf = (
   }
 };
 
-const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
+const idleCheckpointAt = (
+  snapshot: Snapshot | undefined,
+  now: number,
+): number | null => {
   if (
     snapshot === undefined ||
     snapshot.activation ||
@@ -325,7 +374,9 @@ const idleCheckpointAt = (snapshot: Snapshot | undefined): number | null => {
     snapshot.newestCommitTime === null
   )
     return null;
-  return snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
+  return snapshot.newestCommitTime > now + V3_IDLE_CHECKPOINT_MS
+    ? now
+    : snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
 };
 
 const checkpointIsDue = (
@@ -333,7 +384,7 @@ const checkpointIsDue = (
   now: number,
 ): boolean => {
   if (snapshot === undefined || snapshot.activation) return false;
-  const idleAt = idleCheckpointAt(snapshot);
+  const idleAt = idleCheckpointAt(snapshot, now);
   return (
     snapshot.growthPending ||
     snapshot.tailRows >= CHECKPOINT_TAIL_ROWS ||
@@ -347,7 +398,7 @@ const checkpointDuty: Duty = {
   due: ({ snapshot, now }) => checkpointIsDue(snapshot, now),
   blocked: ({ storage }) => checkpointRunning(storage),
   nextAt: ({ snapshot, now }) => {
-    const idleAt = idleCheckpointAt(snapshot);
+    const idleAt = idleCheckpointAt(snapshot, now);
     return idleAt !== null && !checkpointIsDue(snapshot, now) ? idleAt : null;
   },
   run: async (context) => {
@@ -482,7 +533,10 @@ export async function maintainV3(input: MaintainV3Input): Promise<{
 }> {
   const { db, seal, storage, checkpoint, now } = input;
   const state = await readState(storage, now);
-  const growthRequest = await readGrowthRequest(storage);
+  const growthRequest =
+    input.image && needsBucketGrowth(input.image)
+      ? { buckets: input.image.bucketUsage.length }
+      : await readGrowthRequest(storage);
   const growthCap = Math.max(
     MINIMUM_SNAPSHOT_BUCKETS,
     input.checkpointBucketsMax ?? MINIMUM_SNAPSHOT_BUCKETS,
@@ -614,7 +668,11 @@ export async function checkpointArmAt(input: {
   const entry = state[CHECKPOINT];
   if (entry !== undefined && entry.until > input.now) return null;
   if (checkpointDuty.blocked?.(context) === true) return null;
-  if (checkpointDuty.due(context)) return input.now + V3_ARM_FLOOR_MS;
+  const writeTime = Math.max(
+    input.now,
+    snapshot?.newestCommitTime ?? input.now,
+  );
+  if (checkpointIsDue(snapshot, writeTime)) return input.now + V3_ARM_FLOOR_MS;
   return snapshot !== undefined && !snapshot.activation && snapshot.tailRows > 0
     ? input.now + V3_IDLE_CHECKPOINT_MS
     : null;

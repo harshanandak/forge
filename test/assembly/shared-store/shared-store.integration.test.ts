@@ -36,6 +36,7 @@ import { idPrefixObservation } from "../../../src/assembly/providers.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
 import { childStep } from "../../child-step.ts";
+import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
 
 setDefaultTimeout(60_000);
 
@@ -56,7 +57,13 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
   const found = processPort.resolve("git", env);
   if (found.kind !== "resolved") throw new Error("git is not installed");
   // Byte-identical checkouts keep the admitted block digest the same in both trees.
-  const identity = ["-c", "user.name=Forge Test", "-c", "core.autocrlf=false"];
+  const identity = [
+    ...NO_BACKGROUND_WORKTREE_PRUNE,
+    "-c",
+    "user.name=Forge Test",
+    "-c",
+    "core.autocrlf=false",
+  ];
   await childStep(`git ${args.join(" ")}`, async () => {
     const result = await processPort.run(
       found,
@@ -481,6 +488,10 @@ test("a project outside git keeps its store in its own folder", async () => {
 }, 60_000);
 
 test("assembled close verifies stored receipts and exposes no write capability", async () => {
+  writeFileSync(join(main, "behavior.txt"), "original");
+  writeFileSync(join(main, ".gitignore"), "ignored.txt\n");
+  await git(main, "add", "behavior.txt", ".gitignore");
+  await git(main, "commit", "--quiet", "-m", "check inputs");
   const fake = join(work, "close-gh");
   mkdirSync(fake);
   const node = processPort.resolve("node", env);
@@ -563,6 +574,20 @@ test("assembled close verifies stored receipts and exposes no write capability",
               source: { path: "./quality" },
               config: {
                 commands: {
+                  restore: {
+                    argv: [
+                      "node",
+                      "-e",
+                      "const fs=require('node:fs');fs.writeFileSync('behavior.txt','modified');if(fs.readFileSync('behavior.txt','utf8')!=='modified')process.exit(1);fs.writeFileSync('behavior.txt','original')",
+                    ],
+                  },
+                  scratch: {
+                    argv: [
+                      "node",
+                      "-e",
+                      "for(const file of ['untracked.txt','ignored.txt'])require('node:fs').writeFileSync(file,'scratch')",
+                    ],
+                  },
                   pass: { argv: ["git", "--version"] },
                   fail: { argv: ["git", "not-a-command"] },
                 },
@@ -601,9 +626,17 @@ test("assembled close verifies stored receipts and exposes no write capability",
   );
   expect(await call("proof.inspect", {})).toMatchObject({
     ok: true,
-    result: ["get"],
+    result: ["get", "supersededBy"],
   });
   const pass = done(await call("check.run", { checks: ["pass"] }));
+  expect(pass.reason).toBe("Results of declared commands");
+  const scratch = done(await call("check.run", { checks: ["scratch"] }));
+  expect(scratch.reason).toBe(pass.reason);
+  const restored = done(await call("check.run", { checks: ["restore"] }));
+  expect(restored.status).toBe("PASS");
+  expect(restored.reason).toContain(
+    'TRACKED_INPUTS_DIRTY: not head-eligible; "behavior.txt"',
+  );
   writeFileSync(
     response,
     JSON.stringify({
