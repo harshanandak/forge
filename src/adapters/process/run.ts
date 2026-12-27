@@ -22,7 +22,7 @@ import {
 } from "./supervision.ts";
 
 const MAX_TIMER_MS = 2147483647;
-let activeSupervisors = 0;
+const active = { command: 0, tunnel: 0 };
 
 function validate(options: SpawnOptions): void {
   const bad = (what: string): never => {
@@ -75,15 +75,15 @@ export async function runProcess(
       "INVALID_OPTIONS",
       "Process invocation is cancelled",
     );
+  const slot = options.tunnel ? "tunnel" : "command";
   if (
-    activeSupervisors >=
-    Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
+    active[slot] >= Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
   )
     throw new ProcessSpawnError(
       "PROCESS_LIMIT_EXCEEDED",
       "The configured process supervisor limit is reached",
     );
-  activeSupervisors++;
+  active[slot]++;
   const started = performance.now();
   let scope: Awaited<ReturnType<typeof openContainment>> | undefined;
   try {
@@ -118,7 +118,7 @@ export async function runProcess(
     try {
       scope?.close();
     } finally {
-      activeSupervisors--;
+      active[slot]--;
     }
   }
 }

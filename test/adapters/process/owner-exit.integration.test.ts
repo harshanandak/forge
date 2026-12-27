@@ -10,7 +10,7 @@ import { killOwned, processStartTime } from "../../tools/owned-process.ts";
 for (const mode of ["exit", "throw", "SIGINT", "SIGTERM"]) {
   const signal = mode.startsWith("SIG");
   test.skipIf(signal && process.platform === "win32")(
-    `owner ${mode} ends command and grandchild but preserves handoff`,
+    `owner ${mode} ends command, grandchild and tunnel but preserves handoff`,
     async () => {
       const root = mkdtempSync(join(tmpdir(), "forge-owner-"));
       const record = (name: string) =>
@@ -37,13 +37,15 @@ for (const mode of ["exit", "throw", "SIGINT", "SIGTERM"]) {
         if (mode === "throw")
           expect(result.stderr).toContain("fixture failure");
         expect(
-          await waitUntilGone([record("child")[0], record("grandchild")[0]]),
+          await waitUntilGone(
+            ["child", "grandchild", "tunnel"].map((name) => record(name)[0]),
+          ),
         ).toBe(true);
         const [pid, started] = record("daemon");
         expect(started).toBeTruthy();
         expect(processStartTime(pid)).toBe(started);
       } finally {
-        for (const name of ["grandchild", "child", "daemon"])
+        for (const name of ["grandchild", "child", "tunnel", "daemon"])
           if (existsSync(join(root, name))) killOwned(...record(name));
         rmSync(root, { recursive: true, force: true, maxRetries: 5 });
       }
