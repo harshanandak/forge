@@ -162,6 +162,30 @@ linux(
 );
 
 linux(
+  "a new directory that reuses the old directory's number is not the choice",
+  async () => {
+    await sandbox(async ({ docs, device, found }) => {
+      expect(await choose(device, identity, docs)).toBeString();
+      const original = linuxDeviceFs.fstat;
+      const reused = spyOn(linuxDeviceFs, "fstat").mockImplementation((fd) => {
+        const info = original(fd);
+        info.birthtimeNs += 1n;
+        return info;
+      });
+      try {
+        expect(await found()).toBe(false);
+      } finally {
+        reused.mockRestore();
+      }
+      expect(await found()).toBe(true);
+      writeFileSync(join(docs, "new.txt"), "text");
+      expect(await found()).toBe(true);
+    });
+  },
+  10_000,
+);
+
+linux(
   "links, hidden, protected and outside folders store nothing",
   async () => {
     await sandbox(async ({ home, docs, record, device }) => {
