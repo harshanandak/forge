@@ -227,9 +227,9 @@ check("two verified devices exchange many messages over loopback", async () => {
   assert(address && typeof address === "object");
   const socket = dial(address.port, "127.0.0.1");
   await once(socket, "connect");
+  const session = await accepted.promise;
   server.close();
   await verified(socket, exchangeAll, { messageBytes: limit });
-  const session = await accepted.promise;
   await session.done;
   assert.deepEqual(session.calls, expected);
   assert(socket.destroyed);
