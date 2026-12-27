@@ -31,13 +31,15 @@ async function assembled(strict: boolean) {
     {
       capability: "forge.process/v1",
       resolve: git.resolve,
-      containment: async () =>
-        available
-          ? { available: true, backend: "windows-job" }
-          : { available: false, reason: "fixture" },
-      run: async (_, args, options) => {
+      containment: () =>
+        Promise.resolve(
+          available
+            ? { available: true, backend: "windows-job" }
+            : { available: false, reason: "fixture" },
+        ),
+      run: (_, args, options) => {
         modes.push(options.containment);
-        return {
+        return Promise.resolve({
           exitCode: 0,
           signal: null,
           stdout: args.includes("--absolute-git-dir")
@@ -47,7 +49,7 @@ async function assembled(strict: boolean) {
           timedOut: false,
           truncated: false,
           durationMs: 0,
-        };
+        });
       },
     },
   );
