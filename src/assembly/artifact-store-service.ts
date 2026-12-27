@@ -205,12 +205,13 @@ export function createArtifactStoreService(
   const withOffers = async <T>(
     effect: string,
     use: (offers: BlockOffers) => Promise<T>,
+    changed: () => boolean = () => false,
   ): Promise<T> => {
     const offers = deviceArtifactOffers(deviceRoot, owner.state);
     try {
       return await use(offers.forBlock(allow(effect), scope.signal));
     } catch (error) {
-      checkActive();
+      if (!changed()) checkActive();
       throw error;
     }
   };
@@ -281,12 +282,31 @@ export function createArtifactStoreService(
     },
     async delete(key) {
       const store = open("write");
-      return await withOffers("artifact-store:write", async (offers) => {
-        await offers.withdrawKey(key);
-        const deleted = await store.delete(key, checkActive).catch(translate);
-        await offers.withdrawKey(key);
-        return deleted;
-      });
+      let started = false;
+      const start = () => {
+        if (!started) checkActive();
+        started = true;
+      };
+      return await withOffers(
+        "artifact-store:write",
+        (offers) =>
+          offers.whileHeld(async (withdrawKey) => {
+            const withdrew = withdrawKey(key, start);
+            const removed = await store.delete(key, start).then(
+              (deleted) => ({ deleted }),
+              (error: unknown) => ({ error }),
+            );
+            const withdrewLate = started && withdrawKey(key);
+            if ("deleted" in removed) return removed.deleted;
+            if (withdrew || withdrewLate)
+              refuse(
+                "UNAVAILABLE",
+                "The artifact could not be deleted and may still be on this device. It is no longer offered to other devices. Offer it again to keep sharing it",
+              );
+            return translate(removed.error);
+          }),
+        () => started,
+      );
     },
     async offer(key, digest, devices) {
       return await withOffers(SHARE_EFFECT, async (offers) => {
