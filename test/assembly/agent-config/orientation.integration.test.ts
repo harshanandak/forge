@@ -1,20 +1,16 @@
 import { expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   evaluateStopFindings,
   parsePreflightResult,
-  preToolUse,
   readIssueForMatch,
   readPreflight,
   recheckStop,
@@ -33,185 +29,8 @@ import {
 import { packProjectPreflight } from "../../../src/blocks/work/project-preflight.ts";
 import { CLOUD_REPLY_REFRESH_DISABLE_ENV } from "../../../src/assembly/cloud-refresher-launch.ts";
 import * as cloud from "../cloud-fixture.ts";
-import { approvalReply } from "../../fixtures/owner-approval.mjs";
 
-const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
-const edit = {
-  session_id: "one",
-  tool_name: "Edit",
-  tool_input: { file_path: "target.txt" },
-};
-function fixture(identity: Record<string, string> = {}) {
-  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "orientation-")));
-  const root = join(base, "repo");
-  const device = join(base, "device");
-  const home = join(base, "home");
-  mkdirSync(home);
-  function config(repo: string, work = true, noun?: string, memory = false) {
-    mkdirSync(join(repo, ".forge"), { recursive: true });
-    writeFileSync(
-      join(repo, ".forge", "config.yaml"),
-      JSON.stringify({
-        schemaVersion: "forge.config/1",
-        blocks: {
-          "agent-config": { source: { builtin: "forge/agent-config" } },
-          ...(work
-            ? {
-                work: {
-                  source: { builtin: "forge/work" },
-                  ...(noun ? { rename: { issue: noun } } : {}),
-                  config: { idPrefix: "demo" },
-                },
-              }
-            : {}),
-          ...(memory
-            ? {
-                memory: {
-                  source: { builtin: "forge/memory" },
-                  config: { decisions: { idPattern: "D-NNN" } },
-                },
-              }
-            : {}),
-        },
-      }),
-    );
-  }
-  function bindProject(repo: string, name: string, id = randomUUID()) {
-    mkdirSync(join(repo, ".forge"), { recursive: true });
-    writeFileSync(
-      join(repo, ".forge", "project.json"),
-      JSON.stringify({ schema: 1, id, name }),
-    );
-    return id;
-  }
-  function preflightFile(session: string, target = root) {
-    const key = createHash("sha256")
-      .update(JSON.stringify([target, session]))
-      .digest("hex");
-    return join(device, "orientation", key + ".preflight");
-  }
-  function preflightStamp(session: string, target = root) {
-    const file = preflightFile(session, target);
-    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
-  }
-  function adoptDecision(target: string, title: string, text: string) {
-    const proposed = invokeIn(target, [
-      "decision",
-      "propose",
-      "--input",
-      JSON.stringify({ title, text }),
-      "--json",
-    ]).result as { id: string; revision: number };
-    const claim = { by: "owner", quote: "yes" };
-    const first = invokeIn(
-      target,
-      [
-        "decision",
-        "adopt",
-        "--input",
-        JSON.stringify({
-          id: proposed.id,
-          expectRevision: proposed.revision,
-          approval: claim,
-        }),
-        "--json",
-      ],
-      false,
-    );
-    const approval = approvalReply(
-      first,
-      { harness: "fixture", thread: "fixture" },
-      claim.quote,
-    );
-    const adopted = invokeIn(target, [
-      "decision",
-      "adopt",
-      "--input",
-      JSON.stringify({
-        id: proposed.id,
-        expectRevision: proposed.revision,
-        approval,
-      }),
-      "--json",
-    ]);
-    expect(adopted.ok).toBe(true);
-    return proposed.id;
-  }
-  config(root);
-  const node = Bun.which("node");
-  if (!node) throw new Error("Node is required");
-  function launch(cwd: string, input: object) {
-    return {
-      cwd,
-      windowsHide: true,
-      stdin: Buffer.from(JSON.stringify(input)),
-      env: {
-        ...process.env,
-        HOME: home,
-        USERPROFILE: home,
-        FORGE_HOME: join(base, "forge"),
-        FORGE_DEVICE_ROOT: device,
-        FORGE_SESSION: "",
-        FORGE_HARNESS: "",
-        CLAUDE_CODE_SESSION_ID: "",
-        CODEX_SESSION_ID: "",
-        CODEX_THREAD_ID: "",
-        ...identity,
-        FORGE_DAEMON: "0",
-      },
-    };
-  }
-  function invokeIn(
-    cwd: string,
-    args: string[],
-    expectOk = true,
-    input: object = {},
-  ) {
-    const run = Bun.spawnSync([node!, bin, ...args], launch(cwd, input));
-    if (expectOk) expect(run.exitCode).toBe(0);
-    const reply = JSON.parse(run.stdout.toString()) as {
-      ok: boolean;
-      result: unknown;
-      error?: { code: string; message?: string };
-    };
-    if (expectOk) expect(reply.ok).toBe(true);
-    return reply;
-  }
-  function invoke(args: string[], input: object = {}) {
-    return invokeIn(root, args, true, input);
-  }
-  function call(args: string[], input: object = {}) {
-    return invoke(args, input).result as {
-      decision: string;
-      message: string;
-      id: string;
-      items: { id: string }[];
-      truncated: boolean;
-    };
-  }
-  return {
-    root,
-    device,
-    config,
-    bindProject,
-    preflightFile,
-    preflightStamp,
-    startAsync: (hook = "hook.session-start") =>
-      Bun.spawn([node, bin, "--hook", hook], {
-        ...launch(root, { session_id: "one", cwd: root }),
-        stdout: "pipe",
-        stderr: "ignore",
-      }),
-    adoptDecision,
-    call,
-    invoke,
-    invokeIn,
-    start: (session_id = "one", target = root) =>
-      call(["--hook", "hook.session-start"], { session_id, cwd: target }),
-    before: (event: object) => call(["--hook", "hook.pre-tool-use"], event),
-    [Symbol.dispose]: () => rmSync(base, { recursive: true, force: true }),
-  };
-}
+import { edit, fixture } from "./orientation-fixture.ts";
 
 test("failed startup leaves writes blocked until packaged startup returns ready work", () => {
   using f = fixture();
@@ -234,35 +53,6 @@ test("failed startup leaves writes blocked until packaged startup returns ready 
   f.config(f.root, false);
   expect(f.start().message).toContain("failed");
   expect(f.before(edit).decision).toBe("deny");
-}, 60_000);
-
-test("packaged startup orients a live claim and warm stamped p99 excludes launch", () => {
-  using f = fixture({ FORGE_SESSION: "one" });
-  const { id } = f.call([
-    "issue",
-    "create",
-    "--title",
-    "Claimed task",
-    "--json",
-  ]);
-  f.call(["issue", "claim", id, "--json"]);
-  const start = performance.now();
-  const context = f.start();
-  const cold = performance.now() - start;
-  expect(context.message).toContain("Claimed task");
-  expect(context.message).not.toContain("No active claim");
-  const decide = () =>
-    preToolUse(f.root, f.device, edit, { FORGE_SESSION: "one" });
-  expect(decide()).toMatchObject({ decision: "allow" });
-  const times = Array.from({ length: 1000 }, () => {
-    const then = performance.now();
-    const result = decide();
-    const elapsed = performance.now() - then;
-    expect(result).toMatchObject({ decision: "allow" });
-    return elapsed;
-  }).sort((a, b) => a - b);
-  console.log({ coldStartupMs: cold, warmDecisionP99Ms: times[989] });
-  expect(times[989]!).toBeLessThan(5);
 }, 60_000);
 
 test("hook session_id abc orients the claude-code:abc claim", () => {

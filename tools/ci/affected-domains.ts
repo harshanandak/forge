@@ -82,6 +82,13 @@ function domain(path: string): readonly string[] | undefined {
   if (under(path, "templates")) return ["test/templates"];
 }
 
+const pairedSiblingTests: readonly (readonly [string, string])[] = [
+  [
+    "test/assembly/agent-config/orientation.integration.test.ts",
+    "test/assembly/agent-config/orientation-speed.integration.test.ts",
+  ],
+];
+
 export function selectAffectedTests(
   paths: readonly string[],
   testedTests: readonly string[],
@@ -104,6 +111,12 @@ export function selectAffectedTests(
       linuxPacked = "all";
     } else {
       return undefined;
+    }
+  }
+  for (const [first, second] of pairedSiblingTests) {
+    if (selected.has(first) || selected.has(second)) {
+      selected.add(first);
+      selected.add(second);
     }
   }
   const roots = [...cohorts];

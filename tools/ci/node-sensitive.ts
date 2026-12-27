@@ -51,6 +51,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the running executable to copy synthetic stores outside the test process.",
   "test/assembly/agent-config/orientation.integration.test.ts":
     "Runs the packaged hook CLI and its issue commands with Node.",
+  "test/assembly/agent-config/orientation-speed.integration.test.ts":
+    "Runs the packaged hook CLI with Node for the serial warm decision timing.",
   "test/assembly/agent-config/session-start-daemon.integration.test.ts":
     "Runs the packaged session-start hook CLI with Node against a running or absent daemon.",
   "test/adapters/l5-state/authority-lock.integration.test.ts":

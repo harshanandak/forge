@@ -42,11 +42,12 @@ export function changedTestGroups(base: string) {
       "--parallel",
       ...options,
       "--path-ignore-patterns",
-      "**/{packed,debug-packed,private-files,help-examples,windows-spawn-speed,scaffold,vcs-git,shared-store,lane,cli-speed,team-boundary,protect,schema}.integration.test.ts",
+      "**/{packed,debug-packed,private-files,help-examples,windows-spawn-speed,scaffold,vcs-git,shared-store,lane,cli-speed,team-boundary,protect,schema,orientation-speed}.integration.test.ts",
     ],
     [
       "test",
       ...options,
+      "test/assembly/agent-config/orientation-speed.integration.test.ts",
       "test/adapters/l5-state/private-files.integration.test.ts",
       "test/surface/help-examples.integration.test.ts",
       "test/adapters/process/windows-spawn-speed.integration.test.ts",
