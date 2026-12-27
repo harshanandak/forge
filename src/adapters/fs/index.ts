@@ -13,6 +13,7 @@ import {
   fstatSync,
   fsyncSync,
   type BigIntStats,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -55,6 +56,7 @@ import {
   createPrivateFile,
   errorCode,
   publishExclusive,
+  publishExclusiveVisible,
   removeDurable,
   replaceDurable,
   sameFile,
@@ -537,7 +539,7 @@ export function nodeConfigFiles(
         throw error;
       }
     },
-    write(path, bytes) {
+    write(path, bytes, ...expected) {
       const parent = dirname(resolveIn(root, path, "refuse"));
       mkdirSync(parent, { recursive: true });
       // re-resolve once the directories exist so a link planted meanwhile is still caught
@@ -548,7 +550,17 @@ export function nodeConfigFiles(
       );
       try {
         writeFileSync(temporary, bytes, { flag: "wx" });
-        renameSync(temporary, target);
+        if (expected.length && expected[0] === undefined) {
+          try {
+            linkSync(temporary, target);
+          } catch (error) {
+            if (errorCode(error) === "EEXIST") throw targetChanged(path);
+            throw error;
+          }
+        } else {
+          if (expected[0]) assertExpected(root, path, "refuse", expected[0]);
+          renameSync(temporary, target);
+        }
       } finally {
         rmSync(temporary, { force: true });
       }
@@ -636,7 +648,7 @@ export function nodeConfigFiles(
           closeSync(fd);
         }
         try {
-          publishExclusive(temporary, target);
+          publishExclusiveVisible(temporary, target);
         } catch (error) {
           if (errorCode(error) === "EEXIST") return false;
           throw error;
