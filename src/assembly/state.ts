@@ -1,4 +1,4 @@
-﻿import { dirname, join } from "node:path";
+﻿import { basename, dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
 import {
   StateOwner,
@@ -582,13 +582,17 @@ export class LocalState {
     }
     if (!result.ok && !this.#deviceRecords && !existsSync(this.#path))
       await this.#missing?.(write, signal);
-    if (!result.ok)
+    if (!result.ok) {
+      const root = this.#projectRoot;
+      if (!root) throw new StateUnavailable(result.unavailable);
+      const local = (text: string) =>
+        text.replaceAll(root, ".").replaceAll(root.replaceAll("\\", "/"), ".");
       throw new StateUnavailable({
         ...result.unavailable,
-        reason: this.#projectRoot
-          ? `Project ${this.#projectRoot}: ${result.unavailable.reason}`
-          : result.unavailable.reason,
+        reason: `Project ${basename(root)}: ${local(result.unavailable.reason)}`,
+        remedy: local(result.unavailable.remedy),
       });
+    }
     try {
       const families = pendingFamilies
         ? (await pendingFamilies).localEvidenceFamilies

@@ -176,6 +176,21 @@ test("integration: the daemon answers reads per caller cwd and matches the in-pr
   expect(process.cwd()).toBe(ownCwd);
 }, 120_000);
 
+test("daemon config errors identify only the project folder", async () => {
+  const { root, device, project } = fixture();
+  mkdirSync(device, { recursive: true });
+  const broken = join(root, "broken project");
+  await project("broken project", []);
+  writeFileSync(join(broken, ".forge/config.yaml"), "blocks: [\n");
+  const daemon = await serve(device);
+  const reply = await daemon.call(broken, ["issue", "list", "--json"]);
+  if (reply.kind !== "done") throw new Error("daemon did not answer");
+  expect(reply.exitCode).toBe(6);
+  expect(reply.stdout).toContain("Project broken project: .forge/config.yaml");
+  for (const spelling of [broken, broken.replaceAll("\\", "/")])
+    expect(reply.stdout).not.toContain(JSON.stringify(spelling).slice(1, -1));
+}, 60_000);
+
 const request = (device: string, argv: readonly string[]) =>
   ({
     v: 1,
