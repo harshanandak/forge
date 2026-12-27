@@ -480,10 +480,10 @@ export async function runCli(
       former,
       former && cliOperation(former),
     );
-    const response = respond(envelope, text);
-    const notice = former
-      ? { stderr: `${envelope.warnings[0]!.message}\n` }
-      : {};
+    const response = {
+      ...respond(envelope, text),
+      ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
+    };
     if (
       text &&
       entry &&
@@ -496,7 +496,7 @@ export async function runCli(
         const stdout = lines
           .map((s) => s.replaceAll("\n", "\\n") + "\n")
           .join("");
-        return { ...response, ...notice, stdout: renderText(stdout) };
+        return { ...response, stdout: renderText(stdout) };
       }
     }
     const output = entry?.outputSchema?.["x-cli-output"];
@@ -509,7 +509,6 @@ export async function runCli(
     const result = envelope.result;
     return {
       ...response,
-      ...notice,
       stdout:
         result === null
           ? ""

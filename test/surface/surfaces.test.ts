@@ -793,4 +793,8 @@ test("former CLI names keep text output and name the command to type", async () 
   const answer = await runCli(catalog, ["sample", "old", "hello", "--text"]);
   expect(answer.stdout).toBe("plain line\n");
   expect(answer.stderr).toContain("Use sample.echo.list.");
+  for (const args of [["hello"], ["hello", "--json"], []]) {
+    const { stderr } = await runCli(catalog, ["sample", "old", ...args]);
+    expect(stderr).toContain("Use sample.echo.list.");
+  }
 }, 5000);
