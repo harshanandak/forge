@@ -56,6 +56,22 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         if (fault === "stall") await Bun.sleep(9000);
         return Response.json({ ok: true, value: {} });
       }
+      if (path.endsWith("/status") && fault)
+        return Response.json({
+          ok: true,
+          value: {
+            initialized: true,
+            ...(fault === "future"
+              ? {
+                  v3: { coveredHead: 3, activated: false },
+                  selected: true,
+                  future: admin,
+                  token: "fct_private",
+                  selectionReason: admin,
+                }
+              : {}),
+          },
+        });
       const res = await cloud.fetch(req);
       if (path.endsWith("/devices") && res.ok) {
         const data = (await res.clone().json()) as { value: { token: string } };
@@ -123,6 +139,23 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     expect((await provision("linked")).code).not.toBe(0);
     expect(calls).toEqual([]);
     rmSync(join(cwd, "alias"));
+    expect(await run("status")).toMatchObject({
+      code: 0,
+      result: { initialized: false, dump: { bytes: 0 } },
+    });
+    fault = "future";
+    expect((await run("status")).result).toEqual({
+      initialized: true,
+      selected: true,
+      v3: { coveredHead: 3, activated: false },
+    });
+    fault = "invalid";
+    expect((await run("status")).code).not.toBe(0);
+    deny = true;
+    expect((await run("status")).code).not.toBe(0);
+    deny = false;
+    calls.length = 0;
+    fault = "";
     const issued = await provision("device");
     expect(issued).toMatchObject({ code: 0, ok: true });
     const { id, path } = issued.result as { id: string; path: string };

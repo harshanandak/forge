@@ -1,4 +1,13 @@
 {
-  "properties": {},
-  "additionalProperties": true
+  "type": "object",
+  "additionalProperties": false,
+  "oneOf": [
+    { "maxProperties": 0 },
+    { "required": ["url", "project", "adminTokenFile"] }
+  ],
+  "properties": {
+    "url": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "adminTokenFile": { "type": "string", "minLength": 1 }
+  }
 }

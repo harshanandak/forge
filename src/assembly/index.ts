@@ -2376,6 +2376,7 @@ async function assemble(
     return result;
   }
   const deviceRemote = new Set([
+    "cloud.remote-status",
     "cloud.remote-hold",
     "cloud.remote-provision",
     "cloud.remote-revoke",
@@ -3897,7 +3898,11 @@ async function assemble(
           !current.show.configured &&
           request.op.startsWith("cloud.")
         ) {
-          if (!deviceRemote.has(request.op))
+          if (
+            !deviceRemote.has(request.op) ||
+            (request.op === "cloud.remote-status" &&
+              !Object.keys(request.input ?? {}).length)
+          )
             refuse("INPUT_INVALID", "This operation requires a Forge project.");
         }
         if (
