@@ -15,7 +15,8 @@ import { PassThrough, Readable, Writable } from "node:stream";
 import { createAssembly } from "#built-assembly";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
 import { LocalState } from "../../src/assembly/state.ts";
-import { publishAs, stageWork } from "../support/shipped-blocks.ts";
+import { publishAs } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 
 setDefaultTimeout(30_000);
 

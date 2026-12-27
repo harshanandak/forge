@@ -13,7 +13,8 @@ import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import type { SurfaceCatalog } from "../../src/surface/catalog.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { serveShipped, stageWork } from "../support/shipped-blocks.ts";
+import { serveShipped } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 
 let assembly: Assembly;

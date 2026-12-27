@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
 
 const blocks = resolve(import.meta.dirname, "../../src/blocks");
 const served = new Map<string, { stage: string }[]>();
@@ -40,24 +39,6 @@ export function serveShipped(
     uninstall?.();
     uninstall = undefined;
   };
-}
-
-export async function stageWork(target: string): Promise<string> {
-  const source = join(blocks, "work");
-  cpSync(source, target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  writeFileSync(
-    join(target, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(
-        readFileSync(join(source, "entry.cts"), "utf8"),
-      ),
-      join(source, "record-primitives.ts"),
-    ),
-  );
-  return target;
 }
 
 export function stageListed(name: string, target: string): string {
