@@ -334,6 +334,44 @@ test("reject invalid UTF-8 inside a valid JSON string", () => {
   expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
 }, 5000);
 
+test("a listener reads the current settings when every open races a replacement", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const expected = readMeshNodeConfig(dir);
+  let replacement = expected;
+  const open = durableIo.readPrivateText;
+  const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+    (...args) => {
+      writeMeshNodeConfig(dir, replacement);
+      return open(...args);
+    },
+  );
+  try {
+    expect(readLiveMeshNodeConfig(dir)).toEqual(expected);
+    replacement = { ...expected, peers: [] };
+    expect(readLiveMeshNodeConfig(dir)).toEqual(replacement);
+    expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+  } finally {
+    read.mockRestore();
+  }
+}, 5000);
+
+test("a listener refuses a private file that is no longer the current settings", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, { ...config, peers: [] });
+  const previous = join(dir, "previous.json");
+  durableIo.writePrivateTextAtomic(previous, JSON.stringify(config));
+  const open = durableIo.readPrivateText;
+  const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+    (directory, _path, ...args) => open(directory, previous, ...args),
+  );
+  try {
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+  } finally {
+    read.mockRestore();
+  }
+}, 5000);
+
 test("a running listener keeps its settings while they are being replaced", async () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);

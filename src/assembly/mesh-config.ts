@@ -4,6 +4,7 @@ import {
   errorCode,
   inspect as pathInfo,
   readPrivateText,
+  sameFile,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
@@ -53,22 +54,34 @@ export function hasMeshNodeConfig(deviceRoot: string): boolean {
     return invalidMeshConfig();
   }
 }
-export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {
     const held = inspect(path);
     if (!held) return defaultMeshNodeConfig();
-    if (process.platform === "win32") {
-      const guard = windowsGuard(true);
-      guard.directory(deviceRoot);
-      guard.file(path);
-    }
+    const guard = process.platform === "win32" ? windowsGuard(true) : undefined;
+    guard?.directory(deviceRoot);
+    guard?.file(path);
+    const verifyOpened = (opened: typeof held) => {
+      if (opened.ino === 0n) invalidMeshConfig();
+      if (sameFile(held, opened)) return;
+      checkDeviceDirectory(deviceRoot);
+      const verifyCurrent = () => {
+        const current = inspect(path);
+        if (!current || !sameFile(current, opened)) invalidMeshConfig();
+      };
+      verifyCurrent();
+      if (guard) {
+        guard.file(path);
+        verifyCurrent();
+      }
+    };
     const text = readPrivateText(
       deviceRoot,
       path,
       limit,
-      held,
-      undefined,
+      live ? undefined : held,
+      live ? verifyOpened : undefined,
       true,
     );
     return validateMeshNodeConfig(parseJsonWithUniqueNames(text));
@@ -77,10 +90,13 @@ export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     return invalidMeshConfig();
   }
 }
+export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+  return readConfig(deviceRoot, false);
+}
 export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   for (let retries = 2; ; retries--)
     try {
-      return readMeshNodeConfig(deviceRoot);
+      return readConfig(deviceRoot, true);
     } catch (error) {
       if (retries === 0) throw error;
     }
