@@ -33,7 +33,18 @@ import {
   withPredecessorLinks,
 } from "../decision-links.ts";
 import { harnessIdentity, sessionIdentity } from "../identity.ts";
+import { lazy } from "../lazy.ts";
 import { collectStableDecisions } from "../project-preflight.ts";
+
+const loadCloudBinding = lazy(() => import("../cloud-binding.ts"));
+
+async function connectionOf(target: string): Promise<string | undefined> {
+  const { cloudBinding } = await loadCloudBinding();
+  const binding = cloudBinding(target, undefined);
+  return binding.kind === "bound"
+    ? JSON.stringify([binding.origin, binding.identity, binding.project])
+    : undefined;
+}
 
 function stamp(device: string, root: string, session: string): string {
   const key = createHash("sha256")
@@ -166,12 +177,18 @@ function baselineFromRows(rows: readonly unknown[]): DecisionBaseline {
   return map;
 }
 
-function readBaseline(file: string): DecisionBaseline | undefined {
+function readBaseline(
+  file: string,
+  connection: string | undefined,
+): DecisionBaseline | undefined {
   if (!entryIdentity(file)) return undefined;
   try {
-    const raw: unknown = JSON.parse(
+    const saved: unknown = JSON.parse(
       readPrivateText(dirname(file), file, 262144),
     );
+    const shared = isObject(saved) ? saved : undefined;
+    if (shared?.connection !== connection) return undefined;
+    const raw = shared ? shared.decisions : saved;
     if (!Array.isArray(raw)) return undefined;
     const map = new Map<string, BaselineEntry>();
     for (const row of raw as unknown[]) {
@@ -197,10 +214,19 @@ const findOp = (
   declaredOp: string,
 ) => ops.find((e) => e.blockId === blockId && e.declaredOp === declaredOp)?.op;
 
-const serializeBaseline = (baseline: DecisionBaseline): string =>
-  JSON.stringify(
-    [...baseline].map(([id, e]) => [id, e.revision, e.pendingCount]),
+const serializeBaseline = (
+  baseline: DecisionBaseline,
+  connection: string | undefined,
+): string => {
+  const decisions = [...baseline].map(([id, e]) => [
+    id,
+    e.revision,
+    e.pendingCount,
+  ]);
+  return JSON.stringify(
+    connection === undefined ? decisions : { connection, decisions },
   );
+};
 
 function createCliRunner(
   root: string,
@@ -271,6 +297,17 @@ async function invokeOp(
   return reply.result;
 }
 
+const decisionInvoker =
+  (command: (args: string[]) => Promise<Run>, connection: string | undefined) =>
+  (op: string, input: unknown): Promise<unknown> =>
+    invokeOp(
+      command,
+      op,
+      connection === undefined
+        ? input
+        : { ...(input as object), level: "project" },
+    );
+
 export function parsePreflightResult(run: Run):
   | {
       pack: string;
@@ -335,6 +372,7 @@ export async function readPreflight(
   op: string | undefined,
   decisionListOp: string | undefined,
   command: (args: string[]) => Promise<Run>,
+  connection?: string,
 ): Promise<
   | { text: string; snapshotRev?: string; baseline?: DecisionBaseline }
   | undefined
@@ -353,8 +391,9 @@ export async function readPreflight(
     lastRead = read;
     if (!decisionListOp)
       return { text: read.pack, snapshotRev: read.snapshotRev };
-    const rows = await collectStableDecisions(decisionListOp, (name, input) =>
-      invokeOp(command, name, input),
+    const rows = await collectStableDecisions(
+      decisionListOp,
+      decisionInvoker(command, connection),
     ).catch(() => undefined);
     if (
       rows !== undefined &&
@@ -382,6 +421,7 @@ async function orient(
   root: string,
   device: string,
   session: string,
+  connection: string | undefined,
   signal?: AbortSignal,
 ) {
   const command = createCliRunner(root, session, 10000, signal, {
@@ -404,6 +444,8 @@ async function orient(
   const decisionListOp = preflightOp
     ? findOp(operations, "forge/memory", "decision.list")
     : undefined;
+  const preflight = () =>
+    readPreflight(preflightOp, decisionListOp, command, connection);
   const issue = (verb: string, args: string[]) =>
     command([noun, verb, ...args]);
   const list = async (verb: "list" | "ready", args: string[]) => {
@@ -427,7 +469,7 @@ async function orient(
   if (claim)
     return {
       body: claimedContext(claim, await issue("orient", [claim.id])),
-      preflight: await readPreflight(preflightOp, decisionListOp, command),
+      preflight: await preflight(),
     };
   let incomplete = false;
   if (open.truncated) {
@@ -466,7 +508,7 @@ async function orient(
       if (held)
         return {
           body: claimedContext(held, await issue("orient", [held.id])),
-          preflight: await readPreflight(preflightOp, decisionListOp, command),
+          preflight: await preflight(),
         };
       if (!page.truncated) break;
       if (!page.cursor || page.cursor === cursor)
@@ -485,7 +527,7 @@ async function orient(
         ? []
         : ["No ready issues. Check forge " + noun + " blocked."]),
     ].join("\n"),
-    preflight: await readPreflight(preflightOp, decisionListOp, command),
+    preflight: await preflight(),
   };
 }
 
@@ -511,7 +553,14 @@ export async function sessionStart(
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
     if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
     if (entryIdentity(shownFile)) removeDurable(shownFile);
-    const { body, preflight } = await orient(target, device, session, signal);
+    const connection = await connectionOf(target);
+    const { body, preflight } = await orient(
+      target,
+      device,
+      session,
+      connection,
+      signal,
+    );
     signal?.throwIfAborted();
     ensurePrivateDirectory(dirname(file));
     if (preflight?.snapshotRev) {
@@ -519,7 +568,7 @@ export async function sessionStart(
       if (preflight.baseline)
         writePrivateTextAtomic(
           decisionsFile,
-          serializeBaseline(preflight.baseline),
+          serializeBaseline(preflight.baseline, connection),
         );
     }
     writePrivateTextAtomic(file, "ready");
@@ -797,6 +846,7 @@ export type StopReader = (
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
+  connection?: string,
 ) => Promise<Matched | StopCatalog>;
 
 export async function readIssueForMatch(
@@ -834,6 +884,7 @@ async function readMatchedDecisions(
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
+  connection?: string,
 ): Promise<Matched | StopCatalog> {
   const deadline = Date.now() + RECHECK_TIMEOUT_MS;
   const run = createCliRunner(target, session, RECHECK_TIMEOUT_MS, signal);
@@ -843,8 +894,7 @@ async function readMatchedDecisions(
   const decisionListOp = findOp(operations, "forge/memory", "decision.list");
   if (!decisionListOp) return [];
   const issueShowOp = findOp(operations, "forge/work", "issue.show");
-  const invoke = (op: string, payload: unknown) =>
-    invokeOp(command, op, payload);
+  const invoke = decisionInvoker(command, connection);
   const adopted = await collectStableDecisions(decisionListOp, invoke);
   const linked = await withPredecessorLinks(
     adopted,
@@ -874,11 +924,19 @@ export async function recheckStop(
   const touchedIds = [...claimsAt(claimFile(device, at)).keys()];
   if (touchedIds.length === 0) return allow;
   const base = stamp(device, at.target, at.session);
-  const baseline = readBaseline(base + ".decisions");
   const deadline = now() + RECHECK_TIMEOUT_MS;
+  let baseline: DecisionBaseline | undefined;
   let result: Matched | StopCatalog;
   try {
-    result = await reader(at.target, at.session, touchedIds, signal);
+    const connection = await connectionOf(at.target);
+    baseline = readBaseline(base + ".decisions", connection);
+    result = await reader(
+      at.target,
+      at.session,
+      touchedIds,
+      signal,
+      connection,
+    );
   } catch {
     return RECHECK_UNAVAILABLE;
   }
