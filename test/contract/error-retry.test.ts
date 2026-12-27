@@ -125,6 +125,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   ISSUE_NOT_COMPETING: ["never"],
   ISSUE_TOO_LARGE: ["never"],
   KMS_UNAVAILABLE: ["never"],
+  LABEL_ORDER_TOO_LONG: ["never"],
   LEASE_REQUIRED: ["never"],
   LEVEL_REQUIRED: ["never"],
   LEVEL_UNAVAILABLE: ["never"],
@@ -133,6 +134,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   LOCK_CLEANUP_PENDING: ["never"],
   LOGIN_REFUSED: ["never"],
   MANUAL_STEP: ["never"],
+  MEMORY_INDEX_PURGE_FAILED: ["safe"],
   MEMORY_LOCAL_ONLY_NOTES: ["never"],
   MEMORY_LOCAL_ONLY_NOTES_UNKNOWN: ["never"],
   MEMORY_SHARED: ["never"],
@@ -152,8 +154,10 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   PEER_IDENTITY_MISMATCH: ["never"],
   PIN_INVALID: ["never"],
   PIN_UNVERIFIED: ["never"],
+  POLICY_ANCHOR_REQUIRED: ["never"],
   POLICY_EPOCH_CONFLICT: ["never"],
   POLICY_EPOCH_ROLLBACK: ["never"],
+  POLICY_QUORUM_UNMET: ["never"],
   POLICY_RECOVERY_UNSUPPORTED: ["never"],
   POLICY_SIGNATURE_INVALID: ["never"],
   POLICY_STATE_CLOSE_FAILED: ["never"],
@@ -362,6 +366,38 @@ test("every declared operation checks refused input, missing context and uncerta
       }
     }
 }, 10000);
+
+test("only a refusal that is safe to repeat says to run the command again", () => {
+  const repair = (retry: "safe" | "reconcile_first" | "never") => {
+    const result = displayEnvelope(
+      failureEnvelope(
+        undefined,
+        new ForgeFailure({ code: "UNAVAILABLE", message: "refused", retry }),
+        false,
+      ),
+    );
+    if (result.ok) throw Error("expected refusal");
+    return result.error.repair;
+  };
+  expect(repair("safe")).toBe("Run the same forge command again.");
+  expect(repair("reconcile_first")).toBeUndefined();
+  expect(repair("never")).toBeUndefined();
+}, 5000);
+
+test("a command in the message needs no competing repair", () => {
+  const result = displayEnvelope({
+    ok: false,
+    status: "FAIL",
+    error: {
+      code: "UNKNOWN_COMMAND",
+      message: "Run forge template import delivery.",
+      retry: "safe",
+    },
+    warnings: [],
+  });
+  if (result.ok) throw Error("expected refusal");
+  expect(result.error.repair).toBeUndefined();
+}, 1000);
 
 test("missing generation must be supplied before a held operation", () => {
   const result = decideLease(undefined, {

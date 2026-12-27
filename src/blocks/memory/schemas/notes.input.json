@@ -18,6 +18,10 @@
       "$ref": "defs.json#/$defs/Tag",
       "description": "Only notes that carry this tag."
     },
+    "includeExpired": {
+      "type": "boolean",
+      "description": "Include softly superseded notes whose validTo has passed. Default false."
+    },
     "after": {
       "type": "string",
       "pattern": "^n:[1-9][0-9]{0,8}$",

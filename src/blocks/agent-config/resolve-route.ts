@@ -30,6 +30,7 @@ export type RouteContext = {
 
 export type QuotaDiagnostics = {
   readonly snapshotAt?: string;
+  readonly chosenWithoutUsage?: boolean;
   readonly size: PaceSize;
   readonly candidates: readonly PaceCandidate[];
   readonly warning?: string;
@@ -184,6 +185,8 @@ export function resolveRouteChain(
     quota: {
       size,
       candidates: paced.candidates,
+      chosenWithoutUsage:
+        paced.candidates[choices.indexOf(paced.chain[0]!)]!.state === "unknown",
       ...(context.quota === undefined
         ? {}
         : { snapshotAt: context.quota.observedAt }),

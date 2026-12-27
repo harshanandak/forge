@@ -147,6 +147,7 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
   readonly accept?: string;
@@ -540,6 +541,14 @@ function storageState(db: SqlDatabase): HostState {
       },
     },
     transactionSync: (body) => wrapped.transaction(body),
+    kv: {
+      put(key, value) {
+        wrapped.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [key, jsonText(value)],
+        );
+      },
+    },
     get(key) {
       const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
         key,
@@ -551,11 +560,7 @@ function storageState(db: SqlDatabase): HostState {
       try {
         if (value === undefined)
           wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
-        else
-          wrapped.run(
-            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-            [key, jsonText(value)],
-          );
+        else storage.kv.put(key, value);
       } catch (error) {
         return Promise.reject(
           error instanceof Error ? error : new Error(String(error)),
@@ -1385,6 +1390,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           head = image.head;
         }
         const response = commandV3(db, seal, image, body, {
+          labelOrderHeader: call.labelOrderHeader,
           ...host,
           ...(fresh === undefined ? {} : fresh),
           ...(closeProof === undefined ? {} : { closeProof }),

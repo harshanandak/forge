@@ -8,6 +8,7 @@ import {
   checkedCloudRefusalReason,
   type CloudRefusalReasonId,
 } from "../../blocks/work/cloud-refusal.ts";
+import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { parseRestoreJson } from "../../core/state/restore-json.ts";
@@ -105,8 +106,14 @@ export type LeaseResult =
       /** Present for the four LEASE_* refusals, with the details the server named. */
       readonly lease?: LeaseConflict;
     };
+export function readyOrderHeader(order: readonly string[]): string | undefined {
+  const encoded = encodeURIComponent(JSON.stringify(order));
+  return encoded.length <= 4096 ? encoded : undefined;
+}
+
 /** What a typed command sends; the adapter sends exactly these fields. */
 export interface CommandWire {
+  readonly labelOrder?: readonly string[];
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;
@@ -506,7 +513,12 @@ function decodeCommand(
   const { reasonId: wireReasonId, ...errorDetails } = error ?? {};
   const details = refusalDetails(code, call, errorDetails, token);
   if (details === undefined) throw bad();
-  const reasonId = checkedCloudRefusalReason(wireReasonId, code, op);
+  const reasonId = checkedCloudRefusalReason(
+    wireReasonId,
+    code,
+    op,
+    isIntentRequest(call.requestId),
+  );
   const refused = {
     kind: "refused" as const,
     code,
@@ -534,6 +546,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     caller: AbortSignal | undefined,
     limit = maxBytes,
     retry: Retry = "never",
+    order?: string,
   ): Promise<Answer> {
     // Commands include the server's GitHub read plus policy, commit and transport work.
     const deadline = AbortSignal.timeout(
@@ -552,6 +565,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         method,
         headers: {
           accept: "application/json",
+          ...(order ? { "x-forge-label-order": order } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
         },
@@ -754,7 +768,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
-      const wire = JSON.stringify(body);
+      const { labelOrder, ...command } = body;
+      const wire = JSON.stringify(command);
       const answer = await exchange(
         "POST",
         "command",
@@ -763,6 +778,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         signal,
         commandMax,
         unknownCloudRetry(body.op),
+        labelOrder ? readyOrderHeader(labelOrder) : undefined,
       );
       return decodeCommand(answer, body, token);
     },

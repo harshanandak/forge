@@ -20,6 +20,7 @@ import type { Seal } from "./v3-seal.ts";
 import {
   ADMISSION_BASE_RESERVE,
   BUCKET_FILL_BYTES,
+  DIRECTORY_BYTES,
   bucketCountOf,
   COMMITS,
   MINIMUM_SNAPSHOT_BUCKETS,
@@ -46,7 +47,34 @@ const RETENTION = "retention";
 const RESEAL = "reseal";
 const RAW_TAIL_LIMIT = 1_024 * 1_024;
 const EVENT = "forge.v3.maintenance";
+
 const MINUTE_MS = 60_000;
+
+export function storageLimitReporter(
+  log: (line: string) => void = console.log,
+) {
+  const last = new Map<string, number>();
+  return (dimension: unknown, limit: unknown, now: number) => {
+    const settings =
+      dimension === "transcript"
+        ? ["FORGE_CLOUD_V3_TRANSCRIPT_PAGES"]
+        : dimension === "snapshot"
+          ? [
+              "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX",
+              "FORGE_CLOUD_V3_BUCKET_FILL_BYTES",
+            ]
+          : dimension === "directory" &&
+              typeof limit === "number" &&
+              limit < DIRECTORY_BYTES
+            ? ["FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX"]
+            : undefined;
+    if (!settings || typeof dimension !== "string") return;
+    const previous = last.get(dimension);
+    last.set(dimension, now);
+    if (previous !== undefined && now - previous < MINUTE_MS) return;
+    log(JSON.stringify({ event: EVENT, dimension, settings }));
+  };
+}
 
 const activeCheckpoints = new WeakSet<DurableStorage>();
 

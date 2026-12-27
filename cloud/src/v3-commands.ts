@@ -28,6 +28,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -190,6 +191,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -947,6 +949,7 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
@@ -1171,7 +1174,22 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    const value = read(db, image, input, now, prefix, host.project);
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
+      const header = host.labelOrderHeader;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header)) as string[];
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
+      if (
+        !order ||
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
@@ -1226,7 +1244,11 @@ export function commandV3(
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const { requestId: id, fingerprint } = prepareReceipt(
+  const {
+    requestId: id,
+    fingerprint,
+    intent,
+  } = prepareReceipt(
     "command",
     principal,
     requestId,
@@ -1237,8 +1259,9 @@ export function commandV3(
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
     const { result, retryUntil, status } = prior.outcome;
     if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
-      expiredReplay(status !== "ok");
-    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+      expiredReplay(status !== "ok", intent);
+    if (prior.outcome.fingerprint !== fingerprint)
+      throw requestConflict(intent);
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
@@ -1246,7 +1269,7 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
-  if (call.replayOnly) expiredReplay(false);
+  if (call.replayOnly) expiredReplay(false, intent);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {

@@ -112,13 +112,51 @@ export const immediateProcessAbort: unique symbol = Symbol(
   "immediate process abort",
 );
 
+const liveGroups = new Set<() => void>();
+
+function reapGroups() {
+  for (const stop of liveGroups) stop();
+}
+
+function onInterrupt() {
+  terminate("SIGINT", onInterrupt);
+}
+
+function onTerminate() {
+  terminate("SIGTERM", onTerminate);
+}
+
+function terminate(signal: "SIGINT" | "SIGTERM", listener: () => void) {
+  const hostDecidesWhenToExit = process.listenerCount(signal) > 1;
+  if (hostDecidesWhenToExit) return;
+  reapGroups();
+  process.off(signal, listener);
+  process.kill(process.pid, signal);
+}
+
+export function trackGroup(stop: () => void): () => void {
+  if (!liveGroups.size) {
+    process.on("exit", reapGroups);
+    process.prependListener("SIGINT", onInterrupt);
+    process.prependListener("SIGTERM", onTerminate);
+  }
+  liveGroups.add(stop);
+  return () => {
+    liveGroups.delete(stop);
+    if (liveGroups.size) return;
+    process.off("exit", reapGroups);
+    process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onTerminate);
+  };
+}
+
 export function watchGroupAbort(
   pid: number | undefined,
   signal: AbortSignal | undefined,
 ): { state: () => KillState | undefined; dispose(): void } {
   let state: KillState | undefined;
-  const stop = () => {
-    if (pid === undefined || signal?.reason !== immediateProcessAbort) return;
+  const kill = () => {
+    if (pid === undefined) return;
     const result = signalGroup(
       (target, kind) => process.kill(target, kind),
       pid,
@@ -126,11 +164,16 @@ export function watchGroupAbort(
     );
     state = result;
   };
+  const release = pid === undefined ? undefined : trackGroup(kill);
+  const stop = () => {
+    if (signal?.reason === immediateProcessAbort) kill();
+  };
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
   return {
     state: () => state,
     dispose() {
+      release?.();
       signal?.removeEventListener("abort", stop);
     },
   };

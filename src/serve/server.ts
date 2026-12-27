@@ -19,7 +19,7 @@ import {
 } from "./errors.ts";
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
-import { sha256Hex, type Registry } from "./registry.ts";
+import type { Registry } from "./registry.ts";
 import { INVITE_REDEEM_ROUTE, parseRoute, type Route } from "./router.ts";
 import {
   changedFrames,
@@ -36,12 +36,8 @@ import {
 export type ServeAuth =
   { readonly kind: "admin" } | ({ readonly kind: "device" } & DeviceIdentity);
 
-export function scrubServeSweepError(
-  projectId: string,
-  error: unknown,
-): {
+export function scrubServeSweepError(error: unknown): {
   readonly event: "serve.sync_sweep_failed";
-  readonly projectHash: string;
   readonly errorName: string;
 } {
   const errorName =
@@ -50,7 +46,6 @@ export function scrubServeSweepError(
       : "UnknownError";
   return {
     event: "serve.sync_sweep_failed",
-    projectHash: sha256Hex(projectId),
     errorName,
   };
 }
@@ -67,6 +62,7 @@ export interface ServeCall {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
   readonly accept?: string;
@@ -529,7 +525,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
         try {
           syncService.sweep(handle.db, handle.seal, now);
         } catch (error) {
-          console.error(JSON.stringify(scrubServeSweepError(projectId, error)));
+          console.error(JSON.stringify(scrubServeSweepError(error)));
           knownHandles.delete(projectId);
           const records = syncRecords.get(projectId);
           if (records !== undefined)
@@ -1065,6 +1061,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
         return options.handler({
           project: projectId,
           route: routeName,
+          ...(typeof request.headers["x-forge-label-order"] === "string"
+            ? { labelOrderHeader: request.headers["x-forge-label-order"] }
+            : {}),
           state,
           body,
           db: handle.db,

@@ -13,30 +13,50 @@ import {
 } from "./lib/repo.ts";
 
 const RULE = "v3-runtime-neutral";
-const V3_ROOT = /^cloud\/src\/v3-[^/]+\.ts$/;
-const CLOUD_SOURCE = /^cloud\/src\//;
-const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"] as const;
+const V3_ROOT = /^cloud\/src\/v3(?:-[^/]+\.m?ts|\/.+\.(?:[cm]?[jt]s|[jt]sx))$/;
+const EXTENSIONS = [
+  ".ts",
+  ".mts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+] as const;
 const BUILTINS = new Set(
   builtinModules.map((name) => name.replace(/^node:/, "").split("/")[0]),
 );
-const RUNTIME_TOKENS = [
-  "DurableObject",
-  "DurableObjectState",
-  "WebSocketPair",
-  "acceptWebSocket",
-  "ctx.storage",
-  "state.storage",
-  ".setAlarm(",
-] as const;
-const escapeRegex = (text: string) =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TOKEN_PATTERN = new RegExp(
-  [...RUNTIME_TOKENS]
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegex)
+  [
+    /\b(?:DurableObject\w*|WebSocketPair|acceptWebSocket)\b/,
+    /\b(?:ctx|state)\s*\??\.\s*storage\b/,
+    /\{[^{}]*\bstorage\b[^{}]*\}\s*=\s*(?:ctx|state)\b/,
+    /\bctx\s*\??\.\s*waitUntil\b/,
+    /\benv\s*\??\.\s*BUCKET\s*\??\.\s*put\b/,
+    /\bcaches\s*\??\.\s*default\b/,
+    /\.\s*setAlarm\s*(?:\?\.\s*)?\(/,
+  ]
+    .map((pattern) => pattern.source)
     .join("|"),
   "g",
 );
+
+function runtimeCode(text: string): string {
+  const source = maskSource(text, false);
+  return maskSource(text, true).replace(
+    /(?<=[\w$)\]]\s*(?:\?\.\s*)?)(?<!\b(?:await|case|default|in|of|return|yield)\s*)\[\s*["'`][ \t]*["'`](?:\s*\+\s*["'`][ \t]*["'`])*\s*\]/g,
+    (match: string, index: number) => {
+      const key = source.slice(index, index + match.length);
+      if (!/^\[\s*["'`]\w*["'`](?:\s*\+\s*["'`]\w*["'`])*\s*\]$/.test(key))
+        return match;
+      return (
+        "." +
+        key.replace(/\W/g, "") +
+        "\n".repeat(lineOf(match, match.length) - 1)
+      );
+    },
+  );
+}
 
 interface MissingImport {
   readonly file: string;
@@ -164,7 +184,6 @@ function findV3RuntimeNeutralViolations(
         `rule 2: ${path} is ${boundary} and cannot be in the v3 engine closure`,
         chain,
       );
-    if (!CLOUD_SOURCE.test(path)) continue;
     for (const specifier of importsOf(file)) {
       const external = externalSpecifier(specifier);
       if (external !== undefined)
@@ -174,7 +193,7 @@ function findV3RuntimeNeutralViolations(
           chain,
         );
     }
-    const code = maskSource(file.text, true);
+    const code = runtimeCode(file.text);
     for (const match of code.matchAll(TOKEN_PATTERN))
       report(
         path,
@@ -342,3 +361,61 @@ test("portable node built-ins and dependency-guarded src imports are not rule 1 
   );
   expect(found).toEqual([]);
 }, 30_000);
+
+for (const text of [
+  "let storage: DurableObjectStorage",
+  'globalThis["WebSocketPair"]',
+  'globalThis["WebSocket" + "Pair"]',
+  'globalThis?.["WebSocketPair"]',
+  'ctx["stor" + "age"]',
+  "ctx . storage",
+  "ctx\n.storage",
+  "const { storage } = ctx",
+  "ctx.waitUntil(work)",
+  "env.BUCKET.put(key, value)",
+  "caches.default",
+  "x.setAlarm(1)",
+  "x.setAlarm?.(1)",
+]) {
+  test(`rule 3 catches ${text}`, () => {
+    const path = "cloud/src/v3-alpha.ts";
+    const found = findV3RuntimeNeutralViolations(sources({ [path]: text }), [
+      path,
+    ]);
+    expect(found[0]?.message).toContain("rule 3");
+  }, 30_000);
+}
+
+test("rule 3 accepts unrelated identifiers and strings", () => {
+  const path = "cloud/src/v3-alpha.ts";
+  expect(
+    findV3RuntimeNeutralViolations(
+      sources({
+        [path]:
+          'const names = ["WebSocketPair"]; const pick = () => { return ["caches"]; }; const MyDurableObjectish = state.storageBytes; const example = "ctx.storage";',
+      }),
+      [path],
+    ),
+  ).toEqual([]);
+}, 30_000);
+
+test("rules 1 and 3 follow helpers outside cloud/src", () => {
+  const path = "cloud/src/v3-alpha.ts";
+  const found = findV3RuntimeNeutralViolations(
+    sources({
+      [path]: 'import "../../shared/helper.ts";',
+      "shared/helper.ts": 'import "left-pad"; new WebSocketPair();',
+    }),
+    [path],
+  );
+  expect(found.map(({ message }) => message.split(":")[0])).toEqual([
+    "rule 1",
+    "rule 3",
+  ]);
+}, 30_000);
+
+for (const path of ["cloud/src/v3-alpha.mts", "cloud/src/v3/lib/engine.ts"]) {
+  test(`the engine includes ${path}`, () => {
+    expect(V3_ROOT.test(path)).toBe(true);
+  }, 30_000);
+}

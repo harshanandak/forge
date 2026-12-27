@@ -474,7 +474,7 @@ function memoryAsk(
               ? "\nchanges scope: note will have no scope"
               : `\nchanges scope: ${field(item.changedScope)}`
             : "";
-        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}`;
+        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}${declaredOp === "memory.accept" && item?.changedValidTo !== undefined ? `\nchanges expiry: ${item.changedValidTo === null ? "no expiry" : field(item.changedValidTo)}` : ""}`;
       },
     );
     return declaredOp === "memory.accept"

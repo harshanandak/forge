@@ -25,6 +25,19 @@ import { until } from "./remote-ssh-host.fixture.ts";
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const project = "loopback";
 
+async function waitForReplay(stderr: Readable) {
+  for await (const line of createInterface({ input: stderr })) {
+    if (line === "forge-replay-ready") return;
+  }
+  throw new Error("Replay exited before readiness");
+}
+
+test("diagnostics alone cannot release a replay", async () => {
+  await expect(
+    waitForReplay(Readable.from(["already running\n"])),
+  ).rejects.toThrow("Replay exited before readiness");
+}, 1000);
+
 function profile(dir: string, name: string, blocks: string[]) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
@@ -294,7 +307,7 @@ for (const scenario of [
         const emit=ClientRequest.prototype.emit;
         ClientRequest.prototype.emit=function(event,...args){
           if(event==="response" && this.path.endsWith("/command")){
-            process.stderr.write("ready");
+            process.stderr.write("\\nforge-replay-ready\\n");
             process.stdin.once("data",()=>{process.stdin.destroy();emit.call(this,event,...args)});
             return true;
           }
@@ -310,7 +323,7 @@ for (const scenario of [
                 bin,
                 ...argv,
               ],
-              { cwd: a.cwd, env: a.env, timeout: 6000 },
+              { cwd: a.cwd, env: a.env, timeout: 6000, windowsHide: true },
             ),
           );
           const replies = children.map(async (child) => {
@@ -324,7 +337,7 @@ for (const scenario of [
           await Promise.all(
             children.map((child, i) =>
               Promise.race([
-                once(child.stderr, "data"),
+                waitForReplay(child.stderr),
                 replies[i]!.then(() => {
                   throw new Error("Replay exited before readiness");
                 }),

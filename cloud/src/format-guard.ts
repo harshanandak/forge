@@ -150,6 +150,12 @@ export function formatStampedStorage(
     stamped = true;
   };
   const wrapped: DurableStorage = {
+    kv: {
+      put(key, value) {
+        stamp();
+        storage.kv.put(key, value);
+      },
+    },
     sql: {
       exec: (statement, ...bindings) => {
         if (statement === MIN_READER_SCHEMA) return storage.sql.exec(statement);

@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../cloud/conformance/storage.ts";
 import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -51,13 +52,14 @@ function makeV2Fixture(commandRateLimit?: CommandRateLimitOptions) {
         return { toArray: () => rows as Record<string, unknown>[] };
       },
     },
-    transactionSync: (body) => db.transaction(body)(),
+    ...transactionalKv(
+      kv,
+      (body) => db.transaction(body)(),
+      () => {
+        kvWrites += 1;
+      },
+    ),
     get: (key) => Promise.resolve(kv.get(key)),
-    put: (key, value) => {
-      kvWrites += 1;
-      kv.set(key, value);
-      return Promise.resolve();
-    },
     delete: (key) => {
       kvWrites += 1;
       return Promise.resolve(kv.delete(key));
