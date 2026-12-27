@@ -214,11 +214,11 @@ Enrolling again asks for approval. Both commands are human-only and unavailable 
 An optional block in this repository lives in `blocks/<name>/` and must work
 without the repository. From a checkout, after `bun run build`, run
 `bun tools/check-block-package.ts <folder>`. It packs the folder, installs it
-offline in an empty project, then checks, adds, admits, grants and runs it.
+offline in a new project that has an identity and nothing else, then checks, adds, admits, grants and runs it.
 The folder needs a `package.json` with a `name`, the manifest's `version`,
 `"private": true` and a `files` list naming the manifest and every file it names.
 Install scripts are refused, and so is any `require` or `import` left in `entry`.
-`docs.json` needs an example for one operation that runs in an empty project.
+`docs.json` needs an example for one operation that runs in that project.
 
 ## Second machine or resumed VM
 
