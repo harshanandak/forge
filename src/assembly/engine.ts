@@ -1,3 +1,7 @@
+import { resolve as resolvePath } from "node:path";
+import { deviceRootOverride } from "../adapters/fs/private-location.ts";
+import { accessRoot, countRefusal } from "./device.ts";
+import { deviceCommand } from "./device-command.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
@@ -136,6 +140,7 @@ export function engineWorkspaceKey(
   return JSON.stringify([
     root,
     deviceRoot,
+    deviceRootOverride(env),
     checkoutLayout(root),
     assemblyEnvironment(env),
   ]);
@@ -156,7 +161,12 @@ export function createForgeEngine(
     let opened = workspaces.get(key);
     workspaces.delete(key);
     if (opened === undefined) {
-      const created = createAssembly({ root, deviceRoot, singleFlight: true });
+      const created = createAssembly({
+        root,
+        deviceRoot,
+        accessStorage: () => resolvePath(root, accessRoot(env)),
+        singleFlight: true,
+      });
       created.catch(() => {
         if (workspaces.get(key) === created) workspaces.delete(key);
       });
@@ -172,6 +182,12 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
+    const device = deviceCommand(call.argv);
+    if (device) {
+      if (device.runs)
+        countRefusal(resolvePath(call.cwd, accessRoot(call.env)), device.op);
+      return { v: 1, kind: "decline", reason: "foreground" };
+    }
     if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
       return { v: 1, kind: "decline", reason: "stdio" };
     if (inputStdinIndex(call.argv) !== undefined)

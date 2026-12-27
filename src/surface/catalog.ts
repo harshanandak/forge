@@ -15,6 +15,7 @@ export interface SurfaceCatalog {
     input: unknown,
     out: unknown,
   ): string[] | undefined;
+  refused?(op: string): void;
   list(requestedOp?: string): readonly McpCandidate[];
   isForegroundOnly?(op: string): boolean;
   diagnose?(op: string): ForgeError | undefined;

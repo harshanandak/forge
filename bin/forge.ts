@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { DeviceCommand } from "../src/assembly/device-command.ts";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
 import { buildIdentity, version } from "../src/version.ts";
 
@@ -25,11 +26,15 @@ async function main(): Promise<void> {
     guard = (await import("../src/assembly/early-exit.ts")).guardEarlyExit(
       argv,
     );
+  const device = argv.some((word) => word.startsWith("device"))
+    ? (await import("../src/assembly/device-command.ts")).deviceCommand(argv)
+    : undefined;
   if (argv.includes("-") || argv.includes("--input=-")) {
     const { inputStdinLimitMessage, substituteInputStdin } =
       await import("../src/surface/stdin-input.ts");
     const substituted = await substituteInputStdin(argv, process.stdin);
     if (substituted.kind === "limit") {
+      await failedDevice(device);
       const { failure, respond } = await import("../src/surface/result.ts");
       const response = respond(
         failure("LIMIT_EXCEEDED", inputStdinLimitMessage()),
@@ -43,6 +48,7 @@ async function main(): Promise<void> {
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
   if (
+    device === undefined &&
     daemonMode !== "0" &&
     !(
       (argv.includes("doctor") || argv.includes("doctor.run")) &&
@@ -92,13 +98,21 @@ async function main(): Promise<void> {
     process.stdin.destroy();
     return;
   }
+  const { deviceCommands } = await import("../src/assembly/device.ts");
   const { withLocalCommandAssembly } = await import("../src/assembly/index.ts");
   process.exitCode = await localCommandResult(argv, () =>
-    withLocalCommandAssembly(true, (assembly) =>
-      dispatchLocalCommand(argv, assembly, {
+    withLocalCommandAssembly(true, async (assembly) => {
+      let invokedDevice = false;
+      const status = await dispatchLocalCommand(argv, assembly, {
         ...assembly.catalog,
+        list: (op) =>
+          device
+            ? [...deviceCommands, ...assembly.catalog.list(op)]
+            : assembly.catalog.list(op),
         invoke(request, signal, invoked) {
-          directRequests.add(request);
+          if (deviceCommands.some((entry) => entry.op === request.op))
+            invokedDevice = true;
+          if (device?.runs || !invokedDevice) directRequests.add(request);
           guard?.invoking(request.op, () =>
             assembly.catalog
               .list(request.op)
@@ -106,9 +120,33 @@ async function main(): Promise<void> {
           );
           return assembly.catalog.invoke(request, signal, invoked);
         },
-      }),
-    ),
+      });
+      if (status !== 0 && !invokedDevice) await failedDevice(device);
+      return status;
+    }),
   );
 }
 
 if (import.meta.main) void main().then(() => guard?.finish());
+
+async function failedDevice(device: DeviceCommand | undefined) {
+  if (!device?.runs) return;
+  const { op } = device;
+  const { deviceCall, deviceCommands, accessRoot } =
+    await import("../src/assembly/device.ts");
+  if (!deviceCommands.some((entry) => entry.op === op)) return;
+  await deviceCall(
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "invalid",
+      op,
+      input: null,
+      context: {},
+      caller: "human",
+    },
+    true,
+    accessRoot(),
+    process.cwd(),
+    () => Promise.resolve(undefined),
+  );
+}

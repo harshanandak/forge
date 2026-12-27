@@ -339,8 +339,10 @@ async function dispatchRaw(
           .some(
             (entry) => entry.op === args.op && entry.declaration.foregroundOnly,
           ))
-    )
+    ) {
+      catalog.refused?.(args.op);
       return failure(foregroundRequired.code, foregroundRequired.message);
+    }
     const value =
       op === "catalog.call" && args !== undefined
         ? {
@@ -472,6 +474,8 @@ async function dispatchRaw(
     (entry) => entry.op === op,
   );
   const declaration = entry?.declaration;
+  if (!entry || (declaration?.foregroundOnly && !options.foreground))
+    catalog.refused?.(op);
   if (declaration?.foregroundOnly && !options.foreground)
     return {
       ok: false,

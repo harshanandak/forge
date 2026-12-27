@@ -365,6 +365,7 @@ export function createMcpHandlers(
       ? catalog.diagnose?.(op)
       : undefined;
   const restricted: SurfaceCatalog = {
+    refused: (op) => catalog.refused?.(op),
     list: () => exposed,
     isForegroundOnly(op) {
       const entry =
@@ -449,6 +450,7 @@ export function createMcpHandlers(
       );
       if (!candidate && former) return undefined;
       if (!candidate && op !== undefined) {
+        catalog.refused?.(op);
         const error = diagnose(op);
         if (error)
           return displayEnvelope({
