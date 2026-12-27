@@ -48,6 +48,12 @@ async function authorityFixture(
 
 const peerCode = (module: string) => `
   import { openAuthorityLock } from ${JSON.stringify(module)};
+  if (process.argv[2] === "probe") {
+    process.stdout.write("ready\\n");
+    let command = "";
+    for await (const chunk of process.stdin) command += chunk;
+    if (command !== "go\\n") throw new Error("missing probe command");
+  }
   const lock = await openAuthorityLock(process.argv[1], {busyTimeout: 0});
   try {
     const exit = lock.enter(() => {});
@@ -71,8 +77,8 @@ const argv = (root: string, mode: string, module = source) => [
   root,
   mode,
 ];
-function probe(root: string, runtime = process.execPath, module = source) {
-  const result = spawnSync(runtime, argv(root, "once", module), {
+function probe(root: string) {
+  const result = spawnSync(process.execPath, argv(root, "once"), {
     encoding: "utf8",
     timeout: 5000,
     windowsHide: true,
@@ -80,6 +86,40 @@ function probe(root: string, runtime = process.execPath, module = source) {
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(0);
   return result.stdout.trim();
+}
+
+async function packedProbe(root: string, node: string) {
+  const child = spawn(node, argv(root, "probe", built), {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  let phase = "startup";
+  let timedOut = false;
+  const expire = () => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  };
+  let timer = setTimeout(expire, 7000);
+  const lines: string[] = [];
+  const output = createInterface({ input: child.stdout });
+  output.on("line", (line) => {
+    if (phase === "startup" && line === "ready" && !timedOut) {
+      clearTimeout(timer);
+      phase = "operation";
+      timer = setTimeout(expire, 5000);
+      child.stdin.end("go\n");
+    } else lines.push(line);
+  });
+  try {
+    await once(child, "close");
+    if (timedOut) throw new Error("packed probe " + phase + " timed out");
+    expect(child.exitCode).toBe(0);
+    expect(phase).toBe("operation");
+    return lines.join("\n").trim();
+  } finally {
+    clearTimeout(timer);
+    output.close();
+  }
 }
 
 for (const mode of ["graceful", "killed"]) {
@@ -104,7 +144,7 @@ for (const mode of ["graceful", "killed"]) {
           expect.objectContaining(busy),
         );
         const node = Bun.which("node")!;
-        expect(probe(root, node, built)).toBe("busy");
+        expect(await packedProbe(root, node)).toBe("busy");
         const held = lstatSync(path);
         expect([held.dev, held.ino, held.size]).toEqual([
           identity.dev,
@@ -116,14 +156,14 @@ for (const mode of ["graceful", "killed"]) {
         else child.stdin.end("release\n");
         await done;
         const deadline = performance.now() + 5000;
-        let result = probe(root, node, built);
+        let result = await packedProbe(root, node);
         while (
           mode === "killed" &&
           process.platform === "win32" &&
           result === "busy" &&
           performance.now() < deadline
         )
-          result = probe(root, node, built);
+          result = await packedProbe(root, node);
         expect(result).toBe("held");
         expect(lstatSync(path).size).toBe(0);
       } finally {
