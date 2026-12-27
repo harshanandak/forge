@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
+import { commandReply } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
@@ -74,19 +75,9 @@ function profile(dir: string, name: string, blocks: string[]) {
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
-      timeout: 6000,
       ...(input === undefined ? {} : { input }),
     });
-    let reply: ResultEnvelope;
-    try {
-      reply = JSON.parse(out.stdout) as ResultEnvelope;
-    } catch {
-      throw new Error(
-        args.slice(0, 2).join(" ") + " returned no valid envelope",
-      );
-    }
-    expect(out.status === 0).toBe(reply.ok);
-    return reply;
+    return commandReply(args, out);
   }
   async function call(args: string[], input?: string) {
     const reply = await run(args, input);
@@ -218,7 +209,7 @@ for (const scenario of [
             const child = spawn("node", launch, {
               cwd: a.cwd,
               env: a.env,
-              timeout: 6000,
+              windowsHide: true,
             });
             child.stdin.end();
             child.stderr.resume();
@@ -230,7 +221,6 @@ for (const scenario of [
           const out = await spawnCapture("node", launch, {
             cwd: a.cwd,
             env: a.env,
-            timeout: 6000,
           });
           expect(out.error).toBeNull();
           if (mode === "drop") {
@@ -323,7 +313,7 @@ for (const scenario of [
                 bin,
                 ...argv,
               ],
-              { cwd: a.cwd, env: a.env, timeout: 6000, windowsHide: true },
+              { cwd: a.cwd, env: a.env, windowsHide: true },
             ),
           );
           const replies = children.map(async (child) => {

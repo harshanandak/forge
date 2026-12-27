@@ -92,22 +92,23 @@ export function normalizeReportText(value: string): string {
 export function redactReport(
   message: string,
   labels: readonly string[],
+  privateDetail = false,
 ): string {
-  if (PASTED.test(message)) return MASK;
+  if (!privateDetail && PASTED.test(message)) return MASK;
   const text = normalizeReportText(message);
-  if (PASTED.test(text)) return MASK;
+  if (!privateDetail && PASTED.test(text)) return MASK;
   const patterns = [
     CREDENTIAL,
     NAMED_SECRET,
     FLAG_VALUE,
-    AUTHORIZATION,
+    privateDetail ? new RegExp(AUTHORIZATION.source, "gim") : AUTHORIZATION,
     BASIC,
     BEARER,
     QUOTED,
     EMAIL,
-    ...ROOTED_PATHS,
-    UNROOTED_PATH,
-    URI_PATH,
+    ...(privateDetail
+      ? [/\b[a-z][a-z\d+.-]*:\/\/[^\s/:]*:[^\s]*@[^\s]*/giu]
+      : [...ROOTED_PATHS, UNROOTED_PATH, URI_PATH]),
   ];
   for (const label of labels) {
     const literal = normalizeReportText(label);
@@ -122,6 +123,16 @@ export function redactReport(
       );
   }
   const spans: [start: number, end: number][] = [];
+  if (privateDetail) {
+    const block =
+      /-----BEGIN ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END \1-----|$)/g;
+    for (const match of text.matchAll(block))
+      spans.push([match.index, match.index + match[0].length]);
+    for (const line of text.matchAll(/[^\r\n\u0085\u2028\u2029]+/gu)) {
+      if (PASTED.test(line[0]))
+        spans.push([line.index, line.index + line[0].length]);
+    }
+  }
   for (const match of text.matchAll(JWT)) {
     const token = match[1]!;
     if (hasJwtHeader(token))
@@ -138,5 +149,6 @@ export function redactReport(
     if (start > end || end === 0) result += text.slice(end, start) + MASK;
     end = Math.max(end, stop);
   }
-  return (result + text.slice(end)).replace(/\s+/gu, " ").trim() || MASK;
+  const masked = result + text.slice(end);
+  return privateDetail ? masked : masked.replace(/\s+/gu, " ").trim() || MASK;
 }

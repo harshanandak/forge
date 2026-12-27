@@ -252,3 +252,28 @@ test("partial scaffold rollback preserves replacements and unrelated files", () 
     expect(existsSync(join(folder, "third"))).toBe(false);
   });
 }, 3000);
+
+test("unresolvable scaffold targets never expose the checkout root", () => {
+  withTempRoot((root) => {
+    try {
+      createBlockScaffold(root, { path: "x".repeat(300) + "/greeter" });
+      throw new Error("expected rejection");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForgeFailure);
+      expect((error as ForgeFailure).error.message).not.toContain(root);
+    }
+  });
+}, 3000);
+
+test("scaffold titles obey the generated docs limit", () => {
+  const schema: unknown = JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../src/core/catalog/block-new.input.schema.json",
+      ),
+      "utf8",
+    ),
+  );
+  expect(schema).toMatchObject({ properties: { title: { maxLength: 80 } } });
+}, 3000);

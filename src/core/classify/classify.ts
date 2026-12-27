@@ -33,13 +33,15 @@ export const MAX_DENYLIST_TERMS: number = 512;
 export const REDACTED: string = "[redacted]";
 
 const INVISIBLE_CHARS =
-  /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
-const ESCAPE_DECODE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
+  /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\uFE00-\uFE0F]/g;
+const ESCAPE_DECODE = /(?:%[a-f\d]{2})+|\\(?:u([a-f\d]{4})|x([a-f\d]{2}))/gi;
+const HAS_ESCAPE = new RegExp(ESCAPE_DECODE.source, "i");
 const BASE64_BLOB = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
 const BASE64_FRAGMENT = /[A-Za-z0-9+/_-]+={0,2}/g;
 const HEX_DIGEST = /^[0-9a-fA-F]{32,}$/;
 const HEX_RUN = /[0-9a-fA-F]{20,}/g;
-const MAX_ESCAPE_DECODE_ITERATIONS: number = 3;
+const DECODE_FACTOR = 64;
+type Budget = { remaining: number };
 const MIN_ENCODED_LENGTH: number = 20;
 const HEX_ALIGNMENTS: number = 2;
 const BASE64_ALIGNMENTS: number = 4;
@@ -66,21 +68,55 @@ interface MergedFinding {
   ruleLength: number;
 }
 
+const unescapeText = (text: string): string =>
+  text.replace(
+    ESCAPE_DECODE,
+    (match, unicode: string | undefined, hex: string | undefined) =>
+      match.startsWith("%")
+        ? bytesToLossyString(
+            match
+              .slice(1)
+              .split("%")
+              .map((byte: string) => Number.parseInt(byte, 16)),
+          )
+        : String.fromCharCode(Number.parseInt(unicode ?? hex ?? "", 16)),
+  );
+
+const digitEscapeAt = (text: string, at: number): boolean =>
+  /^[%\\]/.test(text.slice(at, at + 1)) &&
+  /^\d/.test(unescapeText(text.slice(at, at + 12)).normalize("NFKC"));
+
 export function normalizeForClassification(text: string): string {
+  return normalize(text, { remaining: DECODE_FACTOR * text.length });
+}
+
+function normalize(
+  text: string,
+  budget: Budget,
+  prior?: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): string {
   let result = text.normalize("NFKC").replace(INVISIBLE_CHARS, "");
-  for (
-    let iteration = 0;
-    iteration < MAX_ESCAPE_DECODE_ITERATIONS;
-    iteration += 1
-  ) {
-    const decoded = result.replace(
-      ESCAPE_DECODE,
-      (_match, percent: string | undefined, escape: string | undefined) =>
-        String.fromCharCode(Number.parseInt(percent ?? escape ?? "", 16)),
-    );
+  while ((budget.remaining -= result.length) >= 0) {
+    const decoded = unescapeText(result);
     if (decoded === result) break;
+    if (prior) {
+      const matches: RawFinding[] = [];
+      collectRuleFindings(result, COMPILED_RULES, matches);
+      const affected = matches.filter(
+        ({ rule, start, end, floor }) =>
+          (floor === "secret-denied" &&
+            HAS_ESCAPE.test(result.slice(start, end))) ||
+          (rule === "pii/PHONE_NUMBER" && digitEscapeAt(result, end)),
+      );
+      capture(result, affected, values);
+      prior.push(...affected);
+    }
     result = decoded.normalize("NFKC").replace(INVISIBLE_CHARS, "");
   }
+  if (prior)
+    for (const [index, finding] of prior.entries())
+      prior[index] = { ...finding, start: 0, end: result.length };
   return result;
 }
 
@@ -131,9 +167,7 @@ function collectDenylistFindings(
   into: RawFinding[],
 ): void {
   for (const term of terms) {
-    const cleaned = normalizeForClassification(term)
-      .trim()
-      .replace(/\s+/g, " ");
+    const cleaned = term.trim().replace(/\s+/g, " ");
     if (cleaned.length < 2) continue;
     const body = cleaned.split(" ").map(escapeRegExp).join("\\s+");
     const pattern = new RegExp(
@@ -278,16 +312,18 @@ function joinFloors(
 function scanDecodedText(
   decoded: string,
   denylist: readonly string[],
-  allowEncodedRescan: boolean,
+  budget: Budget,
   values?: (rule: string, value: string) => void,
 ): ClassificationLabel | undefined {
-  const normalizedDecoded = normalizeForClassification(decoded);
+  const prior: RawFinding[] = [];
   const inner: RawFinding[] = [];
+  const normalizedDecoded = normalize(decoded, budget, prior, values);
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
   capture(normalizedDecoded, inner, values);
-  if (allowEncodedRescan)
-    collectEncodedFindings(normalizedDecoded, denylist, inner, false, values);
+  inner.push(...prior);
+  if (budget.remaining >= 0)
+    collectEncodedFindings(normalizedDecoded, denylist, inner, budget, values);
   return joinFloors(inner);
 }
 
@@ -296,19 +332,15 @@ function scanAlignments(
   decode: (blob: string) => string | undefined,
   alignments: number,
   denylist: readonly string[],
-  allowEncodedRescan: boolean,
+  budget: Budget,
   values?: (rule: string, value: string) => void,
 ): ClassificationLabel | undefined {
   let floor: ClassificationLabel | undefined;
   for (let skipped = 0; skipped < alignments; skipped += 1) {
+    if ((budget.remaining -= encoded.length) < 0) return "secret-denied";
     const decoded = decode(encoded.slice(skipped));
     if (decoded === undefined) continue;
-    const found = scanDecodedText(
-      decoded,
-      denylist,
-      allowEncodedRescan,
-      values,
-    );
+    const found = scanDecodedText(decoded, denylist, budget, values);
     if (found === undefined) continue;
     floor = floor === undefined ? found : joinClassifications(floor, found);
   }
@@ -319,7 +351,7 @@ function collectEncodedFindings(
   text: string,
   denylist: readonly string[],
   into: RawFinding[],
-  allowEncodedRescan: boolean,
+  budget: Budget,
   values?: (rule: string, value: string) => void,
 ): void {
   for (const match of text.matchAll(HEX_RUN)) {
@@ -328,7 +360,7 @@ function collectEncodedFindings(
       decodeHexLossy,
       HEX_ALIGNMENTS,
       denylist,
-      allowEncodedRescan,
+      budget,
       values,
     );
     if (floor === undefined) continue;
@@ -354,7 +386,7 @@ function collectEncodedFindings(
       decodeBase64Url,
       BASE64_ALIGNMENTS,
       denylist,
-      allowEncodedRescan,
+      budget,
       values,
     );
     if (floor === undefined) continue;
@@ -441,18 +473,30 @@ export function classify(
       `classify input length ${text.length} exceeds ${MAX_CLASSIFY_INPUT_LENGTH}`,
     );
   }
-  const denylist = options.projectDenylist ?? [];
-  if (denylist.length > MAX_DENYLIST_TERMS) {
+  const terms = options.projectDenylist ?? [];
+  if (terms.length > MAX_DENYLIST_TERMS) {
     throw new RangeError(
-      `classify denylist term count ${denylist.length} exceeds ${MAX_DENYLIST_TERMS}`,
+      `classify denylist term count ${terms.length} exceeds ${MAX_DENYLIST_TERMS}`,
     );
   }
-  const normalized = normalizeForClassification(text);
+  const denylist = terms.map(normalizeForClassification);
+  const budget = { remaining: DECODE_FACTOR * text.length };
+  const prior: RawFinding[] = [];
   const raw: RawFinding[] = [];
+  const normalized = normalize(text, budget, prior, values);
   collectRuleFindings(normalized, COMPILED_RULES, raw);
   collectDenylistFindings(normalized, denylist, raw);
   capture(normalized, raw, values);
-  collectEncodedFindings(normalized, denylist, raw, true, values);
+  raw.push(...prior);
+  collectEncodedFindings(normalized, denylist, raw, budget, values);
+  if (budget.remaining < 0) {
+    return {
+      label: "secret-denied",
+      hasNonPiiFinding: true,
+      findings: [{ rule: "encoded/budget", start: 0, end: text.length }],
+      rendered: REDACTED,
+    };
+  }
   const hasNonPiiFinding = raw.some(
     ({ rule }) => rule !== "pii/EMAIL_ADDRESS" && rule !== "pii/PHONE_NUMBER",
   );

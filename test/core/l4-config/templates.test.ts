@@ -701,3 +701,12 @@ describe("template lifecycle", () => {
     expect(missing?.message).toContain("io.github.alice/nope");
   });
 });
+
+test("installed JSON-suffixed references omit file provenance", () => {
+  const p = project();
+  const doc = { ...starter(), version: "1.0.0+build.json" };
+  p.installed.set(doc.id, doc);
+  const template = doc.id + "@" + doc.version;
+  p.templates.importTemplate({ template });
+  expect(p.templates.show({ template }).imported).not.toHaveProperty("source");
+});

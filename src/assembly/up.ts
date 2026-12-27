@@ -176,7 +176,11 @@ export function buildUpDeps(host: UpHost): UpDeps {
     },
     importTemplate: async (template) => {
       const res = await host.runOp("template.import", { template });
-      if (!res.ok) throw new ForgeFailure(res.error);
+      if (!res.ok)
+        throw new ForgeFailure({
+          ...res.error,
+          message: hide(res.error.message),
+        });
     },
     manifestExists: () => projectManifestExists(manifestRoot),
     readManifest: () => readProjectManifest(manifestRoot),

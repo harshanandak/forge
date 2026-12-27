@@ -22,7 +22,7 @@ export type FrontmatterParseResult =
   | { readonly ok: false; readonly code: string; readonly message: string };
 
 const UPDATED_PATTERN: RegExp =
-  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+  /^(?:\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8]))|(?:\d{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/;
 
 const TITLE_MAX_LENGTH: number = 200;
 const STATUS_MAX_LENGTH: number = 64;
@@ -64,8 +64,12 @@ export function excerptFromBody(body: string, maxChars: number): string {
     picked.push(trimmed);
   }
   const text = picked.join(" ").replace(/\s+/g, " ").trim();
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return `${chars
+    .slice(0, Math.max(0, maxChars - 1))
+    .join("")
+    .trimEnd()}…`;
 }
 
 export function parseContextFrontmatter(text: string): FrontmatterParseResult {
@@ -103,7 +107,7 @@ export function parseContextFrontmatter(text: string): FrontmatterParseResult {
       if (Array.isArray(list)) list.push(unquote(item[1] ?? ""));
       continue;
     }
-    const pair = /^([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?$/.exec(trimmed);
+    const pair = /^([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?$/.exec(line.trimEnd());
     if (pair === null) {
       return invalid(`cannot parse frontmatter line: ${trimmed}`);
     }

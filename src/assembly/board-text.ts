@@ -23,7 +23,8 @@ export const boardText: Renderer = (entry, input, result) => {
   const { items, cursor } = result as { items: Row[]; cursor?: string };
   if (!Array.isArray(items)) return;
   if ((input as Edge).id) {
-    const reasons = items[0]?.notReadyBecause ?? [];
+    if (!items[0]) return;
+    const reasons = items[0].notReadyBecause;
     if (!reasons.length) return ["READY"];
     return reasons.map((r) => {
       if (r.code === "HELD") return `HELD ${who(r)} ${r.expiresAt}`;

@@ -80,9 +80,18 @@ export function buildContextIndex(
   sources: readonly ContextSource[],
   options: BuildContextOptions = {},
 ): ContextIndex {
+  return indexSorted(
+    [...sources].sort((a, b) => compareStrings(a.path, b.path)),
+    options,
+  );
+}
+
+function indexSorted(
+  sorted: Iterable<ContextSource>,
+  options: BuildContextOptions,
+): ContextIndex {
   const maxExcerptChars =
     options.maxExcerptChars ?? DEFAULT_CONTEXT_EXCERPT_CHARS;
-  const sorted = [...sources].sort((a, b) => compareStrings(a.path, b.path));
   const byId = new Map<string, ContextDoc>();
   const docs: ContextDoc[] = [];
   const diagnostics: ContextDiagnostic[] = [];
@@ -153,13 +162,15 @@ export function scanContextDocs(
     options.maxFileBytes,
     DEFAULT_MAX_FILE_BYTES,
   );
-  const sources: ContextSource[] = [];
+  const paths: string[] = [];
   const scanDiagnostics: ContextDiagnostic[] = [];
-  const base = root.replace(/\/+$/, "") || ".";
-  const prefix = `${base}/`;
+  const base = /^(?:[A-Za-z]:)?\/+$/.test(root)
+    ? root.replace(/\/+$/, "/")
+    : root.replace(/\/+$/, "") || ".";
+  const prefix = base.endsWith("/") ? base : base + "/";
   const encoder = new TextEncoder();
   let limitNoted = false;
-  let attemptedFiles = 0;
+  let visitedEntries = 0;
   let traversalStopped = false;
   const noteScanLimit = (): void => {
     traversalStopped = true;
@@ -184,13 +195,18 @@ export function scanContextDocs(
       });
       return;
     }
-    const ordered = [...names].sort(compareStrings);
+    const ordered = names
+      .slice(0, maxFiles - visitedEntries + 1)
+      .sort(compareStrings);
     for (const name of ordered) {
       if (traversalStopped) return;
-      const child = `${directory}/${name}`;
-      const path = child.startsWith(prefix)
-        ? child.slice(prefix.length)
-        : child;
+      if (visitedEntries >= maxFiles) {
+        noteScanLimit();
+        return;
+      }
+      visitedEntries += 1;
+      const child = directory === base ? prefix + name : directory + "/" + name;
+      const path = child.slice(prefix.length);
       let symlinked: boolean;
       try {
         symlinked = reader.isSymlink(child);
@@ -222,18 +238,22 @@ export function scanContextDocs(
         continue;
       }
       if (directoryEntry) {
-        if (depth < maxDepth && !traversalStopped) walk(child, depth + 1);
+        if (depth < maxDepth) {
+          if (visitedEntries >= maxFiles) noteScanLimit();
+          else walk(child, depth + 1);
+        }
         continue;
       }
       if (!name.toLowerCase().endsWith(".md")) continue;
-      if (attemptedFiles >= maxFiles) {
-        noteScanLimit();
-        return;
-      }
-      attemptedFiles += 1;
+      paths.push(path);
+    }
+  };
+  walk(base, 0);
+  function* sources(): Generator<ContextSource> {
+    for (const path of paths.sort(compareStrings)) {
       let text: string | undefined;
       try {
-        text = reader.read(child);
+        text = reader.read(prefix + path, maxFileBytes);
       } catch (error) {
         scanDiagnostics.push({
           path,
@@ -251,7 +271,10 @@ export function scanContextDocs(
         });
         continue;
       }
-      if (encoder.encode(text).length > maxFileBytes) {
+      if (
+        text.length > maxFileBytes ||
+        encoder.encode(text).length > maxFileBytes
+      ) {
         scanDiagnostics.push({
           path,
           code: "too-large",
@@ -259,16 +282,10 @@ export function scanContextDocs(
         });
         continue;
       }
-      sources.push({ path, text });
+      yield { path, text };
     }
-  };
-  walk(base, 0);
-  const index =
-    options.maxExcerptChars === undefined
-      ? buildContextIndex(sources)
-      : buildContextIndex(sources, {
-          maxExcerptChars: options.maxExcerptChars,
-        });
+  }
+  const index = indexSorted(sources(), options);
   if (scanDiagnostics.length === 0) return index;
   return {
     docs: index.docs,
