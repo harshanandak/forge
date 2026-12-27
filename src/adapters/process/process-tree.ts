@@ -4,6 +4,7 @@ import type { ProcessResult, SpawnOptions } from "../../ports/process.ts";
 import { captureStreams, type StreamCapture } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
+import { linuxTunnelLauncher } from "./report-sender-launch.ts";
 import { cleanupRemaining, type SupervisionOptions } from "./supervision.ts";
 import { runBunProcessTree } from "./bun-process-tree.ts";
 
@@ -232,6 +233,14 @@ export function runProcessTree(
   started: number,
 ): Promise<ProcessResult> {
   if (useBun) return runBunProcessTree(plan, options, supervision, started);
+  if (options.tunnel && process.platform === "linux") {
+    const launcher = linuxTunnelLauncher();
+    plan = {
+      ...plan,
+      file: process.execPath,
+      args: [launcher, String(process.pid), plan.file, ...plan.args],
+    };
+  }
   return new Promise((resolveRun, rejectRun) => {
     const spawned = performance.now();
     const now = () => performance.now() - spawned;

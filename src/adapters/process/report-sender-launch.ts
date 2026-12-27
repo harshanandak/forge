@@ -1,4 +1,4 @@
-import { isAbsolute, join } from "node:path";
+import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedExecutable } from "../../ports/process.ts";
 import { realFileProbe } from "./resolve.ts";
@@ -25,6 +25,20 @@ export function senderRuntimeSupported(
   );
 }
 
+function launcherDist(path: string): string | undefined {
+  return /^(.*[\\/]dist)[\\/]src[\\/].*\.js$/.exec(path)?.[1];
+}
+
+export function linuxTunnelLauncher(
+  moduleUrl: URL = new URL(import.meta.url),
+): string {
+  const path = fileURLToPath(moduleUrl);
+  const dist = launcherDist(path);
+  return dist === undefined
+    ? join(dirname(path), `linux-tunnel${extname(path)}`)
+    : join(dist, "src/adapters/process/linux-tunnel.js");
+}
+
 export function prepareReportSenderCommand(
   runtime: SenderRuntime = process,
   moduleUrl: URL = new URL(import.meta.url),
@@ -32,9 +46,7 @@ export function prepareReportSenderCommand(
   if (!senderRuntimeSupported(runtime) || !isAbsolute(runtime.execPath)) return;
 
   try {
-    const dist = /^(.*[\\/]dist)[\\/]src[\\/].*\.js$/.exec(
-      fileURLToPath(moduleUrl),
-    )?.[1];
+    const dist = launcherDist(fileURLToPath(moduleUrl));
     if (dist === undefined) return;
     const senderModule = join(
       realFileProbe.realpath(dist),
