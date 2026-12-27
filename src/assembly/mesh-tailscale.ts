@@ -1,7 +1,8 @@
 import type { ProcessPort } from "../ports/process.ts";
-import type { MeshChannel, TransportAdapter } from "../ports/node-mesh.ts";
+import type { MeshChannel } from "../ports/node-mesh.ts";
 import { literal, tcpRoute } from "./mesh-lan.ts";
 import type { OpenChannel } from "./mesh-tcp.ts";
+import { helperRuns, type MeshRoute, type StopOptions } from "./node-mesh.ts";
 
 function tailAddress(value: unknown) {
   if (typeof value !== "string") return false;
@@ -18,7 +19,7 @@ function name(value: unknown) {
     ? value.toLowerCase().replace(/\.$/, "")
     : "";
 }
-export interface TailscaleOptions {
+export interface TailscaleOptions extends StopOptions {
   enabled?: boolean;
   machine: string;
   port: number;
@@ -27,20 +28,19 @@ export interface TailscaleOptions {
   cwd: string;
   dialAddressOverride?: "127.0.0.1";
 }
-export function meshTailscale(
-  options: TailscaleOptions,
-): TransportAdapter | undefined;
+export function meshTailscale(options: TailscaleOptions): MeshRoute | undefined;
 export function meshTailscale<C extends MeshChannel>(
   options: TailscaleOptions,
   open: OpenChannel<C>,
-): TransportAdapter<C> | undefined;
+): MeshRoute<C> | undefined;
 export function meshTailscale(
   options: TailscaleOptions,
   open?: OpenChannel,
-): TransportAdapter | undefined {
+): MeshRoute | undefined {
   if (options.enabled !== true) return;
   const { machine, port, process, env, cwd, dialAddressOverride } = options;
-  return tcpRoute("tailscale", open, async (_, timeoutMs, signal) => {
+  const helpers = helperRuns(process, "Tailscale", options);
+  const route = tcpRoute("tailscale", open, async (_, timeoutMs, signal) => {
     if (
       !/^[a-z0-9][a-z0-9.-]*$/i.test(machine) ||
       !Number.isInteger(port) ||
@@ -51,13 +51,13 @@ export function meshTailscale(
     const binary = process.resolve("tailscale", env);
     if (binary.kind !== "resolved") return;
     const maxOutputBytes = 1_048_576;
-    const result = await process.run(binary, ["status", "--json"], {
+    const result = await helpers.run(binary, ["status", "--json"], {
       cwd,
       env,
       timeoutMs,
       signal,
       maxOutputBytes,
-    });
+    }).result;
     if (
       result.exitCode !== 0 ||
       result.timedOut ||
@@ -90,4 +90,5 @@ export function meshTailscale(
         };
     }
   });
+  return { ...route, stop: helpers.stop };
 }
