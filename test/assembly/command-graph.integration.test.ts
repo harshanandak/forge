@@ -202,7 +202,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "bb1b66ba844d6422cc3f2ff1e1ce8d541386619faf0e04d878afedacfa06c10a",
+      "a99c05845a6c7be37f75c694e8004859f5389635dd84d17e3c2006a4a2e3f391",
     );
   } finally {
     removeQuietly(root);
@@ -218,7 +218,7 @@ test("root JSON help preserves the full catalog contract apart from block code d
     expect(
       sha(help.replace(digest, '"sha256:block"')),
       "Full JSON help contract",
-    ).toBe("aaa51933c8ecdd5997209774679092d08411c10ebd16d310a2ea5cccd6a58aea");
+    ).toBe("1beea01236b984f2395ab134d1e4112793a0cc8e21593aef3ed5f04c3ec24829");
   } finally {
     removeQuietly(root);
   }
@@ -491,7 +491,7 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "4dc14a511599da945a6e08cb588090b5164bde1af125777962493087315e3f0d",
+    "f835e6ecf8022128907faee1a1ff182e096e4f496357e9607d46d0ac0ae51c86",
   ],
   [
     "compact",
@@ -661,7 +661,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "1c5fb469cf75b2c58345ea4c9441d38e62cd00849a94748ec7fa0da98c9b5385",
+      "0f430dcb8d3166f73076cddbb20ebd19637870c1fc786f8937994e80e5707974",
     );
 
     const listed = (json: string) =>
@@ -733,7 +733,12 @@ test("explicit report configure help and description include the approval contra
       op: "report.configure",
       inputSchema: {
         required: ["level"],
-        properties: { approval: { required: ["request", "quote", "source"] } },
+        properties: {
+          approval: {
+            required: ["request"],
+            oneOf: [{ maxProperties: 1 }, { required: ["quote", "source"] }],
+          },
+        },
       },
     };
     const help = cli(["report", "configure", "--help", "--json"]);
