@@ -43,7 +43,7 @@ Forge review rules. See [AGENTS.md](AGENTS.md). CI guards what it can (`test/str
 
 - Tests need a third timeout argument, `{ timeout }`, or file-level `setDefaultTimeout(<ms>)`. **Guard:** `test-timeouts`.
 - Inject clocks and fake process ports in unit tests. Run real git and subprocesses only in a labelled integration lane.
-- No in-run test or check retries, retry loops, or raised timeouts. Rerun a failed CI run at most once, only to classify the failure. A pass on rerun confirms a flake. Keep the check enabled and the fix open. Find or file one issue per signature (job, test, first error line). Comment there and increment its count on every repeat. Close only with a root-cause fix and deterministic regression test, or proof the named failure mechanism cannot happen.
+- For failed checks, follow the [flake and load rule](templates/delivery/skills/forge-review/SKILL.md#red-checks).
 - Test each guard against the bad input it addresses. For concurrency or authority fixes, inject the fault and show the journey fails without the fix.
 - CI acceptance runs the real artifact. At minimum, `bun run test:pack` packs once, installs with npm on Node without Bun, and runs `forge --version` and all packed journeys.
 - Admit checks with `bun tools/check-admit.ts <check-name> <break.patch> --guard <check-path>` (defaults: 20 replays, 120 s on Windows). Require all five rows to pass. Keep the patch and verdict JSON.

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import {
   findPlatformViolations,
   isPureFile,
@@ -7,9 +7,9 @@ import {
 } from "./lib/platform.ts";
 import { format, listRepoFiles, readRepoFiles } from "./lib/repo.ts";
 
-test("core, contract and ports import no platform module and read no ambient process state", () => {
+test("core, contract and ports import no platform module and read no ambient process state", async () => {
   const files = readRepoFiles(listRepoFiles().filter(isPureFile));
-  expect(format(findPlatformViolations(files))).toEqual([]);
+  expect(format(await findPlatformViolations(files))).toEqual([]);
 }, 30_000);
 
 const planted = (text: string, path = "src/core/catalog/capture.ts") => [
@@ -50,13 +50,7 @@ const denied: readonly (readonly [string, string])[] = [
   ["Bun global", 'const text = await Bun.file("a").text();\n'],
 ];
 
-for (const [name, text] of denied) {
-  test(`the guard rejects ${name} in core`, () => {
-    expect(findPlatformViolations(planted(text))).not.toEqual([]);
-  }, 30_000);
-}
-
-test("the guard covers core, contract and ports alike", () => {
+test("the guard covers core, contract and ports alike", async () => {
   const text = 'import { readFileSync } from "node:fs";\n';
   for (const path of [
     "src/core/config/files.ts",
@@ -64,13 +58,13 @@ test("the guard covers core, contract and ports alike", () => {
     "src/ports/b.ts",
   ]) {
     expect(
-      findPlatformViolations(planted(text, path)).map((v) => v.file),
+      (await findPlatformViolations(planted(text, path))).map((v) => v.file),
     ).toEqual([path]);
   }
 }, 30_000);
 
-test("a violation names the rule, file, line and the port to use", () => {
-  const [violation] = findPlatformViolations(
+test("a violation names the rule, file, line and the port to use", async () => {
+  const [violation] = await findPlatformViolations(
     planted('const a = 1;\nimport { join } from "node:path";\n'),
   );
   expect(format(violation ? [violation] : [])[0]).toContain(
@@ -115,18 +109,116 @@ const allowed: readonly (readonly [string, string])[] = [
   ],
 ];
 
-for (const [name, text] of allowed) {
-  test(`the guard allows ${name} in core`, () => {
-    expect(format(findPlatformViolations(planted(text)))).toEqual([]);
+const pairs: [string, string, string][] = [
+  [
+    "crypto key type",
+    'import { KeyObject } from "crypto"',
+    'import type { KeyObject } from "crypto"',
+  ],
+  ["quoted regex", "const r = /'/; process.env;", "const r = /'process.env/;"],
+  [
+    "global crypto",
+    "globalThis.crypto.randomUUID()",
+    "port.crypto.randomUUID()",
+  ],
+  [
+    "crypto namespace",
+    'import * as c from "crypto"',
+    'import { createHash as hash } from "crypto"',
+  ],
+  [
+    "crypto default",
+    'import c from "node:crypto"',
+    'import { timingSafeEqual } from "node:crypto"',
+  ],
+  [
+    "crypto wildcard",
+    'export * from "crypto"',
+    'export { createHash } from "crypto"',
+  ],
+  ["crypto require", 'require("crypto")', 'require("./crypto")'],
+  ["crypto dynamic", 'import("node:crypto")', 'import("./crypto")'],
+  [
+    "crypto re-export alias",
+    'export { randomUUID as createHash } from "crypto"',
+    'export { createHash as digest } from "crypto"',
+  ],
+  ["computed require", "require(name)", 'require("./local")'],
+  ["loader", "createRequire(url)", '"createRequire(url)"'],
+];
+for (const name of ["randomUUID", "randomBytes", "getRandomValues"]) {
+  pairs.push([
+    name,
+    `import { createHash, ${name} as x } from "node:crypto"`,
+    `import { ${name} as x } from "./port"`,
+  ]);
+}
+for (const name of ["process", "Bun"]) {
+  const key = name === "process" ? "env" : "file";
+  for (const form of [
+    `X["${key}"]`,
+    `const { ${key} } = X`,
+    "const p = X",
+    "globalThis.X",
+    "const { X: value } = globalThis",
+    'globalThis["X"]',
+  ]) {
+    pairs.push([
+      form.replace("X", name),
+      form.replace("X", name),
+      form.replace("X", "local"),
+    ]);
+  }
+}
+for (const prefix of ["", "node:"]) {
+  for (const form of [
+    'import x from "X"',
+    'require("X")',
+    'import("X")',
+    'export * from "X"',
+    'import x = require("X")',
+    'type T = import("X").Stats',
+    "import(`X`)",
+  ]) {
+    pairs.push([
+      form.replace("X", prefix + "fs"),
+      form.replace("X", prefix + "fs"),
+      form.replace("X", "./fs"),
+    ]);
+  }
+}
+const cases = [
+  ...denied.map(([name, text]) => ({ name, text, banned: true })),
+  ...allowed.map(([name, text]) => ({ name, text, banned: false })),
+  ...pairs.flatMap(([name, bad, good]) => [
+    { name, text: bad, banned: true },
+    { name, text: good, banned: false },
+  ]),
+];
+const fixtures = cases.map(({ text }, i) => ({
+  path: `src/core/case-${i}.ts`,
+  text,
+}));
+let rejected: Set<string>;
+beforeAll(async () => {
+  rejected = new Set(
+    (await findPlatformViolations(fixtures)).map((v) => v.file),
+  );
+}, 30_000);
+for (const [i, { name, banned }] of cases.entries()) {
+  test(`the guard ${banned ? "rejects" : "allows"} ${name} in core (${i})`, () => {
+    expect(rejected.has(fixtures[i]?.path ?? "")).toBe(banned);
   }, 30_000);
 }
 
-test("the guard reads code after an apostrophe in template text", () => {
+test("the guard reads code after an apostrophe in template text", async () => {
   const text = "const s = `it's ${1} done`;\nconst home = process.env.HOME;\n";
-  expect(findPlatformViolations(planted(text)).map((v) => v.line)).toEqual([2]);
+  expect(
+    (await findPlatformViolations(planted(text))).map((v) => v.line),
+  ).toEqual([2]);
 }, 30_000);
 
-test("the guard leaves adapters, tests, tools and blocks alone", () => {
+test("the guard leaves adapters, tests, tools and blocks alone", async () => {
   const text =
     'import { readFileSync } from "node:fs";\nimport { Database } from "bun:sqlite";\nconst here = process.cwd();\n';
   for (const path of [
@@ -139,7 +231,7 @@ test("the guard leaves adapters, tests, tools and blocks alone", () => {
     "tools/a.ts",
     "src/core/catalog/capture.test.ts",
   ]) {
-    expect(findPlatformViolations(planted(text, path))).toEqual([]);
+    expect(await findPlatformViolations(planted(text, path))).toEqual([]);
   }
 }, 30_000);
 

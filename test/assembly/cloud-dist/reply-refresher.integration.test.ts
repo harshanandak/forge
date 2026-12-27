@@ -95,13 +95,16 @@ function cacheBytes(path: string): number {
 
 test("measurements: one hundred warm agent reads while the hidden refresher keeps the cache fresh", async () => {
   let refreshReplies = 0;
+  let warmAt: number | undefined;
+  const measured = Promise.withResolvers<void>();
   const f = await cloudRig(
     resolve(import.meta.dirname, "../../../dist/bin/forge.js"),
-    (seen) => {
+    async (seen) => {
       const body = seen.body as
         { op?: string; context?: { actor?: { id?: string } } } | undefined;
       if (body?.op !== SHOW.op) return refuse("UNKNOWN_COMMAND", 404);
       const isRefresh = body.context?.actor?.id === CLOUD_REPLY_REFRESH_ACTOR;
+      if (isRefresh && warmAt !== undefined) await measured.promise;
       const result = isRefresh
         ? { ...ISSUE, revision: ISSUE.revision + ++refreshReplies }
         : ISSUE;
@@ -196,7 +199,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
           deviceRoot: f.env.FORGE_DEVICE_ROOT ?? "",
           scope: () => {},
           env,
-          cloud: { fetch: loopbackFetch },
+          cloud: { fetch: loopbackFetch, now: () => warmAt ?? Date.now() },
           refresher: {
             handoff,
             executable: node.path,
@@ -239,13 +242,17 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
       const refreshedRowInCache = () => {
         const row = cache.read(SHOW.op, JSON.stringify(SHOW.input), 0);
         if (row === undefined) return false;
-        const age = Date.now() - row.fetchedAt;
+        const now = Date.now();
+        const age = now - row.fetchedAt;
         if (age < 0 || age >= CLOUD_REPLY_FRESH_MS) return false;
         const parsed = JSON.parse(row.result) as { revision?: unknown };
-        return (
-          typeof parsed.revision === "number" &&
-          parsed.revision > ISSUE.revision
-        );
+        if (
+          typeof parsed.revision !== "number" ||
+          parsed.revision <= ISSUE.revision
+        )
+          return false;
+        warmAt = now;
+        return true;
       };
       const refreshDeadline = performance.now() + 30_000;
       let refreshed = false;
@@ -304,6 +311,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
     expect(background).toBeGreaterThan(0);
     expectWithinMemoryLimit(stats);
   } finally {
+    measured.resolve();
     await Promise.allSettled(children.map((entry) => entry.started));
     await Promise.all(
       children.map(async (entry) => {
