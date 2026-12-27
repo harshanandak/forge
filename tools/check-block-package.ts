@@ -11,6 +11,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
+import { initProjectManifest } from "../src/assembly/project-manifest.ts";
 import { packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
 
@@ -37,6 +38,7 @@ interface OperationDocs {
 
 const MANIFEST = "forge.block.json";
 const COMMAND_TIMEOUT_MS = 60_000;
+const FOREIGN_SCOPE = "@forge/";
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
 const PACKAGE_ROOT =
   /^(?:(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/)?package\.json$/;
@@ -48,6 +50,8 @@ const entryScanner = new Bun.Transpiler({
   deadCodeElimination: false,
   define: { require: FREE_REQUIRE, [IMPORT_TEXT]: IMPORT_CALL },
 });
+const packageName = (id: string): string =>
+  `@${id}`.replace(FOREIGN_SCOPE, "@southbrick/forge-block-");
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const readJson = <T>(path: string): T =>
@@ -138,7 +142,7 @@ export function blockPackageProblems(folder: string): string[] {
   if (!existsSync(join(folder, "package.json")))
     return [
       `package.json is missing; add one like ${JSON.stringify({
-        name: `@${manifest.id}`,
+        name: packageName(manifest.id),
         version: manifest.version,
         private: true,
         files: named,
@@ -149,6 +153,10 @@ export function blockPackageProblems(folder: string): string[] {
     manifest.entry,
     readFileSync(join(folder, manifest.entry), "utf8"),
   );
+  if (pkg.name?.startsWith(FOREIGN_SCOPE))
+    problems.push(
+      `package.json has the name ${pkg.name}, but another company owns ${FOREIGN_SCOPE} on npm; use ${packageName(manifest.id)}`,
+    );
   if (pkg.version !== manifest.version)
     problems.push(
       `package.json has version ${pkg.version} but ${MANIFEST} has ${manifest.version}`,
@@ -198,7 +206,7 @@ function exampleOf(folder: string, manifest: BlockManifest): [string, unknown] {
     );
   if (!first)
     throw new Error(
-      `${manifest.docs} has no example; add one to an operation that runs in an empty project`,
+      `${manifest.docs} has no example; add one to an operation that runs in a new project with an identity and nothing else`,
     );
   return first;
 }
@@ -226,6 +234,7 @@ export function runBlockPackage(
       pack(folder, ["--pack-destination", work]).filename,
     );
     writeFileSync(join(project, "package.json"), '{"private":true}');
+    initProjectManifest(project);
     npm(["install", tarball, "--cache", join(work, "npm")], project);
     const { name } = readJson<{ name: string }>(join(folder, "package.json"));
     const installed = join(project, "node_modules", name);
