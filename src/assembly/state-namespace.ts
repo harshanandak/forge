@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import type { CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { BlockSource, StateNamespace } from "../generated/types.ts";
 import { validateDigest } from "../generated/validators.ts";
+import { readProjectManifest } from "./project-manifest.ts";
 
 const REPORT_ID = "forge/report";
 const BUILTIN_REPORT_NAMESPACE = "~builtin/forge-report-v1";
@@ -51,4 +53,19 @@ export function selectStateNamespace(
     return `~copy/report/${hex}`;
   }
   return id;
+}
+
+export function deviceProjectNamespace(
+  namespace: string,
+  manifestRoot: string,
+): StateNamespace {
+  const project = readProjectManifest(manifestRoot);
+  if (!project)
+    refuse("UNAVAILABLE", "This project has no identity yet", {
+      repair: "Run forge project init, then retry.",
+    });
+  const hex = createHash("sha256")
+    .update(JSON.stringify([namespace, project.id]))
+    .digest("hex");
+  return `~copy/device-project/${hex}`;
 }
