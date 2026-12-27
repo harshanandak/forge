@@ -258,6 +258,7 @@ function writeCustomBlock(
     context?: "stateless" | "project";
     effects?: readonly string[];
     markerPath?: string;
+    version?: string;
     requires?: readonly { slot: string; interface: string }[];
     readOp?: string;
   },
@@ -284,7 +285,7 @@ function writeCustomBlock(
     JSON.stringify({
       schemaVersion: "forge.block/1",
       id: options.id,
-      version: "1.0.0",
+      version: options.version ?? "1.0.0",
       authorAbi: "forge.author/v2",
       profile: "trusted-action/v2",
       entry: "index.cjs",
@@ -1111,3 +1112,231 @@ test("block.add validates the same captured block when files change before confi
     rmSync(sandbox, { recursive: true, force: true });
   }
 }, 30_000);
+
+type Reconciled = {
+  result: { blocks: { digest: string; admittedBefore?: unknown[] }[] };
+};
+async function withChangingBlock(
+  run: (f: {
+    root: string;
+    device: string;
+    marker: string;
+    call: Awaited<ReturnType<typeof openDevice>>["call"];
+    write(version: string, effects: readonly string[]): void;
+    current(): Promise<Reconciled["result"]["blocks"][number]>;
+    approve(effects: readonly string[]): Promise<string>;
+  }) => Promise<void>,
+) {
+  const sandbox = mkdtempSync(join(tmpdir(), "forge-reconcile-changes-"));
+  const root = join(sandbox, "project");
+  const device = join(sandbox, "device");
+  const marker = join(sandbox, "handler-ran");
+  let opened: Awaited<ReturnType<typeof openDevice>> | undefined;
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { sample: { source: { path: "./blocks/sample" } } },
+      }),
+    );
+    const { call } = (opened = await openDevice(root, device));
+    const current = async () =>
+      ((await call("block.reconcile")) as unknown as Reconciled).result
+        .blocks[0]!;
+    await run({
+      root,
+      device,
+      marker,
+      call,
+      current,
+      write: (version, effects) =>
+        writeCustomBlock(join(root, "blocks/sample"), {
+          id: "example.org/sample",
+          op: "sample.ping",
+          markerPath: marker,
+          version,
+          effects,
+        }),
+      async approve(effects) {
+        const { digest } = await current();
+        expect(await relay(call, "block.admit", { digest })).toMatchObject({
+          ok: true,
+        });
+        if (effects.length > 0)
+          expect(
+            await relay(call, "config.grant", { digest, effects }),
+          ).toMatchObject({ ok: true });
+        return digest;
+      },
+    });
+  } finally {
+    await opened?.assembly.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+const unknown = ["version", "operations"];
+for (const [name, before, after, compared] of [
+  [
+    "a new effect",
+    ["sample:read"],
+    ["sample:read", "sample:write"],
+    { newEffects: ["sample:write"], droppedEffects: [] },
+  ],
+  [
+    "a dropped effect",
+    ["sample:read", "sample:write"],
+    ["sample:read"],
+    { newEffects: [], droppedEffects: ["sample:write"] },
+  ],
+  [
+    "the same effects",
+    ["sample:read"],
+    ["sample:read"],
+    { newEffects: [], droppedEffects: [] },
+  ],
+] as const)
+  test(`block.reconcile compares a changed block with its earlier admission: ${name}, and the new version does not run`, () =>
+    withChangingBlock(async (f) => {
+      f.write("1.0.0", before);
+      const digest = await f.approve(before);
+      f.write("2.0.0", after);
+      const changed = await f.current();
+      const grant = `npx forge config grant --digest ${changed.digest} --effects '${JSON.stringify(after)}'`;
+      expect(changed.digest).not.toBe(digest);
+      expect(changed).toMatchObject({
+        version: "2.0.0",
+        status: "admission_required",
+        next: [`npx forge block admit ${changed.digest}`, grant],
+      });
+      expect(changed.admittedBefore).toEqual([
+        { digest, ...compared, keptEffects: ["sample:read"], unknown },
+      ]);
+      expect(await f.call("sample.ping")).toMatchObject({
+        ok: false,
+        error: { code: "ADMISSION_REQUIRED" },
+      });
+      expect(existsSync(f.marker)).toBe(false);
+      expect(await f.current()).toEqual(changed);
+    }));
+
+test("block.reconcile claims no earlier admission for a block that was never admitted or was only asked about", () =>
+  withChangingBlock(async (f) => {
+    f.write("1.0.0", []);
+    const { digest, admittedBefore } = await f.current();
+    expect(admittedBefore).toBeUndefined();
+    expect(await f.call("block.admit", { digest })).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    f.write("2.0.0", []);
+    expect(await f.current()).not.toHaveProperty("admittedBefore");
+  }));
+
+test("block.reconcile leaves out an earlier digest whose admission was revoked", () =>
+  withChangingBlock(async (f) => {
+    f.write("1.0.0", []);
+    const digest = await f.approve([]);
+    f.write("2.0.0", []);
+    expect((await f.current()).admittedBefore).toHaveLength(1);
+    expect(await relay(f.call, "block.revoke", { digest })).toMatchObject({
+      ok: true,
+    });
+    expect(await f.current()).not.toHaveProperty("admittedBefore");
+  }));
+
+test("block.reconcile lists every earlier admitted digest, newest first, and none once the block is ready", () =>
+  withChangingBlock(async (f) => {
+    f.write("1.0.0", ["sample:read"]);
+    const first = await f.approve(["sample:read"]);
+    f.write("2.0.0", ["sample:write"]);
+    const second = await f.approve(["sample:write"]);
+    expect(await f.current()).toMatchObject({ status: "ready" });
+    expect(await f.current()).not.toHaveProperty("admittedBefore");
+    f.write("3.0.0", ["sample:write"]);
+    expect((await f.current()).admittedBefore).toEqual([
+      {
+        digest: second,
+        newEffects: [],
+        droppedEffects: [],
+        keptEffects: ["sample:write"],
+        unknown,
+      },
+      {
+        digest: first,
+        newEffects: ["sample:write"],
+        droppedEffects: ["sample:read"],
+        keptEffects: [],
+        unknown,
+      },
+    ]);
+  }));
+
+test("block.reconcile claims nothing about an earlier admission when the block's files are broken", () =>
+  withChangingBlock(async (f) => {
+    f.write("1.0.0", []);
+    await f.approve([]);
+    writeFileSync(join(f.root, "blocks/sample/forge.block.json"), "{");
+    const broken = await f.current();
+    expect(broken).toMatchObject({
+      status: "invalid",
+      next: ["npx forge block check ./blocks/sample"],
+    });
+    for (const field of ["version", "digest", "admittedBefore"])
+      expect(broken).not.toHaveProperty(field);
+  }));
+
+test("block.reconcile does not take a digest in use by, or admitted for, something else as this block's earlier one", () =>
+  withChangingBlock(async (f) => {
+    f.write("1.0.0", []);
+    const digest = await f.approve([]);
+    const copy = join(f.root, "blocks/copy");
+    cpSync(join(f.root, "blocks/sample"), copy, { recursive: true });
+    const config = join(f.root, ".forge/config.yaml");
+    const sample = { source: { path: "./blocks/sample" } };
+    const configure = (blocks: object) =>
+      writeFileSync(
+        config,
+        JSON.stringify({ schemaVersion: "forge.config/1", blocks }),
+      );
+    configure({
+      sample,
+      twin: {
+        source: { path: "./blocks/copy" },
+        rename: { sample: "twin" },
+      },
+    });
+    f.write("2.0.0", []);
+    expect(await f.current()).toMatchObject({ status: "admission_required" });
+    expect(await f.current()).not.toHaveProperty("admittedBefore");
+
+    configure({ sample });
+    expect((await f.current()).admittedBefore).toHaveLength(1);
+    writeCustomBlock(join(f.root, "blocks/sample"), {
+      id: "example.org/other",
+      op: "sample.ping",
+    });
+    expect(await f.current()).not.toHaveProperty("admittedBefore");
+
+    const elsewhere = join(f.root, "../elsewhere");
+    f.write("1.0.0", []);
+    cpSync(f.root, elsewhere, { recursive: true });
+    const other = await openDevice(elsewhere, f.device);
+    try {
+      expect(await other.call("block.admit", { digest })).toMatchObject({
+        error: { code: "APPROVAL_REQUIRED" },
+      });
+      writeCustomBlock(join(elsewhere, "blocks/sample"), {
+        id: "example.org/sample",
+        op: "sample.ping",
+        version: "3.0.0",
+      });
+      const reply = await other.call("block.reconcile");
+      const [block] = (reply as unknown as Reconciled).result.blocks;
+      expect(block).toMatchObject({ status: "admission_required" });
+      expect(block).not.toHaveProperty("admittedBefore");
+    } finally {
+      await other.assembly.close();
+    }
+  }));

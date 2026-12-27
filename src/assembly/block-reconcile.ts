@@ -26,13 +26,23 @@ const CLOUD_UNSUPPORTED_PROJECT_STATE_REASON =
   "This block saves project state, which cloud-bound projects do not support yet. Granting effects does not fix this.";
 const STATE_INTERFACE = /^forge\.(?:project-)?state@/;
 
+export interface EarlierAdmission {
+  readonly digest: string;
+  readonly newEffects: readonly string[];
+  readonly droppedEffects: readonly string[];
+  readonly keptEffects: readonly string[];
+  readonly unknown: readonly string[];
+}
+
 export interface ReconcileBlockResult {
   readonly instance: string;
   readonly blockId?: string;
+  readonly version?: string;
   readonly source: { readonly path: string } | { readonly package: string };
   readonly digest?: string;
   readonly status: ReconcileStatus;
   readonly missingEffects: readonly string[];
+  readonly admittedBefore?: readonly EarlierAdmission[];
   readonly next: readonly string[];
   readonly reason?: string;
   readonly storageApproved?: boolean;
@@ -54,6 +64,7 @@ export interface ReconcileInput {
   readonly unavailable: readonly UnavailableBlock[];
   readonly sourceMissing: (source: BlockSource) => boolean;
   readonly readTrust: ReadTrust;
+  readonly approvedDigests: (blockId: string) => readonly string[];
   readonly cloudBound: boolean;
   readonly storageApproved: (namespace: string) => boolean;
   readonly sourceConflict?: (
@@ -129,6 +140,27 @@ export function deviceApproval(
   };
 }
 
+function earlierAdmissions(
+  block: CapturedBlock,
+  input: ReconcileInput,
+): EarlierAdmission[] {
+  const inUse = new Set([...input.captured.values()].map((x) => x.digest));
+  const declared = declaredEffects(block);
+  return input.approvedDigests(block.manifest.id).flatMap((digest) => {
+    const record = input.readTrust(digest);
+    if (inUse.has(digest) || record?.admitted !== true) return [];
+    return [
+      {
+        digest,
+        newEffects: declared.filter((x) => !record.effects.includes(x)),
+        droppedEffects: record.effects.filter((x) => !declared.includes(x)),
+        keptEffects: declared.filter((x) => record.effects.includes(x)),
+        unknown: ["version", "operations"],
+      },
+    ];
+  });
+}
+
 export function approvalCommands(
   digest: string,
   admitted: boolean,
@@ -180,13 +212,17 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
             ? "cloud_unsupported"
             : "ready";
       const next = approvalCommands(captured.digest, approved, grantable);
+      const admittedBefore =
+        next.length > 0 ? earlierAdmissions(captured, input) : [];
       blocks.push({
         instance: name,
         blockId: captured.manifest.id,
+        version: captured.manifest.version,
         source,
         digest: captured.digest,
         status,
         missingEffects,
+        ...(admittedBefore.length > 0 && { admittedBefore }),
         next,
         ...(captured.manifest.distribution?.state?.scope === "project" && {
           storageApproved:

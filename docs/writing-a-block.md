@@ -258,7 +258,10 @@ After checking out the repository or waking a VM:
    (`ready`, `source_missing`, `invalid`, `admission_required`,
    `grants_required` or `cloud_unsupported`), any missing effects, and the exact
    commands to fix it. `reconcile` is read-only: it never runs block handlers or
-   changes config, trust or grants.
+   changes config, trust or grants. For a block that needs approval, `admittedBefore`
+   lists its earlier digests that were approved in this project and are still
+   admitted, and compares the effects granted to them with the ones declared now.
+   Earlier version numbers and operations are not recorded, so they are `unknown`.
 2. Approve each block and grant any missing effects using the `next` commands
    it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
    On a cloud-connected project, `reconcile` also lists operations that save
