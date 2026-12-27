@@ -145,6 +145,7 @@ export function writePrivateTextAtomic(
   text: string,
   write: DurableWriteFn = (target, chunk, offset, length) =>
     writeSync(target, chunk, offset, length),
+  publication: "replace" | "exclusive" = "replace",
 ): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = createPrivateFile(temporary, false);
@@ -155,7 +156,10 @@ export function writePrivateTextAtomic(
     } finally {
       closeSync(fd);
     }
-    replaceDurable(temporary, path);
+    if (publication === "exclusive") {
+      publishExclusive(temporary, path);
+      removeDurable(temporary);
+    } else replaceDurable(temporary, path);
   } catch (error) {
     try {
       unlinkSync(temporary);

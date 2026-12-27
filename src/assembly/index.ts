@@ -3117,8 +3117,8 @@ async function assemble(
           const input = request.input as Record<string, unknown>;
           if (request.op === "doctor.run") {
             if (mcp) refuse("UNKNOWN_COMMAND", "Use the foreground CLI.");
-            const { doctor } = await import("./doctor.ts");
-            return await doctor(
+            const { doctor, shareDoctor } = await import("./doctor.ts");
+            const report = await doctor(
               providers.processPort,
               root,
               deviceRoot,
@@ -3126,6 +3126,9 @@ async function assemble(
               () => performance.now(),
               signal,
             );
+            return typeof input.share === "string"
+              ? shareDoctor(report, root, input.share, env)
+              : report;
           }
           if (request.op === "store.reinit") {
             if (bound.context.variant !== "project")

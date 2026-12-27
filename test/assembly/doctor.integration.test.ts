@@ -1,3 +1,5 @@
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { isDoctorCommand } from "../../src/assembly/doctor-command.ts";
 import { daemonEndpoint } from "../../src/assembly/daemon-protocol.ts";
 import { daemonLaunchMarkerPath } from "../../src/assembly/daemon-files.ts";
@@ -233,3 +235,47 @@ for (const [scenario, expected] of [
     10000,
   );
 }
+
+test("doctor --share saves a local copy and names it only in the CLI response", () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "doctor-share-")));
+  try {
+    if (process.platform === "win32")
+      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
+        cwd,
+        true,
+      );
+    const file = join(cwd, "health.json");
+    const child = spawnSync(
+      "node",
+      [resolve("bin/forge.ts"), "doctor", "--share", "health.json", "--json"],
+      {
+        cwd,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          HOME: cwd,
+          USERPROFILE: cwd,
+          FORGE_DEVICE_ROOT: join(cwd, "device"),
+          FORGE_HOME: join(cwd, "home"),
+        },
+        encoding: "utf8",
+        timeout: 26000,
+      },
+    );
+    expect(child.error).toBeUndefined();
+    const reply = JSON.parse(child.stdout) as ResultEnvelope;
+    expect(reply.result).toMatchObject({
+      share:
+        "Saved health.json. Nothing was uploaded. Read the report before sending it.",
+    });
+    expect(JSON.stringify(reply.result)).not.toContain("doctor-share-");
+    const text = readFileSync(file, "utf8");
+    expect(text).not.toContain(file);
+    expect(JSON.parse(text)).toMatchObject({
+      status: reply.status,
+      result: { checks: { mcp: { status: "pass" } } },
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30000);

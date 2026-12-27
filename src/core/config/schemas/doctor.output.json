@@ -4,6 +4,7 @@
   "type": "object",
   "required": ["checks", "otherMcpServers"],
   "properties": {
+    "share": { "type": "string" },
     "otherMcpServers": { "const": "Other MCP servers were not checked." },
     "checks": {
       "type": "object",
