@@ -1,3 +1,4 @@
+import { canonicalReactions } from "./reactions.ts";
 import type { ExtendedStateClient, BatchEntry } from "../../ports/state.ts";
 import { record } from "../../surface/dispatch.ts";
 import { storeFailure } from "./channels.ts";
@@ -129,10 +130,24 @@ function eventMessage(value: unknown) {
   return { event, message, id, channel, thread };
 }
 type ParsedEvent = ReturnType<typeof eventMessage>;
-function currentEvent(owner: ExtendedStateClient, value: unknown): ParsedEvent {
+function currentEvent(
+  owner: ExtendedStateClient,
+  value: unknown,
+  latest = false,
+): ParsedEvent {
   const parsed = eventMessage(value);
   const current = record(owner.get(messageKey(parsed.id))?.value);
-  return current?.deleted === true ? { ...parsed, message: current } : parsed;
+  return current && (latest || current.deleted === true)
+    ? {
+        ...parsed,
+        message: {
+          ...current,
+          reactions: canonicalReactions(
+            current.reactions as Record<string, string[]>,
+          ),
+        },
+      }
+    : parsed;
 }
 function matchesLabel(labels: unknown, need: LabelNeed): boolean {
   const got = record(labels)?.[need.key];
@@ -206,7 +221,7 @@ async function pollEvents(
       });
       const found: unknown[] = [];
       for (const row of rows) {
-        const parsed = currentEvent(owner, row.value);
+        const parsed = currentEvent(owner, row.value, true);
         if (!matchesEvent(owner, parsed, filter, caller)) continue;
         found.unshift(eventView(parsed));
         if (found.length >= count) break;
