@@ -2,7 +2,9 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { MeshExchangeChannel } from "../mesh-exchange.ts";
 import {
+  ArtifactCleanupFailure,
   fetchArtifact,
+  refuseStoppedFetch,
   type ArtifactFetch,
   type FetchedArtifact,
 } from "./fetch.ts";
@@ -53,7 +55,13 @@ export async function fetchFromDevice(
   try {
     return await (downloads[0] ?? notConnected(failed));
   } catch (error) {
-    checkActive();
+    try {
+      checkActive();
+    } catch (stop) {
+      if (error instanceof ArtifactCleanupFailure)
+        refuseStoppedFetch(stop, error.key);
+      throw stop;
+    }
     throw error;
   }
 }

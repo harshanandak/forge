@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as folder from "../../../src/assembly/artifact-folder.ts";
 import { openArtifactRequests } from "../../../src/assembly/artifact-requests.ts";
 import {
   blockArtifactStore,
@@ -19,6 +20,7 @@ import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { digest } from "../../../src/core/trust/index.ts";
+import { BlobError } from "../../../src/ports/artifact-store.ts";
 
 const effects = [FETCH_EFFECT, "artifact-store:write"];
 const mine = { namespace: "example.org/one", project: randomUUID() };
@@ -265,6 +267,63 @@ test("a cancelled fetch removes a file it had already saved", async () => {
   expect(saved).toBe(true);
   expect(stored()).toEqual([]);
 }, 20_000);
+
+for (const stop of ["cancel", "deadline", "put timeout"] as const)
+  for (const stuck of [true, false])
+    test(`${stop} after publication ${stuck ? "reports the surviving key" : "removes the copy without a warning"}`, async () => {
+      const cancel = new AbortController();
+      let now = 0;
+      const store = blockArtifactStore(deviceRoot, mine);
+      let published: string | undefined;
+      let attempted: string | undefined;
+      const open = spyOn(folder, "privateArtifactStore").mockReturnValue({
+        ...store,
+        async put(key, body, options) {
+          await store.put(key, body, options);
+          published = key;
+          if (stop === "cancel") cancel.abort();
+          if (stop === "deadline") now = 2;
+          if (stop === "put timeout")
+            throw new ForgeFailure({
+              code: "INVOCATION_TIMEOUT",
+              message: `Private store failure at ${deviceRoot}`,
+              retry: "never",
+            });
+          throw new BlobError("BLOB_UNAVAILABLE");
+        },
+        async delete(key) {
+          attempted = key;
+          if (stuck) throw new Error(`Cannot remove ${deviceRoot}`);
+          return await store.delete(key);
+        },
+      });
+      try {
+        const block = service(holding(bytes), {
+          signal: cancel.signal,
+          deadline: 1,
+          deadlineNow: () => now,
+        });
+        const error = await failure(block.fetch(of, "hub", limits));
+        if (!published) throw new Error("The store did not publish the copy");
+        expect(attempted).toBe(published);
+        expect(stored()).toEqual(stuck ? [published] : []);
+        if (stuck)
+          expect((await store.get(published, limits)).body).toEqual(bytes);
+        const cancelled = stop === "cancel";
+        const message = cancelled
+          ? "Invocation was cancelled"
+          : "Invocation deadline exceeded";
+        expect(error).toEqual({
+          code: cancelled ? "SERVICE_EXPIRED" : "INVOCATION_TIMEOUT",
+          message: stuck
+            ? `${message}. An unused copy may remain on this device under the key ${published}.`
+            : message,
+          retry: "never",
+        });
+      } finally {
+        open.mockRestore();
+      }
+    }, 20_000);
 
 test("a process has one answerer, which refuses everything but artifact requests", async () => {
   const requests = openArtifactRequests(deviceRoot, state);
