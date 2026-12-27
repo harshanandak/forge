@@ -608,17 +608,27 @@ const SKIP_PROJECT =
 const SKIP_UPLOAD =
   "requires the local Worker to answer an incomplete upload before the body arrives; deployed ingress is not covered by that transport assumption";
 const failures: string[] = [];
+function workerExit(): string {
+  const file = process.env.WORKERD_EXIT_FILE;
+  return file ? readFileSync(file, "utf8").trim() : "";
+}
+
 async function check(name: string, body: () => Promise<void>): Promise<void> {
   ranRows += 1;
   try {
     await body();
-    console.log(`PASS ${name}`);
   } catch (error) {
+    const crash = workerExit();
+    if (crash) throw new Error(`${name}: ${crash}`, { cause: error });
     failures.push(name);
     console.log(
       `FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`,
     );
+    return;
   }
+  const crash = workerExit();
+  if (crash) throw new Error(`${name}: ${crash}`);
+  console.log(`PASS ${name}`);
 }
 
 function printCoverage(): void {
