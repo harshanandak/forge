@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { randomBytes, randomUUID } from "node:crypto";
+import {
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +15,9 @@ import {
 } from "../../../src/assembly/artifact-transfer/format.ts";
 import {
   createArtifactOffers,
+  deviceKey,
   type ArtifactOffers,
+  type OfferRules,
 } from "../../../src/assembly/artifact-transfer/offers.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -31,6 +38,16 @@ let state: LocalState;
 let held: ReturnType<typeof memory>;
 let key: string;
 let offers: ArtifactOffers;
+let known: Map<string, KeyObject>;
+let since: Map<string, number>;
+const { publicKey } = generateKeyPairSync("ed25519");
+const from = { root: "/project", block: "v1" };
+const rules: OfferRules = {
+  deviceKeys: () =>
+    new Map([...known].map(([id, key]) => [id, deviceKey(key)])),
+  approvedSince: (_owner, { root, block }) =>
+    Promise.resolve(since.get(`${root} ${block}`)),
+};
 
 async function put(content: Uint8Array) {
   const at = randomUUID();
@@ -46,16 +63,20 @@ beforeEach(async () => {
   state = LocalState.deviceRecords(root);
   held = memory();
   key = await put(bytes);
-  offers = createArtifactOffers(state, () => held.store);
+  known = new Map(["laptop", "phone", "tablet"].map((id) => [id, publicKey]));
+  since = new Map([["/project v1", 1]]);
+  offers = createArtifactOffers(state, () => held.store, rules);
 });
 afterEach(async () => {
   await state.close();
   rmSync(root, { recursive: true, force: true });
 });
-const mine = () => offers.forBlock(owner, signal);
+const mine = () => offers.forBlock(owner, signal, from);
 const allowed = async (...nodes: string[]) => {
   const found = await Promise.all(
-    nodes.map((node) => offers.lookup(asked, node, signal)),
+    nodes.map((node) =>
+      offers.lookup(asked, { nodeId: node, publicKey }, signal),
+    ),
   );
   return nodes.filter((_, index) => found[index]);
 };
@@ -90,7 +111,9 @@ test("an offer names its devices, grows, and is withdrawn from one device or all
     offer,
   );
   expect(await mine().list()).toEqual([offer]);
-  expect((await offers.lookup(asked, "phone", signal))?.key).toBe(moved);
+  expect(
+    (await offers.lookup(asked, { nodeId: "phone", publicKey }, signal))?.key,
+  ).toBe(moved);
   expect(await allowed("laptop", "phone", "tablet")).toEqual([
     "laptop",
     "phone",
@@ -109,11 +132,13 @@ test("an offer names its devices, grows, and is withdrawn from one device or all
 test("another block or project cannot see, use or withdraw an offer", async () => {
   await mine().offer(asked.digest, key, ["laptop"]);
   for (const other of others) {
-    const block = offers.forBlock(other, signal);
+    const block = offers.forBlock(other, signal, from);
     expect(await block.list()).toEqual([]);
     expect(await block.withdraw(asked.digest)).toBe(false);
     const wrong = { ...other, digest: asked.digest };
-    expect(await offers.lookup(wrong, "laptop", signal)).toBeUndefined();
+    expect(
+      await offers.lookup(wrong, { nodeId: "laptop", publicKey }, signal),
+    ).toBeUndefined();
   }
   expect(await allowed("laptop")).toEqual(["laptop"]);
 }, 5000);
@@ -134,7 +159,7 @@ test("an offer whose artifact was deleted serves nothing", async () => {
   await held.store.delete(key);
   const reply = await answerArtifactRequests(offers.lookup)(
     writeRequest(asked, 0),
-    { nodeId: "laptop" },
+    { nodeId: "laptop", publicKey },
     signal,
   );
   expect(Buffer.from(reply).toString()).toBe(
@@ -168,12 +193,13 @@ for (const [name, stat] of [
   ["unreadable", () => Promise.reject(new Error("disk"))],
 ] as const)
   test(`bytes that are ${name} right after the offer was saved leave no offer`, async () => {
-    const racing = createArtifactOffers(state, () => ({
-      get: (at, options) => held.store.get(at, options),
-      stat,
-    }));
+    const racing = createArtifactOffers(
+      state,
+      () => ({ get: (at, options) => held.store.get(at, options), stat }),
+      rules,
+    );
     const offer = racing
-      .forBlock(owner, signal)
+      .forBlock(owner, signal, from)
       .offer(asked.digest, key, ["laptop"]);
     expect(await code(offer)).toBe("UNAVAILABLE");
     expect(await mine().list()).toEqual([]);
@@ -181,6 +207,7 @@ for (const [name, stat] of [
 
 test("at most 64 devices share one offer", async () => {
   const many = Array.from({ length: 64 }, (_, n) => `device-${n}`);
+  for (const id of [...many, "one-more"]) known.set(id, publicKey);
   await mine().offer(asked.digest, key, many);
   expect(await code(mine().offer(asked.digest, key, ["one-more"]))).toBe(
     "LIMIT_EXCEEDED",
@@ -193,7 +220,9 @@ test("a withdrawal that races with another change still takes effect and keeps t
   const raced = spyOn(StateOwner.prototype, "get");
   raced.mockImplementationOnce(function (this: StateOwner, ...args) {
     const row = this.list(...args)[0]!;
-    const value = { ...(row.value as object), devices: ["laptop", "phone"] };
+    const saved = row.value as { devices: { nodeId: string }[] };
+    const devices = saved.devices.filter(({ nodeId }) => nodeId !== "tablet");
+    const value = { ...saved, devices };
     const actor = { kind: "agent", id: "other" } as const;
     this.put(...args, value, actor, { expectRevision: row.revision });
     return row;
@@ -204,4 +233,58 @@ test("a withdrawal that races with another change still takes effect and keeps t
     raced.mockRestore();
   }
   expect(await allowed("laptop", "phone", "tablet")).toEqual(["laptop"]);
+}, 5000);
+
+test("a device counts only with the key it was offered to, verified and still in the settings", async () => {
+  await mine().offer(asked.digest, key, ["laptop", "phone"]);
+  const other = generateKeyPairSync("ed25519").publicKey;
+  const ask = (verified: KeyObject) =>
+    offers.lookup(asked, { nodeId: "laptop", publicKey: verified }, signal);
+  const shown = async () => (await mine().list())[0]?.devices;
+  expect(await ask(publicKey)).toBeDefined();
+  expect(await ask(other)).toBeUndefined();
+  known.set("laptop", other);
+  expect(await ask(publicKey)).toBeUndefined();
+  expect(await ask(other)).toBeUndefined();
+  expect(await shown()).toEqual(["phone"]);
+  known.delete("laptop");
+  expect(await ask(publicKey)).toBeUndefined();
+  expect(await shown()).toEqual(["phone"]);
+  await mine().offer(asked.digest, key, ["phone"]);
+  known.set("laptop", publicKey);
+  expect(await ask(publicKey)).toBeUndefined();
+}, 5000);
+
+test("each device keeps the approval it was offered under, and one that ended or cannot be read counts for nobody", async () => {
+  const clone = { root: "/clone", block: "v2" };
+  since.set("/clone v2", 5);
+  await mine().offer(asked.digest, key, ["laptop"]);
+  await offers
+    .forBlock(owner, signal, clone)
+    .offer(asked.digest, key, ["phone"]);
+  expect(await allowed("laptop", "phone")).toEqual(["laptop", "phone"]);
+  since.delete("/project v1");
+  expect(await allowed("laptop", "phone")).toEqual(["phone"]);
+  since.set("/project v1", 3);
+  expect(await allowed("laptop", "phone")).toEqual(["phone"]);
+  expect(await mine().list()).toMatchObject([{ devices: ["phone"] }]);
+  const unreadableRules = {
+    ...rules,
+    approvedSince: () => Promise.reject(new Error("disk")),
+  };
+  const blind = createArtifactOffers(state, () => held.store, unreadableRules);
+  const phone = { nodeId: "phone", publicKey };
+  expect(await blind.lookup(asked, phone, signal)).toBeUndefined();
+  expect(await blind.forBlock(owner, signal, clone).list()).toEqual([]);
+}, 5000);
+
+test("a block whose approval cannot be confirmed offers nothing", async () => {
+  since.clear();
+  const unknown = offers.forBlock(owner, signal);
+  for (const block of [mine(), unknown])
+    expect(await code(block.offer(asked.digest, key, ["laptop"]))).toBe(
+      "GRANT_REQUIRED",
+    );
+  since.set("/project v1", 1);
+  expect(await mine().list()).toEqual([]);
 }, 5000);

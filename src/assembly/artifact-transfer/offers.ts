@@ -1,21 +1,37 @@
-import { createHash } from "node:crypto";
+import { createHash, type KeyObject } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
-import { refuse } from "../../core/trust/index.ts";
+import { digest as digestOf, refuse } from "../../core/trust/index.ts";
 import type { Actor } from "../../generated/types.ts";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import type { LocalState } from "../state.ts";
 import type { OfferLookup } from "./answer.ts";
+import type { Approval, OfferSource, Owner } from "./approval.ts";
 import { ARTIFACT_BYTES, type ArtifactRequest } from "./format.ts";
 
 const ACTOR: Actor = { kind: "agent", id: "forge-artifact-offers" };
 const MAX_DEVICES = 64;
 const WRITE_ATTEMPTS = 5;
 
-type Owner = Pick<ArtifactRequest, "namespace" | "project">;
 export interface ArtifactOffer extends ArtifactRequest {
   readonly key: string;
   readonly size: number;
   readonly devices: readonly string[];
+}
+interface Reader {
+  readonly nodeId: string;
+  readonly key: string;
+  readonly approval: Approval;
+}
+interface SavedOffer extends Omit<ArtifactOffer, "devices"> {
+  readonly devices: readonly Reader[];
+}
+export interface OfferRules {
+  deviceKeys(): ReadonlyMap<string, string>;
+  approvedSince(
+    owner: Owner,
+    from: OfferSource,
+    signal: AbortSignal,
+  ): Promise<number | undefined>;
 }
 export interface BlockOffers {
   offer(
@@ -28,9 +44,12 @@ export interface BlockOffers {
   list(): Promise<readonly ArtifactOffer[]>;
 }
 export interface ArtifactOffers {
-  forBlock(owner: Owner, signal: AbortSignal): BlockOffers;
+  forBlock(owner: Owner, signal: AbortSignal, from?: OfferSource): BlockOffers;
   readonly lookup: OfferLookup;
 }
+
+export const deviceKey = (key: KeyObject): string =>
+  digestOf(key.export({ format: "der", type: "spki" }));
 
 function recordsOf({ namespace, project }: Owner): string {
   const hash = createHash("sha256");
@@ -51,12 +70,13 @@ function unreadable(error: unknown): never {
 export function createArtifactOffers(
   state: Pick<LocalState, "acquire">,
   storeOf: (owner: Owner) => Pick<ArtifactStore, "get" | "stat">,
+  rules: OfferRules,
 ): ArtifactOffers {
-  async function change<T extends ArtifactOffer | "delete" | undefined>(
+  async function change<T extends SavedOffer | "delete" | undefined>(
     owner: Owner,
     digest: string,
     signal: AbortSignal,
-    next: (now?: ArtifactOffer) => T,
+    next: (now?: SavedOffer) => T,
   ): Promise<T> {
     const records = recordsOf(owner);
     const lease = await state.acquire(true, signal);
@@ -64,7 +84,7 @@ export function createArtifactOffers(
       const saved = lease.value!;
       for (let attempt = 1; ; attempt++) {
         const row = saved.get(records, digest);
-        const value = next(row?.value as ArtifactOffer | undefined);
+        const value = next(row?.value as SavedOffer | undefined);
         const expectRevision = row?.revision ?? 0;
         try {
           if (value === "delete")
@@ -96,7 +116,40 @@ export function createArtifactOffers(
   }
   async function list(owner: Owner, signal: AbortSignal) {
     const rows = await read(signal, (saved) => saved.list(recordsOf(owner)));
-    return (rows ?? []).map((row) => row.value as ArtifactOffer);
+    return (rows ?? []).map((row) => row.value as SavedOffer);
+  }
+  function standing(owner: Owner, signal: AbortSignal) {
+    const checked = new Map<string, number | undefined>();
+    let keys: ReadonlyMap<string, string> | undefined;
+    return async ({ nodeId, key, approval }: Reader): Promise<boolean> => {
+      try {
+        keys ??= rules.deviceKeys();
+        if (keys.get(nodeId) !== key) return false;
+        const { root, block, since } = approval;
+        const id = JSON.stringify([root, block]);
+        if (!checked.has(id))
+          checked.set(id, await rules.approvedSince(owner, approval, signal));
+        return checked.get(id) === since;
+      } catch {
+        signal.throwIfAborted();
+        return false;
+      }
+    };
+  }
+  async function readable(
+    owner: Owner,
+    offers: readonly SavedOffer[],
+    signal: AbortSignal,
+  ): Promise<ArtifactOffer[]> {
+    const stands = standing(owner, signal);
+    const shown: ArtifactOffer[] = [];
+    for (const offer of offers) {
+      const devices: string[] = [];
+      for (const reader of offer.devices)
+        if (await stands(reader)) devices.push(reader.nodeId);
+      if (devices.length > 0) shown.push({ ...offer, devices });
+    }
+    return shown;
   }
   async function withdrawKey(owner: Owner, key: string, signal: AbortSignal) {
     for (const offer of await list(owner, signal))
@@ -106,13 +159,27 @@ export function createArtifactOffers(
         );
   }
   return {
-    forBlock: (owner, signal) => ({
+    forBlock: (owner, signal, from) => ({
       async offer(digest, key, devices) {
         if (devices.length === 0 || devices.some((id) => !id.trim()))
           refuse(
             "INPUT_INVALID",
             "Name each device that may read the artifact",
           );
+        const keys = rules.deviceKeys();
+        const unknown = devices.find((id) => !keys.has(id));
+        if (unknown !== undefined)
+          refuse(
+            "INPUT_INVALID",
+            `This device does not know a device named ${JSON.stringify(unknown)}, so nothing was offered`,
+          );
+        const since = from && (await rules.approvedSince(owner, from, signal));
+        if (!from || since === undefined)
+          refuse(
+            "GRANT_REQUIRED",
+            "This block's permission to share could not be confirmed, so nothing was offered",
+          );
+        const approval = { root: from.root, block: from.block, since };
         const options = {
           maxBytes: ARTIFACT_BYTES,
           expectedDigest: digest,
@@ -122,39 +189,49 @@ export function createArtifactOffers(
         const { size } = await store.get(key, options).catch(unreadable);
         const { namespace, project } = owner;
         const offer = await change(owner, digest, signal, (now) => {
-          const all = [...new Set([...(now?.devices ?? []), ...devices])];
+          const all = (now?.devices ?? []).filter(
+            (reader) =>
+              keys.get(reader.nodeId) === reader.key &&
+              !devices.includes(reader.nodeId),
+          );
+          for (const nodeId of new Set(devices))
+            all.push({ nodeId, key: keys.get(nodeId)!, approval });
           if (all.length > MAX_DEVICES)
             refuse(
               "LIMIT_EXCEEDED",
               "An artifact can be offered to 64 devices",
             );
-          return { namespace, project, digest, key, size, devices: all.sort() };
+          all.sort((a, b) => (a.nodeId < b.nodeId ? -1 : 1));
+          return { namespace, project, digest, key, size, devices: all };
         });
         if (!(await store.stat(key).catch(() => undefined))) {
           await withdrawKey(owner, key, signal);
           unreadable(new BlobError("BLOB_MISSING"));
         }
-        return offer;
+        const [shown] = await readable(owner, [offer], signal);
+        return shown ?? { ...offer, devices: [] };
       },
       async withdraw(digest, device) {
         const done = await change(owner, digest, signal, (now) => {
           if (!now) return undefined;
           if (device === undefined) return "delete";
-          const devices = now.devices.filter((id) => id !== device);
+          const devices = now.devices.filter(({ nodeId }) => nodeId !== device);
           if (devices.length === now.devices.length) return undefined;
           return devices.length === 0 ? "delete" : { ...now, devices };
         });
         return done !== undefined;
       },
       withdrawKey: (key) => withdrawKey(owner, key, signal),
-      list: () => list(owner, signal),
+      list: async () => readable(owner, await list(owner, signal), signal),
     }),
-    async lookup(asked, nodeId, signal) {
+    async lookup(asked, { nodeId, publicKey }, signal) {
       const row = await read(signal, (saved) =>
         saved.get(recordsOf(asked), asked.digest),
       );
-      const offer = row?.value as ArtifactOffer | undefined;
-      if (!offer?.devices.includes(nodeId)) return undefined;
+      const offer = row?.value as SavedOffer | undefined;
+      const reader = offer?.devices.find((each) => each.nodeId === nodeId);
+      if (!offer || reader?.key !== deviceKey(publicKey)) return undefined;
+      if (!(await standing(asked, signal)(reader))) return undefined;
       return { store: storeOf(asked), key: offer.key };
     },
   };
