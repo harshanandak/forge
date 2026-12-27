@@ -13,6 +13,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to kill a put before it publishes.",
   "test/assembly/artifact-transfer/mesh.integration.test.ts":
     "Moves an artifact between two verified devices in a Node process.",
+  "test/tools/internal-canary/report.test.ts":
+    "Loads the canary acceptance script, which starts Node.",
+  "test/tools/internal-canary/run.integration.test.ts":
+    "Runs the canary acceptance script with Node.",
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
   "test/assembly/status.integration.test.ts":
