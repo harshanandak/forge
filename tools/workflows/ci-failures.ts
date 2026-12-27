@@ -18,6 +18,7 @@ function parse(text: string) {
   const names = new Set<string>();
   let first = "",
     error = "",
+    testFile = "",
     lint = "";
   const files: string[] = [];
   let remaining = 0;
@@ -27,6 +28,10 @@ function parse(text: string) {
       .trim();
     if (!line) continue;
     first ||= line;
+    const heading = /^(?:::group::|##\[group\])?(\S+\.test\.ts):$/.exec(line);
+    if (heading) testFile = path(heading[1]!) + " > ";
+    if (/^\d+ tests? (?:failed|skipped):|^Ran \d+ tests/.test(line))
+      testFile = "";
     if (/\b(error|fatal|failed|failure|exception|panic)\b/i.test(line))
       error ||= line;
     const test = /^(?:\(fail\)|✖|×|not ok \d+ -)\s+(.+)/.exec(line);
@@ -35,8 +40,14 @@ function parse(text: string) {
         /\s+(?:\[[\d.]+m?s\]|\([\d.]+m?s\)|# (?:SKIP|TODO).*)$/i,
         "",
       );
-      if (!/^failing tests?:?$/.test(name) && !/ # (?:SKIP|TODO)/i.test(line))
-        names.add(name);
+      const recap =
+        !testFile && [...names].some((seen) => seen.endsWith(" > " + name));
+      if (
+        !recap &&
+        !/^failing tests?:?$/.test(name) &&
+        !/ # (?:SKIP|TODO)/i.test(line)
+      )
+        names.add(testFile + name);
     }
     if (/^.+\(\d+,\d+\): error TS\d+:/.test(line)) names.add(path(line));
     const location = /^at (.+:\d+:\d+)$/.exec(line);

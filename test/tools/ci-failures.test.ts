@@ -66,3 +66,26 @@ test("stderr summary before stdout paths and Node failure recap", () => {
     ]).map((g) => g.name),
   ).toEqual(["format a.ts", "format b.ts", "saves"]);
 });
+test("one title in two files stays two failures, and the closing recap adds none", () => {
+  const failure = (file: string) =>
+    job(
+      [
+        "::group::test/" + file + ".test.ts:",
+        "(fail) refuses a revoked token [3.00ms]",
+        "::endgroup::",
+        "1 tests failed:",
+        "(fail) refuses a revoked token [3.00ms]",
+      ].join("\n"),
+      file,
+    );
+  const onMain = groupFailures([failure("list")]).map((g) => g.name);
+  expect(onMain).toEqual(["test/list.test.ts > refuses a revoked token"]);
+  expect(
+    groupFailures([failure("list"), failure("show")], new Set(onMain)).map(
+      (g) => [g.name, g.status],
+    ),
+  ).toEqual([
+    ["test/list.test.ts > refuses a revoked token", "also on main"],
+    ["test/show.test.ts > refuses a revoked token", "new"],
+  ]);
+});
