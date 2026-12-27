@@ -6,6 +6,7 @@ import {
   renameSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
   symlinkSync,
@@ -19,7 +20,7 @@ import { conformance } from "./suite.ts";
 
 setDefaultTimeout(30_000);
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "forge-blob-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "forge-blob-"));
   return {
     root,
     store: folderArtifactStore(root),
