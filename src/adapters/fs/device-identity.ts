@@ -21,8 +21,9 @@ import { hostname } from "node:os";
 import type { DeviceIdentity } from "../../ports/device-identity.ts";
 import {
   createPrivateDirectory,
+  createPrivateEmptyFile,
   createPrivateFile,
-  publishExclusive,
+  publishExclusiveVisible,
   removeDurable,
   replaceDurable,
   sameFile,
@@ -63,7 +64,7 @@ function identity(value: string): string {
 /** Publish a fully synced private file exclusively; competing creators read the winner. */
 export function nodeDeviceIdentity(
   root: string,
-  publish: (from: string, to: string) => void = publishExclusive,
+  publish: (from: string, to: string) => void = publishExclusiveVisible,
 ): DeviceIdentity {
   const target = join(root, "device-id");
   function read(): string | undefined {
@@ -173,22 +174,28 @@ export function createDeviceFiles(
     file(path: string): void;
   },
   folder: DeviceFilesDirectory = "accounts",
+  processStartTime?: (pid: number) => string | undefined,
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
-  // Cloud credentials get the stricter checks; account files keep their existing behaviour.
   const strict = folder === "cloud";
+  const permissions = (): never => {
+    throw new ForgeFailure({
+      code: "ACCOUNT_INTEGRITY",
+      message: `Files in the ${folder} folder inside Forge's private folder belong to the wrong user or are open to others.`,
+      repair:
+        "On Linux and macOS, set the current user as owner and use 0700 for folders and 0600 for files. On Windows, allow access for the current user only.",
+      retry: "never",
+    });
+  };
   const foreign = (st: { readonly uid: number | bigint }) =>
-    strict &&
-    typeof process.getuid === "function" &&
-    Number(st.uid) !== process.getuid();
+    typeof process.getuid === "function" && Number(st.uid) !== process.getuid();
   /** A native security failure is an integrity refusal, not an ordinary error that could name a path. */
   const secure = (check: () => void) => {
-    if (!strict) return check();
     try {
       check();
     } catch {
-      refuse();
+      permissions();
     }
   };
   // Temp roots are often symlinks (/var on macOS): compare real paths.
@@ -207,7 +214,6 @@ export function createDeviceFiles(
   };
   function directory(path: string, create: boolean, owned: boolean) {
     let created = false;
-    // Cloud: only a missing folder is absent; an inaccessible one is an integrity refusal, not "absent".
     if (!present(path)) {
       if (!create) return false;
       if (
@@ -222,9 +228,9 @@ export function createDeviceFiles(
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
     if (owned) {
-      if (foreign(st)) refuse();
+      if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
-      else if ((st.mode & 0o077) !== 0) refuse();
+      else if ((st.mode & 0o077) !== 0) permissions();
     }
     return true;
   }
@@ -241,12 +247,12 @@ export function createDeviceFiles(
       !st.isFile() ||
       st.isSymbolicLink() ||
       st.nlink !== 1n ||
-      (maxBytes !== null && st.size > BigInt(maxBytes)) ||
-      foreign(st)
+      (maxBytes !== null && st.size > BigInt(maxBytes))
     )
       refuse();
+    if (foreign(st)) permissions();
     if (security) secure(() => security.file(path));
-    else if ((Number(st.mode) & 0o077) !== 0) refuse();
+    else if ((Number(st.mode) & 0o077) !== 0) permissions();
     return st;
   }
   function openVerified(
@@ -265,11 +271,11 @@ export function createDeviceFiles(
         !opened.isFile() ||
         opened.nlink !== 1n ||
         !sameFile(before, opened) ||
-        foreign(opened) ||
-        (maxBytes !== null && opened.size > BigInt(maxBytes)) ||
-        (!security && (Number(opened.mode) & 0o077) !== 0)
+        (maxBytes !== null && opened.size > BigInt(maxBytes))
       )
         refuse();
+      if (foreign(opened) || (!security && (Number(opened.mode) & 0o077) !== 0))
+        permissions();
       return { fd, size: Number(opened.size) };
     } catch (error) {
       closeSync(fd);
@@ -337,7 +343,6 @@ export function createDeviceFiles(
     }
   };
   const present = (path: string) => {
-    if (!strict) return existsSync(path);
     try {
       lstatSync(path);
       return true;
@@ -363,19 +368,6 @@ export function createDeviceFiles(
       return guarded(() => {
         ready(true);
         const path = target(name);
-        if (!strict) {
-          const temporary = path + ".new";
-          const fd = createPrivateFile(temporary, false);
-          try {
-            writeFileSync(fd, text);
-            fsyncSync(fd);
-          } finally {
-            closeSync(fd);
-          }
-          replaceDurable(temporary, path);
-          return;
-        }
-        // Cloud: check the file being replaced, stage a private file, check what was staged, then publish.
         // The replace can fail after the rename (the directory sync), so a caller that needs the old
         // document back compares what is on disk; it never assumes a failed write changed nothing.
         if (present(path)) checkFile(path);
@@ -405,7 +397,10 @@ export function createDeviceFiles(
         if (!ready(false)) return;
         const path = target(name);
         if (!present(path)) return;
-        if (strict) checkFile(path);
+        checkFile(
+          path,
+          !strict && name === AUDIT_FILE ? null : DEVICE_FILE_LIMIT,
+        );
         removeDurable(path);
       });
     },
@@ -462,16 +457,11 @@ export function createDeviceFiles(
       ready(true);
       const path = target(AUDIT_FILE);
       if (!present(path)) {
-        const temporary = path + ".new";
-        const fd = createPrivateFile(temporary, false);
         try {
-          writeAllSync(fd, Buffer.from(`${line}\n`));
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
+          createPrivateEmptyFile(path);
+        } catch (error) {
+          if (code(error) !== "EEXIST") throw error;
         }
-        replaceDurable(temporary, path);
-        return;
       }
       const { fd, size } = openVerified(path, constants.O_RDWR, null);
       try {
@@ -488,12 +478,12 @@ export function createDeviceFiles(
     lock() {
       if (!strict) {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       }
       // A held lock stays INPUT_CONFLICT; any other failure to take or free it is an integrity refusal.
       const held = guarded(() => {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       });
       return { release: () => guarded(() => held.release()) };
     },
