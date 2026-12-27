@@ -51,6 +51,8 @@ function host() {
 /** A security hook that lets a test decide which private-file checks fail. */
 function hook(fails: (path: string) => boolean) {
   return {
+    parent: (path: string, childExists: boolean) =>
+      host()?.parent(path, childExists),
     directory(path: string, created?: boolean) {
       host()?.directory(path, created);
     },
@@ -388,11 +390,11 @@ test.skipIf(!posix || process.getuid?.() === 0)(
 );
 
 /** A native Windows layer a test controls: the DACL always matches, only the owner varies. */
-function fakeNative(owner: () => string): PrivateFiles {
+function fakeNative(owner: (path: string) => string): PrivateFiles {
   const sid = "S-1-5-21-1000-1000-1000-1001";
   return {
     sid,
-    owner: () => owner(),
+    owner,
     read: (path) =>
       statSync(path).isDirectory()
         ? `D:P(A;OICI;FA;;;${sid})`
@@ -401,6 +403,7 @@ function fakeNative(owner: () => string): PrivateFiles {
   };
 }
 const MINE = "S-1-5-21-1000-1000-1000-1001";
+const STRANGER = "S-1-5-21-2000-2000-2000-1002";
 
 test("the owner of the directory and of the file is checked even when the DACL matches", () => {
   const s = sandbox();
@@ -453,16 +456,23 @@ test("a directory owned by another account is refused even when its DACL matches
   }
 }, 20_000);
 
-test("without the owner option the guard ignores the owner, as for the account and database files", () => {
+test("without the owner option the guard ignores the owner of the folder and file, but not of the device folder", () => {
   const s = sandbox();
   try {
+    let parentOwner = MINE;
     const files = createDeviceFiles(
       s.home,
-      privateFileGuard(fakeNative(() => "S-1-5-21-2000-2000-2000-1002")),
+      privateFileGuard(
+        fakeNative((path) =>
+          path === join(s.home, ".forge") ? parentOwner : STRANGER,
+        ),
+      ),
       "cloud",
     );
     files.write(NAME, "a");
     expect(files.read(NAME)).toBe("a");
+    parentOwner = STRANGER;
+    integrity(() => files.read(NAME));
   } finally {
     s.close();
   }
@@ -522,6 +532,7 @@ test("accounts translate native permission failures without disclosing paths", (
     );
     integrity(() => files.write("record", "b"));
     const denied = createDeviceFiles(s.home, {
+      parent: () => undefined,
       directory() {
         throw new Error(s.home);
       },
