@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
   type PrivateLocation,
   homeOrDeviceRoot,
@@ -8,7 +9,7 @@ import {
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
-import { isIntentRequest } from "../contract/retry-key.ts";
+import { intentRequestId, isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
@@ -33,8 +34,10 @@ import {
   localNoteWarnings,
   localReadWarning,
   MEMORY_BLOCK,
+  isOlderNoteServer,
   memoryCall,
   memoryRoute,
+  NOTE_UNCHECKED,
   readsProjectNotes,
   type OpenLocalState,
 } from "./cloud-memory.ts";
@@ -334,6 +337,7 @@ export async function selectCloud(
   declaredOp?: string,
   blockId?: string,
   invoked: InvokeOptions = {},
+  unchecked?: { readonly budget: ReturnType<Runtime["deadline"]> },
 ): Promise<ResultEnvelope | undefined> {
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
@@ -396,7 +400,13 @@ export async function selectCloud(
   const isMemory = block.manifest.id === MEMORY_BLOCK;
   if (isMemory && !block.shipped) throw notServed(declared);
   const memory = isMemory
-    ? memoryCall(declared, request.input, flight.config, bound)
+    ? memoryCall(
+        declared,
+        request.input,
+        flight.config,
+        bound,
+        unchecked === undefined,
+      )
     : undefined;
   if (memory?.emptyDecisionPage)
     return {
@@ -456,7 +466,7 @@ export async function selectCloud(
       : [];
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
-  const cacheWarnings: Warning[] = [];
+  const cacheWarnings: Warning[] = unchecked ? [NOTE_UNCHECKED] : [];
   const cacheUnavailable = () => {
     if (cacheWarnings.length === 0)
       cacheWarnings.push({
@@ -467,6 +477,7 @@ export async function selectCloud(
   };
   deps.signal?.throwIfAborted();
   let session: ReplyCacheSession | undefined;
+  let started: ReturnType<Runtime["deadline"]> | undefined;
   try {
     session =
       cacheable || invalidates
@@ -570,7 +581,8 @@ export async function selectCloud(
     deps.signal?.throwIfAborted();
     const [{ createCloudHttp, unknownCloudRetry }, { createCloudLeaseClient }] =
       await Promise.all([loadHttp(), loadLeaseClient()]);
-    const budget = runtime.deadline(operation);
+    const budget = unchecked?.budget ?? runtime.deadline(operation);
+    started = budget;
     const deadline = AbortSignal.timeout(budget.remaining());
     const signal = deps.signal
       ? AbortSignal.any([deps.signal, deadline])
@@ -618,7 +630,11 @@ export async function selectCloud(
               openCloudFiles(location, security),
               issueWrite
                 ? [key, declared, request.input, request.context.session?.id]
-                : [key, declared, request.input],
+                : [
+                    key,
+                    declared,
+                    declared === "memory.add" ? memory?.input : request.input,
+                  ],
               request.context,
               credential,
               request.requestId,
@@ -678,6 +694,7 @@ export async function selectCloud(
       ]);
       budget.remaining();
     } catch (error) {
+      if (isOlderNoteServer(declared, error)) await pending?.clear();
       if (
         issueWrite &&
         pending?.recovered &&
@@ -793,6 +810,25 @@ export async function selectCloud(
           : cacheWarnings,
     };
   } catch (error) {
+    if (started && !unchecked && isOlderNoteServer(declared, error))
+      return selectCloud(
+        deps,
+        runtime,
+        {
+          ...request,
+          requestId: isIntentRequest(request.requestId)
+            ? intentRequestId(
+                createHash("sha256")
+                  .update(`unchecked:${request.requestId}`)
+                  .digest("hex"),
+              )
+            : randomUUID(),
+        },
+        declaredOp,
+        blockId,
+        invoked,
+        { budget: started },
+      );
     if (memory && cacheWarnings.length)
       return {
         ...failureEnvelope(request, memory.failed(error)),

@@ -216,9 +216,11 @@ function cloudExchange(
                 `Pull request #${pr} `,
               )
             : reasonMessages[reasonId]
-          : Object.hasOwn(refusalMessages, code)
-            ? refusalMessages[code as keyof typeof refusalMessages]
-            : "The Forge cloud refused the request.";
+          : bad.noteMessage !== undefined
+            ? bad.noteMessage
+            : Object.hasOwn(refusalMessages, code)
+              ? refusalMessages[code as keyof typeof refusalMessages]
+              : "The Forge cloud refused the request.";
     throw new Refusal({
       code,
       message,

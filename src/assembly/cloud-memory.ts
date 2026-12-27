@@ -41,6 +41,8 @@ const SERVED: Readonly<Record<string, readonly string[]>> = {
     "tags",
     "links",
     "rawTrail",
+    "coexistsWith",
+    "reason",
   ],
   "memory.search": ["query", "level", "scope", "tag", "limit"],
 };
@@ -55,6 +57,19 @@ const NOTE_FIELDS = [
   "updatedAt",
   "score",
 ];
+const MAX_REASON_LENGTH = 1000;
+const OLDER_SERVER_REFUSAL =
+  "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note";
+export const NOTE_UNCHECKED: Warning = {
+  code: "SHARED_NOTES_UNCHECKED",
+  message:
+    "This server does not check for similar shared notes, so the note was sent without that check and without any coexistsWith or reason. Search level=project for similar notes.",
+};
+export const isOlderNoteServer = (declared: string, error: unknown): boolean =>
+  declared === "memory.add" &&
+  error instanceof ForgeFailure &&
+  error.error.code === "INPUT_INVALID" &&
+  error.error.message === OLDER_SERVER_REFUSAL;
 const OWNER_TAGS = ["rule", "preference", "decision"];
 
 const refused = (message: string, code = "INPUT_INVALID") =>
@@ -139,9 +154,16 @@ function admitFields(
     approval?: { ownerTags?: readonly string[] };
   };
   const ownerTags = approval?.ownerTags ?? OWNER_TAGS;
-  const { tags = [], links = [] } = input as {
+  const {
+    tags = [],
+    links = [],
+    coexistsWith = [],
+    reason = "",
+  } = input as {
     tags?: readonly string[];
     links?: readonly string[];
+    coexistsWith?: readonly string[];
+    reason?: string;
   };
   const owned = tags.find((tag) => ownerTags.includes(tag));
   if (owned !== undefined)
@@ -152,6 +174,14 @@ function admitFields(
     throw refused(
       `A shared note's links may only name notes in this connected project (${prefix}N). Nothing was sent; remove the other links.`,
     );
+  if (coexistsWith.some((id) => !id.startsWith(prefix)))
+    throw refused(
+      `A shared note's coexistsWith may only name notes in this connected project (${prefix}N). Nothing was sent; remove the other ids.`,
+    );
+  if ([...reason].length > MAX_REASON_LENGTH)
+    throw refused(
+      `A shared note's reason can have at most ${MAX_REASON_LENGTH} characters. Nothing was sent; shorten it.`,
+    );
 }
 
 export function memoryCall(
@@ -159,6 +189,7 @@ export function memoryCall(
   input: unknown,
   config: unknown,
   { identity, project: name }: Pick<BoundProject, "identity" | "project">,
+  checked = true,
 ): {
   readonly input: unknown;
   readonly emptyDecisionPage?: boolean;
@@ -240,6 +271,21 @@ export function memoryCall(
       },
     };
   }
+  const { coexistsWith, reason, ...plain } = input as Json;
+  const added = !checked
+    ? plain
+    : {
+        ...plain,
+        checkVersion: 1,
+        ...(reason === undefined ? {} : { reason }),
+        ...(coexistsWith === undefined
+          ? {}
+          : {
+              coexistsWith: (coexistsWith as string[]).map((id) =>
+                id.slice(own.length),
+              ),
+            }),
+      };
   const byId =
     declared === "memory.show" || declared === "memory.propose-forget";
   const { id, withdraw } = search;
@@ -276,7 +322,7 @@ export function memoryCall(
         }
       : declared === "memory.search"
         ? search
-        : input,
+        : added,
     answer(value: unknown): Json {
       const raw = value as Json;
       if (declared === "memory.search")
@@ -298,6 +344,18 @@ export function memoryCall(
       return { connected: true, status: "added", id: added.id, note: added };
     },
     failed(error: unknown): unknown {
+      if (
+        declared === "memory.add" &&
+        error instanceof ForgeFailure &&
+        error.error.code === "INPUT_INVALID"
+      )
+        return new ForgeFailure({
+          ...error.error,
+          message: error.error.message.replaceAll(
+            /(?<![\w/-])note-\d{1,9}/g,
+            (id) => own + id,
+          ),
+        });
       if (
         declared === "memory.propose-forget" &&
         error instanceof ForgeFailure &&

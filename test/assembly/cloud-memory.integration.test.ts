@@ -48,6 +48,7 @@ import {
   stageBlock,
   stateRows,
 } from "../blocks/memory/lib.ts";
+import { MEMORY_ADD_INVALID } from "../../cloud/src/v3-refusals.ts";
 import { guardFixture, newKey, probe } from "../cloud/v3-project.fixture.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 import {
@@ -488,10 +489,15 @@ test.each([
   ],
   [
     "memory.add",
-    { ...note, coexistsWith: [`${PREFIX}/note-1`], reason: "r" },
+    { ...note, coexistsWith: ["device/note-1"], reason: "r" },
     "coexistsWith",
   ],
-  ["memory.add", { ...note, reason: "r" }, "reason"],
+  [
+    "memory.add",
+    { ...note, coexistsWith: ["project/0123456789abcdef/note-1"], reason: "r" },
+    "coexistsWith",
+  ],
+  ["memory.add", { ...note, reason: "r".repeat(1001) }, "reason"],
   [
     "memory.add",
     { ...note, approval: { by: "agent", reason: "r" } },
@@ -559,6 +565,218 @@ for (const [reasonId, message] of [
         }
       },
     ));
+
+const tier =
+  "Owner 2026-10-24: always use the fast service tier for Sol, Terra and Codex delegates; speed matters more than usage right now.";
+const newTier =
+  "Owner 2026-11-13: use the default service tier for every model and delegate; do not use fast or priority tiers.";
+const keepBoth = {
+  text: newTier,
+  level: "project",
+  coexistsWith: [`${PREFIX}/note-1`],
+  reason: "Both rules still apply.",
+};
+const sent = (m: Machine) =>
+  m.calls
+    .filter(({ op }) => op === "memory.add")
+    .map(
+      ({ body }) =>
+        JSON.parse(body) as {
+          requestId: string;
+          input: Record<string, unknown>;
+        },
+    );
+const refusal = (message: string) =>
+  Response.json(
+    {
+      ok: false,
+      status: "FAIL",
+      warnings: [],
+      error: { code: "INPUT_INVALID", retry: "never", message },
+    },
+    { status: 400 },
+  );
+const olderServer =
+  (fetch: CloudFetch): CloudFetch =>
+  (url, init) =>
+    (init.body ?? "").includes("checkVersion")
+      ? Promise.resolve(refusal(MEMORY_ADD_INVALID))
+      : fetch(url, init);
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const)
+  test(`the CLI names and acknowledges a similar shared note through ${name}`, () =>
+    pair(open, async (a, b) => {
+      const add = (m: Machine, input: object) =>
+        memoryCli(m, "add", "--input", JSON.stringify(input));
+      done(await add(a, { text: tier, level: "project" }));
+      expect(await add(b, { text: tier, level: "project" })).toMatchObject({
+        error: {
+          code: "INPUT_INVALID",
+          message: `Note ${PREFIX}/note-1 says the same thing. Nothing was saved.`,
+        },
+      });
+      expect(await add(b, { text: newTier, level: "project" })).toMatchObject({
+        error: {
+          code: "INPUT_INVALID",
+          message: `Notes ${PREFIX}/note-1 cover the same topic. Pass coexistsWith to keep both, with a nonblank single-line reason.`,
+        },
+      });
+      const missing = [`${PREFIX}/note-1`, `${PREFIX}/note-9`];
+      expect(
+        await add(b, { ...keepBoth, coexistsWith: missing }),
+      ).toMatchObject({
+        error: {
+          message: `Notes ${PREFIX}/note-9 in coexistsWith do not exist in this project. Nothing was saved.`,
+        },
+      });
+      const kept = await add(b, keepBoth);
+      expect(done(kept)).toMatchObject({ id: `${PREFIX}/note-2` });
+      expect(kept.warnings).toEqual([]);
+      expect(sent(b).at(-1)?.input).toEqual({
+        ...keepBoth,
+        checkVersion: 1,
+        coexistsWith: ["note-1"],
+      });
+      expect(sent(b)).toHaveLength(4);
+    }));
+
+test("an older server gets the note once more without the check fields", () =>
+  pair(
+    cloudHost,
+    async (a) => {
+      const plain = { text: tier, level: "project" };
+      for (const [index, input] of [plain, keepBoth].entries()) {
+        a.calls.length = 0;
+        const reply = await a.call("memory.add", input);
+        expect(done(reply)).toMatchObject({
+          id: `${PREFIX}/note-${index + 1}`,
+        });
+        expect(reply.warnings.map(({ code }) => code)).toEqual([
+          "SHARED_NOTES_UNCHECKED",
+        ]);
+        const [first, second, ...more] = sent(a);
+        expect(more).toEqual([]);
+        expect(first?.input.checkVersion).toBe(1);
+        expect(second?.input).toEqual({ text: input.text, level: "project" });
+        expect(second?.requestId).not.toBe(first?.requestId);
+      }
+      const keyed = { ...plain, text: "keyed", intent_id: "keep-1" };
+      const first = done(await a.call("memory.add", keyed));
+      expect(done(await a.call("memory.add", keyed))).toEqual(first);
+      expect(first).toMatchObject({ id: `${PREFIX}/note-3` });
+    },
+    olderServer,
+  ));
+
+test("lost replies from an older server are recovered as one note", () => {
+  let upgraded = false;
+  const drops = new Set([1, 3]);
+  let replies = 0;
+  return pair(
+    cloudHost,
+    async (a) => {
+      const input = { text: tier, level: "project" };
+      const lost = { error: { code: "UNAVAILABLE", retry: "reconcile_first" } };
+      expect(await a.call("memory.add", input)).toMatchObject(lost);
+      expect(sent(a)).toHaveLength(1);
+      expect(await a.call("memory.add", input)).toMatchObject(lost);
+      expect(sent(a)).toHaveLength(3);
+      const reply = await a.call("memory.add", input);
+      expect(done(reply)).toMatchObject({ id: `${PREFIX}/note-1` });
+      expect(reply.warnings.map(({ code }) => code)).toContain(
+        "WRITE_RECOVERED",
+      );
+      expect(openCloudFiles(a.home).read("pending-writes.json")).toBe("[]");
+
+      drops.add(replies + 2);
+      const next = { ...input, text: "Saved before the server was updated" };
+      expect(await a.call("memory.add", next)).toMatchObject(lost);
+      upgraded = true;
+      expect(await a.call("memory.add", next)).toMatchObject({
+        error: {
+          message: `Note ${PREFIX}/note-2 says the same thing. Nothing was saved.`,
+        },
+      });
+    },
+    (fetch) => async (url, init) => {
+      const reply = await (upgraded ? fetch : olderServer(fetch))(url, init);
+      if (drops.has(++replies)) throw new Error("reply lost");
+      return reply;
+    },
+  );
+});
+
+test("an unchecked note the older server also refuses is not sent again", () =>
+  lone(
+    () => Promise.resolve(refusal(MEMORY_ADD_INVALID)),
+    async (m) => {
+      expect(await m.call("memory.add", keepBoth)).toMatchObject({
+        error: { code: "INPUT_INVALID", message: MEMORY_ADD_INVALID },
+      });
+      expect(sent(m)).toHaveLength(2);
+    },
+  ));
+
+test.each([
+  ["a lost reply", () => Promise.reject(new Error("lost")), "UNAVAILABLE"],
+  [
+    "an unreadable answer",
+    () => Promise.resolve(new Response(MEMORY_ADD_INVALID, { status: 400 })),
+    "UNAVAILABLE",
+  ],
+  [
+    "another refusal",
+    () => Promise.resolve(refusal(`${MEMORY_ADD_INVALID}. Run this.`)),
+    "INPUT_INVALID",
+  ],
+] as const)("%s never sends a shared note again", (_name, fetch, code) =>
+  lone(fetch, async (m) => {
+    const reply = await m.call("memory.add", keepBoth);
+    expect(reply).toMatchObject({ ok: false, error: { code } });
+    expect(JSON.stringify(reply)).not.toContain("Run this");
+    expect(sent(m)).toHaveLength(1);
+  }),
+);
+
+test("a timed out shared note is not sent again", async () => {
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => new Promise<never>(() => undefined) },
+    fx.entry(Date.now()),
+    undefined,
+    undefined,
+    500,
+  );
+  try {
+    await m.bind();
+    expect(await m.call("memory.add", keepBoth)).toMatchObject({
+      error: { code: "INVOCATION_TIMEOUT", retry: "reconcile_first" },
+    });
+    expect(sent(m)).toHaveLength(1);
+  } finally {
+    await m.close();
+  }
+});
+
+test("a device note keeps its own check on a connected project", () =>
+  lone(never, async (m) => {
+    const device = { level: "device", scope: "general" };
+    done(await m.call("memory.add", { text: tier, ...device }));
+    expect(
+      await m.call("memory.add", { text: newTier, ...device }),
+    ).toMatchObject({
+      error: {
+        message:
+          "Notes device/note-1 cover the same topic. Pass replaces to retire them or coexistsWith to keep both. Either option needs a nonblank single-line reason.",
+      },
+    });
+    const coexistsWith = ["device/note-1"];
+    done(await m.call("memory.add", { ...keepBoth, ...device, coexistsWith }));
+    expect(m.calls).toEqual([]);
+  }));
 
 test("a reply lost after the save, then a retry with the same intent_id, leaves one note", () => {
   let drops = 1;

@@ -28,6 +28,7 @@ export interface RefusalDetails {
   readonly observed?: { readonly blockers: readonly Blocker[] };
   readonly repair?: string;
   readonly storageMessage?: string;
+  readonly noteMessage?: string;
   readonly storage?: StorageDetails;
 }
 

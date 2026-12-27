@@ -125,6 +125,15 @@ export function storageFields(
   };
 }
 
+const NOTE_IDS = "note-\\d{1,9}(?:, note-\\d{1,9})*";
+const NOTE_REFUSALS = [
+  "input must be \\{ [A-Za-z?, ]+ \\} with a valid note[A-Za-z0-9 ;()]*",
+  "Note note-\\d{1,9} says the same thing\\. Nothing was saved\\.",
+  `Notes ${NOTE_IDS} cover the same topic\\. Pass coexistsWith to keep both, with a nonblank single-line reason\\.`,
+  `Notes ${NOTE_IDS} in coexistsWith do not exist in this project\\. Nothing was saved\\.`,
+  `\\d+ notes cover the same topic, including ${NOTE_IDS}\\. A new note can be kept beside at most \\d+, so reword it\\. Nothing was saved\\.`,
+].map((shape) => new RegExp(`^${shape}$`));
+
 /** The details this code carries for this call, or undefined when what the server sent is not usable. */
 export function refusalDetails(
   code: string,
@@ -172,6 +181,14 @@ export function refusalDetails(
     const blockers = blockersOf(error.observed);
     if (blockers !== undefined) details = { observed: { blockers } };
     else if (!unclearOf(error.observed)) return undefined;
+  } else if (code === "INPUT_INVALID" && call.op === "memory.add") {
+    const { message } = error;
+    if (
+      typeof message === "string" &&
+      message.length <= 2000 &&
+      NOTE_REFUSALS.some((shape) => shape.test(message))
+    )
+      details = { noteMessage: message };
   } else if (code === "INPUT_CONFLICT" && call.op === "issue.close") {
     const repair =
       suffix === undefined ? undefined : closeRepair(error.repair, suffix);

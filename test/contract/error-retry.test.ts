@@ -219,6 +219,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   SERVICE_MISSING: ["never"],
   SHARED_NOTES_TRUNCATED: ["never"],
   SHARED_NOTES_UNAVAILABLE: ["never"],
+  SHARED_NOTES_UNCHECKED: ["never"],
   SKILLS_READ_FAILED: ["never"],
   SKILLS_REMOVE_FAILED: ["never"],
   SKILLS_SKIPPED: ["never"],
