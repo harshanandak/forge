@@ -11,8 +11,8 @@ let uninstall: (() => void) | undefined;
 function install(): () => void {
   const original = Object.getOwnPropertyDescriptor(blockCapture, "open")!;
   const open = blockCapture.open.bind(blockCapture);
-  blockCapture.open = (root, shipped) =>
-    open(served.get(resolve(root))?.at(-1)?.stage ?? root, shipped);
+  blockCapture.open = (root, shipped, shownAs) =>
+    open(served.get(resolve(root))?.at(-1)?.stage ?? root, shipped, shownAs);
   return () => {
     Object.defineProperty(blockCapture, "open", original);
   };
