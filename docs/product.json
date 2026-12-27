@@ -187,6 +187,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.remove",
+          "cli": "forge block remove",
+          "mcp": { "exposure": "conditional", "name": "block_remove" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "block.admit",
           "cli": "forge block admit",
           "mcp": { "exposure": "human-only" }

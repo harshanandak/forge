@@ -58,6 +58,17 @@
       "callers": ["agent", "human"],
       "stability": "experimental"
     },
+    "block.remove": {
+      "input": "schemas/block-remove.input.json",
+      "output": "schemas/block-remove.output.json",
+      "args": ["name"],
+      "context": "project",
+      "effects": ["config:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "destructive": true
+    },
     "laws.check": {
       "input": "schemas/empty.input.json",
       "output": "schemas/laws-check.output.json",
