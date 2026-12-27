@@ -4695,19 +4695,26 @@ async function assemble(
             refuse("OUTPUT_INVALID", "Invalid issue.why result.");
           return success(request.op, result);
         }
+        const validationTarget = current.candidates.find(
+          ({ op }) => op === request.op,
+        );
+        const redactInput =
+          validationTarget !== undefined &&
+          privateInput(validationTarget, request.input);
+        const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
+          new Runtime(catalog, trust, {
+            ...options,
+            redactInput: redactInput || options?.redactInput === true,
+          });
+        if (routed && !tracker) {
+          const cloud = await fromCloud(runtimeFor(current.catalog));
+          if (cloud) return cloud;
+        }
         if (
           target?.admitted === true &&
           target.blockId === "forge/work" &&
           target.declaredOp === "issue.preflight"
         ) {
-          if (cloudNeeded)
-            (cloudAuthorityMod ?? (await ensureCloud()).authority).admitCloud(
-              { root, stateRoot, env },
-              "forge/work",
-              "issue.preflight",
-              undefined,
-              request.input,
-            );
           if (!target.declaration.callers.includes(request.caller))
             refuse(
               "ADMISSION_REQUIRED",
@@ -4776,21 +4783,6 @@ async function assemble(
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
-        }
-        const validationTarget = current.candidates.find(
-          ({ op }) => op === request.op,
-        );
-        const redactInput =
-          validationTarget !== undefined &&
-          privateInput(validationTarget, request.input);
-        const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
-          new Runtime(catalog, trust, {
-            ...options,
-            redactInput: redactInput || options?.redactInput === true,
-          });
-        if (routed && !tracker) {
-          const cloud = await fromCloud(runtimeFor(current.catalog));
-          if (cloud) return cloud;
         }
         // The owner's words for memory forget, restore and adopt are relayed through Forge's own
         // approval: a request for these exact arguments, then the reply and where it was said.
