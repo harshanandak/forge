@@ -37,7 +37,7 @@ if (role === "parent") {
     clearInterval(timer);
     if (mode === "exit") process.exit(23);
     if (mode === "throw") throw new Error("fixture failure");
-    process.kill(process.pid, mode as NodeJS.Signals);
+    process.kill(process.pid, mode);
   }, 20);
 } else {
   writeFileSync(
