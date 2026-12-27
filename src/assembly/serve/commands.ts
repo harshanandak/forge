@@ -19,7 +19,7 @@ import { agentSession } from "../identity.ts";
 import { ProjectStore, type ProjectHandle } from "../../serve/project-store.ts";
 import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
-import { switchToWal } from "../../serve/wal.ts";
+import { isBusy, switchToWal } from "../../serve/wal.ts";
 import type { V3Host } from "#serve-bridge";
 import { createWsServerPort } from "../../adapters/ws-server/index.ts";
 import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
@@ -149,7 +149,11 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
         binding.exec("COMMIT");
         return result;
       } catch (error) {
-        binding.exec("ROLLBACK");
+        try {
+          binding.exec("ROLLBACK");
+        } catch {
+          throw error;
+        }
         throw error;
       } finally {
         depth = 0;
@@ -298,10 +302,16 @@ const projectHandler = (
     handle: ProjectHandle,
     args: Record<string, unknown>,
   ) => Promise<object>,
-): ForegroundHandler =>
-  handler(async (meta, args, _signal, warnings) => {
-    const { projectId } = registeredProject(meta, args);
+  existingOnly = false,
+): ForegroundHandler => {
+  const run = handler(async (meta, args, _signal, warnings) => {
+    const { projectId, path } = registeredProject(meta, args);
     const stores = await projectStores(meta);
+    if (existingOnly && !pathExists(path || stores.pathFor(projectId)))
+      refuse(
+        "INPUT_INVALID",
+        "No waiting device request has this id. List the device requests again.",
+      );
     let result: object | undefined;
     let failure: unknown;
     let failed = false;
@@ -312,18 +322,32 @@ const projectHandler = (
       failure = error;
     }
     await closeAsWarning(
-      () => stores.closeAll(),
+      () => stores.closeAll({ checkpoint: false }),
       failed ? [] : warnings,
       "Could not close the project database.",
     );
     if (failed) throw failure;
     return result!;
-  });
+  }, existingOnly);
+  return async (...call) => {
+    try {
+      return await run(...call);
+    } catch (error) {
+      if (isBusy(error))
+        refuse(
+          "UNAVAILABLE",
+          "The Serve database is busy. Run the command again.",
+          { retry: "safe" },
+        );
+      throw error;
+    }
+  };
+};
 
 const ownerHandler = (
   execute: Parameters<typeof projectHandler>[0],
 ): ForegroundHandler => {
-  const run = projectHandler(execute);
+  const run = projectHandler(execute, true);
   return async (...call) => {
     if (agentSession(process.env))
       refuse(
@@ -354,7 +378,7 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
 }
 
 const handler =
-  (execute: Execute): ForegroundHandler =>
+  (execute: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun, caller }, target, _paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -369,7 +393,7 @@ const handler =
     const readOnly = target.declaration.effects.length === 0;
     const registryExists = () => pathExists(join(dataDir, "serve-meta.sqlite"));
     if (
-      readOnly &&
+      (readOnly || existingOnly) &&
       !registryExists() &&
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
@@ -385,7 +409,8 @@ const handler =
     )(dataDir);
     let meta: OpenMeta;
     try {
-      if (readOnly && !registryExists()) refuseUninitialized();
+      if ((readOnly || existingOnly) && !registryExists())
+        refuseUninitialized();
       meta = await openMeta(dataDir, readOnly);
     } catch (error) {
       lock.release();
@@ -476,7 +501,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
         );
       meta.registry.setDevicePolicy(mode);
       return { mode };
-    }),
+    }, true),
   ],
   [
     "serve.device-mint",

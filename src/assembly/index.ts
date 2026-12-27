@@ -3089,16 +3089,21 @@ async function assemble(
         const approve = approveWithSignal.bind(undefined, signal);
         const checked = validateInvocationRequest(request);
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
-        const ownContext = (context: BoundContext) => {
+        const ownContext = (context: BoundContext | AmbientContext) => {
           if (
-            (context.variant === "project" || context.variant === "leased") &&
+            "project" in context &&
+            context.project !== undefined &&
             context.project.id !== root
           )
             refuse(
               "INPUT_CONFLICT",
               "State context belongs to another project",
             );
-          if (context.variant === "device" && context.device.id !== deviceRoot)
+          if (
+            "device" in context &&
+            context.device !== undefined &&
+            context.device.id !== deviceRoot
+          )
             refuse("INPUT_CONFLICT", "State context belongs to another device");
         };
         const entry = [
@@ -3132,6 +3137,16 @@ async function assemble(
             );
           const bound = bindContext(entry.declaration, request.context);
           if (!bound.ok) throw new ForgeFailure(bound.error);
+          if (
+            entry.declaration.effects.some(
+              (effect) =>
+                effect === "config:write" ||
+                effect === "block:write" ||
+                effect === "project:write" ||
+                effect === "store:write",
+            )
+          )
+            ownContext(request.context);
           const problems = validateWithSchema(
             entry.inputSchema,
             request.input,
