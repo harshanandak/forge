@@ -21,6 +21,8 @@ function interfaceReason(name: string): string {
     return "its asynchronous state calls are not supported here yet";
   if (name.startsWith("forge.project-state@"))
     return "it can read other projects on this device";
+  if (name.startsWith("forge.device-project-state@"))
+    return "its records never leave this device";
   return "only the block's own state is allowed";
 }
 
