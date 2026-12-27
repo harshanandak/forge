@@ -1,4 +1,3 @@
-// [integration] Run the owner in isolation so fatal exits exercise real OS cleanup.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -14,8 +13,8 @@ for (const mode of ["exit", "throw", "SIGINT", "SIGTERM"]) {
     `owner ${mode} ends command and grandchild but preserves handoff`,
     async () => {
       const root = mkdtempSync(join(tmpdir(), "forge-owner-"));
-      const record = (name: string): [number, string] =>
-        JSON.parse(readFileSync(join(root, name), "utf8"));
+      const record = (name: string) =>
+        JSON.parse(readFileSync(join(root, name), "utf8")) as [number, string];
       try {
         const result = spawnSync(
           process.execPath,
