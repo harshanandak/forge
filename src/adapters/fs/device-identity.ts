@@ -174,7 +174,8 @@ function isPlainObjectJson(text: string): boolean {
     return false;
   }
 }
-export type DeviceFilesDirectory = "accounts" | "cloud" | "device-access";
+export type DeviceFilesDirectory =
+  "accounts" | "cloud" | "device-access" | "mesh";
 export function createDeviceFiles(
   home: PrivateLocation,
   security?: {
@@ -230,8 +231,12 @@ export function createDeviceFiles(
         !present(dirname(path))
       )
         privateDirectory(dirname(path));
-      createPrivateDirectory(path);
-      created = true;
+      try {
+        createPrivateDirectory(path);
+        created = true;
+      } catch (error) {
+        if (code(error) !== "EEXIST") throw error;
+      }
     }
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
@@ -241,7 +246,7 @@ export function createDeviceFiles(
       (foreign(st) || (st.mode & 0o022) !== 0)
     )
       refuse();
-    if (owned) {
+    if (owned || (created && folder === "mesh")) {
       if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
       else if ((st.mode & 0o077) !== 0) permissions();
