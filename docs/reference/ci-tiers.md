@@ -8,7 +8,7 @@ and failed or cancelled required jobs fail the gate.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                  |
 | Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                 |
-| Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job, package build or packed test.                 |
+| Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job. Packed tests only as described below.         |
 | Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                |
 | Push to main                     | All usual main checks, with conditional Windows comment admission.                                                                   |
 | Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build.                                                 |
@@ -40,6 +40,13 @@ The Comment guard has its own flag and runs for its own inputs.
 Workflow and action files, CI tools, package manifests and lockfiles,
 Bun and TypeScript configuration, and shared build inputs select both
 Windows and the Comment guard.
+
+Changes also selects one packed test job (Linux Node 24) and the Pack artifact
+job it needs, through `tools/ci/packed-scope.ts`. A ready code pull request runs
+them when it changes login, cloud or command start-up source, shipped files
+outside `src/`, packaging tools, packed tests and their helpers, or the CI files
+behind the job. CI Gate then requires both. Other `src/` changes meet the packed
+tests in the next package run or full run.
 
 Add `ci:main-jobs` to a ready pull request to run Speed main (Windows Node 24),
 Verify main (Linux Node 26) and Verify Node 26 (Windows). It starts no macOS job

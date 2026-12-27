@@ -65,6 +65,7 @@ jobs:
       cloud: ${{ steps.diff.outputs.cloud }}
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
+      packed: ${{ steps.diff.outputs.packed }}
       main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
@@ -291,7 +292,7 @@ jobs:
   pack:
     name: Pack artifact
     needs: changes
-    if: &run-packages needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'
+    if: needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full' || github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.packed == 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -335,7 +336,7 @@ jobs:
   serve-conformance:
     name: Serve conformance (packed)
     needs: [changes, pack]
-    if: *run-packages
+    if: &run-packages needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -771,6 +772,19 @@ jobs:
           - { os: windows-latest, node: "26", suite: pack }
     steps: *verify-steps
 
+  verify-packed-pr:
+    name: Verify packed affected (ubuntu-latest, Node 24)
+    needs: [changes, pack]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.packed == 'true' && needs.changes.outputs.tier != 'quick'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: "24", suite: pack }
+    steps: *verify-steps
+
   verify-node26:
     name: Verify Node 26 (windows-latest, tests) ${{ matrix.shard }}
     needs: changes
@@ -945,6 +959,7 @@ jobs:
         verify-main,
         verify-macos,
         verify-packed,
+        verify-packed-pr,
         verify-node26,
         native,
         native-macos,
@@ -974,6 +989,7 @@ jobs:
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_MACOS: ${{ needs.verify-macos.result }}
           VERIFY_PACKED: ${{ needs.verify-packed.result }}
+          VERIFY_PACKED_PR: ${{ needs.verify-packed-pr.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
           NATIVE: ${{ needs.native.result }}
           NATIVE_MACOS: ${{ needs.native-macos.result }}
@@ -984,6 +1000,7 @@ jobs:
           CLOUD_CHANGED: ${{ needs.changes.outputs.cloud }}
           TEAM_CHANGED: ${{ needs.changes.outputs.team }}
           NATIVE_CHANGED: ${{ needs.changes.outputs.native }}
+          PACKED_CHANGED: ${{ needs.changes.outputs.packed }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
           if [ -n "$STARTED" ]; then
@@ -1002,7 +1019,7 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
-          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED; do
+          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED PACKED_CHANGED; do
             case "${!flag}" in
               true|false) ;;
               *) echo "::error::unexpected selection for $flag"; ok=0 ;;
@@ -1064,16 +1081,19 @@ jobs:
           windows=skipped
           verify=$heavy
           verify_pr=skipped
+          pack=$packages
+          verify_packed_pr=skipped
           admission=skipped
           if [ "$EVENT" = pull_request ]; then verify=skipped; fi
           if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
+          if [ "$verify_pr" = success ] && [ "$PACKED_CHANGED" = true ]; then pack=success; verify_packed_pr=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
 
           require "pr-title" "$PR_TITLE" "$title"
           require "structure" "$STRUCTURE" "$structure"
           require "static" "$STATIC" "$static"
-          require "pack" "$PACK" "$packages"
+          require "pack" "$PACK" "$pack"
           require "serve-conformance" "$SERVE_CONFORMANCE" "$packages"
           require "speed" "$SPEED" "$heavy"
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
@@ -1083,6 +1103,7 @@ jobs:
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-macos" "$VERIFY_MACOS" "$mac"
           require "verify-packed" "$VERIFY_PACKED" "$packages"
+          require "verify-packed-pr" "$VERIFY_PACKED_PR" "$verify_packed_pr"
           require "verify-node26" "$VERIFY_NODE26" "$main_jobs"
           native=skipped
           if [ "$heavy" = success ] && [ "$NATIVE_CHANGED" = true ]; then native=success; fi

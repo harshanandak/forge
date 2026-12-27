@@ -204,6 +204,8 @@ import {
   laneResumeClaim,
   laneResumeOp,
   POLICY_OPS,
+  admissionAsk,
+  approvedAdmissions,
   requestBoundTo,
   requestSpent,
   unattendedOps,
@@ -363,6 +365,7 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
 }
 
 const TRUST_NAMESPACE = "forge/core-trust";
+const APPROVALS_NAMESPACE = "forge/core-approvals";
 const DEVICE_MEMORY: BlockInstance = {
   source: { builtin: "forge/memory" },
   config: { levels: { human: "nearest", agent: "required" } },
@@ -949,7 +952,7 @@ async function assemble(
     return {
       input,
       direct: {
-        state: owner.client("forge/core-approvals", request.context.actor!),
+        state: owner.client(APPROVALS_NAMESPACE, request.context.actor!),
         op: request.op,
         input,
         deviceRoot,
@@ -2447,15 +2450,19 @@ async function assemble(
     "cloud.remote-revoke",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
-  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
-    const source = { builtin: "forge/cloud" };
+  const isMesh = (op: string | undefined) => op?.startsWith("mesh.") === true;
+  function deviceBlock(call: CallScope, show: ShowResult, name: string) {
+    const source = { builtin: `forge/${name}` };
     const isolated = {
       ...show,
       configured: true,
-      instances: [{ name: "cloud", source, enabled: true }],
-      effective: { blocks: { cloud: { source } } },
+      instances: [{ name, source, enabled: true }],
+      effective: { blocks: { [name]: { source } } },
     };
-    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    return buildSnapshot(call, false, false, isolated, "configured");
+  }
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
+    const cloud = deviceBlock(call, show, "cloud");
     if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
@@ -2804,6 +2811,10 @@ async function assemble(
             ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
           );
         }
+        if (isMesh(requestedOp) && !candidates.some(({ op }) => isMesh(op)))
+          candidates.push(
+            ...deviceBlock(call, current.show, "mesh").candidates,
+          );
       }
       if (
         call.warnings.some(
@@ -3080,16 +3091,21 @@ async function assemble(
         const approve = approveWithSignal.bind(undefined, signal);
         const checked = validateInvocationRequest(request);
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
-        const ownContext = (context: BoundContext) => {
+        const ownContext = (context: BoundContext | AmbientContext) => {
           if (
-            (context.variant === "project" || context.variant === "leased") &&
+            "project" in context &&
+            context.project !== undefined &&
             context.project.id !== root
           )
             refuse(
               "INPUT_CONFLICT",
               "State context belongs to another project",
             );
-          if (context.variant === "device" && context.device.id !== deviceRoot)
+          if (
+            "device" in context &&
+            context.device !== undefined &&
+            context.device.id !== deviceRoot
+          )
             refuse("INPUT_CONFLICT", "State context belongs to another device");
         };
         const entry = [
@@ -3123,6 +3139,16 @@ async function assemble(
             );
           const bound = bindContext(entry.declaration, request.context);
           if (!bound.ok) throw new ForgeFailure(bound.error);
+          if (
+            entry.declaration.effects.some(
+              (effect) =>
+                effect === "config:write" ||
+                effect === "block:write" ||
+                effect === "project:write" ||
+                effect === "store:write",
+            )
+          )
+            ownContext(request.context);
           const problems = validateWithSchema(
             entry.inputSchema,
             request.input,
@@ -3695,6 +3721,11 @@ async function assemble(
               unavailable: current.unavailable,
               sourceMissing: (source) => blockSourceMissing(root, source),
               readTrust,
+              approvedDigests: approvedAdmissions(
+                trustState.currentReader?.list(APPROVALS_NAMESPACE) ?? [],
+                deviceRoot,
+                [root, stateRoot],
+              ),
               cloudBound,
               storageApproved,
             });
@@ -4008,7 +4039,11 @@ async function assemble(
             const blockIds = candidates.map((block) => block.manifest.id);
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
-                ? `Admit block ${blockIds.map(format).join(", ")} at ${format(digest)} so its captured code can run. Declared effects: ${[...declared].map(format).join(", ") || "none"}.`
+                ? admissionAsk(
+                    blockIds.map(format),
+                    format(digest),
+                    [...declared].map(format),
+                  )
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
             const approval = await approve(
               request,
@@ -4149,6 +4184,13 @@ async function assemble(
         ) {
           current = deviceRemotes(call, current.show, true);
         }
+        if (
+          !mcp &&
+          isMesh(request.op) &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => isMesh(op))
+        )
+          current = deviceBlock(call, current.show, "mesh");
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );

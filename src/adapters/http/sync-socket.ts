@@ -1,5 +1,9 @@
 import { request as plainRequest } from "node:http";
 import { request as secureRequest } from "node:https";
+import {
+  DEFAULT_PARSE_LIMITS,
+  parseUntrustedJson,
+} from "../../contract/untrusted.ts";
 import type {
   SyncSocketClose,
   SyncSocketFactoryPort,
@@ -54,6 +58,18 @@ const defaultCreateSocket: NodeSyncSocketCreate = (url, bearer) => {
 
 type ProbeRequest = typeof secureRequest;
 
+const REFUSAL_LIMITS = { ...DEFAULT_PARSE_LIMITS, maxBytes: 4096 };
+
+function refusalCode(body: Uint8Array): string | undefined {
+  const parsed = parseUntrustedJson(body, REFUSAL_LIMITS);
+  if (!parsed.ok) return undefined;
+  const { error } = Object(parsed.value) as { error?: unknown };
+  const { code } = Object(error) as { code?: unknown };
+  return typeof code === "string" && /^[A-Z][A-Z_]{0,63}$/.test(code)
+    ? code
+    : undefined;
+}
+
 export function probeSyncRefusal(
   input: SyncSocketProbeInput,
   timeoutMs = 2000,
@@ -62,6 +78,7 @@ export function probeSyncRefusal(
   return new Promise((resolve) => {
     let settled = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    let answered: SyncSocketRefusal | undefined;
     const finish = (value: SyncSocketRefusal | undefined) => {
       if (settled) return;
       settled = true;
@@ -87,7 +104,7 @@ export function probeSyncRefusal(
     let req: ReturnType<ProbeRequest> | undefined;
     if (Number.isFinite(timeoutMs) && timeoutMs > 0)
       deadline = setTimeout(() => {
-        finish(undefined);
+        finish(answered);
         req?.destroy();
       }, timeoutMs);
     try {
@@ -107,8 +124,24 @@ export function probeSyncRefusal(
         },
         (res) => {
           const status = res.statusCode ?? 0;
-          finish({ status });
-          res.destroy();
+          answered = { status };
+          const stop = (code?: string) => {
+            finish({ status, ...(code !== undefined && { code }) });
+            res.destroy();
+          };
+          if (status !== 401) {
+            stop();
+            return;
+          }
+          const chunks: Uint8Array[] = [];
+          let bytes = 0;
+          res.on("data", (chunk: Uint8Array) => {
+            chunks.push(chunk);
+            bytes += chunk.byteLength;
+            if (bytes > REFUSAL_LIMITS.maxBytes) stop();
+          });
+          res.on("end", () => stop(refusalCode(Buffer.concat(chunks))));
+          res.on("error", () => stop());
         },
       );
     } catch {
@@ -119,8 +152,8 @@ export function probeSyncRefusal(
       finish(undefined);
       socket.destroy();
     });
-    req.on("error", () => finish(undefined));
-    req.on("close", () => finish(undefined));
+    req.on("error", () => finish(answered));
+    req.on("close", () => finish(answered));
     req.end();
   });
 }
