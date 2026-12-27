@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -57,6 +58,21 @@ test("a wrong, missing or outdated digest is refused before npm sees the file", 
   });
   expect(versions(f.root)).toEqual([]);
   expect(readdirSync(f.bin)).toEqual([]);
+});
+
+test("Node 22, with or without SQLite, is refused by name and changes nothing", async () => {
+  using f = fixture();
+  const tgz = await f.pack("1.0.0");
+  const old =
+    'data:text/javascript,Object.defineProperty(process,"versions",{value:{node:"22.12.0"}})';
+  for (const flags of [[], ["--no-experimental-sqlite"]]) {
+    const refused = await f.install(tgz, [...flags, "--import", old]);
+    expect(refused).toMatchObject({ code: 1, out: "" });
+    expect(refused.err).toBe(
+      "forge-next installer: Use Node 24.15 or later in 24.x, or Node 26 and later\n",
+    );
+  }
+  expect([...readdirSync(f.root), ...readdirSync(f.bin)]).toEqual([]);
 });
 
 test("the launcher keeps arguments, folder, exit code and environment on every shell", async () => {
@@ -119,6 +135,49 @@ test("the launcher keeps arguments, folder, exit code and environment on every s
     { cwd: f.caller, env: f.env },
   );
   expect(code.code).toBe(37);
+});
+
+test("FORGE_CWD moves only the command, and a missing folder stops it with exit code 2", async () => {
+  using f = fixture();
+  f.handWritten();
+  const clean =
+    'if (process.env._N || process.env._V) throw new Error("leak");';
+  expect((await f.install(await f.pack("1.0.0", clean))).code).toBe(0);
+  const other = join(f.work, "it's 100% another & project!");
+  mkdirSync(join(other, "inner"), { recursive: true });
+  mkdirSync(join(f.caller, "inner"));
+  const cwd = async (change: NodeJS.ProcessEnv) =>
+    (JSON.parse((await f.forge(["x"], change)).out) as { cwd: string }).cwd;
+  expect(await cwd({})).toBe(f.caller);
+  expect(await cwd({ FORGE_CWD: "" })).toBe(f.caller);
+  expect(await cwd({ FORGE_CWD: other })).toBe(other);
+  expect(await cwd({ FORGE_CWD: "inner", CDPATH: other })).toBe(
+    join(f.caller, "inner"),
+  );
+  expect((await f.forge(["exit", "37"], { FORGE_CWD: other })).code).toBe(37);
+  const missing = join(other, "not here");
+  for (const FORGE_CWD of [missing, join(f.bin, "forge-next"), "-"]) {
+    const refused = await f.forge(["x"], { FORGE_CWD, OLDPWD: other });
+    expect(refused).toMatchObject({ code: 2, out: "" });
+    expect(refused.err).toContain(FORGE_CWD);
+  }
+  if (windows) {
+    const line = "forge-next.cmd x & cd & set _";
+    const after = await execute(
+      f.env.ComSpec!,
+      ["/d", "/s", "/c", `"${line}"`],
+      {
+        cwd: f.caller,
+        env: { ...f.env, FORGE_CWD: other },
+        windowsVerbatimArguments: true,
+      },
+    );
+    expect(after.out.trim().split(/\r?\n/).slice(1)).toEqual([f.caller]);
+  }
+  expect((await f.installer(["rollback"])).code).toBe(0);
+  expect(await f.forge(["x"], { FORGE_CWD: missing })).toMatchObject({
+    code: 0,
+  });
 });
 
 test("a hand-written launcher becomes a named backup and the old forge stays as it was", async () => {
@@ -197,11 +256,44 @@ for (const first of [true, false])
     expect(await f.status()).toMatchObject({ code: 0, changed: [] });
   });
 
+test.skipIf(windows)(
+  "npm left running by a killed installer cannot damage the next install",
+  async () => {
+    using f = fixture();
+    const tgz = await f.pack("1.0.0");
+    const npm = join(f.bin, "npm");
+    const go = join(f.work, "go");
+    const late = join(f.work, "late");
+    writeFileSync(
+      npm,
+      `#!/bin/sh
+folder=$(pwd)
+rm "$0"
+kill -9 $PPID
+while [ ! -e "${go}" ]; do sleep 0.05; done
+rm -rf "$folder/node_modules"
+: > "${late}"
+`,
+      { mode: 0o755 },
+    );
+    expect((await f.install(tgz)).code).toBe(null);
+    expect(await f.install(tgz)).toMatchObject({ code: 0, err: "" });
+    writeFileSync(go, "");
+    while (!existsSync(late)) await Bun.sleep(20);
+    expect(await f.status()).toMatchObject({ code: 0, changed: [] });
+    expect((await f.forge(["x"])).out).toContain('"1.0.0"');
+    expect(readdirSync(f.root)).not.toContainEqual(
+      expect.stringContaining("staging-"),
+    );
+  },
+);
+
 test("of two installs at once, one wins and the other says why it stopped", async () => {
   using f = fixture();
   const [one, two] = [await f.pack("1.0.0"), await f.pack("2.0.0")];
   const winner = f.install(one);
-  while (!versions(f.root).length) await Bun.sleep(5);
+  while (!readdirSync(f.root).some((name) => name.startsWith("staging-")))
+    await Bun.sleep(5);
   const loser = await f.install(two);
   expect(loser.code).toBe(1);
   expect(loser.err).toContain("Another forge-next install or rollback");
@@ -301,6 +393,7 @@ for (const name of ["records.sqlite", "trust.sqlite"])
     expect(others).toEqual([]);
     const backup = join(f.root, "backups", saved!);
     expect(installed.out).toContain(`Verified backup: ${backup}`);
+    if (!windows) expect(statSync(backup).mode & 0o777).toBe(0o600);
     {
       using copy = new Database(backup);
       expect(
