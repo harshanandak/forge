@@ -266,10 +266,9 @@ test("doctor --share saves a local copy and names it only in the CLI response", 
     const reply = JSON.parse(child.stdout) as ResultEnvelope;
     expect(reply.result).toMatchObject({
       share:
-        "Saved " +
-        file +
-        ". Nothing was uploaded. Read the report before sending it.",
+        "Saved health.json. Nothing was uploaded. Read the report before sending it.",
     });
+    expect(JSON.stringify(reply.result)).not.toContain("doctor-share-");
     const text = readFileSync(file, "utf8");
     expect(text).not.toContain(file);
     expect(JSON.parse(text)).toMatchObject({

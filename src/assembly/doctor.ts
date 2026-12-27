@@ -4,7 +4,7 @@ import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
 import { refuse } from "../core/trust/index.ts";
 import { writeToken } from "./private-token.ts";
 import { redactDoctorReport } from "./doctor-redactor.ts";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -257,7 +257,7 @@ export function shareDoctor(
       ...(report.result as object),
       share:
         "Saved " +
-        path +
+        basename(path) +
         ". Nothing was uploaded. Read the report before sending it.",
     },
   };
