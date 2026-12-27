@@ -78,7 +78,7 @@ export function installPacked(
       consumer,
     ),
   ) as { name: string; filename: string }[];
-  for (const { name, filename } of packed) {
+  for (const { name, filename } of Object.values(packed)) {
     Object.assign(packages["node_modules/" + name] as object, {
       resolved: pathToFileURL(join(consumer, filename)).href,
     });
