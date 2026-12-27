@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, hash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -71,9 +72,16 @@ type Own = {
   env: NodeJS.ProcessEnv;
   input?: string;
   interrupt?: (pid: number) => boolean;
+  signal?: AbortSignal;
 };
-type Start = [cwd: string, name: string, args: string[], who?: string | Own];
-async function start(...[cwd, name, args, who = ""]: Start) {
+type Start = [
+  cwd: string,
+  name: string,
+  args: string[],
+  who?: string | Own,
+  terminal?: boolean,
+];
+async function start(...[cwd, name, args, who = "", terminal]: Start) {
   const script = /\.[cm]?js$/i.test(name);
   const shim = process.platform === "win32" && !script && name !== "git";
   must(!shim || !/[&|<>^%"!]/.test(name), "cmd.exe can't take that path.");
@@ -86,7 +94,23 @@ async function start(...[cwd, name, args, who = ""]: Start) {
   const kept = Object.entries(process.env).filter(([k]) => !REPLACED.test(k));
   const env = { ...Object.fromEntries(kept), ...own, npm_config_cache };
   Object.assign(env, { FORGE_DEVICE_ROOT }, who && { FORGE_SESSION: who });
-  const options = { cwd, env, windowsHide: true, timeout: 300_000 };
+  if (args[0] === "greeter") Object.assign(env, { GREETER_REGION: "eu" });
+  if (terminal) {
+    const child = spawn(file, [...before, ...args], {
+      cwd,
+      env,
+      stdio: "inherit",
+    });
+    await once(child, "close");
+    return { ok: child.exitCode === 0, reply: undefined, interrupted: false };
+  }
+  const options = {
+    cwd,
+    env,
+    windowsHide: true,
+    timeout: 300_000,
+    signal: typeof who === "string" ? undefined : who.signal,
+  };
   const real = typeof who === "string" ? undefined : who;
   if (real) options.env = real.env as typeof env;
   const running = promisify(execFile)(file, [...before, ...args], options);
@@ -222,25 +246,72 @@ async function leaseContention(context: Context) {
 async function externalBlock(context: Context) {
   const { bin, folder } = installed(context);
   const { cwd, forge } = workspace(context.root, "block");
-  const block = join(cwd, "hello");
-  fs.cpSync(join(folder, "examples/hello-block"), block, { recursive: true });
-  const manifest = join(block, "forge.block.json");
-  const text = fs.readFileSync(manifest, "utf8");
-  fs.writeFileSync(manifest, text.replace("example.org", "canary.example"));
-  const say = (want: string) => forge(bin, "hello say", { name: "you" }, want);
-  const added = await forge(bin, "block add", { path: "./hello" });
-  const outside = field(added.result, "blockId") === "canary.example/hello";
-  must(outside, "The block did not keep its own publisher name.");
-  await say("ADMISSION_REQUIRED");
-  const input = { digest: field(added.result, "digest") };
-  await forge(bin, "block admit", input, "APPROVAL_REQUIRED");
-  await say("ADMISSION_REQUIRED");
-  const { result } = await forge(bin, "config show", {});
-  const patch = [{ op: "remove", path: "/blocks/hello" }];
-  const removal = { patch, expectRevision: field(result, "revision") };
-  await forge(bin, "config apply", removal);
-  await say("UNKNOWN_COMMAND");
-  return skip("Refusing and removing it work; approving needs a person.");
+  const path = "./external-hello";
+  const block = join(cwd, path);
+  fs.cpSync(join(folder, "examples/external-hello"), block, {
+    recursive: true,
+  });
+  const greet = (want: string) =>
+    forge(bin, "greeter hello", { name: "Ada" }, want);
+  const added = await forge(bin, "block add", { path });
+  must(
+    field(added.result, "blockId") === "org.example/greeter",
+    "The example has the wrong publisher.",
+  );
+  const remove = async () => {
+    await forge(bin, "block remove", { name: "greeter" });
+    await greet("UNKNOWN_COMMAND");
+  };
+  await greet("ADMISSION_REQUIRED");
+  const first = field(added.result, "digest");
+  await forge(bin, "block admit", { digest: first }, "APPROVAL_REQUIRED");
+  await greet("ADMISSION_REQUIRED");
+  if (
+    !context.options["with-person"] ||
+    !process.stdin.isTTY ||
+    !process.stderr.isTTY
+  ) {
+    await remove();
+    skip("Run with --with-person in a terminal to approve the example.");
+  }
+  const confirm = async (args: string[]) => {
+    const answer = await start(cwd, bin, args, "", true);
+    must(answer.ok, "Forge did not confirm the change.");
+  };
+  const check = async (digest: unknown) => {
+    must(
+      typeof digest === "string" && /^sha256:[a-f0-9]{64}$/.test(digest),
+      "The example has no valid digest.",
+    );
+    await confirm(["block", "admit", digest]);
+    await confirm([
+      "config",
+      "grant",
+      digest,
+      "--effects",
+      '["external:process","environment:read"]',
+    ]);
+    const { result } = await greet("OK");
+    const correct =
+      field(result, "message") === "Hello, Ada!" &&
+      field(result, "region") === "eu";
+    must(correct, "The example gave the wrong greeting or region.");
+  };
+  console.log(
+    "Review the packaged greeter. Answer Forge's prompts to admit it and grant its effects.",
+  );
+  await check(first);
+  fs.appendFileSync(join(block, "server.mjs"), "\n");
+  await greet("ADMISSION_REQUIRED");
+  const changed = await forge(bin, "block check", { path });
+  const next = field(changed.result, "digest");
+  must(next !== first, "The changed example kept its old digest.");
+  console.log(
+    "I added a newline to server.mjs. Review the new digest and answer Forge's prompts again.",
+  );
+  await check(next);
+  await remove();
+  return "The example answered correctly, needed fresh approval after a change and disappeared after removal.";
 }
 
 async function rollback(context: Context) {
@@ -317,11 +388,20 @@ async function openDevice(options: Options, code: string) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, () => stop.abort());
   const label = (file: string) => `forge-canary-${code}-${file}`;
-  const ask = async (op: string, input: object, want = "OK") => {
+  const ask = async (
+    op: string,
+    input: object,
+    want = "OK",
+    signal?: AbortSignal,
+  ) => {
     const go = !stop.signal.aborted || /list|delete/.test(op);
     must(go, "Stopped before it finished.");
     const args = [...op.split(" "), "--input", "-"];
-    const own = { env, input: JSON.stringify(input) };
+    const own = {
+      env,
+      input: JSON.stringify(input),
+      ...(signal && { signal }),
+    };
     const { ok, reply } = await start(cwd, name, args, own);
     const error = field(reply, "error");
     const [known] = /^[A-Z_]{1,60}$/.exec(String(field(error, "code"))) ?? [];
@@ -357,7 +437,7 @@ async function openDevice(options: Options, code: string) {
     admission_required: `A person must approve the artifacts block here. Type:\n  ${forge} block admit ${String(digest)}\n  ${grant}`,
     grants_required: `A person must allow what the artifacts block does here. Type:\n  ${grant}`,
     INPUT_INVALID: `This device does not trust the other one. On the other device, type:\n  ${forge} mesh key\n  ${trust}\nThen type here the trustCommand it prints. The device that asks adds the way to reach the other, such as:\n  --ssh USER@HOST --port 4820`,
-    AUTH_FORBIDDEN: `The other device does not trust this one. On the other device, type:\n  ${trust}\nThen stop its mesh listen and start it again.`,
+    AUTH_FORBIDDEN: `The other device does not trust this one. On the other device, type:\n  ${trust}\nKeep mesh listen running.`,
     TRANSPORT_UNREACHABLE: `The other device can't be reached. On the other device, type, with the port saved here:\n  ${forge} mesh listen --port 4820\nIf it already listens, see why here:\n  ${forge} mesh status ${options.peer}`,
   };
   const manifest = field(field(status, "initialized"), "manifest");
@@ -366,7 +446,7 @@ async function openDevice(options: Options, code: string) {
   must(state === "ready", steps[String(state)] ?? "The block is not ready.");
   const self = String(field(key, "name"));
   const own = { code, commit, cwd, env, forge, name, machine, self, stop };
-  return { ...own, label, ask, kept, clear, steps };
+  return { ...own, label, ask, kept, clear, steps, trust };
 }
 type Device = Awaited<ReturnType<typeof openDevice>>;
 async function cloudOff({ ask }: Device) {
@@ -381,9 +461,10 @@ async function offer(options: Options) {
   const { ask, clear, code, cwd, forge, label, self, steps, stop } = device;
   const { signal } = stop;
   await cloudOff(device);
-  const share = async (id: unknown) => {
+  const share = async (id: unknown, repeating = false) => {
     const input = { id, to: [options.to], from: self };
     const { code: got } = await ask("artifact offer", input, "ANY");
+    if (repeating && got === "INPUT_INVALID") return;
     must(got === "OK", steps[got] ?? `forge artifact offer answered ${got}.`);
   };
   try {
@@ -400,14 +481,18 @@ async function offer(options: Options) {
     process.stdin.once("data", () => stop.abort());
     setTimeout(() => stop.abort(), 360 * TURN_MS).unref();
     for (let on = false; await turn(signal), !signal.aborted; on = !on)
-      await (on ? share(id) : ask("artifact withdraw", { id }));
+      await (on ? share(id, true) : ask("artifact withdraw", { id }));
   } finally {
     process.stdin.destroy();
     await clear();
   }
   console.log("The test files and offers are gone.");
 }
-type Asking = Device & { peer: string; copiedLarge?: boolean };
+type Asking = Device & {
+  peer: string;
+  copiedSmall?: boolean;
+  copiedLarge?: boolean;
+};
 const wish = ({ code, label, peer }: Asking, file: string) => ({
   digest: `sha256:${sha256(content(code, file))}`,
   device: encodeURIComponent(peer),
@@ -462,6 +547,7 @@ async function verifyCopy(asking: Asking, file: string, result: unknown) {
   must(same && stored(bytes) === 1, `${file} arrived changed or twice.`);
   await ask("artifact delete", { id });
   must(stored(bytes) === 0, `Bytes of ${file} were left behind.`);
+  if (file === "small.txt") asking.copiedSmall = true;
 }
 async function deviceStatus({ ask, commit, peer }: Asking) {
   const { result } = await ask("mesh status", { name: peer });
@@ -510,14 +596,52 @@ async function revocation(asking: Asking) {
     skip("The interruption of a partial copy could not be confirmed.");
   return "A file never offered and a withdrawn one were refused. A 16 MiB copy stopped during staging left nothing after the next copy.";
 }
-const REMOVAL =
-  "Needs a person: on the other device, delete this device from mesh-node.json and restart FORGE_LAUNCHER mesh listen. Then FORGE_LAUNCHER mesh status PEER must answer AUTH_FORBIDDEN here.";
+async function trustRemoval(asking: Asking) {
+  const { ask, self, peer, stop, trust, forge } = asking;
+  if (!asking.copiedSmall || stop.signal.aborted)
+    skip("No completed copy to check.");
+  const timeout = AbortSignal.timeout(300_000);
+  const signal = AbortSignal.any([stop.signal, timeout]);
+  console.log(
+    `On the answering device, keep mesh listen and offer running. In another terminal, type and confirm:\n  ${forge} mesh untrust ${self}\nI will check for up to five minutes.`,
+  );
+  try {
+    while (!signal.aborted) {
+      const { code } = await ask("mesh status", { name: peer }, "ANY", signal);
+      if (signal.aborted) break;
+      if (code === "AUTH_FORBIDDEN") {
+        const fetch = await ask(
+          "artifact fetch",
+          wish(asking, "small.txt"),
+          "ANY",
+          signal,
+        );
+        if (signal.aborted) break;
+        must(
+          fetch.code === "AUTH_FORBIDDEN",
+          `forge artifact fetch answered ${fetch.code}, not AUTH_FORBIDDEN.`,
+        );
+        return "The running listener refused status and the offered file after trust was removed.";
+      }
+      must(
+        code === "OK",
+        `forge mesh status answered ${code}. That does not prove removal.`,
+      );
+      await delay(5000, undefined, { signal }).catch(() => undefined);
+    }
+    return skip("Trust removal was not seen within five minutes.");
+  } finally {
+    console.log(
+      `On the answering device, restore trust if removed. Type and confirm:\n  ${trust}`,
+    );
+  }
+}
 export const pairProofs: readonly Proof<Asking>[] = [
   ["no-cloud", "The project uses no Forge server.", cloudOff],
   ["device-status", "The other device runs the approved build.", deviceStatus],
   ["artifact-round-trip", "Files arrive unchanged.", roundTrip],
   ["revocation", "Only what is on offer can be copied.", revocation],
-  ["trust-removal", "Removed devices are refused.", () => skip(REMOVAL)],
+  ["trust-removal", "Removed devices are refused.", trustRemoval],
 ];
 async function pair(options: Options) {
   const { code = "", peer = "", "peer-machine": other = "", out } = options;
@@ -658,12 +782,19 @@ if (import.meta.main)
   try {
     const text = { type: "string" } as const;
     const options = Object.fromEntries(NAMES.map((name) => [name, text]));
-    const args = parseArgs({ allowPositionals: true, options });
+    const args = parseArgs({
+      allowPositionals: true,
+      options: { ...options, "with-person": { type: "boolean" } },
+    });
+    const { "with-person": person, ...values } = args.values;
     const [command = "", ...files] = args.positionals;
     const actions = { run, offer, pair, compare: () => compare(files) };
     const known = Object.hasOwn(actions, command);
     must(known, "Use run, offer, pair or compare.");
-    const status = await actions[command as keyof typeof actions](args.values);
+    const status = await actions[command as keyof typeof actions]({
+      ...values,
+      ...(person && { "with-person": "yes" }),
+    });
     if (status) console.log(status);
     process.exitCode = status ? EXIT[status] : 0;
   } catch (error) {
