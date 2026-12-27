@@ -930,6 +930,20 @@ test("an assertion expiring inside the clock-skew allowance is honoured once and
   expect(await f.devices("beta")).toHaveLength(1);
 }, 30_000);
 
+test("two sibling mints signed for the same device in the same millisecond both succeed", async () => {
+  const f = fixture();
+  await f.provision("beta");
+  const key = await importLoginKey(vars.DEVICE_LOGIN_HMAC_KEY!);
+  const expiresAt = Date.now() + 10_000;
+  for (let turn = 0; turn < 2; turn++) {
+    const assertion = await mintAssertion(key, claim("beta"), expiresAt);
+    const answer = await f.projects.beta!.fetch(
+      mintRequest("beta", mintBody(), assertion),
+    );
+    expect(answer.status).toBe(200);
+  }
+}, 30_000);
+
 test("a fan-out login on a cloud with more projects than one device can hold is refused before any mint", async () => {
   const names = Array.from({ length: 63 }, (_, at) => `extra-${at}`);
   const f = fixture(names);

@@ -120,22 +120,26 @@ interface SiblingMint {
 type Who = { readonly issuer: string; readonly subject: string };
 type Label = { readonly label: string; readonly session?: string };
 
+const ASSERTION = /^(\d{1,16})\.([0-9a-f]{32})\.[0-9a-f]{64}$/;
+const hex = (bytes: Uint8Array) =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const assertionTag = (header: string) =>
+  header.slice(header.lastIndexOf(".") + 1);
+
 export async function mintAssertion(
   key: CryptoKey,
   parts: readonly unknown[],
   expiresAt: number,
+  salt = hex(crypto.getRandomValues(new Uint8Array(16))),
 ): Promise<string> {
   const signature = await crypto.subtle.sign(
     "HMAC",
     key,
     new TextEncoder().encode(
-      MINT_DOMAIN + JSON.stringify([...parts, expiresAt]),
+      MINT_DOMAIN + JSON.stringify([...parts, salt, expiresAt]),
     ),
   );
-  const tag = Array.from(new Uint8Array(signature), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return `${expiresAt}.${tag}`;
+  return `${expiresAt}.${salt}.${hex(new Uint8Array(signature))}`;
 }
 
 export async function assertionHolds(
@@ -144,12 +148,13 @@ export async function assertionHolds(
   parts: readonly unknown[],
   now: number,
 ): Promise<boolean> {
-  const expiresAt = Number(header.slice(0, Math.max(header.indexOf("."), 0)));
+  const [, expiry, salt] = ASSERTION.exec(header) ?? [];
+  const expiresAt = Number(expiry);
   return (
     Number.isSafeInteger(expiresAt) &&
     expiresAt > now &&
     expiresAt <= now + MINT_TTL_MS + MINT_SKEW_MS &&
-    same(header, await mintAssertion(key, parts, expiresAt))
+    same(header, await mintAssertion(key, parts, expiresAt, salt))
   );
 }
 
@@ -181,7 +186,7 @@ export async function verifyPortalAssertion(
   );
   if (key === undefined) return false;
   if (!(await assertionHolds(key, header, parts, Date.now()))) return false;
-  return claimSingleUse(db, header.slice(header.indexOf(".") + 1));
+  return claimSingleUse(db, assertionTag(header));
 }
 
 export async function portalCall(
@@ -266,7 +271,7 @@ async function siblingMinter(
     claim("mint", ""),
     Date.now() + MINT_TTL_MS,
   );
-  const nonce = header.slice(header.indexOf(".") + 1);
+  const nonce = assertionTag(header);
   return {
     async mint(): Promise<SiblingMint | undefined> {
       const { ok, body: reply } = await projectCall(
@@ -431,7 +436,7 @@ async function mintRoute(
         subject,
       })));
   if (!(await permitted())) throw forbidden();
-  const nonce = assertion.slice(assertion.indexOf(".") + 1);
+  const nonce = assertionTag(assertion);
   if (!claimSingleUse(db, nonce)) throw forbidden();
   const minted = await minter({
     device,

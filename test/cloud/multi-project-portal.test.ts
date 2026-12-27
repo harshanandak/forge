@@ -1,8 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
-import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   importLoginKey,
+  LOGIN,
   mintAssertion,
   PORTAL_HEADER,
 } from "../../cloud/src/auth/project-login.ts";
@@ -222,6 +223,16 @@ function fixture(
     databases[name]!.query<{ revoked_at: number | null }, [string]>(
       "SELECT revoked_at FROM cloud_v3_tokens WHERE id=?",
     ).get(id)?.revoked_at;
+  const spent = (name: string) =>
+    Object.keys(
+      (
+        JSON.parse(
+          databases[name]!.query<{ state: string }, []>(
+            `SELECT state FROM ${LOGIN}`,
+          ).get()!.state,
+        ) as { mints: Record<string, unknown> }
+      ).mints,
+    );
   const ownerApprover = () => approverOf({ issuer: ISSUER, subject: OWNER });
   const reconfigure = (selector: string) => {
     const updated = { ...bindings, FORGE_V3_PROJECTS: selector };
@@ -244,6 +255,7 @@ function fixture(
     revokeAll: (cookie: string) =>
       postForm("/portal/revoke-all", cookie, { confirm: "yes" }),
     revokedAt,
+    spent,
     ownerApprover,
   };
 }
@@ -404,6 +416,65 @@ test("a portal header forged at the edge is stripped and a direct assertion is s
   expect((await direct()).status).toBe(200);
   expect(typeof f.revokedAt("beta", betaDevice.id)).toBe("number");
   expect((await direct()).status).toBe(403);
+});
+
+test("with a fixed clock two portal listings and two global revokes reach the other project", async () => {
+  const f = fixture();
+  await f.provision("alpha");
+  await f.provision("beta");
+  const device = await f.mint("beta", "beta-laptop", await f.ownerApprover());
+  const cookie = await f.signIn();
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    for (const page of [await f.portal(cookie), await f.portal(cookie)])
+      expect(page.text).toContain(device.id);
+    expect((await f.revokeAll(cookie)).text).toContain(
+      "<code>beta</code> revoked (1)",
+    );
+    expect((await f.revokeAll(cookie)).text).toContain(
+      "<code>beta</code> revoked (0)",
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a listing assertion is refused when replayed, re-salted or in the older unsalted form, and spent ones leave the ledger", async () => {
+  const f = fixture();
+  await f.provision("beta");
+  const approver = await f.ownerApprover();
+  const key = await importLoginKey(vars.DEVICE_LOGIN_HMAC_KEY!);
+  const parts = ["portal-list", "beta", approver];
+  const signed = () => mintAssertion(key, parts, Date.now() + 10_000);
+  const list = async (assertion: string) =>
+    (
+      await f.projects.beta!.fetch(
+        new Request("https://project.internal/p/beta/portallist", {
+          method: "POST",
+          headers: { [PORTAL_HEADER]: assertion },
+          body: JSON.stringify({ approver }),
+        }),
+      )
+    ).status;
+  const start = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const captured = await signed();
+    const [expiry, salt, tag] = captured.split(".");
+    const resalted = [expiry, salt!.replace(/./g, "0"), tag].join(".");
+    expect(await list(resalted)).toBe(403);
+    expect(await list(`${expiry}.${tag}`)).toBe(403);
+    expect(await list(captured)).toBe(200);
+    expect(await list(captured)).toBe(403);
+    expect(await list(await signed())).toBe(200);
+    expect(f.spent("beta")).toHaveLength(2);
+    clock.mockReturnValue(start + 600_000);
+    const later = await signed();
+    expect(await list(later)).toBe(200);
+    expect(f.spent("beta")).toEqual([later.split(".")[2]!]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("recovery revoke reaches bootstrap and admitted projects and never calls an unadmitted third project", async () => {
@@ -628,7 +699,6 @@ async function memberFixture(
     form: Record<string, string> | undefined,
     jar = cookie,
   ) => {
-    setSystemTime(Date.now() + 1);
     const response = await f.projects.alpha!.fetch(
       new Request(`${ORIGIN}${path}`, {
         method: form === undefined ? "GET" : "POST",
@@ -670,7 +740,6 @@ async function memberFixture(
       visit("/portal/revoke-all", { confirm: "yes" }, jar),
     expectRefusedEverywhere,
     close: () => {
-      setSystemTime();
       raw.close();
     },
   };
