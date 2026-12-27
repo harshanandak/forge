@@ -109,9 +109,9 @@ function fakeTimers() {
       return tasks.filter((task) => !task.cancelled && !task.fired);
     },
     next() {
-      const task = tasks.find(
-        (candidate) => !candidate.cancelled && !candidate.fired,
-      );
+      const task = tasks
+        .toSorted((a, b) => a.delayMs - b.delayMs)
+        .find((candidate) => !candidate.cancelled && !candidate.fired);
       expect(task).toBeDefined();
       task!.fired = true;
       task!.callback();
@@ -1471,3 +1471,124 @@ for (const type of ["ok", "resync"]) {
     ]);
   });
 }
+
+const invalid = { code: 1006, refusal: { status: 401, code: "AUTH_INVALID" } };
+
+async function afterDisconnect(nextToken = TOKEN) {
+  const h = harness();
+  const statuses: unknown[] = [];
+  let token = TOKEN;
+  const agent = subscription({
+    credential: () => token,
+    onLive: (...args) => {
+      statuses.push(args);
+    },
+  });
+  const client = h.hub.acquire(agent.input);
+  await flush();
+  const first = h.sockets.created[0]!;
+  first.open();
+  first.frame(JSON.stringify({ type: "ok", epoch: "a", head: 1, ...reply }));
+  token = nextToken;
+  first.emitClose({ code: 1006 });
+  h.timers.next();
+  await flush();
+  return {
+    ...h,
+    agent,
+    client,
+    statuses,
+    latest: () => h.sockets.created.at(-1)!,
+  };
+}
+
+test("two invalid reconnects report growing waits then resume live sync", async () => {
+  const h = await afterDisconnect();
+  for (const delayMs of [20, 40]) {
+    h.latest().emitClose(invalid);
+    expect(h.agent.relogins).toEqual([]);
+    expect(h.statuses.at(-1)).toEqual([false, { state: "retrying", delayMs }]);
+    expect(Math.min(...h.timers.pending().map((t) => t.delayMs))).toBe(delayMs);
+    h.advance(delayMs);
+    h.timers.next();
+    await flush();
+  }
+  h.latest().open();
+  h.latest().frame(
+    JSON.stringify({ type: "ok", epoch: "a", head: 2, ...reply }),
+  );
+  expect(h.statuses.at(-1)).toEqual([true]);
+  expect(h.agent.relogins).toEqual([]);
+  h.client.dispose();
+  expect(h.timers.pending()).toEqual([]);
+}, 3000);
+
+test("persistent invalid reconnects prompt after three retries", async () => {
+  const h = await afterDisconnect();
+  for (const delay of [20, 40, 80]) {
+    h.latest().emitClose(invalid);
+    expect(h.agent.relogins).toEqual([]);
+    h.advance(delay);
+    h.timers.next();
+    await flush();
+  }
+  h.latest().emitClose(invalid);
+  expect(h.agent.relogins).toEqual(["refused"]);
+  expect(h.timers.pending()).toEqual([]);
+}, 3000);
+
+test("invalid retry deadline closes a stalled reconnect", async () => {
+  const h = await afterDisconnect();
+  h.latest().emitClose(invalid);
+  h.timers.next();
+  await flush();
+  expect(h.timers.pending().map((t) => t.delayMs)).toEqual([30000]);
+  h.advance(30000);
+  h.timers.next();
+  expect(h.latest().closeCalls).toBe(1);
+  expect(h.agent.relogins).toEqual(["refused"]);
+  expect(h.timers.pending()).toEqual([]);
+}, 3000);
+
+for (const close of [
+  { code: 4401 },
+  { code: 4403 },
+  ...["AUTH_REVOKED", "AUTH_EXPIRED"].map((code) => ({
+    code: 1006,
+    refusal: { status: 401, code },
+  })),
+]) {
+  test(`terminal reconnect ${JSON.stringify(close)} stops immediately`, async () => {
+    const h = await afterDisconnect();
+    h.latest().emitClose(close);
+    expect(h.agent.relogins).toHaveLength(1);
+    expect(h.timers.pending()).toEqual([]);
+  }, 3000);
+}
+
+test("invalid first connection or changed login never retries", async () => {
+  const h = harness();
+  const agent = subscription();
+  h.hub.acquire(agent.input);
+  await flush();
+  h.sockets.created[0]!.emitClose(invalid);
+  expect(agent.relogins).toEqual(["refused"]);
+  expect(h.timers.pending()).toEqual([]);
+  const changedLogin = await afterDisconnect(DEPARTED_TOKEN);
+  changedLogin.latest().emitClose(invalid);
+  expect(changedLogin.agent.relogins).toEqual(["refused"]);
+  expect(changedLogin.timers.pending()).toEqual([]);
+}, 3000);
+
+test("disposing during an invalid retry cancels all pending work", async () => {
+  const h = await afterDisconnect();
+  h.latest().emitClose(invalid);
+  const waiting = h.timers.pending();
+  expect(waiting.length).toBeGreaterThan(0);
+  h.client.dispose();
+  expect(h.timers.pending()).toEqual([]);
+  for (const task of waiting) task.callback();
+  await flush();
+  expect(h.sockets.created).toHaveLength(2);
+  expect(h.agent.relogins).toEqual([]);
+}, 3000);

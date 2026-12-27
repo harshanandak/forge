@@ -8,6 +8,11 @@ const fixture = join(
   "../../node-fixtures/process/spawn.fixture.ts",
 );
 
+const converseFixture = join(
+  import.meta.dirname,
+  "../../node-fixtures/process/converse.fixture.ts",
+);
+
 interface Run {
   readonly exitCode: number | null;
   readonly signal: string | null;
@@ -168,4 +173,35 @@ test.each(["node", "bun"])(
     });
   },
   30_000,
+);
+
+test.each([
+  ["node", ["--disable-warning=ExperimentalWarning"]],
+  [process.execPath, []],
+])(
+  "under %s, a command is answered while it runs and leaves nothing running",
+  (runtime, flags) => {
+    const run = spawnSync(runtime, [...flags, converseFixture], {
+      encoding: "utf8",
+      timeout: 60_000,
+      windowsHide: true,
+    });
+    expect(run.stderr).toBe("");
+    expect(JSON.parse(run.stdout)).toEqual({
+      talk: { exitCode: 0, stdout: "<one><two>", leftBehind: false },
+      leftover: {
+        exitCode: 0,
+        stdout: expect.stringMatching(/^\d+\n$/) as string,
+        leftBehind: true,
+      },
+      leftAlive: false,
+      refused: "the caller refused this output",
+      unopened: "the caller could not start",
+      deaf: 0,
+      both: expect.stringContaining(
+        "converse and stdin cannot be combined",
+      ) as string,
+    });
+  },
+  70_000,
 );

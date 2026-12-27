@@ -181,7 +181,11 @@
       "required": ["package"],
       "properties": {
         "package": { "type": "string", "minLength": 1, "maxLength": 214 },
-        "version": { "$ref": "common.json#/$defs/SemVer" }
+        "version": { "$ref": "common.json#/$defs/SemVer" },
+        "digest": {
+          "description": "The exact captured block this source must resolve to; a different one is refused.",
+          "$ref": "common.json#/$defs/Digest"
+        }
       },
       "additionalProperties": false
     },

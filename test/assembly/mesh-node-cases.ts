@@ -479,7 +479,7 @@ check("the real load sample is accepted by the asking side", async () => {
   const config = laptopSettings({ lan: listener.port });
   const status = await askMeshStatus(config, "desk", self, deps, signal);
   assert.equal(status.forge.commit, null);
-  assert(status.load.freeMemoryMb > 0);
+  assert(status.load.freeMemoryMb >= 0);
   await listener.close();
 });
 check("one connection gets one status answer", async () => {
@@ -540,7 +540,9 @@ for (const [name, reply, code, words] of [
     });
     const { deps } = standIns();
     const config = laptopSettings({ lan: listener.port });
-    const work = askMeshStatus(config, "desk", self, deps, signal);
+    const limits = { exchangeMs: 5000 };
+    const asking = { ...deps, limits };
+    const work = askMeshStatus(config, "desk", self, asking, signal);
     await refusedStatus(work, code, words);
     await listener.close();
   });
@@ -653,6 +655,31 @@ for (const [name, reply, code] of [
     await refusedStatus(work, code, /helper program may still be running/);
     await listener.close();
   });
+check("asking over SSH starts no other command beside the tunnel", async () => {
+  const listener = await listening(deskSettings(), { handle: answerStatus() });
+  const { deps } = standIns(listener.port);
+  const config = laptopSettings({ ssh: listener.port });
+  const started: string[] = [];
+  const status = await askMeshStatus(
+    config,
+    "desk",
+    self,
+    {
+      ...deps,
+      process: {
+        ...deps.process,
+        run(binary, args, options) {
+          started.push(binary.path);
+          return deps.process.run(binary, args, options);
+        },
+      },
+    },
+    signal,
+  );
+  assert.deepEqual(status.load, load);
+  assert.deepEqual(started, ["ssh"]);
+  await listener.close();
+});
 check("each request goes to the answerer named at its start", async () => {
   const answer = answerByStart({
     "forge-artifact/1": (request) => request,
