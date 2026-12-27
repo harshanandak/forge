@@ -343,16 +343,17 @@ export function memoryCall(
   };
 }
 
+type CommandsFor = (op: string) => readonly string[];
 const OLDER_NOTES = {
   answer: {
-    found:
+    found: () =>
       "This device also holds older project notes that were never shared. They are still here, are not in this answer, and can be read with memory list level=project.",
     unknown:
       "The server answered, but this device's older project notes could not be checked.",
   },
   connect: {
-    found:
-      "This device holds project notes saved before this connection. They stay only on this device and were not sent to the server. Read them with forge memory list --level project; export them with forge memory export --level project.",
+    found: (commandsFor?: CommandsFor) =>
+      `This device holds project notes saved before this connection. They stay only on this device and were not sent to the server. Read them with ${commandsFor?.("memory.list")[0] ?? "forge memory list"} --level project; export them with ${commandsFor?.("memory.export")[0] ?? "forge memory export"} --level project.`,
     unknown:
       "The project is connected, but this device could not be checked for project notes saved earlier. If there are any, they were not sent to the server.",
   },
@@ -387,8 +388,6 @@ export function readsProjectNotes(
 }
 
 const LOCAL_READS: Readonly<Record<string, string>> = {
-  "decision.show":
-    "This decision is local to this device. A shared decision can have the same id and different text. Run forge decision list --level project to read the shared text.",
   "decision.list":
     "These decisions are local to this device. Use level=project to read shared decisions, which can have the same ids.",
   "memory.show":
@@ -399,16 +398,22 @@ const LOCAL_READS: Readonly<Record<string, string>> = {
 const MIXED_READ =
   "This answer includes project notes kept only on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.";
 
-export const localReadWarning = (declared: string): Warning => ({
+export const localReadWarning = (
+  declared: string,
+  commandsFor?: CommandsFor,
+): Warning => ({
   code: "MEMORY_THIS_DEVICE_ONLY",
   message:
-    LOCAL_READS[declared === "memory.export" ? "memory.list" : declared] ??
-    MIXED_READ,
+    declared === "decision.show"
+      ? `This decision is local to this device. A shared decision can have the same id and different text. Run ${commandsFor?.("decision.list")[0] ?? "forge decision list"} --level project to read the shared text.`
+      : (LOCAL_READS[declared === "memory.export" ? "memory.list" : declared] ??
+        MIXED_READ),
 });
 
 export async function localNoteWarnings(
   open: OpenLocalState | undefined,
   moment: keyof typeof OLDER_NOTES = "answer",
+  commandsFor?: CommandsFor,
 ): Promise<Warning[]> {
   if (open === undefined) return [];
   try {
@@ -421,7 +426,7 @@ export async function localNoteWarnings(
         ? [
             {
               code: "MEMORY_LOCAL_ONLY_NOTES",
-              message: OLDER_NOTES[moment].found,
+              message: OLDER_NOTES[moment].found(commandsFor),
             },
           ]
         : [];

@@ -8,7 +8,7 @@ import type {
   OperationDocs,
 } from "../generated/types.ts";
 import { withDateTimeAssertion, type SchemaObject } from "./schema.ts";
-import { mcpToolName, parseOperationName } from "./naming.ts";
+import { cliWords, mcpToolName, parseOperationName } from "./naming.ts";
 
 export const DEFAULT_MCP_BUDGET = 40;
 
@@ -85,6 +85,21 @@ export function cliOperation(
   const words = command.split(".");
   if (words.length <= 2) return entry.op;
   return [entry.op.split(".")[0], ...words.slice(1)].join(".");
+}
+
+export function commandsFor<
+  T extends Pick<McpCandidate, "op" | "declaredOp" | "declaration">,
+>(
+  candidates: readonly T[],
+  declaredOp: string,
+  include?: (entry: T) => boolean,
+): readonly string[] {
+  return candidates
+    .filter(
+      (entry) =>
+        entry.declaredOp === declaredOp && (!include || include(entry)),
+    )
+    .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
 }
 
 export function mcpObjectInput(

@@ -2298,3 +2298,34 @@ test("shared forget suggests the configured memory noun", () =>
       },
     });
   }));
+
+test(
+  "connection and local decision warnings use renamed commands",
+  () =>
+    unconnected(async (m) => {
+      const config = JSON.parse(
+        memoryConfig(undefined, { idPattern: "ADR-NNN" }),
+      ) as { blocks: { memory: { rename?: Record<string, string> } } };
+      config.blocks.memory.rename = { memory: "notes", decision: "ruling" };
+      writeFileSync(
+        join(m.root, ".forge", "config.yaml"),
+        JSON.stringify(config),
+      );
+      await m.restart();
+      done(await m.call("notes.add", note));
+      const { id } = done(await m.call("ruling.propose", proposal)) as {
+        id: string;
+      };
+      const connected = await m.connect(...CONNECTS[0]);
+      done(connected);
+      const local = await m.call("ruling.show", { id });
+      done(local);
+      expect(connected.warnings[0]?.message).toContain(
+        "forge notes list --level project; export them with forge notes export --level project",
+      );
+      expect(local.warnings[0]?.message).toContain(
+        "forge ruling list --level project",
+      );
+    }),
+  30000,
+);
