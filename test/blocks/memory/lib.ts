@@ -91,13 +91,17 @@ async function bundleModule(relPath: string): Promise<string> {
 }
 const prEvidenceBundle = await bundleModule("src/blocks/memory/pr-evidence.ts");
 const snapshotRevBundle = await bundleModule("src/contract/snapshot-rev.ts");
+const historyBundle = await bundleModule("src/blocks/memory/history.ts");
+const validityBundle = await bundleModule("src/blocks/memory/validity.ts");
 function inlineRequires(code: string): string {
   return code
     .replace('require("./pr-evidence.ts")', () => prEvidenceBundle)
     .replace(
       'require("../../contract/snapshot-rev.ts")',
       () => snapshotRevBundle,
-    );
+    )
+    .replace('require("./history.ts")', () => historyBundle)
+    .replace('require("./validity.ts")', () => validityBundle);
 }
 
 export type BlockName = "memory";
@@ -507,6 +511,7 @@ export function memoryState(
     caller: "agent",
     inProject: false,
     project: () => Promise.resolve(undefined),
+    projects: () => Promise.resolve([]),
     peer: (ref: string) => Promise.resolve({ status: "not_found", ref }),
     ...levels,
     counts,

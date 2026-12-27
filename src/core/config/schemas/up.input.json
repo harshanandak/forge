@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/up.input.json",
+  "type": "object",
+  "properties": {
+    "template": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "dryRun": { "type": "boolean" },
+    "check": { "type": "boolean" }
+  },
+  "additionalProperties": false
+}

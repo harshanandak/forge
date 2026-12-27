@@ -15,8 +15,8 @@ Refusal reasons:
 
 Ordinary commands pass: `git status`, `bun test`, `env FOO=1 bun test`, removal of `./dist`, `printenv HOME`, `echo $PATH`, and `cat .env.example`. Quoted commit messages that mention refused commands also pass.
 
-It checks quotes, escapes, command chains, pipes, subshells, runner prefixes and shell `-c` strings up to three levels. Unreadable JSON and other tools pass silently; a Bash payload without a string command is refused. It never executes the command it reads.
+It checks quotes, escapes, command chains, pipes, subshells, runner prefixes including explicit `xargs` commands and shell `-c` strings up to three levels. Unreadable JSON and other tools pass silently; a Bash payload without a string command is refused. It never executes the command it reads.
 
 Codex needs `features.hooks` enabled. Run `/hooks` to review and trust the hook. Review and trust it in Claude Code too. Re-render after moving or reinstalling Forge because commands point to the installed package.
 
-This is a text check, not a sandbox. It does not inspect globs, variables holding commands, eval, aliases, functions, scripts, language runners, xargs, find actions, remote SSH commands, command substitution used as a removal target, recursive readers reaching credentials, or cwd-relative wipes. PowerShell and other tools are outside this Bash matcher. Keep the harness sandbox and permission rules.
+This is a text check, not a sandbox. It does not inspect globs, variables holding commands, eval, aliases, functions, scripts, language runners, arguments supplied through xargs input, find actions, remote SSH commands, command substitution used as a removal target, recursive readers reaching credentials, or cwd-relative wipes. Encoded commands and commands generated at run time are not covered. PowerShell and other tools are outside this Bash matcher. Keep the harness sandbox and permission rules.

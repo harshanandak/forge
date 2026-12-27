@@ -8,6 +8,16 @@
   "files": ["schemas/defs.json"],
   "configSchema": "schemas/config.json",
   "operations": {
+    "memory.projects": {
+      "input": "schemas/projects.input.json",
+      "output": "schemas/projects.output.json",
+      "context": "device",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
     "memory.scope": {
       "input": "schemas/scope.input.json",
       "output": "schemas/scope.output.json",
@@ -77,6 +87,28 @@
       "context": "device",
       "effects": [],
       "args": ["id"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
+    "memory.diff": {
+      "input": "schemas/diff.input.json",
+      "output": "schemas/diff.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["id"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 5000
+    },
+    "memory.blame": {
+      "input": "schemas/blame.input.json",
+      "output": "schemas/blame.output.json",
+      "context": "device",
+      "effects": [],
+      "args": ["scope"],
       "idempotent": true,
       "callers": ["agent", "human"],
       "stability": "stable",
@@ -270,6 +302,11 @@
     {
       "slot": "environment",
       "interface": "forge.environment@1",
+      "optional": true
+    },
+    {
+      "slot": "searchIndex",
+      "interface": "forge.memory-search@1",
       "optional": true
     }
   ],

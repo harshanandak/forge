@@ -88,6 +88,11 @@ const accept: readonly Case[] = [
   },
   {
     validator: "validateTemplateRef",
+    why: "numeric build identifiers allow leading zeros",
+    value: "forge/starter@1.0.0-rc.1+build.005",
+  },
+  {
+    validator: "validateTemplateRef",
     why: "template provenance",
     value: "forge/starter@0.1.0",
   },
@@ -228,6 +233,12 @@ const accept: readonly Case[] = [
 ];
 
 const refuse: readonly Case[] = [
+  ...["", ".first", "last.", "bad_name", "a+b"].map((build) => ({
+    validator: "validateTemplateRef" as const,
+    why: "invalid template build metadata",
+    value: `forge/starter@1.0.0+${build}`,
+    refusedAt: "",
+  })),
   {
     validator: "validateTemplateRef",
     why: "template prerelease starts with an empty identifier",
@@ -248,8 +259,8 @@ const refuse: readonly Case[] = [
   },
   {
     validator: "validateTemplateRef",
-    why: "template build metadata remains unsupported",
-    value: "forge/starter@1.0.0+build.5",
+    why: "empty template build identifier",
+    value: "forge/starter@1.0.0+build..5",
     refusedAt: "",
   },
   {
@@ -745,4 +756,15 @@ for (const c of refuse) {
     if (result.ok) return;
     expect(result.problems.map((i) => i.pointer)).toContain(c.refusedAt ?? "");
   }, 30_000);
+}
+
+for (const op of [
+  "a.read",
+  "demo.x",
+  `${"a".repeat(22)}.read`,
+  `demo.${"x".repeat(22)}`,
+]) {
+  test(`operation segments must each have 2 to 21 characters: ${op}`, () => {
+    expect(validators.validateOperationName(op).ok).toBe(false);
+  }, 5000);
 }

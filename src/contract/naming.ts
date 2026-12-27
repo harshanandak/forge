@@ -10,6 +10,7 @@ import {
   validateOperationName,
   validatePropertyName,
   validatePublisher,
+  validateVerb,
 } from "../generated/validators.ts";
 
 /** Nouns core owns. */
@@ -20,6 +21,7 @@ export const CORE_NOUNS: readonly string[] = [
   "doctor",
   "host",
   "laws",
+  "project",
   "skills",
   "state",
   "store",
@@ -147,7 +149,7 @@ export function cliWords(
     !validateNoun(noun).ok ||
     op.length > 43 ||
     (verb !== undefined && !validateOperationName(`${noun}.${verb}`).ok) ||
-    rest.some((word) => !validateOperationName(`a.${word}`).ok)
+    rest.some((word) => !validateVerb(word).ok)
   )
     return undefined;
   return verb === undefined ? [noun] : [noun, verb, ...rest];

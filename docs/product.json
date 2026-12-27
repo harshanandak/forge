@@ -157,6 +157,18 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "block.new",
+          "cli": "forge block new",
+          "mcp": { "exposure": "conditional", "name": "block_new" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.dev",
+          "cli": "forge block dev",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "block.reconcile",
           "cli": "forge block reconcile",
           "mcp": { "exposure": "human-only" }
@@ -165,6 +177,12 @@
           "blockId": "forge/core",
           "declaredOp": "block.admit",
           "cli": "forge block admit",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "block.revoke",
+          "cli": "forge block revoke",
           "mcp": { "exposure": "human-only" }
         },
         {
@@ -210,6 +228,12 @@
           "blockId": "forge/core",
           "declaredOp": "project.init",
           "cli": "forge project init",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "project.up",
+          "cli": "forge up",
           "mcp": { "exposure": "human-only" }
         }
       ],
@@ -871,6 +895,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.projects",
+          "cli": "forge memory projects",
+          "mcp": { "exposure": "tool", "name": "memory_projects" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.rules",
           "cli": "forge memory rules",
           "mcp": { "exposure": "tool", "name": "memory_rules" }
@@ -904,6 +934,18 @@
           "declaredOp": "memory.show",
           "cli": "forge memory show",
           "mcp": { "exposure": "tool", "name": "memory_show" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.diff",
+          "cli": "forge memory diff",
+          "mcp": { "exposure": "tool", "name": "memory_diff" }
+        },
+        {
+          "blockId": "forge/memory",
+          "declaredOp": "memory.blame",
+          "cli": "forge memory blame",
+          "mcp": { "exposure": "tool", "name": "memory_blame" }
         },
         {
           "blockId": "forge/memory",
