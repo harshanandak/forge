@@ -54,6 +54,20 @@ This boundary is specific to reports. The public cloud namespace admission still
 uses block IDs. The report filing operation and its installed-package privacy
 checks are tracked separately in forge-1981.
 
+### Block source identity
+
+`verifiedSource` in `src/assembly/block-source-identity.ts` says where a configured block comes from,
+and `sourceKey` turns that into a stable string without a file path. No namespace, trust record or
+store uses it yet.
+
+| Configured source | Identity                                                              |
+| ----------------- | --------------------------------------------------------------------- |
+| Built-in          | The registered block ID                                               |
+| Package           | The installed package name Forge resolved, not one the block states   |
+| Folder            | The project manifest ID, shared by every folder block in that project |
+
+"Verified" means Forge worked the identity out from the project's settings. It does not mean signed.
+
 ## Checkpoint format
 
 Migration `004_state_checkpoint` reserves eight normalized owner tables; `007_record_checkpoint`
