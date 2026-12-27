@@ -429,7 +429,7 @@ for (const stop of ["cancel", "deadline"] as const)
   test(`a ${stop} at any step leaves no stored bytes and no partial file`, async () => {
     write("log", filler(250_000));
     const large = { maxBytes: 1_000_000 };
-    const key = randomUUID();
+    const [key, added] = [randomUUID(), randomUUID()];
     const { digest } = await service().putFile(key, "log", large);
     const expected =
       stop === "cancel" ? "SERVICE_EXPIRED" : "INVOCATION_TIMEOUT";
@@ -472,8 +472,13 @@ for (const stop of ["cancel", "deadline"] as const)
     ).toBeGreaterThan(3);
     fs.rmSync(join(root, "copy"));
     expect(
-      await steps((store) => store.putFile(randomUUID(), "log", large)),
+      await steps((store) => store.putFile(added, "log", large)),
     ).toBeGreaterThan(6);
+    expect(await service().delete(added)).toBe(true);
+    expect(await steps((store) => store.delete(key))).toBe(
+      stop === "cancel" ? 1 : 2,
+    );
+    expect(storedNames()).toEqual([]);
   }, 30_000);
 
 test("a deadline that passes while the bytes are being saved stores nothing", async () => {

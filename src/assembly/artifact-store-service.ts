@@ -309,7 +309,7 @@ export function createArtifactStoreService(
       const store = open("write");
       return await withOffers("artifact-store:write", async (offers) => {
         await offers.withdrawKey(key);
-        const deleted = await store.delete(key).catch(translate);
+        const deleted = await store.delete(key, checkActive).catch(translate);
         await offers.withdrawKey(key);
         return deleted;
       });

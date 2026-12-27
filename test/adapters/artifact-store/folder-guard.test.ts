@@ -160,6 +160,27 @@ for (const [name, run] of Object.entries(operations))
     }
   });
 
+test("a delete that is stopped while it waits for a publisher keeps the file", async () => {
+  const f = guarded();
+  const key = randomUUID();
+  try {
+    await f.store.put(key, data, options);
+    const stage = join(f.root, `.stage-${process.pid}-${randomUUID()}`);
+    linkSync(join(f.root, key), stage);
+    const control = new AbortController();
+    const waiting = refusedWithoutPath(
+      f.store.delete(key, () => control.signal.throwIfAborted()),
+      f.parent,
+    );
+    control.abort();
+    unlinkSync(stage);
+    await waiting;
+    expect(f.names()).toEqual([key]);
+  } finally {
+    f.close();
+  }
+});
+
 test("a staged name left behind makes the file unavailable and is not removed", async () => {
   const f = guarded();
   const key = randomUUID();

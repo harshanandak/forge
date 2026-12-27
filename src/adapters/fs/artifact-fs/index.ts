@@ -273,13 +273,14 @@ export function folderArtifactStore(
         (path) => checkedBody(read(path, options, guard), options),
       );
     },
-    delete(key) {
+    delete(key, beforeDelete) {
       return access(
         key,
         () => false,
         (path) => {
           try {
             trusted(path, guard);
+            beforeDelete?.();
             removeDurable(path);
             return true;
           } catch (error) {
