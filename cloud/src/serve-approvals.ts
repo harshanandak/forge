@@ -32,8 +32,10 @@ type Entry =
       tokenHash: string | null;
     });
 const table = "serve_approvals";
-const digest = (token: string) =>
-  createHash("sha256").update(token).digest("hex");
+const linkedHash = (token: string) =>
+  createHash("sha256")
+    .update(token.slice(token.indexOf(".") + 1))
+    .digest("hex");
 const mac = (seal: string, data: string) =>
   createHmac("sha256", seal)
     .update(JSON.stringify(["forge/serve/approvals/v2", data]))
@@ -41,7 +43,7 @@ const mac = (seal: string, data: string) =>
 function invalid(): never {
   throw fail("UNAVAILABLE", "Invalid approval store");
 }
-function refuse(): never {
+export function refuse(): never {
   throw fail("INPUT_INVALID", "Device request unavailable");
 }
 function validEntry(entry: Entry) {
@@ -321,6 +323,30 @@ export function approve(
 export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
   return decide(db, seal, id, now, false);
 }
+const redeemable = (
+  entry: Entry | undefined,
+  now: number,
+): entry is Extract<Entry, { status: "approved" }> =>
+  entry?.status === "approved" &&
+  entry.tokenHash === null &&
+  now >= entry.approvedAt &&
+  now < entry.expiresAt;
+export function readApproved(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+  expected: Pick<ApprovalRequest, "fingerprint" | "project">,
+): ApprovalRequest {
+  checkTime(now);
+  const entry = read(db, seal).get(id);
+  if (
+    !redeemable(entry, now) ||
+    !matches(entry, { device: entry.device, ...expected })
+  )
+    refuse();
+  return entry;
+}
 type Identity = Pick<ApprovalRequest, "device" | "fingerprint" | "project">;
 function matches(entry: Identity, expected: Identity) {
   return (
@@ -341,13 +367,11 @@ export function linkApproval(
   db.transaction(() => {
     const entries = read(db, seal);
     const entry = entries.get(id);
-    const tokenHash = digest(token);
+    const tokenHash = linkedHash(token);
     if (
       !token ||
-      entry?.status !== "approved" ||
+      !redeemable(entry, now) ||
       !matches(entry, expected) ||
-      entry.tokenHash !== null ||
-      !(now >= entry.approvedAt && now < entry.expiresAt) ||
       Array.from(entries.values()).some(
         (row) => row.status === "approved" && row.tokenHash === tokenHash,
       )
@@ -363,7 +387,7 @@ export function hasApproval(
   expected: Identity,
 ) {
   try {
-    const hash = digest(token);
+    const hash = linkedHash(token);
     return Array.from(read(db, seal).values()).some(
       (entry) =>
         entry.status === "approved" &&

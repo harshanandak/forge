@@ -85,6 +85,7 @@ import {
   serveAdminPromotionMatches,
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
+import { forgetApprovals } from "./serve-approvals.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
@@ -108,7 +109,10 @@ import { changedIds, syncEpoch } from "./v3-push.ts";
 import {
   authenticV3Token,
   authorizeV3Token,
+  insertV3Token,
   issueV3Token,
+  prepareV3Token,
+  type RetireTokens,
   revokeV3Token,
   revokeV3TokensByApprover,
   tokenInventoryReadOnly,
@@ -247,10 +251,20 @@ type LiveToken = ReturnType<typeof authorizeV3Token>;
 
 const states = new WeakMap<SqlDatabase, HostState>();
 
-function sealFor(seal: string): Seal {
+type ServeSeal = Seal & { readonly text: string };
+
+function sealFor(seal: string): ServeSeal {
   const scope = createHash("sha256").update(seal, "utf8").digest("hex");
-  return sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
+  return {
+    ...sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope }),
+    text: seal,
+  };
 }
+
+const retireFor =
+  (db: SqlDatabase, seal: ServeSeal): RetireTokens =>
+  (hashes, now) =>
+    forgetApprovals(db, seal.text, hashes, now);
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -652,6 +666,17 @@ function ensureRoot(
   return state.image;
 }
 
+export async function prepareServeToken(db: SqlDatabase, sealText: string) {
+  const seal = sealFor(sealText);
+  const state = stateFor(db);
+  const prepared = await prepareV3Token();
+  return (input: CloudDeviceInput, now: number) => {
+    ensureRoot(state.db, seal, state);
+    const retire = retireFor(state.db, seal);
+    return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+  };
+}
+
 const summaryOf = (image: V3Image): Record<string, unknown> => ({
   format: image.root.format,
   generation: image.root.generation,
@@ -694,7 +719,7 @@ async function checkpointDb(
 
 async function maintain(
   db: SqlDatabase,
-  seal: Seal,
+  seal: ServeSeal,
   state: HostState,
   now: number,
 ): Promise<void> {
@@ -705,6 +730,7 @@ async function maintain(
       seal,
       storage: state.storage,
       image: state.image,
+      retire: retireFor(db, seal),
       checkpoint: (options) =>
         checkpointDb(db, seal, state, options?.minimumBuckets),
       now,
@@ -755,7 +781,7 @@ export function recordPush(
 
 async function afterWrite(
   db: SqlDatabase,
-  seal: Seal,
+  seal: ServeSeal,
   state: HostState,
   image: V3Image | undefined,
   head: number,
@@ -1079,6 +1105,8 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           ttlMs: input.ttlMs,
         },
         now,
+        null,
+        retireFor(state.db, seal),
       );
       return {
         id: String(issued.id),
@@ -1100,6 +1128,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         () => imageFor(state.db, seal, state),
         (device, session) => state.presence.drop(device, session),
+        retireFor(state.db, seal),
       );
       emitRevoke({ project: undefined, db, tokenIds: [id] });
       if (state.project !== undefined) {
@@ -1645,6 +1674,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         fields,
         now,
         fields.approver ?? null,
+        retireFor(db, seal),
       );
       return { status: 200, body: { ok: true, value } };
     }
@@ -1691,9 +1721,18 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
                   now,
                   loadImage,
                   gone,
+                  retireFor(db, seal),
                 ),
               }
-            : revokeV3Token(db, seal, text(input, "id"), now, loadImage, gone);
+            : revokeV3Token(
+                db,
+                seal,
+                text(input, "id"),
+                now,
+                loadImage,
+                gone,
+                retireFor(db, seal),
+              );
         emitRevoke({
           project: call.project,
           db: call.db,
