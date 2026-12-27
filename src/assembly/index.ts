@@ -146,6 +146,7 @@ import type {
   ReportSendRequester,
   ReportSenderHookOptions,
 } from "./report-send-request.ts";
+import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import type { ShareInput } from "./report-sharing.ts";
 import type { ReportCapture } from "./report-capture.ts";
 import { reportSuppressors } from "./report-suppressors.ts";
@@ -454,6 +455,7 @@ export interface AssemblyOptions {
   readonly project?: boolean;
   readonly providers?: ProviderOptions;
   readonly reportSender?: ReportSenderHookOptions;
+  readonly connectDevice?: DeviceConnection;
   readonly singleFlight?: boolean;
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
@@ -5090,6 +5092,7 @@ async function assemble(
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
                     state: deviceState,
+                    connect: options.connectDevice,
                     openFiles: () => providers.openFiles(scope),
                   });
                   continue;
