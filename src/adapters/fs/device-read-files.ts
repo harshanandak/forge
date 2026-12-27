@@ -123,7 +123,7 @@ export function createLinuxDeviceFiles(
         const fdPath = `/proc/self/fd/${dirFd}`;
         const resolvedPath = linuxDeviceFs.readlink(fdPath);
         folderMountId = readMountId(dirFd);
-        const { dev, ino } = linuxDeviceFs.fstat(dirFd);
+        const { dev, ino, birthtimeNs } = linuxDeviceFs.fstat(dirFd);
         if (
           resolvedPath !== chosenPath ||
           !linuxLocalFilesystems.has(linuxDeviceFs.statfsType(fdPath)) ||
@@ -132,7 +132,7 @@ export function createLinuxDeviceFiles(
           eligibleAfterOpen({
             resolvedPath,
             filesystem: "local",
-            identity: `${dev}:${ino}`,
+            identity: `${dev}:${ino}:${birthtimeNs}`,
           }) !== true
         ) {
           safeClose(dirFd);
