@@ -1251,6 +1251,8 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (requestId === "resume" || requestId === "promotion")
+    throw store.fail("INPUT_INVALID", "requestId is reserved");
   if (call.replayOnly) expiredReplay(false, intent);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
