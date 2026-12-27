@@ -177,7 +177,7 @@ const secret = (word) =>
 const secretExpansion = (text) =>
   [
     ...text
-      .replace(/\$\{[A-Za-z_]\w*:\+|\$\{#[A-Za-z_]\w*\}/g, "")
+      .replace(/\$\{[A-Za-z_]\w*:?\+|\$\{#[A-Za-z_]\w*\}/g, "")
       .matchAll(/\$\{?([A-Za-z_]\w*)/g),
   ].some((match) => secret(match[1]));
 function secretPath(word) {
