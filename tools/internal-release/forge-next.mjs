@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -25,7 +26,6 @@ import {
   relative,
   resolve,
 } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
@@ -45,9 +45,13 @@ const fail = (message) => {
 function replace(file, text, mode = 0o600) {
   const next = `${file}.${process.pid}.new`;
   writeFileSync(next, text, { mode, flush: true });
+  rename(next, file);
+}
+
+function rename(from, to) {
   for (let left = 20; ; left--)
     try {
-      return renameSync(next, file);
+      return renameSync(from, to);
     } catch (error) {
       if (!left || !["EPERM", "EACCES", "EBUSY"].includes(error.code))
         throw error;
@@ -171,6 +175,12 @@ _forge_next=
 case $_forge_next in
 '' | ${oldLauncher}) exec ${sh(old)} "$@" ;;
 esac
+if [ -n "\${FORGE_CWD-}" ]; then
+  [ -d "$FORGE_CWD" ] && CDPATH= cd -- "$FORGE_CWD" || {
+    printf 'forge-next: FORGE_CWD is not a folder it can use: %s\\n' "$FORGE_CWD" >&2
+    exit 2
+  }
+fi
 exec "$_forge_next_node" ${sh(`${root}/versions/`)}"$_forge_next"/${entry} "$@"
 `,
   };
@@ -185,7 +195,12 @@ exec "$_forge_next_node" ${sh(`${root}/versions/`)}"$_forge_next"/${entry} "$@"
       `if exist "${pointer}" for /f "usebackq" %%A in ("${pointer}") do if not defined _V set "_V=%%A"`,
       `if "%_V%"=="${oldLauncher}" set "_V="`,
       "if not defined _V goto old",
-      `endlocal & "%_N%" "${cmd(join(root, "versions"))}\\%_V%\\${cmd(entry)}" %*`,
+      'if "%FORGE_CWD%"=="" goto run',
+      'cd /d "%FORGE_CWD%" 2>nul && goto run',
+      '>&2 echo forge-next: FORGE_CWD is not a folder it can use: "%FORGE_CWD%"',
+      "exit /b 2",
+      ":run",
+      `set "_N=" & set "_V=" & "%_N%" "${cmd(join(root, "versions"))}\\%_V%\\${cmd(entry)}" %*`,
       "exit /b %ERRORLEVEL%",
       ":old",
       `endlocal & "${cmd(old)}.cmd" %*`,
@@ -219,6 +234,7 @@ function placeLaunchers(root, bin) {
   return kept;
 }
 
+let DatabaseSync;
 let held;
 function lock(root) {
   mkdirSync(join(root, "versions"), { recursive: true, mode: 0o700 });
@@ -286,6 +302,7 @@ function backUpBeforeUpgrade(root, build, stores) {
       `${name}.before-${build}-${Date.now()}`,
     );
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+    writeFileSync(`${backup}.new`, "", { mode: 0o600 });
     readStore(file, (db) =>
       db.exec(`VACUUM INTO '${`${backup}.new`.replaceAll("'", "''")}'`),
     );
@@ -357,6 +374,17 @@ function rollback(root, despiteUpgrade) {
   );
 }
 
+function newStaging(root) {
+  const start = "staging-";
+  for (const name of readdirSync(root).filter((it) => it.startsWith(start)))
+    try {
+      rmSync(join(root, name), { recursive: true, force: true });
+    } catch {
+      console.log(`${join(root, name)} is still in use; delete it later`);
+    }
+  return mkdtempSync(join(root, start));
+}
+
 function install(root, bin, tarball, expected = "") {
   const digest = expected.toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(digest))
@@ -374,15 +402,16 @@ function install(root, bin, tarball, expected = "") {
       fail(`${folder} was changed after its install; move it away first`);
     checkBuild(root, folder, version);
   } else {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-    mkdirSync(folder);
-    writeFileSync(join(folder, "package.json"), '{"private":true}\n');
-    writeFileSync(join(folder, "forge.tgz"), bytes);
-    npmInstall(folder);
-    const { commit } = checkBuild(root, folder, version);
-    const files = fileDigests(folder);
+    const staging = newStaging(root);
+    writeFileSync(join(staging, "package.json"), '{"private":true}\n');
+    writeFileSync(join(staging, "forge.tgz"), bytes);
+    npmInstall(staging);
+    const { commit } = checkBuild(root, staging, version);
+    const files = fileDigests(staging);
     const installed = { version, commit, sha256: digest, files };
-    replace(record, JSON.stringify(installed));
+    replace(join(staging, "install.json"), JSON.stringify(installed));
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    rename(staging, folder);
   }
   const pointer = join(root, "active");
   const [active] = lines(pointer);
@@ -431,6 +460,7 @@ function main() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (!(major >= 26 || (major === 24 && minor >= 15)))
     fail("Use Node 24.15 or later in 24.x, or Node 26 and later");
+  ({ DatabaseSync } = process.getBuiltinModule("node:sqlite"));
   const text = { type: "string" };
   const { values, positionals } = parseArgs({
     allowPositionals: true,
