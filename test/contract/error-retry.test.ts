@@ -125,6 +125,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   ISSUE_NOT_COMPETING: ["never"],
   ISSUE_TOO_LARGE: ["never"],
   KMS_UNAVAILABLE: ["never"],
+  LABEL_ORDER_TOO_LONG: ["never"],
   LEASE_REQUIRED: ["never"],
   LEVEL_REQUIRED: ["never"],
   LEVEL_UNAVAILABLE: ["never"],

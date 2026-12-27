@@ -1179,7 +1179,7 @@ export function commandV3(
       const header = host.labelOrderHeader;
       try {
         if (new TextEncoder().encode(header).length <= 4096)
-          order = JSON.parse(decodeURIComponent(header));
+          order = JSON.parse(decodeURIComponent(header)) as string[];
       } catch {
         throw store.fail("INPUT_INVALID", "Invalid label order");
       }
