@@ -46,6 +46,13 @@ function checkDeviceDirectory(deviceRoot: string, created = false): void {
   )
     invalidMeshConfig();
 }
+export function hasMeshNodeConfig(deviceRoot: string): boolean {
+  try {
+    return !!inspect(join(deviceRoot, file));
+  } catch {
+    return invalidMeshConfig();
+  }
+}
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {
@@ -70,6 +77,30 @@ export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     return invalidMeshConfig();
   }
 }
+export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+  for (let retries = 2; ; retries--)
+    try {
+      return readMeshNodeConfig(deviceRoot);
+    } catch (error) {
+      if (retries === 0) throw error;
+    }
+}
+const openElsewhere = new Set(["EPERM", "EACCES", "EBUSY"]);
+function replaceOpenFile(path: string, text: string): void {
+  for (let retries = 20; ; retries--)
+    try {
+      writePrivateTextAtomic(path, text);
+      return;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        retries === 0 ||
+        !openElsewhere.has(errorCode(error) ?? "")
+      )
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+}
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   const text = JSON.stringify(validateMeshNodeConfig(raw));
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
@@ -82,7 +113,7 @@ export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
     }
     const path = join(deviceRoot, file);
     inspect(path);
-    writePrivateTextAtomic(path, text);
+    replaceOpenFile(path, text);
     if (process.platform === "win32") windowsGuard(true).file(path);
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;

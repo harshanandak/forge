@@ -1447,6 +1447,12 @@
         },
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.untrust",
+          "cli": "forge mesh untrust",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.status",
           "cli": "forge mesh status",
           "mcp": { "exposure": "human-only" }
