@@ -95,6 +95,14 @@ test("a proof does not fit another operation or an equal copy of its request", a
   expect(await other.invoke({ ...typed })).toMatchObject(refusal);
 });
 
+test("a refused first attempt uses up the proof", async () => {
+  const typed = { ...request(), dryRun: true };
+  const host = runtime(proveAttendance(typed));
+  expect(await host.invoke(typed)).toMatchObject({ ok: false });
+  typed.dryRun = false;
+  expect(await host.invoke(typed)).toMatchObject(refusal);
+});
+
 test("no proof and a lookalike proof are refused", async () => {
   expect(await runtime().invoke(request())).toMatchObject(refusal);
   const fake = Object.freeze({}) as Attendance;

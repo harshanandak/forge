@@ -510,8 +510,12 @@ export class Runtime {
     const clock = inherited ?? this.#options.clock ?? { now: () => Date.now() };
     const expiry = inherited?.expiresAt ?? Infinity;
     try {
-      const flight = this.preflight(value, (valid) => (request = valid));
-      spendAttendance(this.#options.attendance);
+      let flight: Preflight;
+      try {
+        flight = this.preflight(value, (valid) => (request = valid));
+      } finally {
+        spendAttendance(this.#options.attendance);
+      }
       request = flight.request;
       if (inherited && !Number.isFinite(expiry))
         refuse("INPUT_INVALID", "Invocation deadline must be finite");
