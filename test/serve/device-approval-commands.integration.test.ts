@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { approve } from "../../cloud/src/serve-approvals.ts";
 import { prepareServeToken } from "../../cloud/src/serve-bridge.ts";
 import {
   deviceLoginMessage,
@@ -195,7 +196,13 @@ function server() {
           () => prepareServeToken(db, seal),
         ),
       );
-    return { id, redeem };
+    return {
+      id,
+      redeem,
+      fingerprint: createHash("sha256")
+        .update(Buffer.from(key, "base64url"))
+        .digest("hex"),
+    };
   };
   const saved = () =>
     store((db) => db.all("SELECT data,signature FROM serve_approvals"));
@@ -374,6 +381,12 @@ check(
   "unknown, expired, decided and other-project ids get one identical refusal",
   async (forge) => {
     const expired = await forge.ask({}, Date.now() - 11 * minute);
+    expect(
+      await forge.device("approve", {
+        id: expired.id,
+        fingerprint: expired.fingerprint,
+      }),
+    ).toMatchObject(listAgain);
     const approved = await forge.ask();
     const denied = await forge.ask();
     const waiting = await forge.ask();
@@ -415,23 +428,144 @@ check(
   },
 );
 
-check("two approvals at once give one success", async (forge) => {
+check(
+  "two approvals at once give one success across independent connections",
+  async (forge) => {
+    const { id, fingerprint } = await forge.ask();
+    await forge.store((first, seal) =>
+      forge.store((second) => {
+        second.exec("PRAGMA busy_timeout=0");
+        const decide = (db: Db) =>
+          approve(db, seal, id, fingerprint, Date.now());
+        const all = first.all.bind(first);
+        let attempted = false;
+        first.all = (sql, params) => {
+          const rows = all(sql, params);
+          if (!attempted && rows[0]?.signature !== undefined) {
+            attempted = true;
+            expect(() => decide(second)).toThrow(/locked|busy/i);
+          }
+          return rows;
+        };
+        expect(decide(first).id).toBe(id);
+        expect(attempted).toBeTrue();
+        expect(() => decide(second)).toThrow(listAgain.error.message);
+      }),
+    );
+  },
+);
+
+check(
+  "oversized session, agent and harness labels are refused",
+  async (forge) => {
+    for (const field of ["session", "agent", "harness"]) {
+      let failure: unknown;
+      await forge
+        .ask({ [field]: "x".repeat(16384) })
+        .catch((error: unknown) => (failure = error));
+      expect(failure).toMatchObject({ error: { code: "INPUT_INVALID" } });
+    }
+    expect(await forge.list()).toEqual([]);
+  },
+);
+
+check(
+  "a reader does not delay a refusal or a successful decision",
+  async (forge) => {
+    const { id } = await forge.ask();
+    await forge.store(async (db) => {
+      db.exec("BEGIN");
+      db.all("SELECT * FROM serve_approvals");
+      await forge.ask();
+      const start = performance.now();
+      expect(await forge.device("deny", { id: "missing" })).toMatchObject(
+        listAgain,
+      );
+      expect(await forge.device("deny", { id })).toMatchObject({
+        ok: true,
+        warnings: [],
+      });
+      expect(performance.now() - start).toBeLessThan(4000);
+    });
+  },
+);
+
+check("a held writer gives a retryable busy refusal", async (forge) => {
   const { id } = await forge.ask();
-  const { fingerprint } = (await forge.list())[0]!;
-  const replies = await Promise.all(
-    [1, 2].map(() => forge.device("approve", { id, fingerprint })),
-  );
-  expect(replies.filter(({ ok }) => ok)).toHaveLength(1);
-  expect(replies.find(({ ok }) => !ok)).toMatchObject(listAgain);
+  await forge.store(async (db) => {
+    db.exec("BEGIN IMMEDIATE");
+    expect(await forge.device("deny", { id })).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        retry: "safe",
+        message: "The Serve database is busy. Run the command again.",
+      },
+    });
+  });
+  expect(await forge.device("deny", { id })).toMatchObject({ ok: true });
 });
+
+check("automatic rollback preserves the original failure", async (forge) => {
+  await forge.store((db) => {
+    const original = new Error("initial failure");
+    expect(() =>
+      db.transaction(() => {
+        db.exec("ROLLBACK");
+        throw original;
+      }),
+    ).toThrow(original);
+  });
+});
+
+for (const verb of ["approve", "deny"]) {
+  const args =
+    verb === "approve"
+      ? { id: "missing", fingerprint: "a".repeat(64) }
+      : { id: "missing" };
+  check(verb + " leaves an uninitialized directory absent", async (forge) => {
+    const dataDir = join(forge.root, "absent");
+    expect(
+      await invoke("serve.device-" + verb, { dataDir, project, ...args }),
+    ).toMatchObject({
+      ok: false,
+      error: { message: "Run forge serve init first" },
+    });
+    expect(existsSync(dataDir)).toBeFalse();
+  });
+  check(verb + " creates no files for an unopened project", async (forge) => {
+    const before = readdirSync(forge.dataDir).sort();
+    expect(await forge.device(verb, args, "other")).toMatchObject(listAgain);
+    expect(readdirSync(forge.dataDir).sort()).toEqual(before);
+  });
+}
+
+check(
+  "concurrent foreground commands return one success and one refusal",
+  async (forge) => {
+    const { id } = await forge.ask();
+    const { fingerprint } = (await forge.list())[0]!;
+    const replies = await Promise.all(
+      [1, 2].map(() => forge.device("approve", { id, fingerprint })),
+    );
+    expect(replies.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(replies.find(({ ok }) => !ok)).toMatchObject(listAgain);
+  },
+);
 
 check("hostile labels are escaped in JSON and in text", async (forge) => {
   const { id } = await forge.ask({
+    session: "s\n\u001b",
+    agent: "a\r\u0007",
+    harness: "h\n\u001b",
     name: "ok\u001b[2J\u202e\u200b",
     requester: "owner\nstatus: approved",
     device: "a\\u200b",
   });
   const safe = {
+    session: "s\\u000a\\u001b",
+    agent: "a\\u000d\\u0007",
+    harness: "h\\u000a\\u001b",
     name: "ok\\u001b[2J\\u202e\\u200b",
     requester: "owner\\u000astatus: approved",
     device: "a\\u005cu200b",
