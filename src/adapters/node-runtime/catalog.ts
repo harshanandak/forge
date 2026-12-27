@@ -39,6 +39,9 @@ export function localForgeCommand(args: readonly string[]): string {
   return ["npx", "forge", ...args.map(quoteArgument)].join(" ");
 }
 
+export const uninstallCommand = (name: string): string =>
+  `npm uninstall ${quoteArgument(name)}`;
+
 export function quoteArgument(value: string): string {
   return /^[\w@%+=:,./-]+$/.test(value)
     ? value

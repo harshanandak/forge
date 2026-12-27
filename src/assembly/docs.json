@@ -75,6 +75,12 @@
       "summary": "Recheck a block on save. Running an operation requires owner approval.",
       "examples": [{ "input": { "path": "./my-block", "watch": false } }]
     },
+    "block.remove": {
+      "title": "Remove a block from the project",
+      "summary": "Take a custom block out of the project config.",
+      "description": "Edits .forge/config.yaml. --dry-run shows the change. Files, packages, records and approvals stay, and the result says which command removes each.",
+      "examples": [{ "input": { "name": "example-block" } }]
+    },
     "block.reconcile": {
       "title": "Reconcile custom blocks",
       "summary": "Show which custom blocks are ready. For the others, shows the missing admission or effect grants and the commands that fix them. Changes nothing.",

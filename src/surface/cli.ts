@@ -1,6 +1,7 @@
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
+import { readGlobalFlags } from "../contract/command-line.ts";
 import { propertyFromFlag } from "../contract/naming.ts";
 import { pointerFragment } from "../contract/schema.ts";
 import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
@@ -188,57 +189,18 @@ export async function runCli(
   coreHelpNouns?: readonly string[],
   rootHelpDescription?: string,
 ): Promise<SurfaceResponse> {
-  if (argv[0] === "help") argv = [...argv.slice(1), "--help"];
-  let text = false;
-  let helpRequested = false;
-  let json = false;
-  let dryRun = options.dryRun;
-  let rawInput: string | undefined;
-  const outputFlags = new Set<string>();
-  const tokens: string[] = [];
-  let literal = false;
+  const flags = readGlobalFlags(argv);
+  const {
+    text,
+    json,
+    help: helpRequested,
+    input: rawInput,
+    outputFlags,
+  } = flags;
+  const dryRun = flags.dryRun || options.dryRun;
+  const tokens = [...flags.tokens];
   try {
-    for (let i = 0; i < argv.length; i++) {
-      const token = argv[i];
-      if (token === undefined) continue;
-      if (literal) {
-        tokens.push(token);
-        continue;
-      }
-      if (token === "--") {
-        literal = true;
-        tokens.push(token);
-        continue;
-      }
-      if (token === "--text") {
-        outputFlags.add("text");
-        text = true;
-        json = false;
-        continue;
-      }
-      if (token === "--json") {
-        outputFlags.add("json");
-        text = false;
-        json = true;
-        continue;
-      }
-      if (token === "--help" || token === "-h") {
-        helpRequested = true;
-        continue;
-      }
-      if (token === "--dry-run") {
-        dryRun = true;
-        continue;
-      }
-      if (token === "--input" || token.startsWith("--input=")) {
-        if (rawInput !== undefined) throw new Error("Duplicate --input.");
-        rawInput = token === "--input" ? argv[++i] : token.slice(8);
-        if (rawInput === undefined)
-          throw new Error("Missing JSON for --input.");
-        continue;
-      }
-      tokens.push(token);
-    }
+    if (flags.problem !== undefined) throw new Error(flags.problem);
     const first = tokens.shift();
     let verb =
       first === undefined || first.includes(".") ? undefined : tokens.shift();
