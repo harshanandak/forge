@@ -282,6 +282,7 @@ const loadArtifactStoreService = lazy(
 );
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadSourceNote = lazy(() => import("./block-source-note.ts"));
 const loadStatus = lazy(() => import("./status.ts"));
 const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
@@ -4976,6 +4977,32 @@ async function assemble(
                   ? instanceCommands()(declaredOp)
                   : instanceCommands(instance)(declaredOp);
             let namespace: string | undefined;
+            const block = current.blocks.get(instance)!;
+            const { source } = current.document.blocks[instance]!;
+            const checkedUses = new Set<string>();
+            const checkSource = async (
+              noteScope: "project" | "device",
+              write: boolean,
+            ) => {
+              const use = `${noteScope}:${write}`;
+              if ("builtin" in source || checkedUses.has(use)) return;
+              const { checkBlockSource } = await loadSourceNote();
+              await checkBlockSource({
+                block,
+                source,
+                scope: noteScope,
+                context: { root, manifestRoot },
+                reader: await ensureTrust(false),
+                claim:
+                  write && context.variant !== "stateless"
+                    ? {
+                        actor: context.actor,
+                        open: () => trustState.acquire(true, scope.signal),
+                      }
+                    : undefined,
+              });
+              checkedUses.add(use);
+            };
             if (
               workOperation === "lane.start" &&
               scope.op === request.op &&
@@ -5131,6 +5158,7 @@ async function assemble(
                       current.document.blocks[instance]!.source,
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
+                    checkSource: (write) => checkSource("project", write),
                     openFiles: () => providers.openFiles(scope),
                   });
                   continue;
@@ -5192,6 +5220,9 @@ async function assemble(
                 );
                 const onDevice = deviceProject || context.variant === "device";
                 const projectWrite = !onDevice && write;
+                const noted =
+                  "builtin" in source ? undefined : await loadSourceNote();
+                const noteReader = noted && (await ensureTrust(false));
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
                     retryInput: request.input,
@@ -5230,6 +5261,23 @@ async function assemble(
                       storePaths.set(storeKey, dbPath);
                     },
                     ...(tracker && { verifyOwner: tracker }),
+                    ...(noted && {
+                      checkOwn: async () => {
+                        if (write) beforeProjectWrite();
+                        await checkSource("project", write);
+                      },
+                    }),
+                    checkPeer:
+                      noted &&
+                      ((peer) => {
+                        noted.checkPeerSource(
+                          noteReader,
+                          block,
+                          source,
+                          { root, manifestRoot },
+                          peer,
+                        );
+                      }),
                   });
                   leases.push({
                     ownership: "owned",
@@ -5245,6 +5293,10 @@ async function assemble(
                   // Register ordinary project writes too, retaining their original lease context.
                   await opened.levels.project();
                 }
+                await checkSource(
+                  onDevice && !deviceProject ? "device" : "project",
+                  write,
+                );
                 const storage = onDevice ? deviceState : projectState;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
