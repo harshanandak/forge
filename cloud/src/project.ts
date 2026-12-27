@@ -1062,6 +1062,14 @@ export class Project {
     if (!this.#selection.selected) return;
     this.#maintenanceAt = undefined;
     try {
+      const now = Date.now();
+      for (const socket of this.#sockets.open()) {
+        if (socket.readyState !== 1) continue;
+        const attachment = this.#readAttachment(socket);
+        if (!attachment) this.#closeSyncSocket(socket, "badFrame");
+        else if (attachment.expiresAt <= now)
+          this.#closeSyncSocket(socket, "expired");
+      }
       const { next } = await maintainV3({
         image: this.#v3Image,
         db: writableStore(this.#storage),
@@ -1687,7 +1695,7 @@ export class Project {
           } finally {
             this.#closeSockets("revoked", `token:${String(token.id)}`);
             if (opened !== undefined)
-              void this.#afterCommit(opened, openedHead);
+              void this.#afterCommit(opened, openedHead).catch(() => undefined);
           }
         },
       };
@@ -1988,14 +1996,20 @@ export class Project {
       request.headers.has("X-Forge-Owner-Expires")
     )
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
-    if (!this.#selection.selected || !this.#hasV3Root())
-      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const presented = bearer(request);
     if (presented === undefined)
       throw fail("AUTH_REQUIRED", "A device token is required");
     if (!wellFormed(presented))
       throw fail("AUTH_FORBIDDEN", "Sync needs a device token");
     const parts = await tokenParts(presented);
+    if (!this.#hasV3Root() && !(await this.#isProvisioned()))
+      throw fail("AUTH_INVALID", "Token is not valid");
+    if (!this.#hasV3Root()) {
+      const view = readOnlyStore(this.#storage, TOKENS, [TOKEN_LOOKUP]);
+      if (view === undefined) throw fail("AUTH_INVALID", "Token is not valid");
+      authorize(view, parts, Date.now(), this.#auditKey());
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
+    }
     const seal = this.#seal();
     const db = writableStore(this.#storage);
     const checked = authorizeV3Token(db, seal, parts, Date.now());
@@ -2004,6 +2018,8 @@ export class Project {
       checked.approver,
     );
     const token = authorizeV3Token(db, seal, parts, Date.now());
+    if (!this.#selection.selected || !this.#hasV3Root())
+      throw fail("INPUT_CONFLICT", "Sync requires a selected v3 project");
     const tag = `token:${token.id}`;
     const own = this.#sockets
       .open(tag)
@@ -2176,8 +2192,11 @@ export class Project {
   }
 
   async #afterCommit(image: V3Image, head: number): Promise<void> {
-    this.#pushChanged(image, head);
-    if (image.head !== head) await this.#armV3WriteMaintenance();
+    try {
+      this.#pushChanged(image, head);
+    } finally {
+      if (image.head !== head) await this.#armV3WriteMaintenance();
+    }
   }
 
   #liveAttachment(
@@ -2270,7 +2289,10 @@ export class Project {
       this.#closeSyncSocket(socket, "restored");
       return;
     }
-    if (frame.epoch !== "" && frame.epoch !== epoch) {
+    if (
+      attachment.epoch !== epoch ||
+      (frame.epoch !== "" && frame.epoch !== epoch)
+    ) {
       this.#closeSyncSocket(socket, "restored");
       return;
     }
@@ -3046,20 +3068,36 @@ export class Project {
             return Response.json({ ok: true, value });
           } finally {
             if (typeof presented === "string") {
-              const ids =
-                value !== undefined && "revoked" in value
-                  ? value.revoked
-                  : tokenInventoryReadOnly(db, seal)
-                      .filter(
-                        ({ fields }) =>
-                          fields.approver === presented &&
-                          fields.revokedAt !== null,
-                      )
-                      .map(({ fields }) => fields.id);
+              let ids: string[];
+              try {
+                ids =
+                  value !== undefined && "revoked" in value
+                    ? value.revoked
+                    : tokenInventoryReadOnly(db, seal)
+                        .filter(
+                          ({ fields }) =>
+                            fields.approver === presented &&
+                            fields.revokedAt !== null,
+                        )
+                        .map(({ fields }) => fields.id);
+              } catch {
+                this.#closeSockets("revoked");
+                ids = [];
+              }
               for (const id of ids)
                 this.#closeSockets("revoked", `token:${id}`);
-            } else if (typeof input.id === "string")
-              this.#closeSockets("revoked", `token:${input.id}`);
+            } else if (typeof input.id === "string") {
+              let close = true;
+              if (value === undefined) {
+                try {
+                  close =
+                    authenticV3Token(db, seal, input.id)?.revokedAt !== null;
+                } catch {
+                  close = true;
+                }
+              }
+              if (close) this.#closeSockets("revoked", `token:${input.id}`);
+            }
             if (opened !== undefined)
               await this.#afterCommit(opened, openedHead);
           }
@@ -3764,6 +3802,7 @@ export class Project {
       const reconcile =
         request.method !== "GET" ||
         isDeviceCallback(request) ||
+        isPromoteCallback(request) ||
         isInviteCallback(request) ||
         webLogin.isWebLoginCallback(request);
       const error = storageFailure(caught, reconcile) ?? caught;

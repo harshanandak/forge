@@ -341,6 +341,52 @@ test(
 );
 
 test(
+  "a commit dated slightly ahead of the clock waits for its idle window",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    setSystemTime(T0);
+    await provision(f);
+    const alarm = controlAlarm(f);
+    await appendRows(f, 1, 1, undefined, T0 + 1_000);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(0);
+    expect(tailRows(f)).toBe(1);
+    setSystemTime(T0 + 1_000 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(tailRows(f)).toBe(0);
+  },
+  timeout,
+);
+
+test(
+  "a future commit completes its checkpoint within one idle window",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    setSystemTime(T0);
+    await provision(f);
+    const alarm = controlAlarm(f);
+    await appendRows(f, 1, 1, undefined, T0 + 86_400_000);
+    expect(alarm.get()).toBe(T0 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(alarm.get()).toBeNull();
+    setSystemTime(T0 + V3_IDLE_CHECKPOINT_MS);
+    alarm.fire();
+    await f.alarm();
+    expect(root(f).coveredHead).toBe(1);
+    expect(tailRows(f)).toBe(0);
+    expect(alarm.get()).toBeNull();
+  },
+  timeout,
+);
+
+test(
   "a small tail before the idle window does not checkpoint and stays armed at the newest commit deadline",
   async () => {
     const f = guardFixture(env);

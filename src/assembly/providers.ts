@@ -720,6 +720,8 @@ export function createAssemblyProviders(
               },
             }
           : undefined,
+        "accounts",
+        processStartTime,
       );
       const requireEffect = (effect: string) => {
         active(scope);
@@ -1128,6 +1130,7 @@ export function createAssemblyProviders(
             write: denied,
             remove: denied,
             inspect: denied,
+            canonicalDirectory: denied,
             lane: denied,
             laneDiscard: denied,
             laneSweep: denied,

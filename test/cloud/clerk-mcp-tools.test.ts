@@ -337,7 +337,6 @@ test("the tool list is the nine MCP issue tools, the memory and block tools plus
       (name) => name !== "label",
     ),
     "order",
-    "after",
   ]);
   expect(
     body.result.tools.every(

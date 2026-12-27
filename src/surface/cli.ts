@@ -331,6 +331,7 @@ export async function runCli(
     const entry = [...discoveryOperations, ...commands].find(
       (c) => c.op === op,
     );
+    const textLines = catalog.textLines?.bind(catalog);
     const target = entries.find((c) => cliOperation(c) === op)?.op ?? op;
     if (
       helpRequested ||
@@ -473,6 +474,15 @@ export async function runCli(
       ...(dryRun === undefined ? {} : { dryRun }),
     });
     const response = respond(envelope, text);
+    if (text && entry && envelope.ok && !dryRun) {
+      const lines = textLines?.(entry, input, envelope.result);
+      if (lines) {
+        const stdout = lines
+          .map((s) => s.replaceAll("\n", "\\n") + "\n")
+          .join("");
+        return { ...response, stdout: renderText(stdout) };
+      }
+    }
     const output = entry?.outputSchema?.["x-cli-output"];
     if (
       !envelope.ok ||

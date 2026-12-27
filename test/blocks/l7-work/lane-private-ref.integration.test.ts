@@ -361,6 +361,7 @@ function fixture() {
     },
     files: {
       root: "/project",
+      canonicalDirectory: (path: string) => path,
       read: (path: string) =>
         path === "forge-lanes.json" ? undefined : briefText,
       write() {},

@@ -1,0 +1,9 @@
+pre-commit:
+  jobs:
+    - run: lint # check-tests
+    # a note between jobs
+    # - run: require-tests
+    - name: # check-tests
+    - run: "echo # kept"
+pre-push:
+  run: check-tests
