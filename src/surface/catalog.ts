@@ -55,6 +55,7 @@ export function formerTarget(
 export function warnFormer(
   result: ResultEnvelope,
   target?: McpCandidate,
+  name = target?.op,
 ): ResultEnvelope {
   if (!target) return result;
   return {
@@ -62,7 +63,7 @@ export function warnFormer(
     warnings: [
       {
         code: "OPERATION_DEPRECATED",
-        message: `This name is deprecated. Use ${target.op}.`,
+        message: `This name is deprecated. Use ${name}.`,
       },
       ...result.warnings.slice(0, 31),
     ],

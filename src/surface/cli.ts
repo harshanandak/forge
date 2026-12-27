@@ -475,15 +475,28 @@ export async function runCli(
       cacheReplies: true,
       ...(dryRun === undefined ? {} : { dryRun }),
     });
-    const envelope = warnFormer(dispatched, former);
+    const envelope = warnFormer(
+      dispatched,
+      former,
+      former && cliOperation(former),
+    );
     const response = respond(envelope, text);
-    if (text && entry && envelope.ok && !dryRun && !envelope.warnings.length) {
+    const notice = former
+      ? { stderr: `${envelope.warnings[0]!.message}\n` }
+      : {};
+    if (
+      text &&
+      entry &&
+      envelope.ok &&
+      !dryRun &&
+      !dispatched.warnings.length
+    ) {
       const lines = textLines?.(entry, input, envelope.result);
       if (lines) {
         const stdout = lines
           .map((s) => s.replaceAll("\n", "\\n") + "\n")
           .join("");
-        return { ...response, stdout: renderText(stdout) };
+        return { ...response, ...notice, stdout: renderText(stdout) };
       }
     }
     const output = entry?.outputSchema?.["x-cli-output"];
@@ -496,7 +509,7 @@ export async function runCli(
     const result = envelope.result;
     return {
       ...response,
-      ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
+      ...notice,
       stdout:
         result === null
           ? ""

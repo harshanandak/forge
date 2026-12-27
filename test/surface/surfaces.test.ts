@@ -779,3 +779,18 @@ test("MCP refuses former foreground names before catalog call validation", async
     });
   expect(catalog.calls).toHaveLength(0);
 }, 5000);
+
+test("former CLI names keep text output and name the command to type", async () => {
+  const catalog = {
+    ...fakeCatalog([
+      candidate("sample.echo-list", {
+        cli: "sample.echo.list",
+        formerly: ["sample.old"],
+      }),
+    ]),
+    textLines: () => ["plain line"],
+  };
+  const answer = await runCli(catalog, ["sample", "old", "hello", "--text"]);
+  expect(answer.stdout).toBe("plain line\n");
+  expect(answer.stderr).toContain("Use sample.echo.list.");
+}, 5000);
