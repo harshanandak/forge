@@ -741,7 +741,11 @@ try {
   if (mode === "all" || mode === "bindings") {
     const finished = phase("bindings");
     const root = join(work, "bindings");
-    mkdirSync(root);
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(root, ".forge/project.json"),
+      '{"schema":1,"id":"11111111-1111-4111-8111-111111111111"}',
+    );
     writeFileSync(
       join(root, "package.json"),
       '{"name":"consumer","version":"1.0.0"}',

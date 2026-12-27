@@ -102,6 +102,11 @@ records. Without a project id every call is refused until `forge project init`.
 A block whose operations write must not also require `forge.state@1`: those
 operations then count as project writes too, and a cloud-connected project refuses them.
 
+Saved records belong to the block's source: its package name, or the project its
+folder is in. A block with the same id from another source is refused with
+`BLOCK_SOURCE_CHANGED`. Saving project records, or device-wide records from a folder
+block, needs a project id: run `forge project init` once. Reading does not.
+
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond
 to v1's `listRange` and `maxNumber`; v2 has no unbounded `list` or `events`.

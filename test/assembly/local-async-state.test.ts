@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createSqliteStore } from "../../src/adapters/store-sqlite/index.ts";
 import * as levelsModule from "../../src/assembly/levels.ts";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import {
   ASSEMBLY_PROVIDES,
   assemblyProvides,
@@ -261,6 +262,7 @@ const cases: readonly [string, (f: Fixture) => void | Promise<void>][] = [
     async (f) => {
       const block = join(f.root, "probe");
       mkdirSync(block);
+      initProjectManifest(f.harness.root);
       writeFileSync(
         join(block, "forge.block.json"),
         `{"schemaVersion":"forge.block/1","id":"test/async","version":"1.0.0",

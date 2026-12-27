@@ -6512,6 +6512,7 @@ test.each(acceptance)(
         expect(receipt.status).toBe("PASS");
         done(await call("renamed.put"));
         done(await call("renamed.acquire"));
+        done(await call("renamed.device"));
         const bind = () =>
           writeFileSync(r.s.binding, JSON.stringify(fx.bindingFor()));
         bind();
@@ -6728,7 +6729,9 @@ test.each(acceptance)(
               ]);
               break;
             case "Explicit custom device state":
-              await check("renamed.device", {}, "OK", ["records.sqlite"]);
+              await check("renamed.device", { revision: 1 }, "OK", [
+                "records.sqlite",
+              ]);
               break;
             case "Device declaration with project capability":
               await check("renamed.escalate", { revision: 1 });
@@ -6765,7 +6768,7 @@ test.each(acceptance)(
                 ["check.run", { checks: ["test"] }],
                 ["decision.propose", { title: "local", text: "evidence" }],
                 ["renamed.put", { revision: 1 }],
-                ["renamed.device", {}],
+                ["renamed.device", { revision: 1 }],
                 ["memory.add", { text: "project two", level: "project" }],
                 ["memory.add", { text: "device two", level: "device" }],
               ] as const)

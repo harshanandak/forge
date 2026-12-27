@@ -325,6 +325,8 @@ export function openLevels(options: {
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
+  readonly checkOwn?: () => Promise<void>;
+  readonly checkPeer?: ((projectId: string | undefined) => void) | undefined;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
   const handles: OwnedHandle<unknown>[] = [];
@@ -468,6 +470,7 @@ export function openLevels(options: {
   }
   async function openOwn(): Promise<ProjectStore | undefined> {
     options.checking?.();
+    await options.checkOwn?.();
     const lease = await acquire(options.projectState);
     handles.push(lease);
     const owner = lease.value;
@@ -684,6 +687,11 @@ export function openLevels(options: {
         if (!probe || !unreachableStore(error)) throw error;
         return { status: "unavailable", identity: found.identity };
       }
+      options.checkPeer?.(
+        recordedProjectId(
+          lease.value?.get(IDENTITY_NAMESPACE, IDENTITY_KEY)?.value,
+        ) ?? readProjectManifest(found.root)?.id,
+      );
       options.onStorePath?.(
         `project/${found.identity.id}`,
         join(found.root, ".forge", "state.sqlite"),

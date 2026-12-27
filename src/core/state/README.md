@@ -57,8 +57,8 @@ checks are tracked separately in forge-1981.
 ### Block source identity
 
 `verifiedSource` in `src/assembly/block-source-identity.ts` says where a configured block comes from,
-and `sourceKey` turns that into a stable string without a file path. No namespace, trust record or
-store uses it yet.
+and `sourceKey` turns that into a stable string without a file path. Namespaces do not contain it.
+The source note below uses it to decide which block may use a namespace.
 
 Block IDs whose publisher is reserved for Forge (`forge/…`, `forge.tools/…`, `dev.forge/…`) load only
 from the built-in source they name. A folder or package block using one is refused with
@@ -72,6 +72,22 @@ with that reason until removed from settings, and records under its ID are left 
 | Folder            | The project manifest ID, shared by every folder block in that project |
 
 "Verified" means Forge worked the identity out from the project's settings. It does not mean signed.
+
+### Source note
+
+`src/assembly/block-source-note.ts` records which sources may use a folder or package block's
+namespace. The note is an ordinary record in the device trust store, in namespace
+`forge/core-block-sources`, under `<project manifest ID or "device">:<namespace>`. It holds a list of
+source keys. Record namespaces keep their names, and older builds ignore the note.
+
+- The note is committed before the first write. The first source to write claims an unnoted namespace.
+- A source missing from the note is refused for reads and writes with `BLOCK_SOURCE_CHANGED`.
+- Records without a note stay readable, and reading writes nothing.
+- Without `.forge/project.json`, project records can be read but not written. A package can still use
+  device-wide records; a folder block can only read them.
+- A read of another project follows that project's note. One folder source there admits any folder block.
+- The artifact store on this device follows the same note.
+- Built-in blocks are not checked. `block remove` keeps the note.
 
 ## Checkpoint format
 

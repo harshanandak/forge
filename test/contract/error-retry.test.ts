@@ -70,6 +70,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   BINDING_ZONE: ["never"],
   BLOCKED_BY: ["never"],
   BLOCK_EXECUTION_FAILED: ["never"],
+  BLOCK_SOURCE_CHANGED: ["never"],
   BOARD_STATE_CLOSE_FAILED: ["never"],
   BUDGET_EXCEEDED: ["never"],
   BUDGET_TOO_SMALL: ["never"],

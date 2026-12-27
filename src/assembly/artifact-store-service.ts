@@ -49,6 +49,7 @@ interface Owner {
   readonly deviceRoot: string;
   readonly namespace: string;
   readonly project: string | undefined;
+  readonly checkSource?: (write: boolean) => Promise<void>;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
 
@@ -126,7 +127,7 @@ export function createArtifactStoreService(
     if ((scope.deadlineNow ?? Date.now)() >= scope.deadline)
       refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
   };
-  const open = (access: "read" | "write") => {
+  const open = async (access: "read" | "write") => {
     checkActive();
     if (!scope.effects.includes(`artifact-store:${access}`))
       refuse(
@@ -135,6 +136,10 @@ export function createArtifactStoreService(
       );
     if (!project)
       refuse("CONTEXT_MISSING", "The artifact store needs a Forge project");
+    if (owner.checkSource) {
+      await owner.checkSource(access === "write");
+      checkActive();
+    }
     const folder = createHash("sha256")
       .update(JSON.stringify([namespace, project]))
       .digest("hex");
@@ -171,7 +176,7 @@ export function createArtifactStoreService(
   };
   return {
     async putFile(key, path, limits) {
-      const store = open("write");
+      const store = await open("write");
       return await withFiles(async (files) => {
         const maxBytes = capped(limits);
         const bytes = files.read(path, maxBytes);
@@ -189,7 +194,7 @@ export function createArtifactStoreService(
       });
     },
     async getFile(key, path, limits) {
-      const store = open("read");
+      const store = await open("read");
       const { expectedDigest } = limits;
       if (!/^sha256:[a-f0-9]{64}$/.test(expectedDigest))
         refuse("INPUT_INVALID", "An artifact copy needs its sha256 digest");
@@ -202,11 +207,11 @@ export function createArtifactStoreService(
       });
     },
     async stat(key) {
-      const found = await open("read").stat(key).catch(translate);
+      const found = await (await open("read")).stat(key).catch(translate);
       return found && { size: found.size };
     },
     async delete(key) {
-      const store = open("write");
+      const store = await open("write");
       try {
         return await store.delete(key, checkActive);
       } catch (error) {
