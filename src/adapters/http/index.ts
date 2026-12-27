@@ -6,20 +6,28 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import {
   checkedCloudRefusalReason,
-  type CloudRefusalReasonId,
+  type CommandWire,
+  type CommandRefusalCode,
 } from "../../blocks/work/cloud-refusal.ts";
 import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { parseRestoreJson } from "../../core/state/restore-json.ts";
+import type {
+  StateAnswer,
+  CloudFetch,
+  LeaseRefusalCode,
+  LeaseResult,
+  CommandResult,
+  CloudHttp,
+} from "../../ports/cloud-http.ts";
 import type * as State from "../../ports/state-protocol.ts";
-import { decodeState, type StateAnswer } from "./state-response.ts";
+import { decodeState } from "./state-response.ts";
 import { validateLeaseRecord } from "../../generated/validators.ts";
 import {
   conflictOf,
   refusalDetails,
   storageFields,
-  type RefusalDetails,
 } from "./command-refusal.ts";
 import {
   invalid as inputInvalid,
@@ -34,49 +42,6 @@ export {
   isPrivateOriginHost,
 } from "./origin.ts";
 export { carriesToken } from "./command-refusal.ts";
-export type { Blocker, RefusalDetails } from "./command-refusal.ts";
-import type {
-  AmbientContext,
-  LeaseConflict,
-  LeaseHolder,
-  LeaseRecord,
-} from "../../generated/types.ts";
-
-export interface CloudRequestInit {
-  readonly method: "POST" | "GET";
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body?: string;
-  readonly redirect: "manual";
-  readonly signal: AbortSignal;
-}
-export type CloudFetch = (
-  url: string,
-  init: CloudRequestInit,
-) => Promise<Response>;
-
-export interface LoginChallenge {
-  readonly scope?: unknown;
-  readonly deviceCode: string;
-  readonly userCode: string;
-  readonly expiresIn: number;
-  readonly interval: number;
-  readonly device: string;
-}
-export type StartResult =
-  | { readonly kind: "started"; readonly challenge: LoginChallenge }
-  | {
-      readonly kind: "refused";
-      readonly error: string;
-      readonly interval?: number;
-    };
-export type PollResult =
-  | { readonly kind: "credential"; readonly credential: string }
-  | {
-      readonly kind: "refused";
-      readonly error: string;
-      readonly interval?: number;
-    };
-
 export interface CloudHttpOptions {
   readonly origin: string;
   readonly project: string;
@@ -88,93 +53,11 @@ export interface CloudHttpOptions {
   /** Largest command response accepted: the server's 1 MiB show-envelope cap. */
   readonly commandMaxBytes?: number;
 }
-export type LeaseRoute = "claim" | "renew" | "release";
-export interface LeaseWriteBody {
-  readonly subject: string;
-  readonly holder: LeaseHolder;
-  readonly requestId: string;
-  readonly ttlMs?: number;
-  readonly generation?: number;
-}
-export type LeaseRefusalCode = keyof typeof REFUSAL_STATUS;
-/** A write always carries a lease; a holder read may carry `null`, an expired or a released record. */
-export type LeaseResult =
-  | { readonly kind: "ok"; readonly lease: LeaseRecord | null }
-  | {
-      readonly kind: "refused";
-      readonly code: LeaseRefusalCode;
-      /** Present for the four LEASE_* refusals, with the details the server named. */
-      readonly lease?: LeaseConflict;
-    };
-/** What a typed command sends; the adapter sends exactly these fields. */
-export interface CommandWire {
-  readonly requestId: string;
-  readonly op: string;
-  readonly input: unknown;
-  readonly context: AmbientContext;
-  readonly replayOnly?: true;
-  readonly dryRun?: boolean;
-  readonly closeRevision?: number | "replay";
-  readonly includeDeliveryPolicy?: true;
-}
-export type CommandRefusalCode = keyof typeof COMMAND_STATUS;
-export type CommandResult =
-  | { readonly kind: "ok"; readonly result: Record<string, unknown> }
-  | {
-      readonly kind: "approval_required";
-      readonly result: Record<string, unknown>;
-    }
-  | ({
-      readonly kind: "refused";
-      readonly code: CommandRefusalCode;
-      readonly reasonId?: CloudRefusalReasonId;
-      readonly retryAfter?: number;
-    } & RefusalDetails);
 type Answer = {
   status: number;
   value: Record<string, unknown>;
   retryAfter?: number;
 };
-export interface CloudHttp {
-  /** The validated origin and project every request of this adapter goes to. */
-  readonly origin: string;
-  readonly project: string;
-  loginStart(
-    device: string,
-    signal?: AbortSignal,
-    session?: string,
-    fanout?: boolean,
-    deviceKeyId?: string,
-  ): Promise<StartResult>;
-  loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
-  leaseWrite(
-    token: string,
-    route: LeaseRoute,
-    body: LeaseWriteBody,
-    signal?: AbortSignal,
-  ): Promise<LeaseResult>;
-  leaseHolder(
-    token: string,
-    subject: string,
-    signal?: AbortSignal,
-  ): Promise<LeaseResult>;
-  command(
-    token: string,
-    body: CommandWire,
-    signal?: AbortSignal,
-  ): Promise<CommandResult>;
-  stateRead(
-    token: string,
-    body: State.StateReadRequest,
-    signal?: AbortSignal,
-  ): Promise<StateAnswer<State.StateReadResult>>;
-  stateCommit(
-    token: string,
-    body: State.StateCommitRequest,
-    signal?: AbortSignal,
-  ): Promise<StateAnswer<State.StateCommitResult>>;
-}
-
 type ReadResult =
   | { readonly done: true; readonly value?: undefined }
   | { readonly done: false; readonly value: Uint8Array };
@@ -197,7 +80,7 @@ const REFUSAL_STATUS = {
   AUTH_REVOKED: 401,
   AUTH_EXPIRED: 401,
   AUTH_DEVICE_MISMATCH: 403,
-} as const;
+} as const satisfies Record<LeaseRefusalCode, number>;
 // The refusals the command route sends, each with the one status the Worker gives it.
 export const COMMAND_STATUS = {
   QUOTA_EXHAUSTED: 503,

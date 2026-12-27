@@ -14,7 +14,7 @@ import {
   replyCachePath,
 } from "../../../src/adapters/store-sqlite/reply-cache.ts";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
-import type { CloudRequestInit } from "../../../src/adapters/http/index.ts";
+import type { CloudRequestInit } from "../../../src/ports/cloud-http.ts";
 import * as fx from "../cloud-fixture.ts";
 import { cloudRig, ISSUE, refuse, SHOW } from "./fixture.ts";
 
