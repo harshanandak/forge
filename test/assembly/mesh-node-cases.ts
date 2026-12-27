@@ -549,7 +549,11 @@ check("a load sample that fails is refused without its reason", async () => {
     Promise.reject(new Error("/home/secret")),
   );
   const { signal: connection } = new AbortController();
-  const peer = { nodeId: "laptop", role: "worker" } as const;
+  const peer = {
+    nodeId: "laptop",
+    role: "worker",
+    publicKey: laptop.publicKey,
+  } as const;
   const reply = await handle(encodeStatusRequest(), peer, connection);
   assert.equal(Buffer.from(reply).toString(), '{"refused":"load_unavailable"}');
 });
