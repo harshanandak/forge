@@ -1,0 +1,273 @@
+import { createPublicKey, sign, verify } from "node:crypto";
+import type { Duplex } from "node:stream";
+import type { TLSSocket } from "node:tls";
+import {
+  meshCallerTranscript,
+  meshTranscript,
+  type MeshChannel,
+  type Peer,
+} from "../ports/node-mesh.ts";
+import { clampMs, session, type Identity } from "./mesh-session.ts";
+
+const callerBytes = 1024;
+const signatureBytes = 64;
+const empty: Buffer = Buffer.alloc(0);
+const error = new Error("Mesh session failed");
+export interface MeshLimits {
+  messageBytes?: number;
+  idleMs?: number;
+  exchangeMs?: number;
+}
+export interface MeshExchangeChannel extends MeshChannel {
+  authenticate(
+    self: Identity & { nodeId: string },
+    target: Peer,
+    signal: AbortSignal,
+  ): Promise<void>;
+  exchange(request: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;
+}
+export interface MeshAnswer extends Identity {
+  lookup(nodeId: string): Peer | undefined;
+  handle(
+    request: Uint8Array,
+    peer: Readonly<{ nodeId: string; role: Peer["role"] }>,
+    signal: AbortSignal,
+  ): Uint8Array | Promise<Uint8Array>;
+}
+
+function checkedLimits(limits: MeshLimits) {
+  const messageBytes = limits.messageBytes ?? 1024 * 1024;
+  if (!Number.isInteger(messageBytes) || messageBytes < 0)
+    throw new Error("Invalid mesh message limit");
+  return {
+    messageBytes,
+    idleMs: clampMs(limits.idleMs ?? 30_000),
+    exchangeMs: clampMs(limits.exchangeMs ?? 30_000),
+  };
+}
+
+function openLink(
+  socket: TLSSocket,
+  raw: Duplex,
+  signal: AbortSignal,
+  limits: ReturnType<typeof checkedLimits>,
+) {
+  const done = Promise.withResolvers<void>();
+  void done.promise.catch(() => undefined);
+  const over = new AbortController();
+  const head = Buffer.alloc(4);
+  let body = empty;
+  let headSize = 0;
+  let bodySize = 0;
+  let pending: (PromiseWithResolvers<Buffer> & { limit: number }) | undefined;
+  let idle = false;
+  let deadline = Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function stop(clean: boolean) {
+    if (over.signal.aborted) return;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", fail);
+    socket.off("data", receive).off("end", left).off("close", left);
+    raw.off("close", left);
+    socket.destroy();
+    raw.destroy();
+    pending?.reject(error);
+    pending = undefined;
+    if (clean) done.resolve();
+    else done.reject(error);
+    over.abort(error);
+  }
+  const fail = () => stop(false);
+  const left = () => stop(idle);
+  function arm(resting: boolean) {
+    if (performance.now() >= deadline) fail();
+    if (over.signal.aborted) return;
+    idle = resting;
+    const ms = resting ? limits.idleMs : limits.exchangeMs;
+    deadline = performance.now() + ms;
+    clearTimeout(timer);
+    timer = setTimeout(fail, ms);
+  }
+  function receive(chunk: Buffer) {
+    if (idle) arm(false);
+    if (!pending) return fail();
+    let used = 0;
+    if (headSize < head.length) {
+      used = chunk.copy(head, headSize);
+      headSize += used;
+      if (headSize < head.length) return;
+      const length = head.readUInt32BE();
+      if (length > pending.limit) return fail();
+      body = Buffer.alloc(length);
+    }
+    if (chunk.length - used > body.length - bodySize) return fail();
+    bodySize += chunk.copy(body, bodySize, used);
+    if (bodySize < body.length) return;
+    pending.resolve(body);
+    pending = undefined;
+    body = empty;
+    headSize = 0;
+    bodySize = 0;
+  }
+  async function read(limit: number) {
+    over.signal.throwIfAborted();
+    pending = { ...Promise.withResolvers<Buffer>(), limit };
+    return pending.promise;
+  }
+  async function send(bytes: Uint8Array, limit: number) {
+    over.signal.throwIfAborted();
+    if (bytes.length > limit) throw error;
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(bytes.length);
+    const sent = Promise.withResolvers<void>();
+    socket.write(Buffer.concat([size, bytes]), (failure) =>
+      failure ? sent.reject(error) : sent.resolve(),
+    );
+    return sent.promise;
+  }
+  function close() {
+    if (idle) socket.end(() => stop(true));
+    else fail();
+    return done.promise;
+  }
+  signal.addEventListener("abort", fail, { once: true });
+  socket.on("data", receive).once("end", left).once("close", left);
+  raw.once("close", left);
+  const ended = { done: done.promise, over: over.signal };
+  return { ...ended, arm, close, fail, read, send };
+}
+type Link = ReturnType<typeof openLink>;
+
+export async function createMeshExchange(
+  duplex: Duplex,
+  signal: AbortSignal,
+  timeoutMs: number,
+  options: MeshLimits = {},
+): Promise<MeshExchangeChannel> {
+  const limits = checkedLimits(options);
+  const { messageBytes } = limits;
+  let link: Link | undefined;
+  let state: "proved" | "busy" | "ready" = "proved";
+  let challenge = empty;
+  let answer = empty;
+  function take(socket: TLSSocket, bytes: Buffer) {
+    answer = bytes;
+    link = openLink(socket, duplex, signal, limits);
+    link.arm(true);
+    return link.done;
+  }
+  const base = await session(duplex, signal, timeoutMs, undefined, take).ready;
+  const { binding } = base;
+  const close = () => (link ? link.close() : base.close());
+  async function step(
+    from: typeof state,
+    message: () => Uint8Array,
+    sendLimit: number,
+    replyLimit: number,
+    cancel: AbortSignal,
+  ) {
+    const active = link;
+    if (!active) {
+      void close();
+      throw error;
+    }
+    cancel.addEventListener("abort", active.fail, { once: true });
+    try {
+      if (state !== from || cancel.aborted) throw error;
+      state = "busy";
+      active.arm(false);
+      const [, reply] = await Promise.all([
+        active.send(message(), sendLimit),
+        active.read(replyLimit),
+      ]);
+      active.arm(true);
+      active.over.throwIfAborted();
+      state = "ready";
+      return reply;
+    } catch {
+      active.fail();
+      throw error;
+    } finally {
+      cancel.removeEventListener("abort", active.fail);
+    }
+  }
+  const channel: MeshExchangeChannel = {
+    ...base,
+    close,
+    prove(nonce, cancel) {
+      challenge = Buffer.from(nonce);
+      return base.prove(nonce, cancel);
+    },
+    async authenticate({ nodeId, role, privateKey }, target, cancel) {
+      const identify = () => {
+        const proof = answer.subarray(0, signatureBytes);
+        const proved = meshTranscript(target, binding, challenge);
+        if (!verify(null, proved, target.publicKey, proof)) throw error;
+        const claim = meshCallerTranscript(
+          { nodeId, role, publicKey: createPublicKey(privateKey) },
+          target.publicKey,
+          binding,
+          answer.subarray(signatureBytes),
+        );
+        const signature = sign(null, claim, privateKey);
+        return Buffer.concat([signature, Buffer.from(nodeId)]);
+      };
+      await step("proved", identify, callerBytes, 0, cancel);
+    },
+    exchange(request, cancel) {
+      return step("ready", () => request, messageBytes, messageBytes, cancel);
+    },
+  };
+  return Object.freeze(channel);
+}
+
+function verifyCaller(
+  message: Buffer,
+  answer: MeshAnswer,
+  binding: string,
+  nonce: Buffer,
+) {
+  const nodeId = message.subarray(signatureBytes).toString();
+  const pinned = answer.lookup(nodeId);
+  if (!pinned) throw error;
+  const claim = meshCallerTranscript(
+    { ...pinned, nodeId },
+    createPublicKey(answer.privateKey),
+    binding,
+    nonce,
+  );
+  const signature = message.subarray(0, signatureBytes);
+  if (!verify(null, claim, pinned.publicKey, signature)) throw error;
+  return Object.freeze({ nodeId, role: pinned.role });
+}
+
+export async function acceptMeshExchange(
+  duplex: Duplex,
+  answer: MeshAnswer,
+  signal: AbortSignal,
+  timeoutMs: number,
+  options: MeshLimits = {},
+): Promise<void> {
+  const limits = checkedLimits(options);
+  async function serve(link: Link, binding: string, nonce: Buffer) {
+    link.arm(false);
+    const message = await link.read(callerBytes);
+    const peer = verifyCaller(message, answer, binding, nonce);
+    let reply: Uint8Array = empty;
+    for (;;) {
+      link.arm(true);
+      const [request] = await Promise.all([
+        link.read(limits.messageBytes),
+        link.send(reply, limits.messageBytes),
+      ]);
+      link.over.throwIfAborted();
+      reply = await answer.handle(request, peer, link.over);
+    }
+  }
+  await session(duplex, signal, timeoutMs, answer, (socket, nonce, binding) => {
+    const link = openLink(socket, duplex, signal, limits);
+    void serve(link, binding, nonce).catch(link.fail);
+    return link.done;
+  }).closed;
+}

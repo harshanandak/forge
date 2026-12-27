@@ -11,6 +11,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the built setup CLI with Node for skills and block admission.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
+  "test/assembly/mesh-exchange.integration.test.ts":
+    "Checks verified data exchange and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":
