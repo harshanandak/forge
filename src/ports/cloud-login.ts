@@ -77,7 +77,10 @@ export interface RemoteMovePreview {
 }
 /** Log this device in to one Forge cloud project and keep the credential private. */
 export interface CloudLogin {
-  remoteAdmin(route: "devices" | "revoke", input: unknown): Promise<unknown>;
+  remoteAdmin(
+    route: "devices" | "revoke" | "status",
+    input: unknown,
+  ): Promise<unknown>;
   remoteHold(input: unknown): Promise<RemoteHoldResult>;
   login(input: unknown): Promise<CloudLoginResult>;
   logout(input: unknown): Promise<CloudLogoutResult>;
