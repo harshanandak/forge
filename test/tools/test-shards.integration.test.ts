@@ -105,6 +105,7 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
     mkdirSync(ci, { recursive: true });
     for (const name of [
       "change-scope.ts",
+      "packed-scope.ts",
       "subsystem-scope.ts",
       "windows-risk.ts",
     ])
@@ -611,7 +612,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false\npacked=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -632,7 +633,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true\npacked=true",
       );
     }
     const invalid = spawnSync(
@@ -1369,6 +1370,7 @@ test.each(
         VERIFY_MAIN: verifyMain,
         VERIFY_MACOS: fullRun,
         VERIFY_PACKED: fullRun,
+        VERIFY_PACKED_PR: "skipped",
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
         NATIVE_MACOS: fullRun,
@@ -1378,6 +1380,7 @@ test.each(
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         NATIVE_CHANGED: String(event !== "pull_request"),
+        PACKED_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,

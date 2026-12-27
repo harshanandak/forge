@@ -1423,7 +1423,7 @@
     {
       "id": "forge.mesh",
       "title": "Direct device commands",
-      "summary": "Name this device and answer your trusted devices, with no cloud.",
+      "summary": "Name and trust your own devices, listen, and ask one for its status, with no cloud.",
       "status": "beta",
       "docs": ["docs/mesh.md"],
       "operations": [
@@ -1437,6 +1437,18 @@
           "blockId": "forge/mesh",
           "declaredOp": "mesh.listen",
           "cli": "forge mesh listen",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.trust",
+          "cli": "forge mesh trust",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.status",
+          "cli": "forge mesh status",
           "mcp": { "exposure": "human-only" }
         }
       ],
