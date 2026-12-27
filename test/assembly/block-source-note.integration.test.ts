@@ -1,5 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -146,6 +153,7 @@ test("a project write refused by the cloud check leaves no note", async () => {
   await sandbox(async ({ open, deviceRoot }) => {
     const project = open("one", ONE);
     await project.install(A);
+    await forgetNotes(deviceRoot);
     writeFileSync(
       join(project.root, ".forge", "cloud.json"),
       JSON.stringify({
@@ -227,7 +235,7 @@ test("a moved project and a second clone still read and write their records", as
   });
 });
 
-test("records without a note stay readable without a write, and go to the first writer", async () => {
+test("records without a note stay readable, are named at approval, and go to the first writer", async () => {
   await sandbox(async ({ open, deviceRoot }) => {
     const project = open("one", ONE);
     await project.install(A);
@@ -237,6 +245,14 @@ test("records without a note stay readable without a write, and go to the first 
     expect(done(await project.call("notes.read", row)).value).toBe("from a");
     expect(await notes(deviceRoot)).toEqual({});
     expect(storeText(project.root)).toEqual(before);
+    project.use(B, { mark: "b" });
+    const digest = await project.digest(B);
+    const asked = await project.call("block.admit", { digest });
+    expect(JSON.stringify(asked)).toContain(
+      "1 record saved before Forge tracked sources",
+    );
+    expect(await notes(deviceRoot)).toEqual({});
+    project.use(A);
     done(await project.call("notes.save", row));
     expect(await notes(deviceRoot)).toEqual({
       [`${ONE}:${ID}`]: ["package:notes-a"],
@@ -261,6 +277,9 @@ for (const source of [A, FOLDER])
       });
       await state.close();
       const before = storeText(project.root);
+      const digest = await project.digest(source);
+      const asked = await project.call("block.admit", { digest });
+      expect(JSON.stringify(asked)).toContain("forge project init");
 
       expect(done(await project.call("notes.read", row)).value).toBe("from a");
       const saving = { ...row, text: "again" };
@@ -341,6 +360,9 @@ for (const version of [1, 2])
       const text = JSON.stringify(reply);
       expect(text).toContain("From that project");
       expect(text).not.toContain(one.root);
+      one.use(B, options);
+      await one.confirm(B);
+      expect(done(await read()).value).toBe("from a");
       await forgetNotes(deviceRoot);
       expect(done(await read()).value).toBe("from a");
     });
@@ -360,4 +382,139 @@ test("built-in blocks write without a project id and leave no note", async () =>
   } finally {
     await h.close();
   }
+});
+
+test("a folder block that becomes a package works after one confirmation, and the folder still works", async () => {
+  await sandbox(async ({ open, deviceRoot }) => {
+    const project = open("one", ONE);
+    await project.install(FOLDER);
+    done(await project.call("notes.save", row));
+    project.use(A, { mark: "package" });
+    const ask = await project.confirm(A);
+    expect(ask).toContain("gets what the other source saved");
+    expect(ask).toContain("package notes-a");
+    expect(ask).toContain(`a folder in project ${ONE}`);
+    expect(ask).not.toContain(project.root);
+    await project.grant(A);
+    expect(done(await project.call("notes.read", row)).value).toBe("from a");
+    done(await project.call("notes.save", { ...row, text: "package" }));
+    project.use(FOLDER);
+    expect(done(await project.call("notes.read", row)).value).toBe("package");
+    done(await project.call("notes.save", row));
+    expect(await notes(deviceRoot)).toEqual({
+      [`${ONE}:${ID}`]: [`folder:${ONE}`, "package:notes-a"],
+    });
+  });
+});
+
+test("updating the same package asks about its code only", async () => {
+  await sandbox(async ({ open }) => {
+    const project = open("one", ONE);
+    await project.install(A);
+    done(await project.call("notes.save", row));
+    project.use(A, { mark: "updated" });
+    const digest = await project.digest(A);
+    const asked = await project.call("block.admit", { digest });
+    expect(asked).toHaveProperty("error.code", "APPROVAL_REQUIRED");
+    expect(asked).toHaveProperty(
+      "result.request.ask",
+      `Admit block "${ID}" at "${digest}" so its captured code can run. Declared effects: "notes:write".`,
+    );
+    await project.admit(A);
+    await project.grant(A);
+    expect(done(await project.call("notes.read", row)).value).toBe("from a");
+  });
+});
+
+test("neither a relayed reply nor owner.json can confirm a new source", async () => {
+  await sandbox(async ({ open, deviceRoot }) => {
+    const project = open("one", ONE);
+    await project.install(A);
+    done(await project.call("notes.save", row));
+    project.use(B, {});
+    writeFileSync(
+      join(deviceRoot, "owner.json"),
+      JSON.stringify({ unattended: ["block.admit"] }),
+      { mode: 0o600 },
+    );
+    const digest = await project.digest(B);
+    const approval = {
+      request: "made-up",
+      quote: "yes",
+      source: { harness: "fixture", thread: "fixture" },
+    };
+    for (const input of [{ digest }, { digest, approval }]) {
+      const reply = await project.call("block.admit", input);
+      expect(reply).toMatchObject({
+        ok: false,
+        error: {
+          code: "APPROVAL_REQUIRED",
+          message: expect.stringContaining("package notes-a") as string,
+          repair: expect.stringContaining("terminal") as string,
+        },
+      });
+      expect(reply).not.toHaveProperty("result.request");
+    }
+    expectNamed(await project.call("notes.read", row), project);
+    expect(await notes(deviceRoot)).toEqual({
+      [`${ONE}:${ID}`]: ["package:notes-a"],
+    });
+  });
+});
+
+test("the same folder block in a second project needs a person before it uses device-wide records", async () => {
+  await sandbox(async ({ open, deviceRoot }) => {
+    const device = { contexts: ["device"] } as const;
+    const one = open("one", ONE);
+    await one.install(FOLDER, device);
+    done(await one.call("notes.save-device", row));
+    const two = open("two", TWO);
+    two.use(FOLDER, device);
+    expect(await two.call("notes.read-device", row)).toMatchObject(REFUSED);
+    await two.confirm(FOLDER);
+    expect(done(await two.call("notes.read-device", row)).value).toBe("from a");
+    expect(await notes(deviceRoot)).toEqual({
+      [`device:${ID}`]: [`folder:${ONE}`, `folder:${TWO}`],
+    });
+  });
+});
+
+test("storage approval and reconcile follow the source, not only the id", async () => {
+  await sandbox(async ({ open }) => {
+    const project = open("one", ONE);
+    const shared = { shared: true };
+    await project.install(A, shared);
+    done(await project.call("notes.save", row));
+    done(await relay(project.call, "block.enroll", { id: ID }));
+    const block = async () => {
+      const { result } = await project.call("block.reconcile");
+      return (result as { blocks: Record<string, unknown>[] }).blocks[0]!;
+    };
+    expect(await block()).toMatchObject({
+      status: "ready",
+      storageApproved: true,
+    });
+    project.use(B, shared);
+    expect(await block()).toMatchObject({
+      status: "admission_required",
+      storageApproved: false,
+      reason: expect.stringContaining("package notes-a") as string,
+      next: [expect.stringContaining("block admit sha256:") as string],
+    });
+    expect(await project.call("block.enroll", { id: ID })).toMatchObject(
+      REFUSED,
+    );
+  });
+});
+
+test("a device record store that cannot be opened does not block admission", async () => {
+  await sandbox(async ({ open, deviceRoot }) => {
+    const project = open("one", ONE);
+    project.use(A, {});
+    mkdirSync(join(deviceRoot, "records.sqlite"), { recursive: true });
+    const digest = await project.digest(A);
+    const asked = await project.call("block.admit", { digest });
+    expect(JSON.stringify(asked)).toContain("could not check for records");
+    await project.admit(A);
+  });
 });
