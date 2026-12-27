@@ -26,6 +26,7 @@ import {
 import {
   validateBlockManifest,
   validateConfigDocument,
+  validateSemVer,
 } from "../../generated/validators.ts";
 import type {
   BlockManifest,
@@ -92,6 +93,7 @@ export class CapturedBlock {
    * bytes; nothing in config or the manifest can set it.
    */
   readonly shipped: boolean;
+  readonly packageVersion: string | undefined;
   readonly #files: ReadonlyMap<string, string>;
   readonly #registry: SchemaRegistry;
   readonly #base: string;
@@ -104,7 +106,9 @@ export class CapturedBlock {
     shipped = false,
     buildChecked = false,
     parseLimits: ParseLimits = DEFAULT_PARSE_LIMITS,
+    packageVersion?: string,
   ) {
+    this.packageVersion = packageVersion;
     this.manifest = freeze(structuredClone(manifest));
     this.shipped = shipped;
     this.#files = new Map(files);
@@ -459,6 +463,23 @@ export interface PackedBlock {
   readonly files: Readonly<Record<string, string>>;
 }
 
+function installedVersion(
+  source: CaptureFiles,
+  limits: ParseLimits,
+): string | undefined {
+  try {
+    const parsed = parseUntrustedJson(
+      source.read("package.json", limits.maxBytes),
+      limits,
+    );
+    if (!parsed.ok || !isSchemaObject(parsed.value)) return undefined;
+    const version = validateSemVer(parsed.value.version);
+    return version.ok ? version.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function captureDetailed(
   rootPath: string,
   capture: FileCapturePort,
@@ -564,6 +585,7 @@ function captureDetailed(
       shipped,
       unchanged,
       limits.parse,
+      shipped ? undefined : installedVersion(source, limits.parse),
     ),
     files,
     hashes,
@@ -762,7 +784,19 @@ export class Catalog {
           `block ${manifest.id} requires Forge ${manifest.forgeVersion}; current version ${forgeVersion ?? "was not supplied"}`,
         );
       const { source } = instance;
-      const { digest: captured } = this.#blocks.get(name)!;
+      const { digest: captured, packageVersion } = this.#blocks.get(name)!;
+      if (
+        "package" in source &&
+        source.version !== undefined &&
+        source.version !== packageVersion
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `blocks.${name}.source.version pins ${source.version}, but package ${source.package} ${packageVersion === undefined ? "has no readable version in package.json" : "is now " + packageVersion}`,
+          {
+            repair: `Reinstall ${source.package}@${source.version}, or review the installed package and update blocks.${name}.source.version.`,
+          },
+        );
       if (
         "package" in source &&
         source.digest !== undefined &&

@@ -20,6 +20,11 @@
         }
       ]
     },
+    "mesh.untrust": {
+      "title": "Stop trusting a device",
+      "summary": "Remove a trusted device and close its connections.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
     "mesh.listen": {
       "title": "Answer your trusted devices",
       "summary": "Answer trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",

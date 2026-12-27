@@ -3,7 +3,7 @@ import type { SqlDatabase } from "../ports/store.ts";
 
 const STEP_MS = 10;
 
-function isBusy(error: unknown): boolean {
+export function isBusy(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const { code, errcode, errno, message } = error as Record<string, unknown>;
   return (

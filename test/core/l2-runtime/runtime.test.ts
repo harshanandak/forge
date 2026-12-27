@@ -817,6 +817,7 @@ test("catalog capture accepts an injected source through the L1 handle", () => {
         "docs.json",
         "input.json",
         "output.json",
+        "package.json",
       ]),
     );
     assert.throws(() =>

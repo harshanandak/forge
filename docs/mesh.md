@@ -13,8 +13,12 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press
-Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only. After
-you trust another device, stop it and start it again.
+Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only. Changes
+to trusted devices take effect while it runs.
+
+Run `forge mesh untrust laptop` and confirm in the terminal to remove the
+laptop's key and route from this device and close its incoming connections.
+The laptop's own settings stay unchanged.
 
 ## Two devices over SSH
 

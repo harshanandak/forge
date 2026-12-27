@@ -391,6 +391,7 @@ const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
 const verifyPrNames = ["1/2", "2/2"].map(
   (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`,
 );
+const verifyPackedPrName = "Verify packed affected (ubuntu-latest, Node 24)";
 const complete = [
   ...created,
   named("Pack artifact"),
@@ -406,6 +407,7 @@ const complete = [
     "windows-latest, Node 24, tests, shard 4/4",
   ].map((leg) => named(`Verify (${leg})`)),
   ...verifyPrNames.map(named),
+  named(verifyPackedPrName),
   ...verifyMainNames.map(named),
   ...[node26Name, speedMainName, nativeName, ...scheduledOnlyNames].map(
     (name) => ({
@@ -462,6 +464,7 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Verify main (ubuntu-latest",
     "Verify main (macos-latest",
     "Verify packed (",
+    "Verify packed affected (",
     "Verify Node 26 (",
     "Native client (",
     "Native client on macOS",
@@ -611,6 +614,7 @@ test("does not rerun a red draft whose skipped matrices keep their template name
       "Verify (ubuntu-latest, Node 24, tests, shard ${{ matrix.shard }})",
       ciJobs["verify-windows"].name,
       ciJobs["verify-pr"].name,
+      verifyPackedPrName,
       nativeName,
       ...mainOnlyNames,
       ...scheduledOnlyNames,

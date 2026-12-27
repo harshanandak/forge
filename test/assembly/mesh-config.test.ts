@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import * as durableIo from "../../src/adapters/fs/durable-io.ts";
 import {
   validateMeshNodeConfig,
@@ -20,6 +21,7 @@ import {
   resolvePinnedPeer,
 } from "../../src/contract/mesh-config.ts";
 import {
+  readLiveMeshNodeConfig,
   readMeshNodeConfig,
   writeMeshNodeConfig,
 } from "../../src/assembly/mesh-config.ts";
@@ -330,4 +332,71 @@ test("reject invalid UTF-8 inside a valid JSON string", () => {
   bytes[bytes.indexOf("hosts")] = 255;
   writeFileSync(join(dir, "mesh-node.json"), bytes);
   expect(() => readMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+}, 5000);
+
+test("a running listener keeps its settings while they are being replaced", async () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const expected = readMeshNodeConfig(dir);
+  const worker = new Worker(
+    new URL("./mesh-config-writer.fixture.ts", import.meta.url),
+    { workerData: { root: dir, count: 200 } },
+  );
+  let done = false;
+  const finished = new Promise<void>((resolve, reject) => {
+    worker.once("message", () => {
+      done = true;
+      resolve();
+    });
+    worker.once("error", reject);
+  });
+  try {
+    while (!done) {
+      for (let read = 0; read < 20; read++)
+        expect(readLiveMeshNodeConfig(dir)).toEqual(expected);
+      await Promise.race([finished, Bun.sleep(1)]);
+    }
+  } finally {
+    await worker.terminate();
+  }
+}, 30000);
+test("only Windows repeats a save refused because the settings are open elsewhere", () => {
+  const dir = deviceDir();
+  const refused = Object.assign(new Error("open elsewhere"), { code: "EPERM" });
+  const save = spyOn(durableIo, "writePrivateTextAtomic");
+  try {
+    save.mockImplementationOnce(() => {
+      throw refused;
+    });
+    const write = () => writeMeshNodeConfig(dir, config);
+    if (process.platform === "win32") {
+      write();
+      expect(readMeshNodeConfig(dir).peers).toHaveLength(1);
+      expect(save).toHaveBeenCalledTimes(2);
+    } else expect(write).toThrow();
+    save.mockClear();
+    save.mockImplementation(() => {
+      throw refused;
+    });
+    expect(write).toThrow();
+    expect(save).toHaveBeenCalledTimes(process.platform === "win32" ? 21 : 1);
+  } finally {
+    save.mockRestore();
+  }
+}, 5000);
+test("one refused read is repeated and lasting damage is still refused", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const read = spyOn(durableIo, "readPrivateText").mockImplementationOnce(
+    () => {
+      throw new Error("replaced");
+    },
+  );
+  try {
+    expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(1);
+  } finally {
+    read.mockRestore();
+  }
+  writeFileSync(join(dir, "mesh-node.json"), "{");
+  expect(() => readLiveMeshNodeConfig(dir)).toThrow();
 }, 5000);

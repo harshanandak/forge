@@ -9,6 +9,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the built foreground policy verification commands under Node.",
   "test/assembly/artifact-store/block.integration.test.ts":
     "Launches selected Node to kill a put before it publishes.",
+  "test/assembly/artifact-transfer/mesh.integration.test.ts":
+    "Moves an artifact between two verified devices in a Node process.",
   "test/assembly/status.integration.test.ts":
     "Checks local project status under Node.",
   "test/assembly/laws-check-contention.integration.test.ts":
@@ -287,6 +289,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for journey exit coverage.",
   "test/core/async-handlers/windows-job.integration.test.ts":
     "Launches selected Node for windows job coverage.",
+  "test/core/l2-runtime/external-runner.integration.test.ts":
+    "Launches selected Node to run an external program block.",
   "test/core/l4-config/empty-invocation.test.ts":
     "Conservatively retains Node command/configuration literals.",
   "test/core/l4-config/node-journey.integration.test.ts":
