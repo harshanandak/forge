@@ -1,4 +1,7 @@
 import {
+  type KeyObject,
+  createDecipheriv,
+  createPrivateKey,
   createCipheriv,
   createPublicKey,
   generateKeyPairSync,
@@ -75,6 +78,64 @@ function seal(raw: Buffer, pass: Buffer, N: number) {
     key.fill(0);
   }
 }
+function unseal(text: string, pass: Buffer, N: number) {
+  const {
+    version,
+    N: cost,
+    r,
+    p,
+    salt,
+    nonce,
+    body,
+    tag,
+  } = JSON.parse(text) as Record<string, string | number>;
+  if (
+    typeof salt !== "string" ||
+    typeof nonce !== "string" ||
+    typeof body !== "string" ||
+    typeof tag !== "string"
+  )
+    return damaged();
+  const header = { version, N: cost, r, p, salt, nonce };
+  if (version !== 1 || cost !== N || r !== 8 || p !== 1)
+    throw new OwnerError("Invalid owner key parameters.");
+  if (
+    !/^[A-Za-z0-9_-]{22}$/.test(salt) ||
+    !/^[A-Za-z0-9_-]{16}$/.test(nonce) ||
+    encode(decode(salt)) !== salt
+  )
+    throw new OwnerError(
+      "Invalid private key salt or nonce. Check the passphrase and file.",
+    );
+  const key = derive(pass, salt, N);
+  try {
+    const cipher = createDecipheriv("aes-256-gcm", key, decode(nonce), {
+      authTagLength: 16,
+    });
+    cipher.setAAD(Buffer.from(JSON.stringify(header)));
+    cipher.setAuthTag(decode(tag));
+    let raw: Buffer | undefined;
+    try {
+      raw = cipher.update(decode(body));
+      cipher.final();
+      if (
+        JSON.stringify({
+          ...header,
+          body: encode(decode(body)),
+          tag: encode(decode(tag)),
+        }) !== text
+      )
+        return damaged();
+      return createPrivateKey({ key: raw, format: "der", type: "pkcs8" });
+    } finally {
+      raw?.fill(0);
+    }
+  } catch {
+    throw new OwnerError("Incorrect passphrase or damaged private key.");
+  } finally {
+    key.fill(0);
+  }
+}
 export function ownerKeys(
   deviceRoot: string,
   N = 131072,
@@ -87,6 +148,7 @@ export function ownerKeys(
       trust: Trust,
       next: string,
       files: ReturnType<typeof createDeviceFiles>,
+      read: (file: string) => string,
     ) => T,
   ) {
     try {
@@ -104,17 +166,27 @@ export function ownerKeys(
       try {
         const count = privateNames(root).filter((x) => /^\d+$/.test(x)).length;
         const path = join(root, String(count));
-        function read() {
-          const target = join(path, "trust.json");
+        function read(file: string) {
+          const target = join(path, file);
           guard?.directory(path);
           guard?.file(target);
-          return readPrivateText(path, target, 1048576, inspect(target));
+          return readPrivateText(
+            path,
+            target,
+            file === "key.json" ? 1024 : 1048576,
+            inspect(target),
+            undefined,
+            true,
+          );
         }
-        const trust: Trust = count
-          ? (JSON.parse(read()) as Trust)
-          : { trusted: {}, revoked: [], enforce: false };
+        const source = count ? read("trust.json") : undefined;
+        const trust: Trust =
+          source !== undefined
+            ? (JSON.parse(source) as Trust)
+            : { trusted: {}, revoked: [], enforce: false };
         const ids = Object.keys(trust.trusted);
         if (
+          (source !== undefined && JSON.stringify(trust) !== source) ||
           trust.enforce !== false ||
           ids.length !== count ||
           !Array.isArray(trust.revoked) ||
@@ -126,7 +198,7 @@ export function ownerKeys(
           return damaged();
         const next = join(root, String(count + 1));
         if (inspect(next)) return damaged();
-        return run(path, trust, next, files);
+        return run(path, trust, next, files, read);
       } finally {
         lock.release();
       }
@@ -183,9 +255,33 @@ export function ownerKeys(
         return id;
       });
     },
+    withKey<T>(
+      pass: Buffer,
+      use: (key: {
+        privateKey: KeyObject;
+        trusted: Map<string, KeyObject>;
+        revoked: Set<string>;
+      }) => T,
+    ): T {
+      return locked((_, trust, _next, _files, read) => {
+        const trusted = new Map(
+          Object.entries(trust.trusted).map(([id, pem]) => [
+            id,
+            createPublicKey(pem),
+          ]),
+        );
+        const revoked = new Set(trust.revoked);
+        if (trusted.size === revoked.size)
+          throw new OwnerError("Owner key missing or revoked.");
+        const privateKey = unseal(read("key.json"), pass, N);
+        const id = keyIdOf(createPublicKey(privateKey));
+        if (!trusted.has(id) || revoked.has(id)) return damaged();
+        return use({ privateKey, trusted, revoked });
+      });
+    },
   };
 }
-class OwnerError extends Error {}
+export class OwnerError extends Error {}
 export async function withPassphrase<T>(
   prompt: string,
   run: (pass: Buffer) => T | Promise<T>,
@@ -218,8 +314,8 @@ export async function withPassphrase<T>(
     }
     return deny("Passphrase entry interrupted.");
   } finally {
+    pass.fill(0);
     input.pause();
     input.setRawMode(false);
-    pass.fill(0);
   }
 }

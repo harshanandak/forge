@@ -596,4 +596,4 @@ export const ONLY: Readonly<
     },
   ],
 };
-export const HUMAN_OWNER = ["key-init", "key-revoke"];
+export const HUMAN_OWNER = ["key-init", "key-revoke", "approve"];

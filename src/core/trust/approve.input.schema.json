@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "properties": {
+    "request": { "type": "string", "pattern": "^[a-f0-9-]{36}$" }
+  },
+  "additionalProperties": false,
+  "required": ["request"]
+}

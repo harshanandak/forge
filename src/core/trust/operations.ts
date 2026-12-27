@@ -63,6 +63,17 @@ export const operations: Record<string, OperationDeclaration> = {
     callers: ["human"],
     args: ["keyId"],
   },
+  "owner.approve": {
+    context: "device",
+    foregroundOnly: true,
+    idempotent: false,
+    stability: "experimental",
+    effects: ["block:write"],
+    input: "trust/approve.input.schema.json",
+    output: "trust/key.output.schema.json",
+    callers: ["human"],
+    args: ["request"],
+  },
   "owner.policy": {
     output: "trust/policy.output.schema.json",
     context: "device",

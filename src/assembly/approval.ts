@@ -144,6 +144,7 @@ export function ownerApproval(options: {
   ask: string;
   displayAsk?: string;
   expectedQuote?: string;
+  effects?: readonly string[];
   relay: RelayingSession;
   warning?: string;
   now?: () => number;
@@ -153,9 +154,25 @@ export function ownerApproval(options: {
   const now = (options.now ?? Date.now)();
   if (evidence === undefined) {
     const request = { id: randomUUID(), ask: options.ask, binding };
+    const effects =
+      Array.isArray(input.effects) &&
+      input.effects.every((x) => typeof x === "string")
+        ? input.effects
+        : (options.effects ?? []);
+    const signing = {
+      op: options.op,
+      deviceId: digest(options.deviceRoot),
+      projectId: digest(options.projectRoot),
+      effects: [...new Set(effects)].sort(),
+    };
     options.state.put(
       request.id,
-      { ...request, status: "pending", expiresAt: now + 24 * 60 * 60 * 1000 },
+      {
+        ...request,
+        signing,
+        status: "pending",
+        expiresAt: now + 24 * 60 * 60 * 1000,
+      },
       { expectRevision: 0 },
     );
     throw new ApprovalRequired(

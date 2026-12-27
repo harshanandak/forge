@@ -46,6 +46,13 @@
         }
       ]
     },
+    "owner.approve": {
+      "title": "Sign a pending request",
+      "summary": "Review and sign the request at your terminal. Signing does not authorize or run the operation.",
+      "examples": [
+        { "input": { "request": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+      ]
+    },
     "owner.policy": {
       "title": "Set the unattended policy",
       "summary": "List the commands scripts and CI may run without approval. These are block.admit and config.grant, and they need no agent session. Writes owner.json in the device folder and needs the owner's reply.",

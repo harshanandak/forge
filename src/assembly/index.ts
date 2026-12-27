@@ -948,7 +948,9 @@ async function assemble(
       if (!privateFailure) throw error;
       refuse(
         error instanceof ForgeFailure ? error.error.code : "INTERNAL",
-        "Report sharing approval storage is unavailable.",
+        request.op === "owner.approve"
+          ? "Owner approval storage is unavailable."
+          : "Report sharing approval storage is unavailable.",
       );
     }))!;
     const input = request.input as Record<string, unknown>;
@@ -989,6 +991,7 @@ async function assemble(
   }
   async function approveWithSignal(
     signal: AbortSignal | undefined,
+    effects: readonly string[],
     request: Parameters<Assembly["catalog"]["invoke"]>[0],
     ask: string,
     displayAsk: string,
@@ -1017,6 +1020,7 @@ async function assemble(
     }
     return ownerApproval({
       ...direct,
+      effects,
       ask,
       displayAsk,
       ...(expectedQuote === undefined ? {} : { expectedQuote }),
@@ -3091,7 +3095,7 @@ async function assemble(
     ): ReturnType<Assembly["catalog"]["invoke"]> {
       try {
         checkCancellation(signal);
-        const approve = approveWithSignal.bind(undefined, signal);
+
         const checked = validateInvocationRequest(request);
         if (!checked.ok) refuse("INPUT_INVALID", "Invalid invocation");
         const ownContext = (context: BoundContext) => {
@@ -3111,6 +3115,11 @@ async function assemble(
           grantCandidate,
           ...discoveryOperations,
         ].find((candidate) => candidate.op === request.op);
+        const approve = approveWithSignal.bind(
+          undefined,
+          signal,
+          entry?.declaration.effects ?? [],
+        );
         if (entry) {
           if (entry.declaration.effects.length > 0) clearSetupCache();
           beforeExecution = undefined;
@@ -3957,7 +3966,8 @@ async function assemble(
           }
           if (
             request.op === "owner.key-init" ||
-            request.op === "owner.key-revoke"
+            request.op === "owner.key-revoke" ||
+            request.op === "owner.approve"
           ) {
             requireOwnerTerminal(
               process.env,
@@ -3965,6 +3975,17 @@ async function assemble(
               process.stderr.isTTY === true,
             );
             const keys = ownerKeys(deviceRoot);
+            if (request.op === "owner.approve") {
+              const { signPending } = await import("./owner-sign.ts");
+              const { direct } = await openApproval(request, true);
+              const keyId = await signPending({
+                ...direct,
+                keys,
+                request: String(input.request),
+                prompt: withPassphrase,
+              });
+              return success(request.op, { keyId });
+            }
             const keyId =
               request.op === "owner.key-init"
                 ? await withPassphrase("New passphrase", (pass) =>
@@ -4055,7 +4076,9 @@ async function assemble(
                     [...declared].map(format),
                   )
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
-            const approval = await approve(
+            const approval = await approveWithSignal(
+              signal,
+              [...declared],
               request,
               ask(String),
               ask(quoteDisplayText),
@@ -5617,7 +5640,9 @@ async function assemble(
                       request.input,
                     );
             };
-            await approve(
+            await approveWithSignal(
+              signal,
+              target!.declaration.effects,
               { ...request, input: owned.input },
               ask(false),
               ask(true),
@@ -5721,7 +5746,9 @@ async function assemble(
               method: "attended-code",
             });
           } else {
-            proof = await approve(
+            proof = await approveWithSignal(
+              signal,
+              target!.declaration.effects,
               approvalRequest,
               ask,
               ask,

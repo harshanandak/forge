@@ -229,6 +229,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "owner.approve",
+          "cli": "forge owner approve",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "owner.policy",
           "cli": "forge owner policy",
           "mcp": { "exposure": "human-only" }
