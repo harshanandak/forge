@@ -6,7 +6,7 @@ import { createAssembly, localCall } from "#built-assembly";
 import { runCli } from "../../src/surface/cli.ts";
 import { success } from "../../src/surface/dispatch.ts";
 
-test("board text lists leases and preserves single-issue reason order", async () => {
+test("board text preserves warnings and reason order and never marks an empty page ready", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-board-"));
   mkdirSync(join(root, ".forge"));
   writeFileSync(
@@ -45,17 +45,30 @@ test("board text lists leases and preserves single-issue reason order", async ()
       truncated: false,
       snapshotAt: expiresAt,
     };
+    let warn = false;
     const cli = (...args: string[]) =>
       runCli(
         {
           ...assembly.catalog,
           invoke: () =>
-            Promise.resolve(
-              success(
+            Promise.resolve({
+              ...success(
                 "issue.board",
-                args.includes("--id") ? { ...page, items: [row] } : page,
+                args.includes("work-2")
+                  ? { ...page, items: [] }
+                  : args.includes("--id")
+                    ? { ...page, items: [row] }
+                    : page,
               ),
-            ),
+              warnings: warn
+                ? [
+                    {
+                      code: "CONFIG_KEY_IGNORED" as const,
+                      message: "Ignored futureSetting",
+                    },
+                  ]
+                : [],
+            }),
         },
         ["issue", "board", ...args],
         localCall(assembly),
@@ -78,6 +91,11 @@ test("board text lists leases and preserves single-issue reason order", async ()
     expect(
       (JSON.parse((await cli("--json")).stdout) as { result: unknown }).result,
     ).toEqual(page);
+    expect((await cli("--text", "--id", "work-2")).stdout).not.toContain(
+      "READY",
+    );
+    warn = true;
+    expect((await cli("--text")).stdout).toContain("Ignored futureSetting");
   } finally {
     await assembly.close();
     rmSync(root, { recursive: true, force: true });

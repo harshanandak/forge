@@ -474,7 +474,7 @@ export async function runCli(
       ...(dryRun === undefined ? {} : { dryRun }),
     });
     const response = respond(envelope, text);
-    if (text && entry && envelope.ok && !dryRun) {
+    if (text && entry && envelope.ok && !dryRun && !envelope.warnings.length) {
       const lines = textLines?.(entry, input, envelope.result);
       if (lines) {
         const stdout = lines

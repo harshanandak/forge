@@ -102,7 +102,7 @@ export interface StoreLevels {
   project(options?: ProjectStoreOptions): Promise<ProjectStore | undefined>;
   projects(): Promise<(ProjectIdentity & { current: boolean })[]>;
   /** Another project on this device, read-only. */
-  peer(ref: string, probe?: boolean): Promise<PeerLookup>;
+  peer(ref: string, probe?: boolean, idOnly?: boolean): Promise<PeerLookup>;
 }
 
 export const ASYNC_PROJECT_STATE = "forge.project-state@2.0.0";
@@ -518,6 +518,7 @@ export function openLevels(options: {
   }
   async function lookup(
     ref: string,
+    idOnly: boolean,
   ): Promise<
     | PeerLookup
     | { status: "registered"; identity: ProjectIdentity; root: string }
@@ -535,7 +536,7 @@ export function openLevels(options: {
       for (const record of page) {
         const entry = registered(record.value);
         const id = record.key.slice(REGISTRY_PREFIX.length);
-        if (entry && (entry.name === ref || (byId && id === ref)))
+        if (entry && ((!idOnly && entry.name === ref) || (byId && id === ref)))
           matches.push({ id, ...entry });
       }
       if (page.length < REGISTRY_PAGE) break;
@@ -653,8 +654,12 @@ export function openLevels(options: {
       }
       return projects;
     },
-    async peer(ref: string, probe?: boolean): Promise<PeerLookup> {
-      const found = await lookup(ref);
+    async peer(
+      ref: string,
+      probe?: boolean,
+      idOnly = false,
+    ): Promise<PeerLookup> {
+      const found = await lookup(ref, idOnly);
       if (found.status !== "registered") return found;
       if (peers.length >= MAX_PEERS)
         refuse(

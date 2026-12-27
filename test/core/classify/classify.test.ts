@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   classify,
   MAX_CLASSIFY_INPUT_LENGTH,
@@ -571,3 +571,115 @@ test.each([
   },
   5000,
 );
+
+test("three base64 layers expose the underlying finding", () => {
+  let text = fakeGithubToken;
+  for (let i = 0; i < 3; i++) text = btoa(text);
+  const captured: string[] = [];
+  expect(classify(text, {}, (_, value) => captured.push(value)).rendered).toBe(
+    "[redacted]",
+  );
+  expect(captured).toContain(fakeGithubToken);
+}, 5000);
+
+test("deep percent and backslash escapes never silently pass", () => {
+  for (const prefix of [
+    "%" + "25".repeat(100),
+    "\\" + "x5c".repeat(100) + "x",
+  ]) {
+    expect(classify(prefix + "67" + fakeGithubToken.slice(1)).label).toBe(
+      "secret-denied",
+    );
+  }
+}, 5000);
+
+test("escaped fullwidth letters normalize after Unicode and UTF-8 decoding", () => {
+  for (const prefix of ["\\uff47", encodeURIComponent("\uff47")]) {
+    expect(classify(prefix + fakeGithubToken.slice(1)).rendered).toBe(
+      "[redacted]",
+    );
+  }
+}, 5000);
+
+test("uniform eight-character base64 fragments allow a short tail", () => {
+  expect(
+    classify(
+      btoa(fakeForgeToken)
+        .match(/.{1,8}/g)!
+        .join(" "),
+    ).rendered,
+  ).toBe("[redacted]");
+}, 5000);
+
+test("directional isolates and variation selectors cannot split tokens", () => {
+  for (const mark of [
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+    "\ufe00",
+    "\ufe0f",
+  ]) {
+    expect(classify(fakeGithubToken.replace("_", mark + "_")).rendered).toBe(
+      "[redacted]",
+    );
+  }
+}, 5000);
+
+test("ordinary code, hashes, UUIDs, emoji and RTL prose stay clean", () => {
+  for (const text of [
+    "The build is ready.",
+    "const result = items.map(x => x.id);",
+    "0123456789abcdef".repeat(4),
+    "123e4567-e89b-12d3-a456-426614174000",
+    "✈️",
+    "\u2067مرحبا بالعالم\u2069",
+  ]) {
+    expect(classify(text).findings).toEqual([]);
+  }
+}, 5000);
+
+test("slowly shrinking escapes exhaust a linear character budget", () => {
+  const input = "%" + "25".repeat(4000) + "67" + fakeGithubToken.slice(1);
+  const normalize = spyOn(String.prototype, "normalize");
+  try {
+    expect(classify(input)).toMatchObject({
+      label: "secret-denied",
+      rendered: "[redacted]",
+      findings: [{ rule: "encoded/budget", start: 0, end: input.length }],
+    });
+    const work = normalize.mock.results.reduce(
+      (total, result) =>
+        total + (result.type === "return" ? result.value.length : 0),
+      0,
+    );
+    expect(work).toBeGreaterThan(input.length);
+    expect(work).toBeLessThanOrEqual(65 * input.length);
+  } finally {
+    normalize.mockRestore();
+  }
+}, 5000);
+
+test("decoded delimiters cannot erase direct or wrapped URL credentials", () => {
+  for (const slash of ["%EF%BC%8F", "\\uff0f"]) {
+    const url = [
+      "https://user",
+      ["made", slash, "up"].join("") + "@localhost",
+    ].join(":");
+    for (const input of [url, Buffer.from(url).toString("base64")]) {
+      const result = classify(input);
+      expect(result.label).toBe("secret-denied");
+      expect(result.rendered).toBe("[redacted]");
+    }
+  }
+}, 5000);
+
+test("an escaped digit after a phone number cannot hide the number", () => {
+  for (const digit of ["\\uff11", "\\u0031", "%31", "%EF%BC%91"]) {
+    const result = classify(fakePhone + digit);
+    expect(result.findings.map(({ rule }) => rule)).toEqual([
+      "pii/PHONE_NUMBER",
+    ]);
+  }
+  expect(classify(`call%20${fakePhone}%20now`).rendered).toContain("now");
+}, 5000);
