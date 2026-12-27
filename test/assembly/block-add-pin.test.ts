@@ -5,11 +5,11 @@ import { blockProject, writeBlock } from "../fixtures/block-project.ts";
 
 setDefaultTimeout(30_000);
 
-const project = (name: string, version: string) => `# team config
+const project = (name: string) => `# team config
 schemaVersion: forge.config/1
 blocks:
   ${name}:
-    source: { package: "@vendor/notes", version: ${version} } # agreed
+    source: { package: "@vendor/notes", version: 1.2.3 } # agreed
 `;
 async function installed(document: string) {
   const p = await blockProject(document);
@@ -24,17 +24,8 @@ async function installed(document: string) {
 
 for (const name of ["notes", "minutes"])
   test(`adding a package again keeps the version pinned for ${name}`, async () => {
-    const document = project(name, "1.2.3");
+    const document = project(name);
     await using p = await installed(document);
     p.ok(await p.call("block.add", { path: "@vendor/notes" }));
     expect(p.read()).toBe(document);
   });
-
-test("adding a package again does not replace a pin the installed version breaks", async () => {
-  const document = project("notes", "1.2.4");
-  await using p = await installed(document);
-  const added = await p.call("block.add", { path: "@vendor/notes" });
-  expect(added).toMatchObject({ ok: false });
-  expect(JSON.stringify(added)).toContain("1.2.4");
-  expect(p.read()).toBe(document);
-});

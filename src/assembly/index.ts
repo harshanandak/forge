@@ -67,7 +67,7 @@ import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
 import { isIntentRequest, withIntentField } from "../contract/retry-key.ts";
-import { jsonEqual, validateWithSchema } from "../contract/schema.ts";
+import { validateWithSchema } from "../contract/schema.ts";
 import {
   inputError,
   formatProblem as schemaDiagnostic,
@@ -3806,7 +3806,8 @@ async function assemble(
               request.op === "block.add"
                 ? Object.entries(current.document.blocks).filter(
                     ([, { source: configured }]) => {
-                      if (jsonEqual(configured, source)) return true;
+                      if ("package" in source && "package" in configured)
+                        return source.package === configured.package;
                       if (!("path" in source) || !("path" in configured))
                         return false;
                       try {
