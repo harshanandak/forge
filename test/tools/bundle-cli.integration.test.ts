@@ -12,7 +12,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { prepareReportSenderCommand } from "../../src/adapters/process/report-sender-launch.ts";
+import {
+  linuxTunnelLauncher,
+  prepareReportSenderCommand,
+} from "../../src/adapters/process/report-sender-launch.ts";
 import { originalFrame } from "../../src/assembly/bundled-frame.ts";
 import { bundleCli } from "../../tools/bundle-cli.ts";
 import { runSeparateModules } from "../integration/packed-consumer.ts";
@@ -164,6 +167,38 @@ test("the report sender is found from its own module and from the bundle", () =>
     join(root, "dist/bin/forge-report-sender.js"),
   );
   expect(senders).toEqual([sender, sender]);
+}, 60_000);
+
+test("Node finds the Linux tunnel launcher from source, compiled modules and the bundle", async () => {
+  expect(linuxTunnelLauncher()).toBe(
+    join(root, "src/adapters/process/linux-tunnel.ts"),
+  );
+  await packaged(async (copy) => {
+    const src = join(copy, "dist/src");
+    const entry = join(src, "adapters/process/report-sender-launch.js");
+    const assembly = join(src, "assembly");
+    const built = await Bun.build({
+      entrypoints: [entry],
+      outdir: assembly,
+      target: "node",
+      format: "esm",
+      packages: "external",
+      naming: "cli-[name].[ext]",
+    });
+    expect(built.success).toBe(true);
+    const launcher = join(src, "adapters/process/linux-tunnel.js");
+    expect(realpathSync.native(launcher)).toBe(launcher);
+    for (const file of [entry, join(assembly, "cli-report-sender-launch.js")]) {
+      const url = pathToFileURL(file).href;
+      const found = run(copy, [
+        "--input-type=module",
+        "--eval",
+        `import { linuxTunnelLauncher } from ${JSON.stringify(url)};
+console.log(linuxTunnelLauncher());`,
+      ]);
+      expect([found.exitCode, found.stdout.trim()]).toEqual([0, launcher]);
+    }
+  });
 }, 60_000);
 
 test("Node copies a store from its own module and from the bundle", async () => {

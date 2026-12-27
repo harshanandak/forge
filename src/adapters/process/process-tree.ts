@@ -1,10 +1,10 @@
-import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ProcessResult, SpawnOptions } from "../../ports/process.ts";
 import { captureStreams, type StreamCapture } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
+import { linuxTunnelLauncher } from "./report-sender-launch.ts";
 import { cleanupRemaining, type SupervisionOptions } from "./supervision.ts";
 import { runBunProcessTree } from "./bun-process-tree.ts";
 
@@ -234,12 +234,7 @@ export function runProcessTree(
 ): Promise<ProcessResult> {
   if (useBun) return runBunProcessTree(plan, options, supervision, started);
   if (options.tunnel && process.platform === "linux") {
-    const module = import.meta.url.endsWith(".ts")
-      ? "./linux-tunnel.ts"
-      : import.meta.url.endsWith("/process-tree.js")
-        ? "./linux-tunnel.js"
-        : "../adapters/process/linux-tunnel.js";
-    const launcher = fileURLToPath(new URL(module, import.meta.url));
+    const launcher = linuxTunnelLauncher();
     plan = {
       ...plan,
       file: process.execPath,
