@@ -222,11 +222,12 @@ posixTest(
     const store = service();
     const key = randomUUID();
     await store.putFile(key, "shot.png", limits);
-    write("taken", "mine");
+    const mine = Buffer.from([255, 0, 7]);
+    write("taken", mine);
     expect(await code(() => store.getFile(key, "taken", options))).toBe(
       "INPUT_CONFLICT",
     );
-    expect(fs.readFileSync(join(root, "taken"), "utf8")).toBe("mine");
+    expect(fs.readFileSync(join(root, "taken"))).toEqual(mine);
     expect(fs.readdirSync(root)).not.toContain("taken.lock");
   },
   5000,
@@ -332,7 +333,7 @@ const filler = (length: number) =>
 for (const [label, before, after] of [
   ["start", 0, 250_000],
   ["end", 250_000, 0],
-  ["first scan boundary", MAX_CLASSIFY_INPUT_LENGTH - 21, 150_000],
+  ["first scan boundary", MAX_CLASSIFY_INPUT_LENGTH - 7, 150_000],
 ] as const)
   posixTest(
     `a secret at the ${label} of a text file stops the put before storing`,
@@ -432,9 +433,10 @@ for (const stop of ["cancel", "deadline"] as const)
       const expected =
         stop === "cancel" ? "SERVICE_EXPIRED" : "INVOCATION_TIMEOUT";
       const before = fs.readdirSync(root).sort();
+      let checks = 0;
       const stopAt = (step: number) => {
         const controller = new AbortController();
-        let checks = 0;
+        checks = 0;
         const deadlineNow = () => {
           if (++checks < step) return 0;
           if (stop === "deadline") return 2;
@@ -452,7 +454,10 @@ for (const stop of ["cancel", "deadline"] as const)
         let refused = 0;
         for (let step = 1; ; step++) {
           const result = await code(() => run(stopAt(step)));
-          if (result === "RESOLVED") return refused;
+          if (result === "RESOLVED") {
+            expect(checks).toBeLessThanOrEqual(step);
+            return refused;
+          }
           expect(result).toBe(expected);
           expect(storedNames()).toEqual([key]);
           expect(fs.readdirSync(root).sort()).toEqual(before);
