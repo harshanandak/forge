@@ -101,7 +101,6 @@ function skipsNounRules(publisher: string): boolean {
   return labels[0] === "forge" || labels[1] === "forge";
 }
 
-/** Publishers whose first, second or last label is `forge` are reserved for first-party blocks. */
 export function isReservedPublisher(publisher: string): boolean {
   return skipsNounRules(publisher) || publisher.endsWith(".forge");
 }

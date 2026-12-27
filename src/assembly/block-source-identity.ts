@@ -1,6 +1,11 @@
+import { entryKind } from "../adapters/fs/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { BlockSource } from "../generated/types.ts";
-import { resolveBlock } from "./capture.ts";
+import {
+  blockSourceMissing,
+  resolveBlock,
+  resolveConfiguredBlock,
+} from "./capture.ts";
 import { firstPartyBlocks } from "./first-party.ts";
 import { readProjectManifest } from "./project-manifest.ts";
 
@@ -19,6 +24,12 @@ export function verifiedSource(
   context: SourceContext,
 ): SourceIdentity {
   if ("path" in source) {
+    if (
+      blockSourceMissing(context.root, source) ||
+      entryKind(resolveConfiguredBlock(context.root, source), ".") !==
+        "directory"
+    )
+      refuse("PROVIDER_MISSING", "Block folder does not exist in this project");
     const project = readProjectManifest(context.manifestRoot);
     if (!project)
       refuse("UNAVAILABLE", "This project has no identity yet", {

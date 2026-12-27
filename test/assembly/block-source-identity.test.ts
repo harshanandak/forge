@@ -1,5 +1,12 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -109,3 +116,39 @@ test("a source Forge cannot resolve has no identity", () => {
   rmSync(join(root, ".forge"), { recursive: true });
   expect(() => key(root, folder)).toThrow("no identity yet");
 });
+
+const link = (target: string, path: string) =>
+  symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
+
+test("a folder that does not exist, or is not a folder, has no identity", () => {
+  const root = project();
+  const gone = join(root, "gone");
+  mkdirSync(gone);
+  link(gone, join(root, "blocks", "dangling"));
+  rmSync(gone, { recursive: true });
+  writeFileSync(join(root, "blocks", "file"), "");
+  for (const name of ["missing", "dangling", "file", "file/below"])
+    expect(() => key(root, { path: `./blocks/${name}` })).toThrow(
+      "PROVIDER_MISSING",
+    );
+}, 30_000);
+
+test("a folder outside the project, directly or through a link, has no identity", () => {
+  const root = project();
+  const outside = join(root, "..", "outside");
+  mkdirSync(join(outside, "memory"), { recursive: true });
+  link(outside, join(root, "blocks", "linked"));
+  for (const path of [
+    "../outside",
+    outside,
+    "./blocks/linked",
+    "./blocks/linked/memory",
+  ])
+    expect(() => key(root, { path })).toThrow("resolves outside the project");
+}, 30_000);
+
+test("a link that stays inside the project keeps the project's identity", () => {
+  const root = project();
+  link(join(root, "blocks", "memory"), join(root, "blocks", "inside"));
+  expect(key(root, { path: "./blocks/inside" })).toBe(key(root, folder));
+}, 30_000);
