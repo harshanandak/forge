@@ -1,5 +1,6 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../../src/ports/store.ts";
+import { isProjectName } from "../project-name.ts";
 import { approverOf, sha256 } from "../tokens.ts";
 
 export type MemberRole = "owner" | "admin" | "member" | "agent" | "viewer";
@@ -175,19 +176,21 @@ const requireOrg = (db: SqlDatabase, orgId: string): void => {
     throw failure("NOT_FOUND", "No such org");
 };
 
+const insertOrg = (db: SqlDatabase, slug: string, now: number): Org => {
+  if (db.get(`SELECT org_id FROM ${ORGS} WHERE slug=?`, [slug]) !== undefined)
+    throw failure("INPUT_CONFLICT", "Org slug already exists");
+  const orgId = `org_${base64url(crypto.getRandomValues(new Uint8Array(12)))}`;
+  db.run(`INSERT INTO ${ORGS} (org_id, slug, created_at) VALUES (?, ?, ?)`, [
+    orgId,
+    slug,
+    now,
+  ]);
+  return { orgId, slug, createdAt: now };
+};
+
 export function createOrg(db: SqlDatabase, slug: string, now: number): Org {
   if (!ORG_SLUG.test(slug)) throw failure("INPUT_INVALID", "Invalid org slug");
-  return db.transaction(() => {
-    if (db.get(`SELECT org_id FROM ${ORGS} WHERE slug=?`, [slug]) !== undefined)
-      throw failure("INPUT_CONFLICT", "Org slug already exists");
-    const orgId = `org_${base64url(crypto.getRandomValues(new Uint8Array(12)))}`;
-    db.run(`INSERT INTO ${ORGS} (org_id, slug, created_at) VALUES (?, ?, ?)`, [
-      orgId,
-      slug,
-      now,
-    ]);
-    return { orgId, slug, createdAt: now };
-  });
+  return db.transaction(() => insertOrg(db, slug, now));
 }
 
 const countsMoves = (db: SqlDatabase): boolean => {
@@ -211,9 +214,9 @@ const installCount = (db: SqlDatabase): void => {
   );
 };
 
-const countedTransaction = (db: SqlDatabase, body: () => void): void => {
+const countedTransaction = <T>(db: SqlDatabase, body: () => T): T => {
   try {
-    db.transaction(body);
+    return db.transaction(body);
   } catch (error) {
     if (error instanceof Error && error.message.includes(REFUSAL))
       throw failure(
@@ -228,6 +231,13 @@ export function upgradeProjectZones(db: SqlDatabase): void {
   countedTransaction(db, () => installCount(db));
 }
 
+const countOf = (value: unknown): number | undefined => {
+  const count = typeof value === "bigint" ? Number(value) : value;
+  return typeof count === "number" && Number.isSafeInteger(count) && count >= 1
+    ? count
+    : undefined;
+};
+
 function storedZone(db: SqlDatabase, project: string): ProjectZone | undefined {
   const row = db.get(
     `SELECT p.org_id, z.org_id AS counted_org, z.generation FROM ${ORG_PROJECTS} p LEFT JOIN ${ZONES} z ON z.project=p.project WHERE p.project=?`,
@@ -235,17 +245,12 @@ function storedZone(db: SqlDatabase, project: string): ProjectZone | undefined {
   );
   if (row === undefined) return undefined;
   const { org_id: zoneId, counted_org: countedOrg } = row;
-  const generation =
-    typeof row.generation === "bigint"
-      ? Number(row.generation)
-      : row.generation;
+  const generation = countOf(row.generation);
   if (
     typeof zoneId !== "string" ||
     zoneId.trim() === "" ||
     countedOrg !== zoneId ||
-    typeof generation !== "number" ||
-    !Number.isSafeInteger(generation) ||
-    generation < 1
+    generation === undefined
   )
     throw failure("UNAVAILABLE", "The project's organisation row is damaged");
   return { zoneId, assignmentGeneration: generation };
@@ -274,6 +279,92 @@ export function bindOrgProject(
       `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET org_id=excluded.org_id, added_at=excluded.added_at`,
       [project, orgId, now],
     );
+  });
+}
+
+export interface FirstOrgRequest {
+  readonly project: unknown;
+  readonly expectedGeneration: unknown;
+  readonly createSlug?: unknown;
+  readonly orgId?: unknown;
+}
+export interface ProjectOrg {
+  readonly orgId: string;
+  readonly slug: string;
+  readonly assignmentGeneration: number;
+}
+export interface FirstOrgAssignment extends ProjectOrg {
+  readonly project: string;
+  readonly changed: boolean;
+}
+
+const storedSlug = (db: SqlDatabase, orgId: string): string | undefined => {
+  const row = db.get(`SELECT slug FROM ${ORGS} WHERE org_id=?`, [orgId]);
+  if (row === undefined) return undefined;
+  if (typeof row.slug !== "string" || !ORG_SLUG.test(row.slug))
+    throw failure("UNAVAILABLE", "The organisation row is damaged");
+  return row.slug;
+};
+
+const boundOrg = (db: SqlDatabase, project: string): ProjectOrg | undefined => {
+  const zone = storedZone(db, project);
+  if (zone === undefined) return undefined;
+  const slug = storedSlug(db, zone.zoneId);
+  if (slug === undefined)
+    throw failure("UNAVAILABLE", "The project's organisation is missing");
+  return {
+    orgId: zone.zoneId,
+    slug,
+    assignmentGeneration: zone.assignmentGeneration,
+  };
+};
+
+export function assignFirstOrg(
+  db: SqlDatabase,
+  request: FirstOrgRequest,
+  now: number,
+): FirstOrgAssignment {
+  const { project, createSlug, orgId, expectedGeneration } = request;
+  const creates = typeof createSlug === "string" && ORG_SLUG.test(createSlug);
+  const joins = typeof orgId === "string" && orgId.trim() !== "";
+  if (
+    !isProjectName(project) ||
+    typeof expectedGeneration !== "number" ||
+    !Number.isSafeInteger(expectedGeneration) ||
+    expectedGeneration < 0 ||
+    !(creates ? orgId === undefined : joins && createSlug === undefined)
+  )
+    throw failure("INPUT_INVALID", "Invalid first organisation request");
+  if (expectedGeneration !== 0)
+    throw failure("INPUT_CONFLICT", "A first assignment expects generation 0");
+  return countedTransaction(db, () => {
+    installCount(db);
+    const current = boundOrg(db, project);
+    if (current !== undefined) {
+      if (creates ? current.slug !== createSlug : current.orgId !== orgId)
+        throw failure(
+          "INPUT_CONFLICT",
+          "The project already has another organisation",
+        );
+      return { project, ...current, changed: false };
+    }
+    const past = db.get(`SELECT generation FROM ${ZONES} WHERE project=?`, [
+      project,
+    ]);
+    if (past !== undefined && countOf(past.generation) === undefined)
+      throw failure("UNAVAILABLE", "The project move count is damaged");
+    if (past !== undefined)
+      throw failure("INPUT_CONFLICT", "The project had an organisation before");
+    if (joins && storedSlug(db, orgId) === undefined)
+      throw failure("NOT_FOUND", "No such org");
+    const target = creates
+      ? insertOrg(db, createSlug, now).orgId
+      : String(orgId);
+    db.run(
+      `INSERT INTO ${ORG_PROJECTS} (project, org_id, added_at) VALUES (?, ?, ?)`,
+      [project, target, now],
+    );
+    return { project, ...boundOrg(db, project)!, changed: true };
   });
 }
 
