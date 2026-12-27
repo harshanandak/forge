@@ -36,13 +36,30 @@ which takes most of the time.
 The result file holds the label, the commit, two digests and the proofs. It has
 no user name, host name or path.
 
+## Check two machines together
+
+Do this once for each direction, in a project that both devices share. If trust,
+the project or the artifacts block is missing, the script stops and prints what
+a person must type. On the machine that answers:
+
+```sh
+forge-next mesh listen --port 4820
+node canary.ts offer --forge forge-next --project . --to laptop --machine windows-1 --commit <full commit>
+```
+
+`--to` is the other device's Forge name. `offer` prints the `pair` command to
+type on the machine that asks. Press Enter in `offer` when `pair` is done.
+
+Both use the real Forge device folder and remove their own files, named
+`forge-canary-…`, and offers at the end or on Ctrl-C.
+
 ## Compare machines
 
 ```sh
-node canary.ts compare windows-1.json windows-2.json linux-1.json linux-2.json
+node canary.ts compare windows-1.json linux-1.json windows-to-linux.json linux-to-windows.json
 ```
 
-This prints a table of proofs by machine and one answer:
+Given every result, this prints proofs by machine and direction, and one answer:
 
 | Answer       | Exit code | Meaning                                                |
 | ------------ | --------- | ------------------------------------------------------ |
@@ -64,9 +81,11 @@ Today the answer is never `PASS`, because some proofs below can't run yet.
 | `lease-contention`    | Three times, six processes claimed one issue at once. One won, five were told it was taken, and one of those could claim it after release.                                            |
 | `external-block`      | Always not executed for now, see below.                                                                                                                                               |
 | `rollback`            | Records written by the previous build, then opened by the new one, are all readable by the previous build after restoring the backup. Also says whether it can read them without it.  |
-| `device-status`       | Not in this build yet.                                                                                                                                                                |
-| `artifact-round-trip` | Not in this build yet.                                                                                                                                                                |
-| `revocation`          | Not in this build yet.                                                                                                                                                                |
+| `no-cloud`            | The project has no Forge server or saved login. Can't see network traffic, other projects or reports.                                                                                 |
+| `device-status`       | The other device answered directly and runs the given commit.                                                                                                                         |
+| `artifact-round-trip` | A text file, a binary file and one of exactly 16 MiB arrived with the same bytes.                                                                                                     |
+| `revocation`          | A file never offered and a withdrawn one were refused. A 16 MiB copy killed halfway left no bytes or entry.                                                                           |
+| `trust-removal`       | Always not executed: removing trust needs a person. The result says what to do.                                                                                                       |
 
 `external-block` adds a block from another publisher, checks that Forge refuses
 to run it before approval and refuses to approve it without a person, then

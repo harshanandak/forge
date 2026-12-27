@@ -1,0 +1,138 @@
+import { spawn } from "node:child_process";
+import { hash } from "node:crypto";
+import * as fs from "node:fs";
+import { basename, join } from "node:path";
+import { text } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
+
+const COMMIT = "a".repeat(40);
+const LARGE = 16 * 1024 * 1024;
+const COPY_MS = 1500;
+const device = process.env.FORGE_DEVICE_ROOT;
+const fault = process.env.FAKE_FAULT ?? "";
+const desk = join(import.meta.dirname, "desk");
+const store = (root) => join(root, "artifact-store-1");
+const read = (path) =>
+  fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : [];
+const write = (path, value) => {
+  fs.writeFileSync(`${path}.new`, JSON.stringify(value));
+  fs.renameSync(`${path}.new`, path);
+};
+const rows = (root) => join(root, "rows.json");
+const offers = join(desk, "offers.json");
+const digestOf = (bytes) => `sha256:${hash("sha256", bytes)}`;
+const reply = (ok, body) => {
+  process.stdout.write(JSON.stringify({ ok, ...body }));
+  process.exitCode = ok ? 0 : 6;
+};
+const refuse = (code, message = "") => {
+  throw Object.assign(new Error(message), { code });
+};
+const find = (root, id) =>
+  read(rows(root)).find((row) => row.id === id) ?? refuse("NOT_FOUND");
+
+function keep(name, bytes) {
+  const id = `art-${hash("sha256", name + device).slice(0, 12)}`;
+  fs.mkdirSync(store(device), { recursive: true });
+  fs.writeFileSync(join(store(device), id), bytes);
+  const row = { id, name, digest: digestOf(bytes), createdAt: "" };
+  write(rows(device), [...read(rows(device)), row]);
+  return { artifact: row, created: true };
+}
+
+const operations = {
+  "project.status": () => ({
+    initialized: { manifest: fault !== "no-project" },
+    storage: { mode: fault === "cloud" ? "cloud" : "uninitialized" },
+  }),
+  "block.reconcile": () => ({
+    blocks: [
+      {
+        blockId: "southbrick/artifacts",
+        digest: "sha256:block",
+        status: /_required$/.test(fault) ? fault : "ready",
+        missingEffects: ["files:read"],
+      },
+    ],
+  }),
+  "mesh.key": () => {
+    const name = basename(device) === "desk" ? "desk" : "laptop";
+    return { name, trustCommand: `forge mesh trust ${name} --key KEY` };
+  },
+  "mesh.status": () => {
+    if (/^[A-Z_]+$/.test(fault)) refuse(fault);
+    const commit = fault === "other-build" ? "b".repeat(40) : COMMIT;
+    return { forge: { commit, modified: fault === "changed-build" } };
+  },
+  "artifact.list": () => ({ artifacts: read(rows(device)) }),
+  "artifact.put": ({ path }) => keep(path, fs.readFileSync(path)),
+  "artifact.offer": ({ id, to }) => {
+    const { digest } = find(device, id);
+    write(offers, [...read(offers), { id, digest }]);
+    return { devices: to };
+  },
+  "artifact.withdraw": ({ id }) => {
+    write(
+      offers,
+      read(offers).filter((each) => each.id !== id),
+    );
+    return { withdrawn: true };
+  },
+  "artifact.delete": ({ id }) => {
+    find(device, id);
+    if (basename(device) === "desk") operations["artifact.withdraw"]({ id });
+    fs.rmSync(join(store(device), id));
+    write(
+      rows(device),
+      read(rows(device)).filter((row) => row.id !== id),
+    );
+    return { deleted: true };
+  },
+  "artifact.get": ({ id, output }) => {
+    find(device, id);
+    const bytes = fs.readFileSync(join(store(device), id));
+    if (fault === "changed-bytes") bytes[bytes.length - 1] ^= 1;
+    fs.writeFileSync(output, bytes);
+    return {};
+  },
+  "artifact.fetch": async ({ digest, name }) => {
+    const held = read(rows(desk)).find((row) => row.digest === digest);
+    const offered = read(offers).some((each) => each.digest === digest);
+    const open =
+      (fault === "never-offered" && held?.name.includes("never")) ||
+      (fault === "withdrawn" && held?.name.includes("withdrawn"));
+    if (!held || !(offered || open))
+      refuse(
+        "UNAVAILABLE",
+        "The other device does not offer this artifact to this device. Nothing was stored.",
+      );
+    const bytes = fs.readFileSync(join(store(desk), held.id));
+    if (bytes.length === LARGE) {
+      const partial = join(store(device), `.stage-${process.pid}`);
+      for (const name of fs.readdirSync(store(device)))
+        if (name.startsWith(".stage-") && fault !== "leaves-bytes")
+          fs.rmSync(join(store(device), name));
+      fs.writeFileSync(partial, bytes.subarray(0, LARGE / 2));
+      const wait = `setTimeout(() => {}, 60_000)`;
+      const options = { detached: true, stdio: "ignore", windowsHide: true };
+      const helper = spawn(process.execPath, ["-e", wait], options);
+      fs.appendFileSync(join(device, "helpers"), `${helper.pid}\n`);
+      await delay(COPY_MS);
+      helper.kill("SIGKILL");
+      fs.rmSync(partial);
+    }
+    return keep(name, bytes);
+  },
+};
+
+const [noun, verb] = process.argv.slice(2);
+if (noun === "--version")
+  process.stdout.write(JSON.stringify({ commit: COMMIT, dirty: false }));
+else
+  try {
+    const input = JSON.parse(await text(process.stdin));
+    const result = await operations[`${noun}.${verb}`](input);
+    reply(true, { result });
+  } catch ({ code, message }) {
+    reply(false, { error: { code, message } });
+  }
