@@ -10,8 +10,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { parse } from "yaml";
 import {
   CHANGE_MANIFEST_MAX_BYTES,
@@ -98,7 +98,7 @@ test("the classifier self-test runs without CI diff environment variables", () =
 }, 10_000);
 
 test("the classifier self-test fails when a named policy case is wrong", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-self-test-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-self-test-"));
   const tools = join(work, "tools");
   const ci = join(tools, "ci");
   try {
@@ -133,7 +133,7 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
 }, 10_000);
 
 test("the manifest binds the PR diff and synthetic merge diff to the tested commit", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-manifest-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-manifest-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -535,7 +535,7 @@ test("the docs-only migration README has no non-fixture source readers", () => {
 }, 10_000);
 
 test("H2: a code-to-doc rename requires full CI through the real selector", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-scope-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-scope-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -659,7 +659,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
 }, 30_000);
 
 test("diverged histories retain a source patch shared by the base tip and PR head", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-scope-diverged-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-scope-diverged-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -720,7 +720,7 @@ test("CI finishes a running main verification and cancels only superseded runs",
 
 function coverShards(count: number) {
   const root = resolve(import.meta.dir, "../..");
-  const work = mkdtempSync(join(tmpdir(), "forge-test-shards-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-test-shards-"));
   const files = execFileSync("git", ["ls-files", "--", "*.test.ts"], {
     cwd: root,
     encoding: "utf8",
@@ -914,7 +914,7 @@ test.each([
       expect(action.runs.steps[0]!.shell).toBe("bash");
       setupRun = action.runs.steps[0]!.run;
     }
-    const work = mkdtempSync(join(tmpdir(), "forge-macos-git-"));
+    const work = mkdtempSync(join(projectTemp(), "forge-macos-git-"));
     const bin = join(
       work,
       "Xcode test.app",
@@ -1046,6 +1046,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     "tools/bun-builtin.ts",
     "tools/bun-lint-version.json",
     "test/structure/no-comments.integration.test.ts",
+    "test/support/project-temp.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",

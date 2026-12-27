@@ -9,8 +9,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { fileURLToPath } from "node:url";
 import {
   startHandoffServer,
@@ -81,8 +81,10 @@ const forgeRun = (args: readonly string[], fault = "none") =>
   spawnBun(hopScript, args, fault);
 
 async function fixture(name: string): Promise<Fixture> {
-  const state = mkdtempSync(join(tmpdir(), `handoff-driver-state-${name}-`));
-  const run = mkdtempSync(join(tmpdir(), `handoff-driver-run-${name}-`));
+  const state = mkdtempSync(
+    join(projectTemp(), `handoff-driver-state-${name}-`),
+  );
+  const run = mkdtempSync(join(projectTemp(), `handoff-driver-run-${name}-`));
   const server = await startHandoffServer({ stateDir: state, port: 0 });
   return {
     server,
@@ -425,7 +427,9 @@ test("plan is byte-identical for one seed, rotates harnesses and carries all fiv
   await withFixture("plan", async (fx) => {
     const first = await driverRun(["plan", "--seed", SEED, "--run", fx.run]);
     expect(first.exit, first.stderr).toBe(0);
-    const second = mkdtempSync(join(tmpdir(), "handoff-driver-plan-again-"));
+    const second = mkdtempSync(
+      join(projectTemp(), "handoff-driver-plan-again-"),
+    );
     try {
       const again = await driverRun(["plan", "--seed", SEED, "--run", second]);
       expect(again.exit, again.stderr).toBe(0);
@@ -1078,7 +1082,9 @@ test("grade refuses a server or issue that differs from the prompt binding", asy
     const prompted = await promptFor(fx, hop.hop);
     expect(prompted.exit, prompted.stderr).toBe(0);
     const transcript = writeTranscript(fx, hop.hop, facts, { q3: "none" });
-    const otherState = mkdtempSync(join(tmpdir(), "handoff-driver-other-"));
+    const otherState = mkdtempSync(
+      join(projectTemp(), "handoff-driver-other-"),
+    );
     const other = await startHandoffServer({ stateDir: otherState, port: 0 });
     try {
       const serverMismatch = await driverRun([
@@ -1129,7 +1135,9 @@ test("grade refuses a server or issue that differs from the prompt binding", asy
 
 test("hop 1 prompt scaffolding stays within 300 tokens on a 150-character run path", async () => {
   await withFixture("scaffold", async (fx) => {
-    const parent = mkdtempSync(join(tmpdir(), "handoff-driver-run-parent-"));
+    const parent = mkdtempSync(
+      join(projectTemp(), "handoff-driver-run-parent-"),
+    );
     const run = join(parent, "r".repeat(Math.max(1, 150 - parent.length - 1)));
     const scoped: Fixture = {
       ...fx,
