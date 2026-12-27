@@ -500,6 +500,7 @@ export class InvocationServices {
               .run(executable, args, {
                 ...options,
                 signal,
+                tunnel: false,
                 containment: this.#strict ? "strict" : "supervised",
                 timeoutMs: Math.min(
                   options.timeoutMs,

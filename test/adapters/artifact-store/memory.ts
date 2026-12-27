@@ -37,8 +37,9 @@ export function memory() {
       checkRead(body.length, options);
       return Promise.resolve(checkedBody(Uint8Array.from(body), options));
     },
-    async delete(key) {
+    async delete(key, beforeDelete) {
       checkKey(key);
+      if (files.has(key)) beforeDelete?.();
       return Promise.resolve(files.delete(key));
     },
   };

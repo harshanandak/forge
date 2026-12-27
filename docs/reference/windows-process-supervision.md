@@ -18,5 +18,6 @@ helper process or thread, which the direct launcher removed to save startup time
 The launcher opens the command's pipe ends non-inheritable and marks them inheritable only just
 before `CreateProcessW`, because a handle list accepts only inheritable handles. Another thread
 that starts a process without a handle list in those few native calls could inherit them. One
-command starts at a time (`MAX_SUPERVISORS` is 1, pinned by
-`test/adapters/process/supervisor-limit.test.ts`), and Forge starts no other process in that span.
+command and one device tunnel can run at a time (`MAX_SUPERVISORS` is 1 for each kind, pinned
+by `test/adapters/process/supervisor-limit.test.ts`). They never start in the same span: the
+launcher makes those native calls in one synchronous step, and Forge starts no other process in it.

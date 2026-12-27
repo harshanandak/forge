@@ -73,7 +73,7 @@ import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
 import { isIntentRequest, withIntentField } from "../contract/retry-key.ts";
-import { jsonEqual, validateWithSchema } from "../contract/schema.ts";
+import { validateWithSchema } from "../contract/schema.ts";
 import {
   inputError,
   formatProblem as schemaDiagnostic,
@@ -283,6 +283,9 @@ const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
+const loadArtifactStoreService = lazy(
+  () => import("./artifact-store-service.ts"),
+);
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
 const loadStatus = lazy(() => import("./status.ts"));
@@ -2448,15 +2451,19 @@ async function assemble(
     "cloud.remote-revoke",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
-  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
-    const source = { builtin: "forge/cloud" };
+  const isMesh = (op: string | undefined) => op?.startsWith("mesh.") === true;
+  function deviceBlock(call: CallScope, show: ShowResult, name: string) {
+    const source = { builtin: `forge/${name}` };
     const isolated = {
       ...show,
       configured: true,
-      instances: [{ name: "cloud", source, enabled: true }],
-      effective: { blocks: { cloud: { source } } },
+      instances: [{ name, source, enabled: true }],
+      effective: { blocks: { [name]: { source } } },
     };
-    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    return buildSnapshot(call, false, false, isolated, "configured");
+  }
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
+    const cloud = deviceBlock(call, show, "cloud");
     if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
@@ -2805,6 +2812,10 @@ async function assemble(
             ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
           );
         }
+        if (isMesh(requestedOp) && !candidates.some(({ op }) => isMesh(op)))
+          candidates.push(
+            ...deviceBlock(call, current.show, "mesh").candidates,
+          );
       }
       if (
         call.warnings.some(
@@ -3812,7 +3823,8 @@ async function assemble(
               request.op === "block.add"
                 ? Object.entries(current.document.blocks).filter(
                     ([, { source: configured }]) => {
-                      if (jsonEqual(configured, source)) return true;
+                      if ("package" in source && "package" in configured)
+                        return source.package === configured.package;
                       if (!("path" in source) || !("path" in configured))
                         return false;
                       try {
@@ -4149,6 +4161,13 @@ async function assemble(
         ) {
           current = deviceRemotes(call, current.show, true);
         }
+        if (
+          !mcp &&
+          isMesh(request.op) &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => isMesh(op))
+        )
+          current = deviceBlock(call, current.show, "mesh");
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
@@ -5113,6 +5132,33 @@ async function assemble(
                       configured
                         ? (lease.value?.list("forge/check", prefix) ?? [])
                         : [],
+                  });
+                  continue;
+                }
+                if (
+                  interfaceSatisfies(
+                    "forge.artifact-store@1.0.0",
+                    binding.interface,
+                  )
+                ) {
+                  requireProjectContext(
+                    context,
+                    "The artifact store requires project context",
+                  );
+                  if (scope.processContainment === "strict") {
+                    const found = await providers.processPort.containment?.();
+                    strictFilesVerified ||= found?.available === true;
+                  }
+                  const { createArtifactStoreService } =
+                    await loadArtifactStoreService();
+                  clients[binding.slot] = createArtifactStoreService(scope, {
+                    deviceRoot,
+                    namespace: selectStateNamespace(
+                      current.blocks.get(instance)!,
+                      current.document.blocks[instance]!.source,
+                    ),
+                    project: readProjectManifest(manifestRoot)?.id,
+                    openFiles: () => providers.openFiles(scope),
                   });
                   continue;
                 }

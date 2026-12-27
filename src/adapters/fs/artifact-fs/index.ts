@@ -238,6 +238,7 @@ export function folderArtifactStore(
           guard?.file(stage);
           if (options.signal?.aborted)
             throw new BlobError("BLOB_UPLOAD_INTERRUPTED");
+          options.beforePublish?.();
           try {
             publishExclusive(stage, path);
             return { ...result, created: true };
@@ -272,13 +273,14 @@ export function folderArtifactStore(
         (path) => checkedBody(read(path, options, guard), options),
       );
     },
-    delete(key) {
+    delete(key, beforeDelete) {
       return access(
         key,
         () => false,
         (path) => {
           try {
             trusted(path, guard);
+            beforeDelete?.();
             removeDurable(path);
             return true;
           } catch (error) {

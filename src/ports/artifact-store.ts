@@ -27,6 +27,7 @@ export interface ReadOptions {
 export interface PutOptions extends Omit<ReadOptions, "range"> {
   expectedDigest: string;
   maxBytes: number;
+  beforePublish?: () => void;
 }
 
 export type BlobInput = Uint8Array | AsyncIterable<Uint8Array>;
@@ -43,7 +44,7 @@ export interface ArtifactStore {
   stat(key: string): Promise<BlobStat | undefined>;
   batchStat(keys: readonly string[]): Promise<Map<string, BlobStat>>;
   presign?(key: string, expiresInSeconds: number): Promise<string>;
-  delete(key: string): Promise<boolean>;
+  delete(key: string, beforeDelete?: () => void): Promise<boolean>;
 }
 
 interface BlobStat {
