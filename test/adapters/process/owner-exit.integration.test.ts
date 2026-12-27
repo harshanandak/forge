@@ -102,3 +102,37 @@ test("group supervision shares exit listeners and releases them after disposal",
   }
   expect(counts()).toEqual(before);
 }, 5000);
+
+test.skipIf(process.platform !== "linux")(
+  "a Node tunnel ends even when SIGKILL prevents owner cleanup",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-tunnel-"));
+    const marker = join(root, "tunnel");
+    try {
+      const result = spawnSync(
+        Bun.which("node")!,
+        [
+          join(import.meta.dirname, "owner-exit.fixture.ts"),
+          "parent",
+          root,
+          "SIGKILL",
+        ],
+        { timeout: 12000, killSignal: "SIGKILL", encoding: "utf8" },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.signal, result.stderr).toBe("SIGKILL");
+      const [pid] = JSON.parse(readFileSync(marker, "utf8")) as [
+        number,
+        string,
+      ];
+      expect(await waitUntilGone([pid])).toBe(true);
+    } finally {
+      if (existsSync(marker))
+        killOwned(
+          ...(JSON.parse(readFileSync(marker, "utf8")) as [number, string]),
+        );
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  20000,
+);
