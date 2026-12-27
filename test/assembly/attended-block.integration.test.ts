@@ -420,6 +420,11 @@ test.each([
   for (const op of ["block.check", "block.add"]) {
     const reply = await other.call(op, { path: "./vault" });
     expect(reply).toMatchObject({ error: { code: "INPUT_INVALID" } });
-    expect(JSON.stringify(reply)).toContain(why);
+    const shown = JSON.stringify(reply);
+    expect(shown).toContain(why);
+    expect(shown).toContain("block manifest of example.org/vault");
+    expect(shown.replaceAll("\\\\", "/")).not.toContain(
+      other.root.replaceAll("\\", "/"),
+    );
   }
 });
