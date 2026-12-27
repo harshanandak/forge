@@ -6,7 +6,7 @@ const job = (text: string, name = "linux") => ({
   text,
   link: "https://example.org/" + name,
 });
-test("six jobs report two failures once each, with links and main comparison", () => {
+test("six replayed jobs report two failures once each, with links and main comparison", () => {
   const jobs = ["linux", "windows", "mac", "linux2", "windows2", "mac2"].map(
     (name, i) =>
       job(
@@ -18,13 +18,39 @@ test("six jobs report two failures once each, with links and main comparison", (
         name,
       ),
   );
-  const groups = groupFailures(jobs, new Set(["reads"]));
+  const groups = groupFailures([...jobs, ...jobs], new Set(["reads"]));
   expect(groups.map((g) => [g.name, g.status])).toEqual([
     ["reads", "also on main"],
     ["writes", "new"],
   ]);
   for (const group of groups)
     expect(group.jobs).toEqual(jobs.map(({ name, link }) => ({ name, link })));
+});
+test("later snapshots add failures and distinct attempts still count toward ordering", () => {
+  const first = job("(fail) reads");
+  const later = job("(fail) reads\n(fail) writes");
+  const retry = { ...job("(fail) writes"), link: first.link + "/retry" };
+  const original = { name: first.name, link: first.link };
+  expect(groupFailures([first, later, first, retry])).toEqual([
+    {
+      name: "writes",
+      status: "",
+      jobs: [original, { name: retry.name, link: retry.link }],
+    },
+    { name: "reads", status: "", jobs: [original] },
+  ]);
+});
+test("job identity uses the full name even when display names truncate alike", () => {
+  const prefix = "x".repeat(160);
+  const first = job("(fail) reads", prefix + "1");
+  const second = { ...first, name: prefix + "2" };
+  const groups = groupFailures([first, second, first]);
+  expect(groups[0]!.jobs).toHaveLength(2);
+});
+test("unrecognised snapshots retain each error from the same job", () => {
+  expect(
+    groupFailures([job("error: disk"), job("fatal: boot")]).map((g) => g.name),
+  ).toEqual(["error: disk", "fatal: boot"]);
 });
 test("static checks normalize separators, sort by job count and retain locations", () => {
   const groups = groupFailures([
