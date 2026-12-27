@@ -24,6 +24,12 @@ export async function remoteAdmin(
   input: unknown,
   deps: RemoteDeps,
 ): Promise<unknown> {
+  if (
+    route === "devices" &&
+    process.platform !== "linux" &&
+    process.platform !== "win32"
+  )
+    throw invalid("Private file output requires Linux or Windows.");
   const args = object(input);
   function field(key: string) {
     const value = args?.[key];
@@ -83,13 +89,20 @@ export async function remoteAdmin(
       ...(body && { body: JSON.stringify(body) }),
     }).catch(() => undefined);
     const result = object(await response?.json().catch(() => undefined));
-    if (action === "devices" && !result)
+    const value = object(result?.value);
+    if (
+      action === "devices" &&
+      result?.ok !== false &&
+      (!response?.ok ||
+        result?.ok !== true ||
+        result.error !== undefined ||
+        !validId(value?.id))
+    )
       throw unavailable(
         "A token may have been created. Check GET /p/<project>/devices for the device and session, then run forge remote revoke with --id.",
       );
     if (!response?.ok || !result)
       throw unavailable("Admin request failed. Check host and credential.");
-    const value = object(result.value);
     if (result.ok !== true || result.error !== undefined || !value) throw bad();
     return value;
   }
@@ -218,8 +231,9 @@ export async function remoteAdmin(
     return revoke(id);
   }
   const out = field("out"),
-    device = field("device");
-  const { session, agent, harness, ttlMs } = args ?? {};
+    device = field("device"),
+    session = field("session");
+  const { agent, harness, ttlMs } = args ?? {};
   if (
     typeof ttlMs !== "number" ||
     !Number.isSafeInteger(ttlMs) ||
