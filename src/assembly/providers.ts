@@ -298,6 +298,7 @@ export const SNAPSHOT_TIMEOUT_MS: number =
   2 * (SNAPSHOT_HEAD_MS + processCleanupBudgetMs());
 /** An operation wrapping one snapshot also needs time to return its result. */
 export const SNAPSHOT_OPERATION_TIMEOUT_MS: number = SNAPSHOT_TIMEOUT_MS + 1000;
+export const DEVICE_PROJECT_STATE = "forge.device-project-state@1.0.0";
 export const ASSEMBLY_PROVIDES: readonly string[] = [
   "forge.device-files@1.0.0",
   "forge.cloud-login@1.0.0",
@@ -310,6 +311,7 @@ export const ASSEMBLY_PROVIDES: readonly string[] = [
   "forge.runner-output@1.0.0",
   "forge.project-state@1.0.0",
   "forge.project-state@2.0.0",
+  DEVICE_PROJECT_STATE,
   "forge.receipts@1.0.0",
   "forge.memory-search@1.0.0",
 ];

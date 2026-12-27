@@ -120,6 +120,7 @@ import {
   showReadTraceKey,
 } from "./read-trace.ts";
 import {
+  deviceProjectNamespace,
   operationWritesNamespace,
   selectStateNamespace,
 } from "./state-namespace.ts";
@@ -244,6 +245,7 @@ import {
 } from "./setup-cache.ts";
 import {
   ASSEMBLY_PROVIDES,
+  DEVICE_PROJECT_STATE,
   assemblyProvides,
   createAssemblyProviders,
   advisorySupervision,
@@ -1908,6 +1910,10 @@ async function assemble(
       const state = ["forge.state@1.0.0", "forge.state@2.0.0"].some(
         (provided) => interfaceSatisfies(provided, required.interface),
       );
+      const deviceProject = interfaceSatisfies(
+        DEVICE_PROJECT_STATE,
+        required.interface,
+      );
       if (
         !assemblyProvides(required.interface) ||
         (provider !== undefined && provider !== "core")
@@ -1931,6 +1937,15 @@ async function assemble(
           refuse(
             "PROVIDER_MISSING",
             `${op}: state writes require project or device context`,
+          );
+        if (
+          deviceProject &&
+          declaration.context !== "project" &&
+          declaration.context !== "leased"
+        )
+          refuse(
+            "PROVIDER_MISSING",
+            `${op}: ${required.interface} requires project context`,
           );
       }
     }
@@ -5100,7 +5115,12 @@ async function assemble(
                     operation.declaredOp,
                     scope.effects,
                   ) && !replayedIntent;
-                const projectWrite = context.variant !== "device" && write;
+                const deviceProject = interfaceSatisfies(
+                  DEVICE_PROJECT_STATE,
+                  binding.interface,
+                );
+                const onDevice = deviceProject || context.variant === "device";
+                const projectWrite = !onDevice && write;
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
                     retryInput: request.input,
@@ -5154,8 +5174,7 @@ async function assemble(
                   // Register ordinary project writes too, retaining their original lease context.
                   await opened.levels.project();
                 }
-                const storage =
-                  context.variant === "device" ? deviceState : projectState;
+                const storage = onDevice ? deviceState : projectState;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
                   write,
@@ -5224,7 +5243,9 @@ async function assemble(
                 }
                 const client = createStateClient({
                   owner,
-                  namespace,
+                  namespace: deviceProject
+                    ? deviceProjectNamespace(namespace, manifestRoot)
+                    : namespace,
                   context:
                     filing && context.variant === "device"
                       ? { ...context, actor: REPORT_ACTOR }

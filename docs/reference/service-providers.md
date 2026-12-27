@@ -142,6 +142,16 @@ files, excludes nothing implicitly, and rejects duplicate paths. It checks exact
 before and after capture and refuses drift or missing HEAD. The digest covers the
 selected bytes, not an atomic repository-wide snapshot; callers recheck before acting.
 
+## Project records on this device
+
+`forge.device-project-state@1.0.0` supplies the `forge.state@1` client over the device
+store. Every operation of a block that requires it must use project or leased context.
+Core derives the storage namespace from the block identity and the project id in
+`.forge/project.json`, so other blocks and other projects see nothing, while clones and
+worktrees of one project on a device share the records. Writes need the operation's
+`<noun>:write` effect. They are not project writes, so a project connected to Forge
+cloud allows them; the records are never synced, enrolled or sent to a server.
+
 ## Verified receipts
 
 `forge.receipts@1` exposes only `get(id)` and `supersededBy(id)`, returning verified `{ id, status, subject, checked }` evidence (`checked` lists each check name with its status), or `undefined` when absent. `supersededBy(id)` returns the newest verified receipt that supersedes the given one for the same subject and a shared check (the check gate's newest-applicable rule), or `undefined` when none does. Damaged receipts are refused; the backing namespace and writes are never exposed.
