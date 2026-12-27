@@ -1,0 +1,12 @@
+{
+  "name": "@example/hello-block",
+  "version": "1.0.0",
+  "private": true,
+  "files": [
+    "forge.block.json",
+    "docs.json",
+    "index.cjs",
+    "input.schema.json",
+    "output.schema.json"
+  ]
+}
