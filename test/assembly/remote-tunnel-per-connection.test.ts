@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import {
 import {
   credentialStore,
   openCloudFiles,
+  readBinding,
   resolveTarget,
 } from "../../src/assembly/cloud-profile.ts";
 import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
@@ -24,11 +26,18 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import {
+  approved,
+  bindingFor,
   clock,
+  credentialJson,
+  json,
+  network,
+  ORIGIN,
   OTHER_PROJECT_ID,
   PROJECT,
   PROJECT_ID,
   sandbox,
+  startBody,
   tokenFor,
 } from "./cloud-fixture.ts";
 
@@ -163,6 +172,35 @@ function world() {
           ...input,
         }),
       bindingPath,
+      root,
+      readIssue: async (expected: string) => {
+        const { origin } = readBinding(root)!;
+        const client = createCloudLeaseClient({
+          key: { origin, identity, project: PROJECT },
+          credentials: credentialStore(openCloudFiles(sb.home), { handles }),
+          now: clk.now,
+          http: {
+            origin,
+            project: PROJECT,
+            leaseHolder: () => Promise.reject(new Error("unused")),
+            leaseWrite: () => Promise.reject(new Error("unused")),
+            command: (token, call) => {
+              if (token !== expected || call.op !== "issue.show")
+                throw new Error("unexpected issue request");
+              return Promise.resolve({ kind: "ok", result: { id: "forge-1" } });
+            },
+          },
+        });
+        return client.command(
+          {
+            requestId: "req-1",
+            op: "issue.show",
+            input: { id: "forge-1" },
+            context: {},
+          },
+          (result) => JSON.stringify(result) === '{"id":"forge-1"}',
+        );
+      },
       readsAndWrites: async (token: string): Promise<boolean> => {
         const { origin } = JSON.parse(readFileSync(bindingPath, "utf8")) as {
           origin: string;
@@ -228,6 +266,7 @@ function world() {
   return {
     sb,
     savedOrigins,
+    handleCount: () => values.size,
     running,
     killed,
     lines,
@@ -521,6 +560,146 @@ test("a reconnect that cannot stop the earlier tunnel reports it, and the next o
 
 const ONE_TOKEN = tokenFor("1111111111111111");
 const TWO_TOKEN = tokenFor("2222222222222222");
+
+const direct = { url: "https://serve.example.test" };
+
+for (const action of ["disconnect", "reconnect"])
+  test(`a direct clone still reads an issue after another clone performs ${action}`, async () => {
+    const w = world();
+    try {
+      let current = ONE_TOKEN;
+      const one = w.checkout("one", PROJECT_ID, {
+        readStdin: () => Promise.resolve(current),
+      });
+      const two = w.checkout("two", PROJECT_ID, {
+        readStdin: () => Promise.resolve(ONE_TOKEN),
+      });
+      await one.connect(direct);
+      await two.connect(direct);
+      if (action === "reconnect") {
+        current = TWO_TOKEN;
+        await one.connect(direct);
+      }
+      const gone = await one.service.remoteDisconnect({});
+      expect(gone.tokenId).toBeUndefined();
+      await one.service.remoteDisconnect({});
+      expect(await two.readIssue(current)).toEqual({ id: "forge-1" });
+      const last = await two.service.remoteDisconnect({});
+      expect(last.tokenId).toBe(current.slice(4, 20));
+      expect(w.savedOrigins()).toEqual([]);
+      expect(w.handleCount()).toBe(0);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
+const checkoutsFile = (w: ReturnType<typeof world>) =>
+  join(w.sb.home, ".forge", "cloud", "connected-checkouts.json");
+
+test("a deleted clone and a clone moved to another server do not keep a login alive", async () => {
+  const w = world();
+  try {
+    const [one, two, three] = ["one", "two", "three"].map((name) =>
+      w.checkout(name, PROJECT_ID, {
+        readStdin: () => Promise.resolve(ONE_TOKEN),
+      }),
+    );
+    for (const clone of [one, two, three]) await clone!.connect(direct);
+    rmSync(two!.root, { recursive: true });
+    writeFileSync(
+      join(three!.root, ".forge", "cloud.json"),
+      JSON.stringify(bindingFor({ origin: "https://moved.example.test" })),
+    );
+    await one!.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a clone that logged in through the browser keeps its login when another clone disconnects", async () => {
+  const w = world();
+  try {
+    const net = network(
+      () => json(startBody()),
+      () => approved(credentialJson(clock().now())),
+    );
+    const one = w.checkout("one", PROJECT_ID, { fetch: net.fetch });
+    const two = w.checkout("two", PROJECT_ID);
+    await one.service.login({ origin: ORIGIN, project: PROJECT });
+    await two.connect({ url: ORIGIN });
+    await two.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([ORIGIN]);
+    await one.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("a clone of another project on the same server does not keep this project's login", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID);
+    const two = w.checkout("two", OTHER_PROJECT_ID);
+    await one.connect(direct);
+    await two.connect(direct);
+    const gone = await one.service.remoteDisconnect({});
+    expect(gone.tokenId).toBeDefined();
+    expect(w.savedOrigins()).toEqual([direct.url]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("an unreadable list of clones keeps the login, and the next connect repairs it", async () => {
+  const w = world();
+  try {
+    const one = w.checkout("one", PROJECT_ID, {
+      readStdin: () => Promise.resolve(ONE_TOKEN),
+    });
+    await one.connect(direct);
+    writeFileSync(checkoutsFile(w), "{");
+    await one.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([direct.url]);
+    await one.connect(direct);
+    await one.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+test("the saved logins file keeps the shape an older Forge reads, whatever the number of clones", async () => {
+  const w = world();
+  try {
+    for (const name of ["one", "two"])
+      await w
+        .checkout(name, PROJECT_ID, {
+          readStdin: () => Promise.resolve(ONE_TOKEN),
+        })
+        .connect(direct);
+    const saved = JSON.parse(
+      readFileSync(join(w.sb.home, ".forge/cloud/credentials.json"), "utf8"),
+    ) as { schema: number; entries: Record<string, object> };
+    expect(Object.keys(saved)).toEqual(["schema", "entries"]);
+    expect(Object.keys(saved.entries)).toEqual([
+      `${direct.url}|${PROJECT_ID}|${PROJECT}`,
+    ]);
+    expect(Object.keys(Object.values(saved.entries)[0]!).sort()).toEqual([
+      "device",
+      "expiresAt",
+      "id",
+      "identity",
+      "localDevice",
+      "origin",
+      "project",
+      "token",
+    ]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
 
 function twoCheckouts() {
   const w = world();
