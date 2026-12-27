@@ -119,7 +119,7 @@ export async function askMeshStatus(
   deps: MeshNodeDeps,
   signal: AbortSignal,
 ): Promise<MeshStatus> {
-  const limited = { limits: meshStatusLimits, ...deps };
+  const limited = { ...deps, limits: { ...meshStatusLimits, ...deps.limits } };
   const tried = peerRoutes(config, nodeId, limited).map(
     ({ kind }) => routeNames[kind] ?? kind,
   );
