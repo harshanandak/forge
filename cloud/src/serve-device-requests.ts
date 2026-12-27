@@ -28,6 +28,22 @@ const canonical = (value: unknown, bytes: number): value is string => {
   const decoded = Buffer.from(value, "base64url");
   return decoded.length === bytes && decoded.toString("base64url") === value;
 };
+const FIELD_PRIME = 2n ** 255n - 19n;
+const ORDER_EIGHT_Y =
+  0x7a03ac9277fdc74ec6cc392cfa53202a0f67100d760b3cba4fd84d3d706a17c7n;
+const SMALL_ORDER_Y = new Set([
+  0n,
+  1n,
+  FIELD_PRIME - 1n,
+  ORDER_EIGHT_Y,
+  FIELD_PRIME - ORDER_EIGHT_Y,
+]);
+const strongKey = (value: unknown): value is string => {
+  if (!canonical(value, 32)) return false;
+  const bytes = Buffer.from(value, "base64url").reverse();
+  const y = BigInt.asUintN(255, BigInt(`0x${bytes.toString("hex")}`));
+  return y < FIELD_PRIME && !SMALL_ORDER_Y.has(y);
+};
 const fingerprintOf = (publicKey: string) =>
   createHash("sha256")
     .update(Buffer.from(publicKey, "base64url"))
@@ -54,7 +70,7 @@ export function requestDevice(
   )
     throw fail("INPUT_INVALID", "Device request has unknown fields");
   const { publicKey, agent = null, harness = null, ...labels } = input;
-  if (!canonical(publicKey, 32))
+  if (!strongKey(publicKey))
     throw fail("INPUT_INVALID", "publicKey must be a base64url Ed25519 key");
   if (
     ![labels.device, labels.name, labels.requester, labels.session].every(
@@ -83,11 +99,7 @@ export function requestDevice(
 function proven(project: string, input: unknown) {
   if (!record(input) || Object.keys(input).length !== 3) refuse();
   const { id, publicKey, signature } = input;
-  if (
-    !canonical(id, 32) ||
-    !canonical(publicKey, 32) ||
-    !canonical(signature, 64)
-  )
+  if (!canonical(id, 32) || !strongKey(publicKey) || !canonical(signature, 64))
     refuse();
   let valid = false;
   try {
