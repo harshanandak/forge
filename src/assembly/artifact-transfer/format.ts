@@ -41,6 +41,9 @@ export function readRequest(
   return { asked: { namespace, project, digest }, position: Number(position) };
 }
 
+export const isArtifactRequest = (bytes: Uint8Array): boolean =>
+  Buffer.from(bytes.subarray(0, FORMAT.length + 1)).toString() === `${FORMAT} `;
+
 const reply = (line: string, piece: Uint8Array) =>
   Buffer.concat([Buffer.from(`${FORMAT} ${line}\n`), piece]);
 
