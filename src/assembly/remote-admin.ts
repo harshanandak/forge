@@ -120,6 +120,16 @@ export async function remoteAdmin(
           "Project changed during dump. Retry in a new folder.",
         );
     }
+    if (!response?.ok || !result) {
+      if (route === "dump")
+        throw unavailable(
+          "Dump interrupted. The server was only read. Discard the folder marked .incomplete and retry in a new folder.",
+        );
+      if (route === "restore" && action === "status")
+        throw unavailable(
+          "Could not check target status. No restore pages were sent. Local pages are unchanged.",
+        );
+    }
     const value = object(result?.value);
     if (
       action === "devices" &&
