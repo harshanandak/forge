@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import {
   createNodeSyncSocketFactory,
   probeSyncRefusal,
@@ -102,11 +103,11 @@ test.each([
   "a socket refused with 401 reports %s",
   async (_name, body, refusal) => {
     const server = createServer();
-    let attempts = 0;
+    const sockets: Duplex[] = [];
     server.on("upgrade", (_request, socket) => {
-      attempts += 1;
+      sockets.push(socket);
       const head = "HTTP/1.1 401 Unauthorized\r\nContent-Length: ";
-      if (body === undefined && attempts === 1) socket.destroy();
+      if (body === undefined && sockets.length === 1) socket.destroy();
       else if (body === undefined) socket.write(`${head}100\r\n\r\n{`);
       else socket.end(`${head}${Buffer.byteLength(body)}\r\n\r\n${body}`);
     });
@@ -124,7 +125,7 @@ test.each([
       expect(closed).toMatchObject({ code: 1006 });
       expect((closed as { refusal?: unknown }).refusal).toEqual(refusal);
     } finally {
-      server.closeAllConnections();
+      for (const socket of sockets) socket.destroy();
       server.close();
       await once(server, "close").catch(() => undefined);
     }
