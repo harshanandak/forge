@@ -985,7 +985,10 @@ test("inspecting the credential folder verifies it but never rewrites its permis
     const host = (acl: string) => () => ({
       sid: "S-1",
       owner: () => "S-1",
-      read: () => (calls.push("read"), acl),
+      read: (path: string) => {
+        calls.push("read");
+        return path === join(s.home, ".forge") ? "D:P(A;OICI;FA;;;S-1)" : acl;
+      },
       protect: () => void calls.push("protect"),
     });
     const bound = cloudBinding(s.root, s.home, host("D:P(A;OICI;FA;;;S-1)"));
@@ -993,5 +996,8 @@ test("inspecting the credential folder verifies it but never rewrites its permis
     const got = refusal(() =>
       cloudBinding(s.root, s.home, host("D:(A;;FA;;;WD)")),
     );
-    expect([got?.code, calls]).toEqual(["ACCOUNT_INTEGRITY", ["read", "read"]]);
+    expect([got?.code, calls]).toEqual([
+      "ACCOUNT_INTEGRITY",
+      Array(4).fill("read"),
+    ]);
   }));

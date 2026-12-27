@@ -82,8 +82,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/state-namespace.js",
-    from: "return `~copy/report/${hex}`;",
-    to: "return id;",
+    from: "return id;",
+    to: 'return "forge/report";',
     mode: "report-namespace",
     fixture: "review-two",
     evidence: "packed report probe exposed legacy report sentinel",

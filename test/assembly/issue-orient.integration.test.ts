@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,8 +9,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import { join } from "node:path";
 import {
   createAssembly,
   localCall,
@@ -21,14 +19,15 @@ import {
 import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createProjectContextResources } from "../../src/assembly/context-resources.ts";
 import { runCli } from "../../src/surface/cli.ts";
-import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
-import { relay } from "../fixtures/owner-approval.ts";
+import { serveShipped } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 
 let assembly: Assembly;
 let root: string;
 let device: string;
+let release: (() => void) | undefined;
 
 type Envelope = {
   ok: boolean;
@@ -70,32 +69,12 @@ async function created(input: object): Promise<string> {
   return issue.result?.id as string;
 }
 
-const repo = resolve(import.meta.dirname, "../..");
-
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
   device = mkdtempSync(join(tmpdir(), "forge-issue-orient-device-"));
-  const stageWork = async (folder: string) => {
-    const block = join(root, "blocks", folder);
-    cpSync(join(repo, "src/blocks/work"), block, {
-      recursive: true,
-      filter: (path) => !path.endsWith(".cts"),
-    });
-    const source = readFileSync(
-      join(repo, "src/blocks/work/entry.cts"),
-      "utf8",
-    );
-    writeFileSync(
-      join(block, "entry.cjs"),
-      await inlineWorkPrimitives(
-        new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-        join(repo, "src/blocks/work/record-primitives.ts"),
-      ),
-    );
-  };
-  await stageWork("work");
-  await stageWork("work-alpha");
-  await stageWork("work-beta");
+  release = serveShipped({
+    "forge/work": await stageWork(join(root, "builtins", "work")),
+  });
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -103,11 +82,11 @@ beforeAll(async () => {
       schemaVersion: "forge.config/1",
       blocks: {
         work: {
-          source: { path: "./blocks/work" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
         },
         alpha: {
-          source: { path: "./blocks/work-alpha" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
           rename: {
             issue: "alpha",
@@ -117,7 +96,7 @@ beforeAll(async () => {
           config: { idPrefix: "alpha" },
         },
         beta: {
-          source: { path: "./blocks/work-beta" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
           rename: {
             issue: "beta",
@@ -134,30 +113,11 @@ beforeAll(async () => {
     root,
     deviceRoot: device,
   });
-  const digest = (await forge(["block", "check", "./blocks/work"])).result
-    ?.digest as string;
-  const approve = (op: string, input: Record<string, unknown>) =>
-    relay(
-      (nextOp, nextInput) =>
-        dispatch(assembly.catalog, nextOp, nextInput, localCall(assembly)),
-      op,
-      input,
-    );
-  expect((await approve("block.admit", { digest })).ok).toBe(true);
-  const granted = await approve("config.grant", {
-    digest,
-    effects: [
-      "issue:write",
-      "external:process",
-      "external:network",
-      "environment:read",
-    ],
-  });
-  expect(granted.ok).toBe(true);
 }, 60_000);
 
 afterAll(async () => {
   await assembly.close();
+  release?.();
   rmSync(root, { recursive: true, force: true });
   rmSync(device, { recursive: true, force: true });
 }, 30_000);

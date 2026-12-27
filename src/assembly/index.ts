@@ -25,6 +25,7 @@ import {
   type Enforcer,
   type LawsReport,
   schemaDeclares,
+  type RemoveBlockResult,
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
@@ -39,11 +40,7 @@ import { describeConfigFormat } from "./config-format.ts";
 import { parsePointer } from "../core/config/pointer.ts";
 import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
-import {
-  Catalog,
-  captureInstalledBlock,
-  type CapturedBlock,
-} from "../core/catalog/index.ts";
+import { Catalog, type CapturedBlock } from "../core/catalog/index.ts";
 import {
   DEFAULT_RUNTIME_LIMITS,
   Runtime,
@@ -168,7 +165,9 @@ import {
 import {
   blockCapture,
   blockSourceMissing,
+  captureOutsideBlock,
   captureShippedBlock,
+  refusedDigest,
   resolveBlock,
   resolveConfiguredBlock,
   sourceFor,
@@ -1321,10 +1320,7 @@ async function assemble(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   )
-                : captureInstalledBlock(
-                    resolveConfiguredBlock(root, source),
-                    blockCapture,
-                  );
+                : captureOutsideBlock(root, source);
             reusable?.set(key, found);
           } catch (error) {
             found = {
@@ -1541,6 +1537,16 @@ async function assemble(
       }),
       values: show.effective.values,
     };
+  }
+  async function removeBlock(
+    call: CallScope,
+    handler: (input: unknown) => unknown,
+    input: Record<string, unknown>,
+  ) {
+    const { keptAfterRemoval } = await import("./block-remove.ts");
+    const removed = handler(input) as RemoveBlockResult;
+    const capture = (source: BlockSource) => call.captured(source);
+    return { ...removed, kept: keptAfterRemoval(removed.source, capture) };
   }
   function mcpConfig(call: CallScope): ShowResult {
     let show: ShowResult;
@@ -2088,6 +2094,7 @@ async function assemble(
       }
     };
     let unreadableBlock: string | undefined;
+    const refused = new Set<string>();
     for (const [name, instance] of Object.entries(document.blocks)) {
       if (instance.enabled === false) continue;
       try {
@@ -2110,7 +2117,14 @@ async function assemble(
           if (!names.includes(name))
             nounOwners.set(exposed, [...names, name].sort());
         }
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "NAME_RESERVED"
+        ) {
+          refused.add(name);
+          continue;
+        }
         const manifest = readDeclaredManifest(root, instance.source);
         if (manifest) {
           registerPaths(
@@ -2148,7 +2162,8 @@ async function assemble(
       };
     for (const [noun, reserved] of reportReservations) {
       const names = [...reserved].filter(
-        (name) => document.blocks[name]?.enabled !== false,
+        (name) =>
+          document.blocks[name]?.enabled !== false && !refused.has(name),
       );
       if (names.length)
         nounOwners.set(noun, [
@@ -3124,7 +3139,8 @@ async function assemble(
           if (
             request.dryRun &&
             entry.declaration.effects.length &&
-            request.op !== "project.up"
+            request.op !== "project.up" &&
+            request.op !== "block.remove"
           )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
@@ -3400,7 +3416,13 @@ async function assemble(
             if (request.op === "config.show" || request.op === "laws.check")
               await ensureTrust(false);
             checkCancellation(signal);
-            const handled = configHandler(request.input);
+            const handled =
+              request.op === "block.remove"
+                ? await removeBlock(call, configHandler, {
+                    ...input,
+                    dryRun: request.dryRun === true || input.dryRun === true,
+                  })
+                : configHandler(request.input);
             const deviceOnly = !call.inProject && !record(handled)?.configured;
             const current =
               request.op === "config.show" && !(input.invocation && deviceOnly)
@@ -3768,7 +3790,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureInstalledBlock(folder, blockCapture);
+                : captureOutsideBlock(root, source, folder);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -3955,9 +3977,12 @@ async function assemble(
           if (request.op === "block.admit" || request.op === "config.grant") {
             await ensureTrust(false);
             const digest = String(input.digest);
-            const candidates = [...snapshot(call).blocks.values()].filter(
+            const current = snapshot(call);
+            const candidates = [...current.blocks.values()].filter(
               (block) => block.digest === digest,
             );
+            const refused = refusedDigest(root, current.unavailable, digest);
+            if (refused) throw new ForgeFailure(refused);
             if (!candidates.length)
               refuse(
                 "NOT_FOUND",

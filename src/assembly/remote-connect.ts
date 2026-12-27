@@ -9,7 +9,10 @@ import { lookup } from "node:dns/promises";
 import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import {
+  nodeDeviceIdentity,
+  type DeviceFileChecks,
+} from "../adapters/fs/device-identity.ts";
 import {
   entryKind,
   listBoundedEntries,
@@ -175,10 +178,7 @@ export interface RemoteDeps {
   readonly fetch?: CloudFetch;
   readonly now?: () => number;
   readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
-  readonly security?: {
-    directory(path: string, created?: boolean): void;
-    file(path: string): void;
-  };
+  readonly security?: DeviceFileChecks;
   readonly process?: ProcessPort;
   readonly platform?: NodeJS.Platform;
   readonly handles?: ForgeHandleStore | Unavailable;

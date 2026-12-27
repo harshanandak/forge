@@ -39,7 +39,9 @@ it in the packed journey. Replace `hello.say` with your declared operation name.
 ## Manifest fields
 
 `schemaVersion: forge.block/1` selects the manifest contract. `id` is
-`publisher/name`; replace `example.org/hello` with your own identity. `version`
+`publisher/name`; replace `example.org/hello` with your own identity. Publishers
+such as `forge`, `forge.tools` and `dev.forge` are reserved for the blocks Forge
+ships: using one, even for a copy of a shipped block, returns `NAME_RESERVED`. `version`
 is a semantic version. `authorAbi: forge.author/v2` and
 `profile: trusted-action/v2` select the current handler contract.
 `entry` names the self-contained CommonJS file; it cannot require dependencies.
@@ -216,6 +218,14 @@ the result as `storageApproved`.
 Run `npx forge block withdraw <block id>` to remove that approval without a prompt.
 State, admission, grants, other devices and any hosted approval are unaffected.
 Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
+
+## Remove a block
+
+`npx forge block remove <name>` takes the custom block under that key out of
+`.forge/config.yaml`, even when its files are missing. It is refused while another
+block, a value or a law names it. `--dry-run` shows the change; pass its
+`previousRevision` as `--expect-revision` to refuse a file edited in between. Files,
+records and approvals stay; `kept` lists them. Over MCP, set `mcp.expose: [block.remove]`.
 
 ## Check it as a package
 

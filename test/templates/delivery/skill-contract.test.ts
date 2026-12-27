@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,6 +16,7 @@ import {
 } from "../../../src/assembly/index.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { GENERATED_MARKER } from "../../../src/surface/skills.ts";
+import { serveListed } from "../../support/shipped-blocks.ts";
 import {
   bytes,
   checkBudgets,
@@ -72,7 +72,12 @@ function invoke(assembly: Assembly, op: string, input: object = {}) {
 
 test("delivery skill contracts: shape, links, rules, budgets, lint and mirrors", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-skill-contract-"));
+  let release = () => {};
   try {
+    release = serveListed(
+      ["accounts", "work", "memory", "check", "agent"],
+      join(root, "builtins"),
+    );
     mkdirSync(join(root, ".forge"));
     writeFileSync(
       join(root, "package.json"),
@@ -98,23 +103,6 @@ test("delivery skill contracts: shape, links, rules, budgets, lint and mirrors",
         ).toMatchObject({ ok: true });
       };
       await call("template.import", { template: "delivery" });
-      for (const name of ["accounts", "work", "memory", "check", "agent"]) {
-        const target = join(root, "blocks", name);
-        cpSync(join(repo, "src/blocks", name), target, { recursive: true });
-        const { entry } = JSON.parse(
-          readFileSync(join(target, "forge.block.json"), "utf8"),
-        ) as { entry: string };
-        writeFileSync(join(target, entry), "module.exports={};");
-        await call("config.apply", {
-          patch: [
-            {
-              op: "set",
-              path: `/blocks/${name}/source`,
-              value: { path: `./blocks/${name}` },
-            },
-          ],
-        });
-      }
       await call("config.apply", {
         patch: [
           {
@@ -180,6 +168,7 @@ test("delivery skill contracts: shape, links, rules, budgets, lint and mirrors",
       await assembly.close();
     }
   } finally {
+    release();
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);

@@ -177,6 +177,7 @@ test.each(["login", "logout"] as const)(
         wait: (ms, signal) => clk.wait(ms, signal),
         progress: () => {},
         security: {
+          parent: () => undefined,
           directory: () => {},
           file(path) {
             if (basename(path) !== CREDENTIAL_FILE || read(path) === before)
@@ -253,6 +254,7 @@ test.each(["binding change", "cancellation"] as const)(
       const result = serviceFor(sb, {
         signal: abort.signal,
         security: {
+          parent: () => undefined,
           directory: () => {},
           file(path) {
             if (

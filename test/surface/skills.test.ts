@@ -43,9 +43,18 @@ import {
   renderTemplateSkill,
 } from "../../src/surface/skills.ts";
 import { candidate } from "./fixtures/catalog.ts";
+import {
+  publishAs,
+  serveListed,
+  stageListed,
+} from "../support/shipped-blocks.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
-const allBlocks = ["accounts", "agent", "check", "memory", "project", "work"];
+const shippedBlocks = ["accounts", "agent", "check", "memory", "work"];
+const allBlocks: Selection = {
+  shipped: shippedBlocks,
+  outside: [{ name: "project", admit: true }],
+};
 
 function operationSection(text: string, op: string): string {
   const sections = text.split("\n## ").slice(1);
@@ -77,10 +86,11 @@ function skillCalls(text: string, op: string) {
 test("every generated operation retains its own calling facts and issue has 1024 bytes of headroom", async () => {
   await withSharedProject((assembly) => {
     const catalog = assembly.catalog.list();
-    for (const name of allBlocks)
-      expect(
-        catalog.some((c) => c.admitted && c.blockId === `forge/${name}`),
-      ).toBe(true);
+    for (const id of [
+      ...shippedBlocks.map((name) => `forge/${name}`),
+      "acme/project",
+    ])
+      expect(catalog.some((c) => c.admitted && c.blockId === id)).toBe(true);
     const skills = renderSkills(catalog);
     console.table(
       skills.map(({ noun, text }) => ({
@@ -279,22 +289,39 @@ async function forge(assembly: Assembly, argv: readonly string[]) {
   return JSON.parse(text) as { ok: boolean; result?: unknown };
 }
 
-async function buildProject(
-  admit: readonly string[] = ["work", "memory"],
-): Promise<{ assembly: Assembly; root: string }> {
+interface Project {
+  readonly assembly: Assembly;
+  readonly root: string;
+  close(): Promise<void>;
+}
+
+interface Selection {
+  readonly shipped?: readonly string[];
+  readonly outside?: readonly { name: string; admit: boolean }[];
+}
+
+async function buildProject({
+  shipped = ["work", "memory"],
+  outside = [],
+}: Selection = {}): Promise<Project> {
   const root = mkdtempSync(join(tmpdir(), "forge-skills-"));
+  let release = () => {};
   try {
+    release = serveListed(shipped, join(root, "builtins"));
     const blocks: Record<string, unknown> = {};
-    for (const name of new Set(["work", "memory", ...admit])) {
+    for (const name of shipped)
+      blocks[name] = {
+        source: { builtin: `forge/${name}` },
+        ...(name === "check" ? { config: { commands: {} } } : {}),
+      };
+    for (const { name } of outside) {
       const target = join(root, "blocks", name);
-      cpSync(join(repo, "src/blocks", name), target, { recursive: true });
-      const { entry } = JSON.parse(
-        readFileSync(join(target, "forge.block.json"), "utf8"),
-      ) as { entry: string };
-      writeFileSync(join(target, entry), "module.exports={};");
+      if (name === "hello")
+        cpSync(join(repo, "examples/hello-block"), target, { recursive: true });
+      else publishAs(`acme/${name}`, stageListed(name, target));
       blocks[name] = {
         source: { path: `./blocks/${name}` },
-        ...(name === "check" ? { config: { commands: {} } } : {}),
+        ...(name === "project" ? { rename: { project: "workspace" } } : {}),
       };
     }
     mkdirSync(join(root, ".forge"));
@@ -308,7 +335,7 @@ async function buildProject(
     });
     try {
       const call = localCall(assembly);
-      for (const name of admit) {
+      for (const { name } of outside.filter((block) => block.admit)) {
         const checked = await dispatch(
           assembly.catalog,
           "block.check",
@@ -332,8 +359,20 @@ async function buildProject(
       await assembly.close();
       throw error;
     }
-    return { assembly, root };
+    return {
+      assembly,
+      root,
+      async close() {
+        try {
+          await assembly.close();
+        } finally {
+          release();
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+    };
   } catch (error) {
+    release();
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
@@ -341,46 +380,30 @@ async function buildProject(
 
 async function withProject(
   run: (assembly: Assembly, root: string) => Promise<void> | void,
-  admit: readonly string[] = ["work", "memory"],
+  selection?: Selection,
 ): Promise<void> {
-  const { assembly, root } = await buildProject(admit);
+  const project = await buildProject(selection);
   try {
-    await run(assembly, root);
+    await run(project.assembly, project.root);
   } finally {
-    try {
-      await assembly.close();
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await project.close();
   }
 }
 
-const sharedProjects = new Map<string, { assembly: Assembly; root: string }>();
-
-async function sharedProject(
-  admit: readonly string[] = ["work", "memory"],
-): Promise<{ assembly: Assembly; root: string }> {
-  const key = [...admit].sort().join(",");
-  const cached = sharedProjects.get(key);
-  if (cached !== undefined) return cached;
-  const built = await buildProject(admit);
-  sharedProjects.set(key, built);
-  return built;
-}
+const sharedProjects = new Map<string, Project>();
 
 async function withSharedProject(
   run: (assembly: Assembly, root: string) => Promise<void> | void,
-  admit: readonly string[] = ["work", "memory"],
+  selection?: Selection,
 ): Promise<void> {
-  const { assembly, root } = await sharedProject(admit);
-  await run(assembly, root);
+  const key = JSON.stringify(selection ?? {});
+  const project = sharedProjects.get(key) ?? (await buildProject(selection));
+  sharedProjects.set(key, project);
+  await run(project.assembly, project.root);
 }
 
 afterAll(async () => {
-  for (const built of sharedProjects.values()) {
-    await built.assembly.close();
-    rmSync(built.root, { recursive: true, force: true });
-  }
+  for (const project of sharedProjects.values()) await project.close();
 });
 
 test("skills.sync writes one linted skill per block noun, deterministically, from CLI and catalog.call", async () => {
@@ -443,41 +466,46 @@ test("skills.sync writes one linted skill per block noun, deterministically, fro
 }, 30_000);
 
 test("a fresh assembly loads persisted admission only when syncing skills", async () => {
-  await withProject(async (_assembly, root) => {
-    const reopened = await createAssembly({
-      root,
-      deviceRoot: join(root, "device"),
-    });
-    try {
-      expect(
-        reopened.catalog.list().find((entry) => entry.op === "memory.add")
-          ?.admitted,
-      ).toBe(false);
-      expect(await forge(reopened, ["skills", "sync"])).toMatchObject({
-        ok: true,
-        result: {
-          written: [
-            ".agents/skills/attempt/SKILL.md",
-            ".agents/skills/attempt/reference.md",
-            ".agents/skills/decision/SKILL.md",
-            ".agents/skills/decision/reference.md",
-            ".agents/skills/issue/SKILL.md",
-            ".agents/skills/issue/reference.md",
-            ".agents/skills/lane/SKILL.md",
-            ".agents/skills/lane/reference.md",
-            ".agents/skills/memory/SKILL.md",
-            ".agents/skills/memory/reference.md",
-          ],
-        },
+  await withProject(
+    async (_assembly, root) => {
+      const reopened = await createAssembly({
+        root,
+        deviceRoot: join(root, "device"),
       });
-      expect(
-        reopened.catalog.list().find((entry) => entry.op === "memory.add")
-          ?.admitted,
-      ).toBe(true);
-    } finally {
-      await reopened.close();
-    }
-  });
+      try {
+        expect(
+          reopened.catalog.list().find((entry) => entry.op === "hello.say")
+            ?.admitted,
+        ).toBe(false);
+        expect(await forge(reopened, ["skills", "sync"])).toMatchObject({
+          ok: true,
+          result: {
+            written: [
+              ".agents/skills/attempt/SKILL.md",
+              ".agents/skills/attempt/reference.md",
+              ".agents/skills/decision/SKILL.md",
+              ".agents/skills/decision/reference.md",
+              ".agents/skills/hello/SKILL.md",
+              ".agents/skills/hello/reference.md",
+              ".agents/skills/issue/SKILL.md",
+              ".agents/skills/issue/reference.md",
+              ".agents/skills/lane/SKILL.md",
+              ".agents/skills/lane/reference.md",
+              ".agents/skills/memory/SKILL.md",
+              ".agents/skills/memory/reference.md",
+            ],
+          },
+        });
+        expect(
+          reopened.catalog.list().find((entry) => entry.op === "hello.say")
+            ?.admitted,
+        ).toBe(true);
+      } finally {
+        await reopened.close();
+      }
+    },
+    { outside: [{ name: "hello", admit: true }] },
+  );
 }, 30_000);
 
 test("the generated issue skill lists the resolved issue.create input fields within the size limit", async () => {
@@ -533,7 +561,7 @@ test("an enabled but unadmitted block gets no skill and none of its text reaches
     async (assembly, root) => {
       const catalog = assembly.catalog.list();
       const hidden = catalog.filter((c) => !c.admitted);
-      expect(hidden.map((c) => c.op)).toContain("memory.add");
+      expect(hidden.map((c) => c.op)).toEqual(["hello.say"]);
       const sync = await forge(assembly, ["skills", "sync"]);
       expect(sync).toMatchObject({
         ok: true,
@@ -541,10 +569,14 @@ test("an enabled but unadmitted block gets no skill and none of its text reaches
           written: [
             ".agents/skills/attempt/SKILL.md",
             ".agents/skills/attempt/reference.md",
+            ".agents/skills/decision/SKILL.md",
+            ".agents/skills/decision/reference.md",
             ".agents/skills/issue/SKILL.md",
             ".agents/skills/issue/reference.md",
             ".agents/skills/lane/SKILL.md",
             ".agents/skills/lane/reference.md",
+            ".agents/skills/memory/SKILL.md",
+            ".agents/skills/memory/reference.md",
           ],
         },
       });
@@ -552,14 +584,13 @@ test("an enabled but unadmitted block gets no skill and none of its text reaches
         join(root, ".agents/skills/issue/SKILL.md"),
         "utf8",
       );
-      for (const noun of ["decision", "memory"])
-        expect(existsSync(join(root, `.agents/skills/${noun}`))).toBe(false);
+      expect(existsSync(join(root, ".agents/skills/hello"))).toBe(false);
       for (const c of hidden) {
         expect(text).not.toContain(c.op);
         expect(text).not.toContain(c.docs.summary);
       }
     },
-    ["work"],
+    { outside: [{ name: "hello", admit: false }] },
   );
 }, 30_000);
 

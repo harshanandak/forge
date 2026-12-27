@@ -1,14 +1,14 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
-  "test/assembly/artifact-store/block.integration.test.ts":
-    "Launches selected Node to kill a put before it publishes.",
+  "test/tools/internal-canary/report.test.ts":
+    "Loads the canary acceptance script, which starts Node.",
+  "test/tools/internal-canary/run.integration.test.ts":
+    "Runs the canary acceptance script with Node.",
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
-  "test/structure/block-package.integration.test.ts":
-    "Packs every optional block with Node and npm.",
-  "test/tools/check-block-package.integration.test.ts":
-    "Packs changed copies of the example block with Node and npm.",
+  "test/assembly/artifact-store/block.integration.test.ts":
+    "Launches selected Node to kill a put before it publishes.",
   "test/assembly/status.integration.test.ts":
     "Checks local project status under Node.",
   "test/assembly/laws-check-contention.integration.test.ts":
@@ -23,6 +23,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Checks verified data exchange and stream cleanup in a Node process.",
   "test/assembly/mesh-node.integration.test.ts":
     "Checks configured device routes and the loopback listener in a Node process.",
+  "test/structure/block-package.integration.test.ts":
+    "Packs every optional block with Node and npm.",
+  "test/tools/check-block-package.integration.test.ts":
+    "Packs changed copies of the example block with Node and npm.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":

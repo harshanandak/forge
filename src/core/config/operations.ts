@@ -43,6 +43,13 @@ export function createConfigOperations(
         expectRevision: text(i, "expectRevision"),
       }),
     ),
+    "block.remove": op((i) =>
+      config.removeBlock({
+        name: text(i, "name"),
+        dryRun: i.dryRun === true,
+        ...revision(i),
+      }),
+    ),
     "laws.check": op(() => laws.check()),
     "template.list": op(() => templates.list()),
     "template.show": op((i) =>
