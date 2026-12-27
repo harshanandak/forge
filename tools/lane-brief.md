@@ -48,6 +48,7 @@ Rules:
   the slice small; prefer narrowing or deleting code to adding machinery.
 - Before filing unrelated findings, search open issue titles for the same symptom;
   comment on an existing issue rather than duplicating it. Do not fix them here.
+- For failed checks, follow the [flake and load rule](../templates/delivery/skills/forge-review/SKILL.md#red-checks).
 - Follow the PR-size and review-round rules in `CODING_STANDARDS.md`, Documents
   and reviews. The lane brief must state a hard cap; report any overage and split.
 - Everything added must work through CLI and JSON.

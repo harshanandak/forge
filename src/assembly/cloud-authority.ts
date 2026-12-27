@@ -387,11 +387,7 @@ export async function selectCloud(
   }
   if (route !== "cloud") throw route;
   // Only stop may forward a dry run, and its original flag must reach the cloud.
-  if (request.dryRun === true && declared !== "lane.stop")
-    throw fail(
-      "UNAVAILABLE",
-      "This profile has no dry-run execution contract.",
-    );
+  if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
   const isMemory = block.manifest.id === MEMORY_BLOCK;

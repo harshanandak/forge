@@ -91,11 +91,11 @@ const noLease = (number: number): ForgeError => ({
   retry: "reconcile_first",
   lease: { subject: "issue:work-" + number },
 });
-const missing: ForgeError = {
+const missing = (alias: string): ForgeError => ({
   code: "NOT_FOUND",
-  message: "Issue was not found",
+  message: `Issue ${alias}-999 was not found`,
   retry: "never",
-};
+});
 const historyFull: ForgeError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
@@ -212,14 +212,10 @@ function checkDecisions(image: V3Image, expected = image) {
   for (const alias of probeAliases(expected)) {
     const accepted = allows(expected, alias);
     expect(decide(image, alias + "-999"), alias).toEqual(
-      refused(accepted ? missing : prefixError),
+      refused(accepted ? missing(alias) : prefixError),
     );
     expect(claim(image, alias + "-999"), alias).toEqual(
-      refused(
-        accepted
-          ? { ...missing, message: "Issue forge-999 was not found" }
-          : prefixError,
-      ),
+      refused(accepted ? missing("forge") : prefixError),
     );
   }
 }
@@ -666,7 +662,7 @@ test(
         const image = cold(f);
         expect(oracle(image, "old")).toBe(false);
         expect(oracle(image, "still")).toBe(true);
-        expect(decide(image, "still-999")).toEqual(refused(missing));
+        expect(decide(image, "still-999")).toEqual(refused(missing("still")));
       }
       const effects = f.observeEffects();
       for (const { call, reply } of replies)
@@ -719,7 +715,9 @@ async function wireDecisions(f: Fixture, phase: string) {
     const reply = await typed(f, updateCall(alias + "-999", phase + "-" + i));
     expectTypedReply(
       reply,
-      allows(image, alias) ? { status: 404, exit: 3, error: missing } : absent,
+      allows(image, alias)
+        ? { status: 404, exit: 3, error: missing(alias) }
+        : absent,
     );
   }
 }
@@ -998,7 +996,7 @@ test(
     const reloadedOpen = cold(accepted);
     expect(viewV3(reloadedOpen)).toEqual(viewV3(open));
     expect(oracle(reloadedOpen, "new")).toBe(true);
-    expect(decide(reloadedOpen, "new-999")).toEqual(refused(missing));
+    expect(decide(reloadedOpen, "new-999")).toEqual(refused(missing("new")));
     checkDecisions(open, reloadedOpen);
 
     const image = cold(full);

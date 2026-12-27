@@ -2895,7 +2895,10 @@ for (const fault of [
       if (fault === "snapshot error" || fault === "receipt metadata") {
         editProjection(data, "outcome", entry!.key, (body) =>
           fault === "snapshot error"
-            ? body.replace("Issue was not found", "Issue was not FOUND")
+            ? body.replace(
+                "Issue forge-9 was not found",
+                "Issue forge-9 was not FOUND",
+              )
             : body.replace(`"retryUntil":${E1}`, `"retryUntil":${E1 + 1}`),
         );
       } else if (fault === "refusal digest") {

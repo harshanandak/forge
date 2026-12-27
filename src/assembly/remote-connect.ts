@@ -27,7 +27,7 @@ import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { validateWithSchema } from "../contract/schema.ts";
-import type { CloudFetch } from "../adapters/http/index.ts";
+import type { CloudFetch } from "../ports/cloud-http.ts";
 import type {
   RemoteConnectResult,
   RemoteDisconnectResult,

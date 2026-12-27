@@ -259,3 +259,22 @@ test("JSON and multipart token requests do not burn a valid code", async () => {
   }
   expect((await f.exchange(code)).status).toBe(200);
 }, 30_000);
+
+for (const [method, type] of [
+  ["PUT", "application/x-www-form-urlencoded"],
+  ["POST", "application/json"],
+] as const)
+  test(`token cancels an unread ${method} ${type} body`, async () => {
+    const api = createOAuthAdapter(createOAuthHarness().options);
+    const cancel = mock(() => {});
+    const response = await api.token(
+      new Request(`${issuer}/oauth/token`, {
+        method,
+        headers: { "Content-Type": type },
+        body: new ReadableStream({ cancel }),
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  }, 30_000);

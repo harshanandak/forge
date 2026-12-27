@@ -39,8 +39,18 @@ const configure = (cli: Opened["cli"], input: object) =>
 const challenge = async (cli: Opened["cli"], input: object) =>
   approvalReply((await configure(cli, input)).envelope);
 
-async function file(cli: Opened["cli"], count: number, message = summary) {
-  const filed = await cli(["report", "create", message]);
+async function file(
+  cli: Opened["cli"],
+  count: number,
+  message = summary,
+  detail = false,
+) {
+  const filed = await cli([
+    "report",
+    "create",
+    message,
+    ...(detail ? ["--friction", "PrivateMarker"] : []),
+  ]);
   expect(filed.exitCode).toBe(0);
   expect(ok(filed.envelope)).toStrictEqual({
     fingerprint: keyFor(message),
@@ -146,11 +156,12 @@ test("R2 posts only the next occurrence of the approved device report", async ()
       "a replaced tracker cannot receive writes",
     ).toEqual([]);
     writeFileSync(t.manifest, JSON.stringify({ schema: 1, id: projectId }));
-    await file(cli, 3);
+    await file(cli, 3, summary, true);
     await showPosting(cli, fingerprint, "posted");
     await showPosting(cli, keyFor(otherSummary), "unlinked");
   });
   const chosen = await comments(f, t);
+  expect(JSON.stringify(chosen)).not.toContain("PrivateMarker");
   expect(
     chosen,
     "R2 approved target received exactly one comment",

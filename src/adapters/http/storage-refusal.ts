@@ -1,12 +1,5 @@
+import type { StorageDetails } from "../../ports/cloud-http.ts";
 import type { ForgeError } from "../../generated/types.ts";
-
-export interface StorageDetails {
-  readonly dimension: string;
-  readonly usedBytes: number;
-  readonly limitBytes: number;
-  readonly buckets: number;
-  readonly fillBytes: number;
-}
 
 const DIMENSIONS = [
   "transcript",

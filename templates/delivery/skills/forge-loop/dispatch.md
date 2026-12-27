@@ -12,6 +12,7 @@ Scope: <Owns and done boundary>
 Context: <Touches / Needs, adopted decision titles and checkpoint>
 Acceptance: <observable pass predicates>
 Verify: <named red/green check, risk band, scenario and final-head checks>
+Failed checks: follow the [flake and load rule](../forge-review/SKILL.md#red-checks).
 Timebox: <returned timeboxMinutes (at most 45 minutes) and stopBy; apply the router's hard stop>
 Forbidden: pass named environment variables only, never the whole environment or secret values; include the router's hard stops; never merge base unless asked.
 Report: <head, receipts, saved output and not checked>

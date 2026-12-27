@@ -136,7 +136,10 @@ test("promote-creates-one-issue-and-links", async () => {
   const t = await tracker(f);
   await f.withAssembly(async ({ cli }) => {
     await pinTracker(cli, t);
-    await file(cli, 1);
+    expect(
+      (await cli(["report", "create", summary, "--intent", "PrivateMarker"]))
+        .exitCode,
+    ).toBe(0);
     const reply = await promote(cli);
     expect(reply.envelope).toMatchObject({
       ok: true,
@@ -147,6 +150,7 @@ test("promote-creates-one-issue-and-links", async () => {
     expect(issue).not.toBe(t.issue);
     expect(issue).not.toBe(t.another);
     const mine = promoted(await trackerItems(f, t));
+    expect(JSON.stringify(mine)).not.toContain("PrivateMarker");
     expect(mine.map((item) => item.id)).toEqual([issue]);
     expect(mine[0]?.body).toContain(fingerprint);
     expect(mine[0]?.body).toContain(summary);

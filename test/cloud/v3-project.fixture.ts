@@ -553,7 +553,7 @@ export function typedReplyCases(time: number, device: string) {
         exit: 3,
         error: {
           code: "NOT_FOUND",
-          message: "Issue was not found",
+          message: "Issue forge-9 was not found",
           retry: "never",
         },
       } satisfies ExpectedReply,

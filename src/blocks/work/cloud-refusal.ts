@@ -1,3 +1,45 @@
+import type { AmbientContext } from "../../generated/types.ts";
+
+export interface CommandWire {
+  readonly labelOrder?: readonly string[];
+  readonly requestId: string;
+  readonly op: string;
+  readonly input: unknown;
+  readonly context: AmbientContext;
+  readonly replayOnly?: true;
+  readonly dryRun?: boolean;
+  readonly closeRevision?: number | "replay";
+  readonly includeDeliveryPolicy?: true;
+}
+export type CommandRefusalCode =
+  | "QUOTA_EXHAUSTED"
+  | "RATE_LIMITED"
+  | "STORAGE_LIMIT_EXCEEDED"
+  | "APPROVAL_REQUIRED"
+  | "INPUT_INVALID"
+  | "CONTEXT_MISSING"
+  | "UNKNOWN_COMMAND"
+  | "NOT_FOUND"
+  | "INPUT_CONFLICT"
+  | "RECEIPT_REQUIRED"
+  | "RECEIPT_INVALID"
+  | "RECEIPT_HEAD_MISMATCH"
+  | "PR_NOT_MERGED"
+  | "REVISION_CONFLICT"
+  | "LEASE_HELD"
+  | "CLAIM_BLOCKED"
+  | "LEASE_NOT_HELD"
+  | "LEASE_STALE"
+  | "LEASE_EXPIRED"
+  | "INTERNAL"
+  | "UNAVAILABLE"
+  | "AUTH_REQUIRED"
+  | "AUTH_INVALID"
+  | "AUTH_REVOKED"
+  | "AUTH_EXPIRED"
+  | "AUTH_DEVICE_MISMATCH"
+  | "AUTH_FORBIDDEN";
+
 export const laneRefusalMessages = {
   "lane.stop_unsupported":
     "lane.stop is not supported yet on this connected project. Nothing was stopped. An administrator can revoke a device token to block further requests with it.",

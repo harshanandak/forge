@@ -1,3 +1,4 @@
+import type { Blocker, RefusalDetails } from "../../ports/cloud-http.ts";
 // The checked details of a refused typed command. Only a lease, a blocker list or one repair template
 // is kept, each closed and checked as a whole; the server's words and every other field are dropped.
 import {
@@ -6,21 +7,8 @@ import {
   validateLeaseRecord,
 } from "../../generated/validators.ts";
 import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
-import type { LeaseConflict, LeaseHolder } from "../../generated/types.ts";
-import { storageDetailsOf, type StorageDetails } from "./storage-refusal.ts";
-
-export interface Blocker {
-  readonly id: string;
-  readonly holder?: LeaseHolder;
-  readonly holderUnverified?: true;
-}
-export interface RefusalDetails {
-  readonly lease?: LeaseConflict;
-  readonly observed?: { readonly blockers: readonly Blocker[] };
-  readonly repair?: string;
-  readonly storageMessage?: string;
-  readonly storage?: StorageDetails;
-}
+import type { LeaseConflict } from "../../generated/types.ts";
+import { storageDetailsOf } from "./storage-refusal.ts";
 
 const QUALIFIED = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i;
 const DEVICE_TOKEN = /fct_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}/;

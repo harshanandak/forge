@@ -83,7 +83,13 @@ export const MATRIX: readonly Step[] = [
     name: "show an unknown issue",
     op: "issue.show",
     input: { id: "a-99" },
-    expect: { code: "NOT_FOUND" },
+    expect: { code: "NOT_FOUND", message: "Issue a-99 was not found" },
+  },
+  {
+    name: "comment on an unknown issue",
+    op: "issue.comment",
+    input: { id: "A-99", body: "missing" },
+    expect: { code: "NOT_FOUND", message: "Issue A-99 was not found" },
   },
   {
     name: "create without a title",

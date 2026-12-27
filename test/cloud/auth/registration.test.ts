@@ -463,3 +463,29 @@ test("byte, redirect count and redirect length caps refuse before any storage", 
     expect(f.counters.size).toBe(0);
   }
 }, 30_000);
+
+for (const overflow of [true, false])
+  test(`registration cancels only overflowing streams (overflow=${overflow})`, async () => {
+    const cancel = mock(() => {});
+    const body = new ReadableStream({
+      start(controller) {
+        if (overflow) controller.enqueue(new Uint8Array(limits.bodyBytes + 1));
+        else {
+          controller.enqueue(
+            new TextEncoder().encode(JSON.stringify(metadata)),
+          );
+          controller.close();
+        }
+      },
+      cancel,
+    });
+    const response = await fixture().send(
+      new Request(`${issuer}/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+        body,
+      }),
+    );
+    expect(response.status).toBe(overflow ? 400 : 201);
+    expect(cancel).toHaveBeenCalledTimes(overflow ? 1 : 0);
+  }, 30_000);

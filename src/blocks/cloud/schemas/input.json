@@ -1,18 +1,29 @@
 {
+  "type": "object",
   "properties": {
     "origin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
       "description": "HTTPS origin of the Forge cloud, such as https://forge.example.com. Needed for the first login only."
     },
     "project": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
       "description": "Name of the cloud project. Needed for the first login only."
     },
     "bindSession": {
+      "type": "boolean",
       "x-cli-switch": true,
       "description": "Bind the credential to the current Forge session."
     },
     "acceptHostChange": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
       "description": "Accept a reviewed host signing key or organization change by passing the 64-character confirmation code printed by forge auth login. Needs a person at an attended terminal, who must then type a one-time code. It cannot stop a program that runs as you and drives a terminal."
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

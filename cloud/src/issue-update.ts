@@ -21,6 +21,7 @@ import {
   minted,
   schemas,
   shownItem,
+  gone,
   storedId,
 } from "./issue-read.ts";
 import { boundedResult, receipted, type WriteCall } from "./issue-write.ts";
@@ -129,8 +130,7 @@ export function updateIssue(
     (input, prefix): Fields => {
       const { id: given, expectRevision, ...patch } = checkedUpdateInput(input);
       const id = storedId(given, prefix, minted(db));
-      if (owner.get(NAMESPACE, `issue:${id}`) === undefined)
-        throw fail("NOT_FOUND", "Issue was not found");
+      if (owner.get(NAMESPACE, `issue:${id}`) === undefined) throw gone(given);
       return { id, expectRevision, patch };
     },
     ({ id, expectRevision, patch }, actor, prefix, context) => {

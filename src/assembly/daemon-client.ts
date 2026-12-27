@@ -133,7 +133,9 @@ function isBlockDevInvocation(argv: readonly string[]): boolean {
     if (VALUE_FLAGS.has(arg)) i += 1;
     else if (!arg.startsWith("-")) words.push(arg);
   }
-  return words[0] === "block" && words[1] === "dev";
+  return (
+    words[0] === "block.dev" || (words[0] === "block" && words[1] === "dev")
+  );
 }
 
 export async function daemonCliCall(

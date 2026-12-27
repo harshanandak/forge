@@ -1,3 +1,4 @@
+import type { StateAnswer } from "../../ports/cloud-http.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { canonicalJson } from "../../core/config/pointer.ts";
 import {
@@ -5,7 +6,6 @@ import {
   validateStateEvent,
   validateStateRecord,
 } from "../../generated/validators.ts";
-import type { LeaseConflict } from "../../generated/types.ts";
 import type * as State from "../../ports/state-protocol.ts";
 import { carriesToken, conflictOf, storageFields } from "./command-refusal.ts";
 
@@ -24,13 +24,6 @@ for (const [status, codes] of [
 ] as const)
   for (const code of codes.split(" ")) statuses[code] = status;
 type Request = State.StateReadRequest | State.StateCommitRequest;
-export type StateAnswer<T> =
-  | { readonly kind: "ok"; readonly result: T }
-  | {
-      readonly kind: "refused";
-      readonly code: string;
-      readonly lease?: LeaseConflict;
-    };
 const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const closed = (v: unknown, keys: string): v is Record<string, unknown> =>

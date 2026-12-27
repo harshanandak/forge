@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
+import { createWorker } from "../../cloud/src/worker.ts";
 import { newestDelivery } from "../../cloud/src/v3-reads.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
@@ -20,7 +21,11 @@ import {
   probe,
   recovered,
 } from "./v3-project.fixture.ts";
-import { at, head, merge, tip } from "./merge-evidence.fixture.ts";
+import {
+  github,
+  mergePolicy,
+  type GithubState,
+} from "../../cloud/conformance/pr-github.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -30,21 +35,6 @@ if (!("timingSafeEqual" in crypto.subtle))
 setDefaultTimeout(30_000);
 
 const time = Date.parse("2026-11-20T12:00:00.000Z");
-const mergePolicy = {
-  project: "a",
-  repositoryId: 42,
-  baseBranch: "main",
-  version: "1",
-  producer: {
-    repositoryId: 42,
-    appId: 15368,
-    workflowId: 99,
-    workflowPath: ".github/workflows/ci.yml",
-    workflowDigest:
-      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-  },
-  requiredChecks: ["CI Gate"],
-};
 let privateKey = "";
 const env = {
   FORGE_CLOUD_PROJECT: "a",
@@ -167,184 +157,6 @@ const commitCount = ({ db }: Fixture) =>
   db
     .query<{ n: number }, []>("SELECT count(*) AS n FROM cloud_v3_commits")
     .get()!.n;
-
-type GithubState = {
-  prState: "merged" | "open" | "closed";
-  pending: boolean;
-  failingCheck: boolean;
-  headMismatch: boolean;
-  behindTarget: boolean;
-  repoId: number;
-  repoSlug: string;
-  calls: string[];
-  tokenRequests: unknown[];
-  prReads: number;
-  onFirstPull?: () => Promise<void> | void;
-};
-
-function github(state: Partial<GithubState> = {}) {
-  const current: GithubState = {
-    prState: "merged",
-    pending: false,
-    failingCheck: false,
-    headMismatch: false,
-    behindTarget: false,
-    repoId: 42,
-    repoSlug: "acme/forge",
-    calls: [],
-    tokenRequests: [],
-    prReads: 0,
-    ...state,
-  };
-  const original = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    current.calls.push(url);
-    const path = new URL(url).pathname;
-    const json = (value: unknown, status = 200) =>
-      new Response(JSON.stringify(value), {
-        status,
-        headers: { "Content-Type": "application/json" },
-      });
-    if (path.endsWith("/access_tokens")) {
-      if (typeof init?.body === "string")
-        current.tokenRequests.push(JSON.parse(init.body));
-      return json(
-        {
-          token: "fixture-token",
-          expires_at: new Date(time + 3_600_000).toISOString(),
-          permissions: {
-            actions: "read",
-            checks: "read",
-            contents: "read",
-            metadata: "read",
-            pull_requests: "read",
-          },
-          repository_selection: "selected",
-          repositories: [{ id: current.repoId }],
-        },
-        201,
-      );
-    }
-    if (path.endsWith("/pulls/490")) {
-      current.prReads++;
-      if (current.prReads === 1) await current.onFirstPull?.();
-      return json({
-        number: 490,
-        node_id: "PR_example",
-        head: { sha: head },
-        base: { repo: { id: current.repoId }, ref: "main" },
-        state: current.prState === "open" ? "open" : "closed",
-        merged: current.prState === "merged",
-        merged_at: current.prState === "merged" ? at : null,
-        merge_commit_sha: current.prState === "merged" ? merge : null,
-      });
-    }
-    if (path.endsWith("/git/ref/heads/main"))
-      return json({
-        ref: "refs/heads/main",
-        object: {
-          type: "commit",
-          sha: current.behindTarget ? tip : merge,
-        },
-      });
-    if (path.includes("/compare/"))
-      return json(
-        current.behindTarget
-          ? {
-              base_commit: { sha: merge },
-              merge_base_commit: { sha: tip },
-              status: "behind",
-              ahead_by: 0,
-              behind_by: 1,
-            }
-          : {
-              base_commit: { sha: merge },
-              merge_base_commit: { sha: merge },
-              status: "identical",
-              ahead_by: 0,
-              behind_by: 0,
-            },
-      );
-    if (path.endsWith("/contents/.github/workflows/ci.yml"))
-      return json({
-        type: "file",
-        path: ".github/workflows/ci.yml",
-        encoding: "base64",
-        content: "YWJj",
-        size: 3,
-      });
-    const runSha = current.headMismatch ? head : merge;
-    const status = current.pending ? "in_progress" : "completed";
-    const conclusion = current.pending
-      ? null
-      : current.failingCheck
-        ? "failure"
-        : "success";
-    const completedAt = current.pending ? null : at;
-    const outcome = {
-      head_sha: runSha,
-      name: "CI Gate",
-      status,
-      conclusion,
-      completed_at: completedAt,
-    };
-    if (path.endsWith("check-suites/401"))
-      return json({
-        id: 401,
-        head_sha: runSha,
-        repository: { id: current.repoId },
-        app: { id: 15368 },
-      });
-    if (path.endsWith("check-suites/401/check-runs"))
-      return json({
-        total_count: 1,
-        check_runs: [
-          {
-            ...outcome,
-            id: 301,
-            app: { id: 15368 },
-            check_suite: { id: 401 },
-          },
-        ],
-      });
-    if (path.endsWith("/jobs"))
-      return json({
-        total_count: 1,
-        jobs: [
-          {
-            ...outcome,
-            id: 501,
-            run_id: 201,
-            run_attempt: 1,
-            check_run_url: `https://api.github.com/repos/${current.repoSlug}/check-runs/301`,
-          },
-        ],
-      });
-    const run = {
-      id: 201,
-      run_number: 10,
-      run_attempt: 1,
-      workflow_id: 99,
-      path: ".github/workflows/ci.yml",
-      repository: { id: current.repoId },
-      head_sha: runSha,
-      check_suite_id: 401,
-      status,
-      conclusion,
-    };
-    if (path.endsWith("/actions/workflows/99/runs"))
-      return json({ total_count: 1, workflow_runs: [run] });
-    if (path.endsWith("/attempts/1")) return json(run);
-    throw new Error(`Unexpected GitHub path ${path}`);
-  }) as typeof fetch;
-  return {
-    state: current,
-    restore: () => {
-      globalThis.fetch = original;
-    },
-  };
-}
 
 async function ready(kind: "v2" | "v3" = "v3", links = 1) {
   const backend = await open(kind);
@@ -1168,3 +980,79 @@ for (const kind of ["v2", "v3"] as const) {
     }
   });
 }
+
+test("disconnect during GitHub proof leaves no close frame", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const before = commitCount(backend.f);
+  const controller = new AbortController();
+  const client = globalThis.fetch;
+  const disconnected = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<string>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const reply = await createWorker().fetch(request, {
+        ...backend.f.env,
+        PROJECTS: {
+          idFromName: (name) => name,
+          get: () => ({
+            fetch(forwarded) {
+              forwarded.signal.addEventListener("abort", () =>
+                disconnected.resolve(),
+              );
+              return backend.f.fetch(forwarded);
+            },
+          }),
+        },
+      });
+      answer.resolve(reply.clone().text());
+      return reply;
+    },
+  });
+  const double = github({
+    onFirstPull: async () => {
+      controller.abort();
+      await disconnected.promise;
+    },
+  });
+  try {
+    await client(new URL("/p/a/command", server.url), {
+      method: "POST",
+      headers: bearer(backend.token),
+      body: JSON.stringify(close("disconnect")),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    const reply = await answer.promise;
+    expect(commitCount(backend.f)).toBe(before);
+    expect(reply).toContain("cancelled");
+    expect(resultOf(await backend.run(show())).status).toBe("open");
+  } finally {
+    double.restore();
+    await server.stop(true);
+  }
+}, 30_000);
+
+test("cancelling after commit preserves the close and its replay", async () => {
+  const backend = await ready();
+  using _db = backend.f.db;
+  const double = github();
+  try {
+    const call = close("late-cancel");
+    const controller = new AbortController();
+    const request = backend.f.request("command", call, bearer(backend.token));
+    const first = await backend.f.fetch(
+      new Request(request, { signal: controller.signal }),
+    );
+    expect(first.status).toBe(200);
+    const before = commitCount(backend.f);
+    controller.abort();
+    const text = await first.text();
+    expect(JSON.parse(text)).toMatchObject({ result: { status: "closed" } });
+    expect(await backend.run(call)).toEqual({ status: 200, text });
+    expect(commitCount(backend.f)).toBe(before);
+  } finally {
+    double.restore();
+  }
+}, 30_000);

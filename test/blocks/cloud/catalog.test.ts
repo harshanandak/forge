@@ -227,15 +227,14 @@ test("cloud.login is declared by the block for a person only, so it is in the ca
   ]);
   expect(entry?.declaration.idempotent).toBe(false);
   expect(entry?.docs.title.length).toBeGreaterThan(0);
-  // The input schema names the two fields and does not constrain the top-level type, so every input
-  // reaches the service, which gives the one fixed refusal; the shared validator would echo a value.
   expect(Object.keys(entry?.inputSchema.properties ?? {})).toEqual([
     "origin",
     "project",
     "bindSession",
     "acceptHostChange",
   ]);
-  expect(entry?.inputSchema.type).toBeUndefined();
+  expect(entry?.inputSchema.type).toBe("object");
+  expect(entry?.inputSchema.additionalProperties).toBe(false);
   expect(entry?.outputSchema?.type).toBe("object");
   const tools = createMcpHandlers(open.assembly.catalog, { budget: 100 })
     .listTools()

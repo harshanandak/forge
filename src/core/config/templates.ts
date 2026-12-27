@@ -116,6 +116,8 @@ export interface TemplateApi {
 }
 
 const TEMPLATE_FILE = /\.(?:json|ya?ml)$/;
+const isTemplateFile = (reference: string) =>
+  TEMPLATE_FILE.test(reference) && !validateTemplateRef(reference).ok;
 
 function refuse(message: string, repair?: string): ForgeFailure {
   return new ForgeFailure({
@@ -208,7 +210,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
   };
 
   const load = (reference: string): TemplateDocument => {
-    if (TEMPLATE_FILE.test(reference) && !validateTemplateRef(reference).ok) {
+    if (isTemplateFile(reference)) {
       const path = reference.replace(/^\.\//, "");
       if (!validateRelativePath(path).ok) {
         throw refuse(`${reference} is not a project-relative path`);
@@ -454,7 +456,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
             {
               template: ref,
               digest: digestValue(template),
-              ...(TEMPLATE_FILE.test(input.template)
+              ...(isTemplateFile(input.template)
                 ? { source: input.template.replace(/^\.\//, "") }
                 : {}),
               importedAt: new Date(env.clock.now()).toISOString(),
