@@ -476,6 +476,25 @@ test("block.dev exits after the watched folder disappears", async () => {
   });
 }, 3000);
 
+test("block.dev detects removal even when both watchers are silent", async () => {
+  await withTempProject(async (root) => {
+    const path = "./sample";
+    createBlockScaffold(root, { path });
+    const result = await runBlockDev(
+      root,
+      { path, debounceMs: 20 },
+      {
+        onWatcher: (watcher, parent) => {
+          watcher.close();
+          parent.close();
+          rmSync(join(root, path), { recursive: true });
+        },
+      },
+    );
+    expect(result.events.at(-1)?.error?.code).toBe("UNAVAILABLE");
+  });
+}, 3000);
+
 test("debounced saves during a blocked cycle schedule only one more run", async () => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

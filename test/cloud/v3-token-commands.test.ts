@@ -36,6 +36,7 @@ import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { ForgeError, LeaseRecord } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import {
+  checkpointArmed,
   guardFixture,
   newKey,
   noWrites,
@@ -242,15 +243,17 @@ function relax(f: Fixture) {
     );
 }
 
-test(
-  "a v3 device token creates an issue through the ordinary command route as its own principal",
-  async () => {
+test.each([false, true])(
+  "a v3 device token creates an issue as its own principal with an earlier alarm: %s",
+  async (earlier) => {
     const f = guardFixture(env);
+    if (earlier) f.alarms.push(Date.now() + 1);
     using _db = f.db;
     await provision(f);
     const token = await issue(f);
     const rows = tokenRows(f);
     const before = frames(f).length;
+    const armed = checkpointArmed(f);
     const effects = f.observeEffects();
     const reply = await post(f, create, token);
     const { error } = reply.body as { error?: { code: string } };
@@ -267,7 +270,11 @@ test(
       commitRows: frames(f).length - before,
       sqlWriteAttempts,
       alarmWrites,
-    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 1 });
+    }).toEqual({
+      commitRows: 1,
+      sqlWriteAttempts: 1,
+      alarmWrites: armed ? 0 : 1,
+    });
     expect(tokenRows(f)).toBe(rows);
     const principal = ["token", token.id, "laptop"] as const;
     expect(frames(f).at(-1)).toMatchObject({
