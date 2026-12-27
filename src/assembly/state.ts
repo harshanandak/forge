@@ -186,6 +186,9 @@ export class LocalState {
   readonly #missing:
     ((write: boolean, signal?: AbortSignal) => Promise<void>) | undefined;
   readonly #beforeWrite: (() => void) | undefined;
+  readonly #registration:
+    | ((signal?: AbortSignal) => Promise<(owner: StateOwner) => void>)
+    | undefined;
   readonly #verifyOwner: ((owner: StateOwner) => void) | undefined;
   readonly #entries = new Map<boolean, Entry>();
   readonly #queue = new Set<() => void>();
@@ -208,6 +211,9 @@ export class LocalState {
     authority?: () => Promise<AuthorityLock>,
     upgrade?: UpgradeHandling,
     keepOutOfGit?: () => Promise<void>,
+    registration?: (
+      signal?: AbortSignal,
+    ) => Promise<(owner: StateOwner) => void>,
   ) {
     this.#path = path;
     this.#projectRoot = projectRoot;
@@ -216,6 +222,7 @@ export class LocalState {
     this.#missing = missing;
     this.#beforeWrite = beforeWrite;
     this.#verifyOwner = verifyOwner;
+    this.#registration = registration;
     this.#authority = authority;
     this.#upgrade = upgrade;
     this.#keepOutOfGit = keepOutOfGit;
@@ -503,6 +510,15 @@ export class LocalState {
     signal?: AbortSignal,
     busyTimeoutMs?: number,
   ): Promise<Entry | undefined> {
+    const checkRegistration =
+      write && existingOnly
+        ? await this.#registration?.(signal).catch((error: unknown) => {
+            signal?.throwIfAborted();
+            return () => {
+              throw error;
+            };
+          })
+        : undefined;
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
@@ -553,10 +569,13 @@ export class LocalState {
         ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
         ...(guard && { guard }),
         verifyExisting: (db) => {
-          assertStoreSchema(db, undefined, () =>
-            this.#verifyOwner?.(new StateOwner(db, clock)),
-          );
-          this.#verifyOwner?.(new StateOwner(db, clock));
+          const verify = () => {
+            const owner = new StateOwner(db, clock);
+            this.#verifyOwner?.(owner);
+            checkRegistration?.(owner);
+          };
+          assertStoreSchema(db, undefined, verify);
+          verify();
           verifiedExisting = true;
         },
       });
