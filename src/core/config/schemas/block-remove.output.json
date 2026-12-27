@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/block-remove.output.json",
+  "allOf": [{ "$ref": "defs.json#/$defs/WriteFields" }],
+  "type": "object",
+  "required": ["block", "source", "dryRun", "operationsKnown"],
+  "properties": {
+    "file": {},
+    "previousRevision": {},
+    "revision": {},
+    "changes": {},
+    "fileRemoved": { "const": false },
+    "block": { "type": "string" },
+    "source": { "$ref": "../../../../schemas/config.json#/$defs/BlockSource" },
+    "dryRun": { "type": "boolean" },
+    "operationsKnown": {
+      "type": "boolean",
+      "description": "False when the block's files could not be read, so settings that name only its operations were not found."
+    },
+    "text": { "type": "string" },
+    "kept": {
+      "type": "array",
+      "description": "What stays, and the command that removes it.",
+      "items": {
+        "type": "object",
+        "required": ["what"],
+        "properties": {
+          "what": { "type": "string" },
+          "command": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

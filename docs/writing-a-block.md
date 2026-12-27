@@ -217,6 +217,14 @@ Run `npx forge block withdraw <block id>` to remove that approval without a prom
 State, admission, grants, other devices and any hosted approval are unaffected.
 Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
 
+## Remove a block
+
+`npx forge block remove <name>` takes the custom block under that key out of
+`.forge/config.yaml`, even when its files are missing. It is refused while another
+block, a value or a law names it. `--dry-run` shows the change; pass its
+`previousRevision` as `--expect-revision` to refuse a file edited in between. Files,
+records and approvals stay; `kept` lists them. Over MCP, set `mcp.expose: [block.remove]`.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in

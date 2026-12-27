@@ -42,9 +42,11 @@ import {
   METADATA_KEYS,
   resolveLayers,
 } from "./layers.ts";
+import { takeOutBlock, type TakenBlock } from "./remove-block.ts";
 import { absoluteUses, schemaDefaults, schemaMaps } from "./short.ts";
 import {
   clone,
+  digestBytes,
   formatPointer,
   getIn,
   hasIn,
@@ -61,6 +63,7 @@ import {
   CONFIG_FILE,
   type Committed,
   commit,
+  revisionConflict,
   type ProjectConfig,
   readProject,
   type StoreDeps,
@@ -394,6 +397,7 @@ export function planBytes(
   current: ProjectConfig,
   next: JsonObject,
   repair?: (pointer: string) => string,
+  keepFile = false,
 ): { bytes: Uint8Array | null; changes: Change[] } {
   if (!Object.hasOwn(next, "blocks")) next.blocks = {};
   const explicit = clone(next);
@@ -463,6 +467,7 @@ export function planBytes(
     current.document ?? emptyDocument(),
     env.warn,
     env.limits,
+    keepFile,
   );
   const after = bytes === null ? undefined : explicit;
   return { bytes, changes: diff(current.document, after) };
@@ -520,6 +525,17 @@ export interface ConfigApi {
     readonly patch: readonly PatchStep[];
     readonly expectRevision: string;
   }): WriteResult;
+  removeBlock(input: {
+    readonly name: string;
+    readonly dryRun?: boolean;
+    readonly expectRevision?: string;
+  }): RemoveBlockResult;
+}
+
+export interface RemoveBlockResult extends WriteResult, TakenBlock {
+  readonly block: string;
+  readonly dryRun: boolean;
+  readonly text?: string;
 }
 
 export interface DetectResult {
@@ -674,6 +690,28 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
       return edit("config.apply", input.expectRevision, (document) =>
         applySteps(document, input.patch),
       );
+    },
+
+    removeBlock({ name, dryRun = false, expectRevision }) {
+      const current = readProject(env);
+      const { revision } = current;
+      if (expectRevision !== undefined && expectRevision !== revision)
+        throw revisionConflict(expectRevision, revision);
+      const next = writable(current);
+      const taken = takeOutBlock(next, name, revision, env);
+      const { bytes, changes } = planBytes(env, current, next, undefined, true);
+      if (!dryRun) commit(env, "block.remove", revision, () => ({ bytes }));
+      return {
+        block: name,
+        ...taken,
+        dryRun,
+        file: CONFIG_FILE,
+        previousRevision: revision,
+        revision: digestBytes(bytes!),
+        changes,
+        fileRemoved: false,
+        ...(dryRun ? { text: new TextDecoder().decode(bytes!) } : {}),
+      };
     },
   };
 }

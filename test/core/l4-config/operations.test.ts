@@ -41,6 +41,7 @@ afterEach(() => {
 test("every operation is a valid declaration under a core noun, and read-only ones declare no effects", () => {
   const names = Object.keys(fragment.operations).sort();
   expect(names).toEqual([
+    "block.remove",
     "config.apply",
     "config.detect",
     "config.explain",
@@ -109,6 +110,12 @@ test("each handler's real input and output match its declared schemas", () => {
     patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
   });
   call("config.preview", { patch: [{ op: "set", path: "/nope", value: 1 }] });
+  call("config.apply", {
+    patch: [{ op: "set", path: "/blocks/x/source", value: { path: "./x" } }],
+    expectRevision: revision,
+  });
+  call("block.remove", { name: "x", dryRun: true });
+  revision = call("block.remove", { name: "x" }).revision as string;
   revision = call("config.apply", {
     patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
     expectRevision: revision,
