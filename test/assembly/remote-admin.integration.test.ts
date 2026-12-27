@@ -121,7 +121,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     return { code, ...reply };
   }
   try {
-    const provision = (out: string) =>
+    const provision = (out: string, ttl = "60000") =>
       run(
         "provision",
         "--device",
@@ -133,7 +133,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         "--harness",
         "cli",
         "--ttl-ms",
-        "60000",
+        ttl,
         "--out",
         out,
       );
@@ -158,6 +158,8 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         )
       ).code,
     ).not.toBe(0);
+    expect((await provision("over-a-week", "604800001")).code).not.toBe(0);
+    expect(calls).toEqual([]);
     linkSync(join(cwd, "admin"), join(cwd, "alias"));
     expect((await provision("linked")).code).not.toBe(0);
     expect(calls).toEqual([]);

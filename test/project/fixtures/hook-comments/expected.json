@@ -1,0 +1,16 @@
+[
+  {
+    "key": "/blocks/project/detected/hooks/managers/lefthook",
+    "value": {
+      "files": ["lefthook.yml"]
+    },
+    "file": "lefthook.yml"
+  },
+  {
+    "key": "/blocks/project/detected/hooks/preCommit/lefthook",
+    "value": {
+      "commands": ["lint", "echo # kept"]
+    },
+    "file": "lefthook.yml"
+  }
+]

@@ -138,6 +138,11 @@ test("aborting a fixture invocation stops its child and releases its supervisor 
   const onlyGitReadsThisConfig = "extensions.forgeTest";
   await advisoryProject(brief, async ({ call, dispose }, repo, dir) => {
     laneGit(["config", onlyGitReadsThisConfig, "true"], repo);
+    const config = join(repo, ".forge/config.yaml");
+    writeFileSync(
+      config,
+      readFileSync(config, "utf8").replace("idPrefix: sample, ", ""),
+    );
     const marker = join(dir, "child.pid");
     const emergency = new AbortController();
     let next: (() => ReturnType<typeof runProcess>) | undefined;
