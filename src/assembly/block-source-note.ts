@@ -136,6 +136,7 @@ export async function checkBlockSource(options: {
   readonly context: SourceContext;
   readonly project?: string | undefined;
   readonly reader: StateOwner | undefined;
+  readonly refreshReader: () => StateOwner | "absent";
   readonly claim?:
     | {
         readonly actor: Actor;
@@ -163,7 +164,11 @@ export async function checkBlockSource(options: {
     return noted;
   };
   if (settled(options.reader)) return undefined;
-  if (!claim || !key || !from) return () => void settled(options.reader);
+  if (!claim || !key || !from)
+    return () => {
+      const reader = options.reader ?? options.refreshReader();
+      if (reader !== "absent") settled(reader);
+    };
   const lease = await claim.open();
   try {
     const owner = lease.value;

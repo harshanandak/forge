@@ -1,12 +1,20 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { entryKind } from "../../src/adapters/fs/index.ts";
 import {
   checkBlockSource,
   storedScopes,
 } from "../../src/assembly/block-source-note.ts";
 import { LocalState } from "../../src/assembly/state.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { CapturedBlock } from "../../src/core/catalog/index.ts";
 import type { BlockSource } from "../../src/generated/types.ts";
 
@@ -30,7 +38,7 @@ const block = (requires: readonly string[], context = "project") =>
     },
   }) as unknown as CapturedBlock;
 
-test("the shared check refuses a swapped artifact store block before it opens a writer", async () => {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), "forge-source-check-"));
   folders.push(root);
   for (const name of ["notes-a", "notes-b"])
@@ -40,16 +48,100 @@ test("the shared check refuses a swapped artifact store block before it opens a 
     join(root, ".forge", "project.json"),
     '{"schema":1,"id":"11111111-1111-4111-8111-111111111111"}',
   );
-  const trust = LocalState.deviceTrust(join(root, "device"));
+  const deviceRoot = join(root, "device");
   const artifacts = block(["forge.artifact-store@1"]);
+  const trust = LocalState.deviceTrust(deviceRoot);
+  const writer = LocalState.deviceTrust(deviceRoot);
+  const use = {
+    block: artifacts,
+    scope: storedScopes(artifacts)[0]!,
+    context: { root, manifestRoot: root },
+  };
+  const failure = new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: "The trust store appeared during this read",
+    retry: "safe",
+  });
+  const refreshReader = () => {
+    const reader = trust.currentReader;
+    if (reader) return reader;
+    if (entryKind(deviceRoot, "trust.sqlite") !== "missing") throw failure;
+    return "absent" as const;
+  };
+  const claim = async () =>
+    checkBlockSource({
+      ...use,
+      source: { package: "notes-a" },
+      reader: await writer.open(false),
+      refreshReader,
+      claim: { actor, open: () => writer.acquire(true) },
+    });
+  return {
+    deviceRoot,
+    trust,
+    writer,
+    claim,
+    use: { ...use, refreshReader },
+    failure,
+    close: async () => {
+      await Promise.all([trust.close(), writer.close()]);
+    },
+  };
+}
+
+test("a deferred read sees the first package claim after the trust store appears", async () => {
+  const { deviceRoot, trust, writer, use, claim, close } = fixture();
+  try {
+    const reader = await trust.open(false);
+    expect(reader).toBeUndefined();
+    const read = (name: string) =>
+      checkBlockSource({
+        ...use,
+        source: { package: name },
+        reader,
+      });
+    const other = await read("notes-b");
+    const same = await read("notes-a");
+    expect(other!()).toBeUndefined();
+    expect(existsSync(deviceRoot)).toBe(false);
+    await writer.open(true);
+    expect(await trust.open(false)).toBeDefined();
+    expect(other!()).toBeUndefined();
+    await claim();
+    expect(other).toThrow("BLOCK_SOURCE_CHANGED");
+    expect(same!()).toBeUndefined();
+  } finally {
+    await close();
+  }
+});
+
+test("a deferred read propagates failure to obtain a current trust reader", async () => {
+  const { trust, use, claim, failure, close } = fixture();
+  try {
+    const recheck = await checkBlockSource({
+      ...use,
+      source: { package: "notes-b" },
+      reader: await trust.open(false),
+    });
+    expect(recheck!()).toBeUndefined();
+    await claim();
+    expect(trust.currentReader).toBeUndefined();
+    expect(recheck).toThrow(failure);
+    await trust.open(false);
+    expect(recheck).toThrow("BLOCK_SOURCE_CHANGED");
+  } finally {
+    await close();
+  }
+});
+
+test("the shared check refuses a swapped artifact store block before it opens a writer", async () => {
+  const { trust, use, close } = fixture();
   let opened = 0;
   const check = async (source: BlockSource, write: boolean, project?: string) =>
     checkBlockSource({
       project,
-      block: artifacts,
+      ...use,
       source,
-      scope: storedScopes(artifacts)[0]!,
-      context: { root, manifestRoot: root },
       reader: await trust.open(false),
       claim: write
         ? {
@@ -80,7 +172,7 @@ test("the shared check refuses a swapped artifact store block before it opens a 
     await check({ builtin: "forge/memory" }, true);
     expect(opened).toBe(1);
   } finally {
-    await trust.close();
+    await close();
   }
 });
 
