@@ -242,7 +242,7 @@ for (const mode of ["no key", "key", "signed"]) {
           projectRoot: "project\n\u202e",
           op: "config.grant",
           input: { effects: ["z:write", "a:read", "z:write"] },
-          ask: "Grant?",
+          ask: "Grant z:write to block example.org/one?\u202e",
           relay: { harness: "local", id: "owner", pid: 1 },
           now: () => now,
         };
@@ -311,6 +311,7 @@ for (const mode of ["no key", "key", "signed"]) {
           };
           expect(request.status).toBe("pending");
           expect(shown).not.toContain("\u202e");
+          expect(shown).toContain("Grant z:write to block example.org/one?");
           expect(shown).toContain("\\u202e");
           const { trusted, revoked } = keys.withKey(pass(), (key) => key);
           const expected = {

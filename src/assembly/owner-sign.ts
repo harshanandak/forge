@@ -35,6 +35,7 @@ export async function signPending(options: {
   const row = stored?.value as
     | {
         id: string;
+        ask: string;
         binding: string;
         signing?: Omit<HumanApproval, "requestId" | "digest">;
         expiresAt: number;
@@ -53,6 +54,7 @@ export async function signPending(options: {
   const details = row.signing;
   if (
     !details ||
+    typeof row.ask !== "string" ||
     details.projectId !== digest(projectRoot) ||
     details.deviceId !== digest(deviceRoot)
   )
@@ -72,7 +74,7 @@ export async function signPending(options: {
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
   return options.prompt(
-    `Project ${quoteDisplayText(basename(projectRoot))}\n${display}\nSign only. This does not approve or run the operation.\nPassphrase`,
+    `Request ${quoteDisplayText(row.ask)}\nProject ${quoteDisplayText(basename(projectRoot))}\n${display}\nSign only. This does not approve or run the operation.\nPassphrase`,
     (pass) => {
       return keys.withKey(pass, ({ privateKey, trusted, revoked }) => {
         if (now() >= approval.expiresAt)
