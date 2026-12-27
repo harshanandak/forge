@@ -180,12 +180,17 @@ export class Registry {
       }));
   }
 
-  sealFor(projectId: string): string {
+  existingSeal(projectId: string): string | undefined {
     const row = this.#db.get(
       "SELECT seal FROM serve_seals WHERE project_id=?",
       [projectId],
     );
-    if (row !== undefined) return String(row.seal);
+    return row === undefined ? undefined : String(row.seal);
+  }
+
+  sealFor(projectId: string): string {
+    const existing = this.existingSeal(projectId);
+    if (existing !== undefined) return existing;
     const seal = randomBytes(32).toString("base64url");
     this.#db.run("INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)", [
       projectId,

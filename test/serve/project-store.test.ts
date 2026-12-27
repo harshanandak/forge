@@ -339,3 +339,67 @@ test("open rejects after closeAll has started", async () => {
   expect(caught).toBeInstanceOf(ForgeFailure);
   expect((caught as ForgeFailure).error.code).toBe("UNAVAILABLE");
 }, 30_000);
+
+test("two first opens of a real file prepare it once and later checks reuse it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-project-store-"));
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  const path = join(root, "proj.sqlite");
+  registry.register("proj", path, 1);
+  registry.sealFor("proj");
+  makeDatabase(path).close();
+  const writable: TestDatabase[] = [];
+  let checks = 0;
+  const projects = new ProjectStore(
+    registry,
+    root,
+    (target) => {
+      const db = makeDatabase(target);
+      writable.push(db);
+      return Promise.resolve(db);
+    },
+    (db) => (db as TestDatabase).close(),
+    (target) => {
+      checks += 1;
+      return Promise.resolve(makeDatabase(target));
+    },
+  );
+  try {
+    expect(projects.opened("proj")).toBeUndefined();
+    const first = await Promise.all(
+      [1, 2].map(async (value) => {
+        expect(
+          await projects.inspect("proj", () => Promise.resolve(value)),
+        ).toBe(value);
+        return projects.open("proj");
+      }),
+    );
+    expect(first[0]).toBe(first[1]);
+    expect(writable).toHaveLength(1);
+    expect(
+      writable[0]!.execLog.filter((sql) => sql.includes("journal_mode=WAL")),
+    ).toHaveLength(1);
+    expect(await projects.opened("proj")).toBe(first[0]);
+    expect(checks).toBe(2);
+  } finally {
+    await projects.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("inspect finds nothing without a file, a seal or a way to open read-only", async () => {
+  const { registry, projects } = setup();
+  const unreachable = () => Promise.reject(new Error("Unexpected check"));
+  registry.sealFor("proj");
+  expect(await projects.inspect("proj", unreachable)).toBeUndefined();
+  const absent = new ProjectStore(
+    registry,
+    "/data",
+    unreachable,
+    undefined,
+    () => Promise.resolve(undefined),
+  );
+  expect(await absent.inspect("proj", unreachable)).toBeUndefined();
+  expect(await absent.inspect("ghost", unreachable)).toBeUndefined();
+  expect(registry.existingSeal("ghost")).toBeUndefined();
+}, 30_000);

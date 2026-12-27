@@ -22,6 +22,7 @@ import {
   INVITES,
   admitInviteInput,
   approverRole,
+  approverRoleReadOnly,
   listInvites,
   listMembers,
   mintInvite,
@@ -111,6 +112,7 @@ import {
   authenticV3Token,
   authorizeV3Token,
   insertV3Token,
+  authorizeV3TokenReadOnly,
   issueV3Token,
   prepareV3Token,
   type RetireTokens,
@@ -1053,6 +1055,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     });
     return same(approver, await ownerApprover);
   };
+  const grantedRole = (role: MemberRole | undefined): MemberRole => {
+    if (role === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    return role;
+  };
   const assertApproverCurrent = async (
     state: HostState,
     project: string,
@@ -1061,13 +1071,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (approver === null) return undefined;
     if (await configuredOwner(approver)) return "owner";
     ensureDirectory(state);
-    const role = approverRole(state.db, project, approver);
-    if (role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    return role;
+    return grantedRole(approverRole(state.db, project, approver));
   };
   const memberAdmin = async (
     call: V3Call,
@@ -1169,14 +1173,19 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     },
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
-      const token = authorizeV3Token(
-        stateFor(db).db,
+      const readable = states.get(db)?.db ?? savepointTransactions(db);
+      const token = authorizeV3TokenReadOnly(
+        readable,
         sealFor(sealText),
         parts,
         now,
       );
-      if (project !== undefined)
-        await assertApproverCurrent(stateFor(db), project, token.approver);
+      if (
+        project !== undefined &&
+        token.approver !== null &&
+        !(await configuredOwner(token.approver))
+      )
+        grantedRole(approverRoleReadOnly(readable, project, token.approver));
       return {
         tokenId: token.id,
         device: token.device,

@@ -1142,7 +1142,13 @@ test("a presence touch failure on a sync frame terminates only that socket", asy
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const opener = makeOpener();
-  const projects = new ProjectStore(registry, "/data", opener.open);
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    opener.open,
+    undefined,
+    () => Promise.resolve(makeDatabase()),
+  );
   let failTouch = false;
   type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
   const sync: FakeSync = {
@@ -1260,7 +1266,13 @@ test("a clock failure on a sync frame terminates only that socket", async () => 
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const opener = makeOpener();
-  const projects = new ProjectStore(registry, "/data", opener.open);
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    opener.open,
+    undefined,
+    () => Promise.resolve(makeDatabase()),
+  );
   let failNow = false;
   type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
   const sync: FakeSync = {
@@ -1376,7 +1388,13 @@ test("a replacement socket stays registered when the old socket closes inline", 
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const opener = makeOpener();
-  const projects = new ProjectStore(registry, "/data", opener.open);
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    opener.open,
+    undefined,
+    () => Promise.resolve(makeDatabase()),
+  );
   type FakeSync = Awaited<ReturnType<typeof createServeV3Host>>["sync"];
   type PushListener = Parameters<FakeSync["onPush"]>[0];
   let pushListener: PushListener | undefined;
