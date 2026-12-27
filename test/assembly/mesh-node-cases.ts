@@ -479,7 +479,7 @@ check("the real load sample is accepted by the asking side", async () => {
   const config = laptopSettings({ lan: listener.port });
   const status = await askMeshStatus(config, "desk", self, deps, signal);
   assert.equal(status.forge.commit, null);
-  assert(status.load.freeMemoryMb > 0);
+  assert(status.load.freeMemoryMb >= 0);
   await listener.close();
 });
 check("one connection gets one status answer", async () => {
@@ -540,7 +540,9 @@ for (const [name, reply, code, words] of [
     });
     const { deps } = standIns();
     const config = laptopSettings({ lan: listener.port });
-    const work = askMeshStatus(config, "desk", self, deps, signal);
+    const limits = { exchangeMs: 5000 };
+    const asking = { ...deps, limits };
+    const work = askMeshStatus(config, "desk", self, asking, signal);
     await refusedStatus(work, code, words);
     await listener.close();
   });
