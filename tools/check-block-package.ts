@@ -8,11 +8,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { isBuiltin } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
 import { initProjectManifest } from "../src/assembly/project-manifest.ts";
-import { packBlock } from "../src/core/catalog/index.ts";
+import { codeFile, packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
 
 interface PackageJson {
@@ -107,7 +108,11 @@ function pack(folder: string, args: readonly string[]): Packed {
   return packed;
 }
 
-function importProblems(entry: string, source: string): string[] {
+function importProblems(
+  entry: string,
+  source: string,
+  ownProcess: boolean,
+): string[] {
   const marked = entryScanner
     .transformSync(source)
     .replace(/(?<![\w$.])import\b(?=\s*\()/g, IMPORT_TEXT);
@@ -121,10 +126,12 @@ function importProblems(entry: string, source: string): string[] {
       ),
     ),
   ].map(([, path]) => path ?? "a computed name");
-  return [...new Set([...named, ...loaded])].map(
-    (path) =>
-      `${entry} imports ${path}; an installed block runs as one file, so bundle it into ${entry}`,
-  );
+  return [...new Set([...named, ...loaded])]
+    .filter((path) => !(ownProcess && isBuiltin(path)))
+    .map(
+      (path) =>
+        `${entry} imports ${path}; an installed block runs as one file, so bundle it into ${entry}`,
+    );
 }
 
 export function blockPackageProblems(folder: string): string[] {
@@ -133,7 +140,7 @@ export function blockPackageProblems(folder: string): string[] {
   try {
     const { packed } = packBlock(folder, blockCapture);
     manifest = readJson(join(folder, MANIFEST));
-    named = [MANIFEST, manifest.entry, ...Object.keys(packed.files)].map(
+    named = [MANIFEST, codeFile(manifest), ...Object.keys(packed.files)].map(
       (name) => posix.normalize(name),
     );
   } catch (error) {
@@ -150,8 +157,9 @@ export function blockPackageProblems(folder: string): string[] {
     ];
   const pkg = readJson<PackageJson>(join(folder, "package.json"));
   const problems = importProblems(
-    manifest.entry,
-    readFileSync(join(folder, manifest.entry), "utf8"),
+    codeFile(manifest),
+    readFileSync(join(folder, codeFile(manifest)), "utf8"),
+    manifest.external !== undefined,
   );
   if (pkg.name?.startsWith(FOREIGN_SCOPE))
     problems.push(

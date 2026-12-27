@@ -46,6 +46,13 @@ function checkDeviceDirectory(deviceRoot: string, created = false): void {
   )
     invalidMeshConfig();
 }
+export function hasMeshNodeConfig(deviceRoot: string): boolean {
+  try {
+    return !!inspect(join(deviceRoot, file));
+  } catch {
+    return invalidMeshConfig();
+  }
+}
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {
@@ -69,6 +76,14 @@ export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     if (errorCode(error) === "ENOENT") return defaultMeshNodeConfig();
     return invalidMeshConfig();
   }
+}
+export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+  for (let retries = 2; ; retries--)
+    try {
+      return readMeshNodeConfig(deviceRoot);
+    } catch (error) {
+      if (retries === 0) throw error;
+    }
 }
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   const text = JSON.stringify(validateMeshNodeConfig(raw));

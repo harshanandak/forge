@@ -27,6 +27,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Races two Node processes to create one device key.",
   "test/assembly/mesh-exchange.integration.test.ts":
     "Checks verified data exchange and stream cleanup in a Node process.",
+  "test/assembly/mesh-key-commands.integration.test.ts":
+    "Launches the built CLI on Node to name a device and listen until stopped.",
+  "test/assembly/mesh-status-commands.integration.test.ts":
+    "Launches the built CLI on Node to trust, listen and ask between two devices.",
   "test/assembly/mesh-node.integration.test.ts":
     "Checks configured device routes and the loopback listener in a Node process.",
   "test/structure/block-package.integration.test.ts":

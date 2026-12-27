@@ -1,4 +1,8 @@
 import { relay } from "../fixtures/owner-approval.ts";
+import {
+  TRACKER_INTERFACE,
+  trackerOperations,
+} from "../fixtures/tracker-provider.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +13,17 @@ import { record } from "../../src/surface/dispatch.ts";
 import { runCli } from "../../src/surface/cli.ts";
 
 setDefaultTimeout(30_000);
+
+const readOperation = {
+  input: "value.json",
+  output: "value.json",
+  context: "stateless",
+  timeoutMs: 1000,
+  effects: [],
+  idempotent: true,
+  callers: ["human"],
+  stability: "experimental",
+} as const;
 
 async function fixture(
   names: string[],
@@ -27,19 +42,7 @@ async function fixture(
         (name === "healthy"
           ? ["healthy.read"]
           : ["shared.read", `${name}.read`]
-        ).map((op) => [
-          op,
-          {
-            input: "value.json",
-            output: "value.json",
-            context: "stateless",
-            timeoutMs: 1000,
-            effects: [],
-            idempotent: true,
-            callers: ["human"],
-            stability: "experimental",
-          },
-        ]),
+        ).map((op) => [op, readOperation]),
       );
     for (const [path, value] of Object.entries({
       "forge.block.json": {
@@ -206,9 +209,18 @@ test("both noun owners have identical diagnostics in either order and config.app
 test("all three owners are rejected in every order while an unrelated optional consumer stays available", async () => {
   const names = ["alpha", "bravo", "charlie"];
   const f = await fixture(names, {
-    bravo: { provides: [{ interface: "example.host@1.0.0", noun: "shared" }] },
+    bravo: {
+      operations: {
+        "shared.read": readOperation,
+        "bravo.read": readOperation,
+        ...trackerOperations("shared"),
+      },
+      provides: [{ interface: TRACKER_INTERFACE, noun: "shared" }],
+    },
     healthy: {
-      requires: [{ slot: "host", interface: "example.host@1", optional: true }],
+      requires: [
+        { slot: "host", interface: "forge.tracker@1", optional: true },
+      ],
     },
   });
   try {
@@ -235,21 +247,15 @@ test("rejecting a provider with an implicit noun leaves an unrelated optional co
   const f = await fixture(names, {
     bravo: {
       operations: {
-        "shared.read": {
-          input: "value.json",
-          output: "value.json",
-          context: "stateless",
-          timeoutMs: 1000,
-          effects: [],
-          idempotent: true,
-          callers: ["human"],
-          stability: "experimental",
-        },
+        "shared.read": readOperation,
+        ...trackerOperations("shared"),
       },
-      provides: [{ interface: "example.host@1.0.0" }],
+      provides: [{ interface: TRACKER_INTERFACE }],
     },
     healthy: {
-      requires: [{ slot: "host", interface: "example.host@1", optional: true }],
+      requires: [
+        { slot: "host", interface: "forge.tracker@1", optional: true },
+      ],
     },
   });
   try {

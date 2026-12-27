@@ -237,6 +237,20 @@ Record check results against a commit. The merge gate requires the newest verifi
 - `forge/check` / `pr.merge` · CLI `forge pr merge` · MCP conditional `pr_merge`
 - `forge/check` / `pr.state` · CLI `forge pr state` · MCP conditional `pr_state`
 
+### Direct device commands
+
+Name and trust your own devices, listen, and ask one for its status, with no cloud.
+
+- ID `forge.mesh`
+- Support limitation: The commands require a human caller and are outside the supported release.
+- Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
+- Docs `docs/mesh.md`
+- `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
+- `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
+- `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
+- `forge/mesh` / `mesh.trust` · CLI `forge mesh trust` · MCP human-only
+- `forge/mesh` / `mesh.untrust` · CLI `forge mesh untrust` · MCP human-only
+
 ### Block admission and approvals
 
 Check and add blocks, manage admission and grants, and set the owner approval policy.
