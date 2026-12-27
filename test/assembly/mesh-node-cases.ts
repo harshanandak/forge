@@ -698,6 +698,42 @@ check("each request goes to the answerer named at its start", async () => {
   await listener.close();
 });
 
+check("removal aborts a request while the handler is waiting", async () => {
+  let settings = deskSettings();
+  const started = Promise.withResolvers<AbortSignal>();
+  const listener = await listenMesh(
+    settings,
+    {
+      privateKey: desk.privateKey,
+      async handle(request, _, connection) {
+        started.resolve(connection);
+        await once(connection, "abort");
+        return request;
+      },
+    },
+    { port: 0, current: () => settings },
+    signal,
+  );
+  try {
+    const call = withPeer(
+      laptopSettings({ lan: listener.port }),
+      "desk",
+      self,
+      standIns().deps,
+      signal,
+      (channel) => channel.exchange(bytes("pending"), signal),
+    );
+    const rejected = assert.rejects(call);
+    const connection = await started.promise;
+    settings = deskSettings(laptop.publicKey, { peers: [] });
+    await once(connection, "abort", { signal: AbortSignal.timeout(1500) });
+    assert(connection.aborted);
+    await rejected;
+  } finally {
+    await listener.close();
+  }
+});
+
 let current = "";
 function failed(reason: unknown) {
   process.exitCode = 1;

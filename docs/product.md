@@ -249,6 +249,7 @@ Name and trust your own devices, listen, and ask one for its status, with no clo
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
 - `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
 - `forge/mesh` / `mesh.trust` · CLI `forge mesh trust` · MCP human-only
+- `forge/mesh` / `mesh.untrust` · CLI `forge mesh untrust` · MCP human-only
 
 ### Block admission and approvals
 
