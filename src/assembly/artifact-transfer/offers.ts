@@ -24,6 +24,7 @@ export interface BlockOffers {
     devices: readonly string[],
   ): Promise<ArtifactOffer>;
   withdraw(digest: string, device?: string): Promise<boolean>;
+  withdrawKey(key: string): Promise<void>;
   list(): Promise<readonly ArtifactOffer[]>;
 }
 export interface ArtifactOffers {
@@ -49,7 +50,7 @@ function unreadable(error: unknown): never {
 
 export function createArtifactOffers(
   state: Pick<LocalState, "acquire">,
-  storeOf: (owner: Owner) => Pick<ArtifactStore, "get">,
+  storeOf: (owner: Owner) => Pick<ArtifactStore, "get" | "stat">,
 ): ArtifactOffers {
   async function change<T extends ArtifactOffer | "delete" | undefined>(
     owner: Owner,
@@ -93,6 +94,17 @@ export function createArtifactOffers(
       await lease.close();
     }
   }
+  async function list(owner: Owner, signal: AbortSignal) {
+    const rows = await read(signal, (saved) => saved.list(recordsOf(owner)));
+    return (rows ?? []).map((row) => row.value as ArtifactOffer);
+  }
+  async function withdrawKey(owner: Owner, key: string, signal: AbortSignal) {
+    for (const offer of await list(owner, signal))
+      if (offer.key === key)
+        await change(owner, offer.digest, signal, (now) =>
+          now?.key === key ? "delete" : undefined,
+        );
+  }
   return {
     forBlock: (owner, signal) => ({
       async offer(digest, key, devices) {
@@ -106,11 +118,10 @@ export function createArtifactOffers(
           expectedDigest: digest,
           signal,
         };
-        const { size } = await storeOf(owner)
-          .get(key, options)
-          .catch(unreadable);
+        const store = storeOf(owner);
+        const { size } = await store.get(key, options).catch(unreadable);
         const { namespace, project } = owner;
-        return await change(owner, digest, signal, (now) => {
+        const offer = await change(owner, digest, signal, (now) => {
           const all = [...new Set([...(now?.devices ?? []), ...devices])];
           if (all.length > MAX_DEVICES)
             refuse(
@@ -119,6 +130,11 @@ export function createArtifactOffers(
             );
           return { namespace, project, digest, key, size, devices: all.sort() };
         });
+        if (!(await store.stat(key).catch(() => undefined))) {
+          await withdrawKey(owner, key, signal);
+          unreadable(new BlobError("BLOB_MISSING"));
+        }
+        return offer;
       },
       async withdraw(digest, device) {
         const done = await change(owner, digest, signal, (now) => {
@@ -130,12 +146,8 @@ export function createArtifactOffers(
         });
         return done !== undefined;
       },
-      async list() {
-        const rows = await read(signal, (saved) =>
-          saved.list(recordsOf(owner)),
-        );
-        return (rows ?? []).map((row) => row.value as ArtifactOffer);
-      },
+      withdrawKey: (key) => withdrawKey(owner, key, signal),
+      list: () => list(owner, signal),
     }),
     async lookup(asked, nodeId, signal) {
       const row = await read(signal, (saved) =>
