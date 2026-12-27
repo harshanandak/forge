@@ -606,6 +606,9 @@ test("a fresh install has no artifact commands and the same default list", async
   const before = await list();
   expect(before.filter((op) => /artifact/i.test(op))).toEqual([]);
   await p.install(false);
-  const names = ["put", "list", "get", "delete"].map((n) => `artifact.${n}`);
+  const names = [
+    ...["put", "list", "get", "delete"],
+    ...["offer", "offers", "withdraw", "fetch"],
+  ].map((n) => `artifact.${n}`);
   expect((await list()).sort()).toEqual([...before, ...names].sort());
 });
