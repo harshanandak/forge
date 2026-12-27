@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   existsSync,
@@ -722,3 +722,306 @@ check("agents and MCP clients can't list or decide requests", async (forge) => {
   expect(await forge.saved()).toEqual(before);
   expect((await forge.list()).map((request) => request.id)).toEqual([id]);
 });
+
+function applicant() {
+  const pair = generateKeyPairSync("ed25519");
+  const publicKey = String(pair.publicKey.export({ format: "jwk" }).x);
+  return {
+    input: { ...labels, publicKey },
+    fingerprint: createHash("sha256")
+      .update(Buffer.from(publicKey, "base64url"))
+      .digest("hex"),
+    proof(id: string, on = project) {
+      const signature = sign(
+        null,
+        deviceLoginMessage(on, id, publicKey),
+        pair.privateKey,
+      ).toString("base64url");
+      return { id, publicKey, signature };
+    },
+  };
+}
+
+async function network(
+  forge: ReturnType<typeof server>,
+  selected: string | undefined,
+  run: (post: typeof send) => Promise<void>,
+) {
+  const port = await freePort();
+  const stop = new AbortController();
+  const running = invoke(
+    "serve.start",
+    {
+      dataDir: forge.dataDir,
+      port,
+      ...(selected === undefined ? {} : { deviceRequests: selected }),
+    },
+    stop.signal,
+  );
+  const base = `http://127.0.0.1:${port}`;
+  async function send(
+    path: string,
+    input: unknown,
+    headers: Record<string, string> = {},
+    method = "POST",
+  ) {
+    const response = await fetch(base + path, {
+      method,
+      headers: { "content-type": "application/json", ...headers },
+      body:
+        typeof input === "string" ||
+        input instanceof Uint8Array ||
+        input instanceof ReadableStream
+          ? input
+          : JSON.stringify(input),
+      signal: AbortSignal.timeout(5000),
+    });
+    const headersReceived = new Headers(response.headers);
+    headersReceived.delete("date");
+    return {
+      status: response.status,
+      headers: Object.fromEntries(headersReceived),
+      text: await response.text(),
+    };
+  }
+  try {
+    for (let i = 0; i < 60; i++) {
+      if (
+        await fetch(base + "/healthz", {
+          signal: AbortSignal.timeout(2000),
+        }).then(
+          (r) => r.ok,
+          () => false,
+        )
+      )
+        break;
+      await Promise.race([
+        Bun.sleep(50),
+        running.then(() => {
+          throw new Error("server stopped before becoming ready");
+        }),
+      ]);
+    }
+    await run(send);
+  } finally {
+    stop.abort();
+    await running;
+  }
+}
+
+const askPath = "/device/request";
+const redeemPath = "/device/redeem";
+type PostDevice = Parameters<Parameters<typeof network>[2]>[0];
+async function fileRequest(
+  post: PostDevice,
+  client: ReturnType<typeof applicant>,
+) {
+  const reply = await post(askPath, client.input);
+  expect(reply.status).toBe(200);
+  const request = JSON.parse(reply.text) as {
+    id: string;
+    fingerprint: string;
+    expiresAt: number;
+  };
+  expect(request).toEqual({
+    id: expect.stringMatching(/^[\w-]{43}$/) as string,
+    fingerprint: client.fingerprint,
+    expiresAt: expect.any(Number) as number,
+  });
+  return { id: request.id, fingerprint: request.fingerprint };
+}
+
+async function exercise(post: PostDevice, token: string) {
+  const command = (op: string, input: object) =>
+    post(
+      "/p/proj/command",
+      {
+        requestId: op.replace(".", "-"),
+        op,
+        input,
+        context: { actor: { kind: "agent", id: labels.agent } },
+      },
+      { authorization: "Bearer " + token },
+    );
+  const created = await command("issue.create", { title: "Network request" });
+  expect(created.status).toBe(200);
+  const { result } = JSON.parse(created.text) as { result: { id: string } };
+  const read = () => command("issue.show", { id: result.id });
+  expect((await read()).status).toBe(200);
+  return read;
+}
+
+check(
+  "network device routes are unknown by default and for an absent project",
+  async (forge) => {
+    for (const selected of [undefined, "absent"])
+      await network(forge, selected, async (post) => {
+        const before = files(forge.dataDir);
+        const client = applicant();
+        const unknown = await post("/unknown", client.input);
+        expect(await post(askPath, client.input)).toEqual(unknown);
+        expect(await post(redeemPath, client.proof("x"))).toEqual(unknown);
+        expect(files(forge.dataDir)).toEqual(before);
+      });
+  },
+);
+
+check(
+  "network device input is bounded and browser or public host requests never open the store",
+  async (forge) => {
+    await network(forge, "other", async (post) => {
+      const before = files(forge.dataDir);
+      const client = applicant();
+      const unknown = await post("/unknown", {});
+      const invalid = Buffer.from(JSON.stringify(client.input));
+      invalid[invalid.indexOf(labels.name)] = 255;
+      for (const path of [askPath, redeemPath]) {
+        for (const refusal of [
+          await post(path, client.input, {}, "PUT"),
+          await post(path, client.input, { "content-type": "text/plain" }),
+          await post(path, client.input, { origin: "null" }),
+          await post(path, client.input, { host: "public.example.org" }),
+          await post(path, "{"),
+          await post(path, invalid),
+          await post(
+            path,
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(Buffer.from(JSON.stringify(client.input)));
+                controller.enqueue(Buffer.alloc(8193, 32));
+                controller.close();
+              },
+            }),
+          ),
+          await post(path, JSON.stringify(client.input) + " ".repeat(8193)),
+        ])
+          expect(refusal).toEqual(unknown);
+      }
+      expect(files(forge.dataDir)).toEqual(before);
+      await fileRequest(post, client);
+      expect(await forge.list()).toEqual([]);
+    });
+  },
+);
+
+check(
+  "network device approval yields one uncached token under contention and revocation stops it",
+  async (forge) => {
+    await network(forge, project, async (post) => {
+      const client = applicant();
+      const logs = spyOn(console, "error").mockImplementation(() => {});
+      const audit = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const request = await fileRequest(post, client);
+        expect(await forge.list()).toEqual([
+          { ...labels, ...request, project, expiresAt: expect.any(Number) },
+        ]);
+        const proof = client.proof(request.id);
+        const redeem = () => post(redeemPath, proof);
+        const refused = await post("/unknown", {});
+        expect(await redeem()).toEqual(refused);
+        expect((await forge.device("approve", request)).ok).toBe(true);
+        for (const headers of [
+          { origin: "null" },
+          { host: "public.example.org" },
+          { "content-type": "text/plain" },
+        ] as Record<string, string>[])
+          expect(await post(redeemPath, proof, headers)).toEqual(refused);
+        for (const wrong of [
+          applicant().proof(request.id),
+          client.proof(request.id, "other"),
+          client.proof("A".repeat(43)),
+          { ...proof, signature: "bad" },
+        ])
+          expect(await post(redeemPath, wrong)).toEqual(refused);
+        const [winner, loser] = (await Promise.all([redeem(), redeem()])).sort(
+          (a, b) => a.status - b.status,
+        );
+        expect(loser).toEqual(refused);
+        expect(await redeem()).toEqual(refused);
+        expect(winner.status).toBe(200);
+        expect(winner.headers["cache-control"]).toBe("no-store");
+        const { token } = JSON.parse(winner.text) as { token: string };
+        expect(JSON.parse(winner.text)).toEqual({ token });
+        const read = await exercise(post, token);
+        const id = token.split(".")[0]!.slice(4);
+        expect((await forge.device("revoke", { id })).ok).toBe(true);
+        expect((await read()).status).toBe(401);
+        for (const secret of [token, proof.signature, proof.publicKey])
+          expect(
+            JSON.stringify([logs.mock.calls, audit.mock.calls]),
+          ).not.toContain(secret);
+      } finally {
+        audit.mockRestore();
+        logs.mockRestore();
+      }
+    });
+  },
+);
+
+check(
+  "network device denial and expiry match every other refusal",
+  async (forge) => {
+    await network(forge, project, async (post) => {
+      const client = applicant();
+      const refused = await post("/unknown", {});
+      for (const verb of ["deny", "approve"]) {
+        const request = await fileRequest(post, client);
+        expect(
+          (
+            await forge.device(
+              verb,
+              verb === "deny" ? { id: request.id } : request,
+            )
+          ).ok,
+        ).toBe(true);
+        const time = Date.now();
+        const clock = spyOn(Date, "now").mockReturnValue(
+          time + (verb === "approve" ? 11 * minute : 0),
+        );
+        try {
+          expect(await post(redeemPath, client.proof(request.id))).toEqual(
+            refused,
+          );
+        } finally {
+          clock.mockRestore();
+        }
+      }
+    });
+  },
+);
+
+check(
+  "network device flood stops writing at sixteen, keeps minted access live and recovers at expiry",
+  async (forge) => {
+    const minted = await forge.device("mint", {
+      device: "old",
+      session: "old",
+      agent: labels.agent,
+      ttlMs: 60 * minute,
+    });
+    const { token } = minted.result as { token: string };
+    await network(forge, project, async (post) => {
+      const client = applicant();
+      for (let i = 0; i < 16; i++) await fileRequest(post, client);
+      expect(await forge.list()).toHaveLength(16);
+      const before = await forge.saved();
+      const refused = await post("/unknown", {});
+      const flood = Promise.all(
+        Array.from({ length: 32 }, () => post(askPath, client.input)),
+      );
+      const [, replies] = await Promise.all([exercise(post, token), flood]);
+      for (const reply of replies) expect(reply).toEqual(refused);
+      expect(await forge.saved()).toEqual(before);
+      const clock = spyOn(Date, "now").mockReturnValue(
+        Date.now() + 11 * minute,
+      );
+      try {
+        await fileRequest(post, client);
+        expect(await forge.list()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  },
+);

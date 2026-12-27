@@ -135,6 +135,17 @@ export interface DeviceRequest {
   readonly expiresAt: number;
 }
 
+export declare function handleDeviceRequest(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  action: "request" | "redeem",
+  input: unknown,
+  now: number,
+): Promise<
+  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+>;
+
 export declare function pendingDevices(
   db: SqlDatabase,
   seal: string,

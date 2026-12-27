@@ -16,6 +16,11 @@
       "type": "string",
       "minLength": 1
     },
+    "deviceRequests": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Enable device requests for one registered project."
+    },
     "testV3": {
       "type": "boolean"
     }

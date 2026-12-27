@@ -257,6 +257,9 @@ runs after writes and on checkpoint instead of alarms. The `state/*`
 routes are the Worker's v2 API and are not mounted. Admin portable restore
 routes are mounted; admin `status` and `dump` land in a follow-up slice.
 
+Use `forge serve start --device-requests <project>` to accept [device requests](../src/blocks/serve/README.md#request-access-from-a-new-device)
+for local approval on one project. Both endpoints are off by default.
+
 `forge serve start` enables the `test-v3` probes with `--test-v3` or
 `FORGE_SERVE_TEST_V3=1`; they still require the admin bearer. The packed
 conformance job (`cloud/conformance/serve.ts`) starts the published

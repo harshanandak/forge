@@ -307,7 +307,7 @@ Deploy a Forge Worker using the documented pilot configuration.
 
 ### Serve foreground commands
 
-Run the foreground Forge serve commands when the serve block is enabled.
+Run the foreground Forge serve commands when the serve block is enabled. Use serve start with --device-requests PROJECT to accept device requests for one project.
 
 - ID `forge.serve`
 - Support limitation: Opt-in block. The command requires a human caller and is outside the supported release.

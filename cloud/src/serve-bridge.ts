@@ -87,6 +87,7 @@ import {
   serveAdminPromotionMatches,
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
+import { requestDevice, redeemDevice } from "./serve-device-requests.ts";
 import { forgetApprovals } from "./serve-approvals.ts";
 export {
   approve as approveDevice,
@@ -688,6 +689,23 @@ function ensureRoot(
   state.image = provisionV3(db, seal, false, checkFor(db), binding);
   if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
+}
+
+export async function handleDeviceRequest(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  action: "request" | "redeem",
+  input: unknown,
+  now: number,
+): Promise<
+  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+> {
+  if (action === "request") return requestDevice(db, seal, project, input, now);
+  const { token } = await redeemDevice(db, seal, project, input, now, () =>
+    prepareServeToken(db, seal),
+  );
+  return { token };
 }
 
 export async function prepareServeToken(db: SqlDatabase, sealText: string) {

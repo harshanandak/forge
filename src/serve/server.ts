@@ -4,7 +4,8 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import type { V3Sync } from "#serve-bridge";
+import { parseUntrustedJson } from "../contract/untrusted.ts";
+import type { handleDeviceRequest, V3Sync } from "#serve-bridge";
 import { ForgeFailure } from "../contract/failure.ts";
 import { HOLD_DEVICE_HEADER } from "../contract/hold-placement.ts";
 import type { SqlDatabase } from "../ports/store.ts";
@@ -20,7 +21,12 @@ import {
 import type { ProjectHandle, ProjectStore } from "./project-store.ts";
 import { ProjectQueue } from "./queue.ts";
 import type { Registry } from "./registry.ts";
-import { INVITE_REDEEM_ROUTE, parseRoute, type Route } from "./router.ts";
+import {
+  MAX_LEASE_BODY,
+  INVITE_REDEEM_ROUTE,
+  parseRoute,
+  type Route,
+} from "./router.ts";
 import {
   changedFrames,
   closeSyncSocket,
@@ -125,6 +131,11 @@ export interface ServeOptions {
   readonly syncFrameWindowMs?: number;
   readonly syncSocketCap?: number;
   readonly timers?: ServeTimers;
+  readonly deviceRequests?: {
+    readonly project: string;
+    readonly handle: typeof handleDeviceRequest;
+    readonly isPrivateOriginHost: (host: string) => boolean;
+  };
   readonly testV3?: boolean;
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
@@ -152,6 +163,7 @@ async function readBounded(
   request: IncomingMessage,
   max: number,
   code: string,
+  decoder?: TextDecoder,
 ): Promise<string> {
   const declared = Number(request.headers["content-length"]);
   if (Number.isFinite(declared) && declared > max)
@@ -166,7 +178,8 @@ async function readBounded(
     if (size > max) throw fail(code, `body is over ${max} bytes`);
     chunks.push(buffer);
   }
-  return Buffer.concat(chunks, size).toString("utf8");
+  const bytes = Buffer.concat(chunks, size);
+  return decoder ? decoder.decode(bytes) : bytes.toString("utf8");
 }
 
 function uploadDeadline(timeoutMs: number) {
@@ -386,7 +399,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const queue = new ProjectQueue();
   const uploads = new ProjectQueue();
   const tokens = options.tokens ?? localDeviceTokenIssuer;
-  const nowOf = options.now ?? Date.now;
+  const nowOf = options.now ?? (() => Date.now());
   const inFlight = new Set<Promise<void>>();
   let closePromise: Promise<void> | undefined;
   let serverClosed: Promise<void> | undefined;
@@ -1005,6 +1018,74 @@ export function createServeServer(options: ServeOptions): ServeServer {
     });
   };
 
+  let pendingDevices = 0;
+  const deviceReply = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+    action: "request" | "redeem",
+  ): Promise<ServeReply> => {
+    const enabled = options.deviceRequests;
+    const host = request.headers.host;
+    const local = request.socket.localAddress;
+    const peer = request.socket.remoteAddress;
+    if (
+      !enabled ||
+      pendingDevices >= uploadCap ||
+      request.method !== "POST" ||
+      request.headers.origin !== undefined ||
+      request.headers["x-forge-owner"] !== undefined ||
+      request.headers["x-forge-owner-expires"] !== undefined ||
+      !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(
+        request.headers["content-type"] ?? "",
+      ) ||
+      !host ||
+      !local ||
+      !peer ||
+      !enabled.isPrivateOriginHost(local.replace(/^::ffff:/, "")) ||
+      !enabled.isPrivateOriginHost(peer.replace(/^::ffff:/, ""))
+    )
+      return unknownCommand();
+    pendingDevices++;
+    try {
+      const origin = new URL("http://" + host);
+      if (
+        origin.host !== host.toLowerCase().replace(/:80$/, "") ||
+        !enabled.isPrivateOriginHost(origin.hostname)
+      )
+        return unknownCommand();
+      const text = await readUpload(
+        "device",
+        () =>
+          readBounded(
+            request,
+            MAX_LEASE_BODY,
+            "INPUT_INVALID",
+            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),
+          ),
+        () => response.once("close", () => request.destroy()),
+      );
+      const parsed = parseUntrustedJson(text);
+      if (!parsed.ok) return unknownCommand();
+      const project = enabled.project;
+      return await queue.run(project, async () => {
+        const { db, seal } = await options.projects.open(project);
+        const body = await enabled.handle(
+          db,
+          seal,
+          project,
+          action,
+          parsed.value,
+          nowOf(),
+        );
+        return { status: 200, body };
+      });
+    } catch {
+      return unknownCommand();
+    } finally {
+      pendingDevices--;
+    }
+  };
+
   const dispatch = async (
     request: IncomingMessage,
     response: ServerResponse,
@@ -1014,6 +1095,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
     const queryAt = rawUrl.indexOf("?");
     const search = queryAt >= 0 ? rawUrl.slice(queryAt) : "";
     const route = parseRoute(request.method ?? "", pathname);
+    if (
+      options.deviceRequests &&
+      (rawUrl === "/device/request" || rawUrl === "/device/redeem")
+    ) {
+      const reply = await deviceReply(
+        request,
+        response,
+        rawUrl === "/device/request" ? "request" : "redeem",
+      );
+      send(request, response, reply, discard);
+      return;
+    }
     if (route.kind === "healthz") {
       send(request, response, { status: 200, body: { ok: true } }, discard);
       return;
