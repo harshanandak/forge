@@ -89,7 +89,7 @@ function writeBlock(root: string, name: string) {
       if (input.key) await store.offer(input.key, input.digest, ["laptop"]);
       return { offers: await store.offers() };
     }, "${fetch}": ({ input, services: { store } }) =>
-      store.fetch(input.digest, "hub", { maxBytes: 100 })
+      store.fetch(input.key, input.digest, "hub", { maxBytes: 100 })
     };`,
   );
 }
@@ -275,14 +275,18 @@ test("an installed block fetches through the host's device connection, and is re
   await using off = await project();
   await using on = await project(false, connect);
   for (const f of [off, on]) await (await f.install("first"))(fetching);
-  expect(await off.invoke("first.fetch", { digest })).toMatchObject({
+  expect(
+    await off.invoke("first.fetch", { key: randomUUID(), digest }),
+  ).toMatchObject({
     ok: false,
     error: {
       message:
         "Device connections are off on this device, so nothing was fetched",
     },
   });
-  expect(await on.invoke("first.fetch", { digest })).toMatchObject({
+  expect(
+    await on.invoke("first.fetch", { key: randomUUID(), digest }),
+  ).toMatchObject({
     ok: true,
     result: { digest, size: bytes.length, scanned: false },
   });

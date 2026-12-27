@@ -10,11 +10,13 @@ import {
 import { clampMs, session, type Identity } from "./mesh-session.ts";
 
 const callerBytes = 1024;
+const unprovenCallerMs = 5000;
 const signatureBytes = 64;
 const empty: Buffer = Buffer.alloc(0);
 const error = new Error("Mesh session failed");
 export interface MeshLimits {
   messageBytes?: number;
+  requestBytes?: number;
   idleMs?: number;
   exchangeMs?: number;
 }
@@ -28,6 +30,7 @@ export interface MeshExchangeChannel extends MeshChannel {
 }
 export interface MeshAnswer extends Identity {
   lookup(nodeId: string): Peer | undefined;
+  admit?(nodeId: string, connection: AbortSignal): void;
   handle(
     request: Uint8Array,
     peer: Readonly<Peer & { nodeId: string }>,
@@ -37,13 +40,17 @@ export interface MeshAnswer extends Identity {
 
 function checkedLimits(limits: MeshLimits, timeoutMs: number) {
   const messageBytes = limits.messageBytes ?? 1024 * 1024;
-  if (messageBytes !== messageBytes >>> 0)
+  const requestBytes = limits.requestBytes ?? messageBytes;
+  if ([messageBytes, requestBytes].some((bytes) => bytes !== bytes >>> 0))
     throw new Error("Invalid mesh message limit");
+  const exchangeMs = clampMs(limits.exchangeMs ?? 30_000);
   return {
     messageBytes,
+    requestBytes,
+    callerMs: Math.min(exchangeMs, unprovenCallerMs),
     closeMs: clampMs(timeoutMs),
     idleMs: clampMs(limits.idleMs ?? 30_000),
-    exchangeMs: clampMs(limits.exchangeMs ?? 30_000),
+    exchangeMs,
   };
 }
 
@@ -265,13 +272,14 @@ export async function acceptMeshExchange(
 ): Promise<void> {
   const limits = checkedLimits(options, timeoutMs);
   async function serve(link: Link, binding: string, nonce: Buffer) {
-    link.arm(false);
+    link.arm(false, limits.callerMs);
     const message = await link.read(callerBytes);
     const peer = verifyCaller(message, answer, binding, nonce);
+    answer.admit?.(peer.nodeId, link.over);
     let reply: Uint8Array = empty;
     for (;;) {
       const [request] = await Promise.all([
-        link.read(limits.messageBytes),
+        link.read(limits.requestBytes),
         link.reply(reply, limits.messageBytes),
       ]);
       link.over.throwIfAborted();

@@ -27,7 +27,7 @@ const limits = { maxBytes: bytes.length };
 const key = randomUUID();
 const held = blockArtifactStore(sideA, { namespace: one, project });
 await held.put(key, bytes, { ...limits, expectedDigest: of });
-const fetched = () => reader.fetch(of, "hub", limits);
+const fetched = () => reader.fetch(randomUUID(), of, "hub", limits);
 const notHeld = /This device has no undamaged copy/;
 const notOffered = /The other device does not offer this artifact/;
 
