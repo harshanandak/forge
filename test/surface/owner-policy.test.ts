@@ -20,6 +20,7 @@ import {
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { whileBusy } from "../../tools/gen/write.ts";
 import { writeOwnerPolicy } from "../fixtures/owner-approval.mjs";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
@@ -46,6 +47,12 @@ afterEach(() => {
   }
 });
 
+function removeWork(work: string) {
+  const remove = () => rmSync(work, { recursive: true, force: true });
+  if (process.platform === "win32") whileBusy(remove);
+  else remove();
+}
+
 async function open(
   project: boolean,
   terminal?: NonNullable<Parameters<typeof createAssembly>[0]["terminal"]>,
@@ -68,10 +75,19 @@ async function open(
     ...(terminal === undefined ? {} : { terminal }),
   });
   const options = localCall(assembly);
+  let closing: Promise<void> | undefined;
+  const closeAssembly = () => (closing ??= assembly.close());
   return {
     work,
     deviceRoot,
-    assembly,
+    closeAssembly,
+    async close() {
+      try {
+        await closeAssembly();
+      } finally {
+        removeWork(work);
+      }
+    },
     call: (op: string, input: unknown) =>
       dispatch(assembly.catalog, op, input, options),
     policy: (unattended: string[]) => writeOwnerPolicy(deviceRoot, unattended),
@@ -91,7 +107,7 @@ test("unattended block admission follows owner.json and is logged as scripts-pol
     expect(await h.call("hello.say", { name: "Owner" })).toMatchObject({
       ok: true,
     });
-    await h.assembly.close();
+    await h.closeAssembly();
     const trust = new LocalState(join(h.deviceRoot, "trust.sqlite"));
     try {
       const rows = (await trust.open(false))?.list("forge/core-approvals");
@@ -103,7 +119,7 @@ test("unattended block admission follows owner.json and is logged as scripts-pol
       await trust.close();
     }
   } finally {
-    rmSync(h.work, { recursive: true, force: true });
+    await h.close();
   }
 }, 30_000);
 
@@ -124,8 +140,7 @@ test("an agent session ignores owner.json", async () => {
       error: { code: "ADMISSION_REQUIRED" },
     });
   } finally {
-    await h.assembly.close();
-    rmSync(h.work, { recursive: true, force: true });
+    await h.close();
   }
 }, 30_000);
 
@@ -138,8 +153,7 @@ test("owner.json never makes store recovery eligible", async () => {
       error: { code: "APPROVAL_REQUIRED" },
     });
   } finally {
-    await h.assembly.close();
-    rmSync(h.work, { recursive: true, force: true });
+    await h.close();
   }
 }, 30_000);
 
@@ -167,8 +181,7 @@ test("owner.policy needs a relayed approval and then writes owner.json", async (
       JSON.parse(readFileSync(join(h.deviceRoot, "owner.json"), "utf8")),
     ).toEqual(input);
   } finally {
-    await h.assembly.close();
-    rmSync(h.work, { recursive: true, force: true });
+    await h.close();
   }
 }, 30_000);
 
@@ -188,8 +201,7 @@ test("FORGE_HARNESS=local-cli does not hide an agent session from the policy", a
     } finally {
       delete process.env[marker];
       delete process.env.FORGE_HARNESS;
-      await h.assembly.close();
-      rmSync(h.work, { recursive: true, force: true });
+      await h.close();
     }
   }
 }, 30_000);
@@ -211,8 +223,7 @@ test("a malformed owner.json is ignored and says so", async () => {
     });
     expect(JSON.stringify(refused)).toContain("owner.json was ignored");
   } finally {
-    await h.assembly.close();
-    rmSync(h.work, { recursive: true, force: true });
+    await h.close();
   }
 }, 30_000);
 
@@ -243,7 +254,7 @@ test("an attended approval uses the host's configured terminal, not the process'
         expect(readFileSync(join(h.deviceRoot, "owner.json"), "utf8")).toBe(
           `${JSON.stringify({ unattended })}\n`,
         );
-        await h.assembly.close();
+        await h.closeAssembly();
         const trust = new LocalState(join(h.deviceRoot, "trust.sqlite"));
         try {
           const rows = (await trust.open(false))?.list("forge/core-approvals");
@@ -272,10 +283,9 @@ test("an attended approval uses the host's configured terminal, not the process'
           ok: false,
           error: { code: "APPROVAL_REQUIRED" },
         });
-        await h.assembly.close();
       }
     } finally {
-      rmSync(h.work, { recursive: true, force: true });
+      await h.close();
     }
   }
   expect(asked.map(([op]) => op)).toEqual([
@@ -346,9 +356,11 @@ test.each(["project.init", "store.reinit"])(
         rawAsk(displayedRoot),
       ]);
     } finally {
-      await trust.close();
-      await h.assembly.close();
-      rmSync(h.work, { recursive: true, force: true });
+      try {
+        await trust.close();
+      } finally {
+        await h.close();
+      }
     }
   },
   30_000,
@@ -380,8 +392,7 @@ test.skipIf(process.platform === "win32")(
       ).toMatchObject({ ok: true });
       expect(statSync(path).mode & 0o777).toBe(0o600);
     } finally {
-      await h.assembly.close();
-      rmSync(h.work, { recursive: true, force: true });
+      await h.close();
     }
   },
   30_000,
@@ -403,8 +414,7 @@ test.skipIf(process.platform === "win32")(
       });
       expect(JSON.stringify(refused)).toContain("group- or world-writable");
     } finally {
-      await h.assembly.close();
-      rmSync(h.work, { recursive: true, force: true });
+      await h.close();
     }
   },
   30_000,
@@ -425,7 +435,7 @@ test("missing policy is silent and a throwing guard gives a path-free warning", 
     );
     expect(result.problem).not.toContain(root);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeWork(root);
   }
 }, 30000);
 
@@ -442,7 +452,7 @@ test("a replacement or linked policy cannot grant approval", async () => {
     linkSync(path, path + ".link");
     expect((await ownerPolicy(root, () => {})).ops.size).toBe(0);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeWork(root);
   }
 }, 30000);
 
@@ -464,7 +474,7 @@ test.skipIf(process.platform !== "win32")(
       expect((await ownerPolicy(root)).ops.size).toBe(0);
       expect(native.read(path)).toBe(loose);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeWork(root);
     }
   },
   30000,
@@ -507,8 +517,7 @@ test.skipIf(process.platform !== "win32")(
         result: { admitted: true },
       });
     } finally {
-      await h.assembly.close();
-      rmSync(h.work, { recursive: true, force: true });
+      await h.close();
     }
   },
   30000,
