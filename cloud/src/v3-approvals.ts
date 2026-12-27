@@ -566,9 +566,21 @@ export function decideV3Approval(
       if (row === undefined || !same(row.bindHash, bindHash))
         throw invalidBrowser();
       const approval = readApproval(db, seal, row.approvalId);
-      approvalBinding(context, approval, now);
-      if (row.usedAt !== null)
+      if (row.usedAt !== null) {
+        const original = approvalPayloadDigest(seal, {
+          ...approval,
+          status: "pending",
+          decidedAt: null,
+          deciderIssuer: null,
+          deciderSubject: null,
+          spentAt: null,
+        });
+        if (approval.status === "pending" || original !== row.payloadDigest)
+          throw invalidBrowser();
+        approvalBinding(context, approval, row.usedAt);
         return { status: approval.status, replayed: true };
+      }
+      approvalBinding(context, approval, now);
       if (now < approval.requestedAt || now >= approval.expiresAt)
         throw approvalRequired();
       if (
