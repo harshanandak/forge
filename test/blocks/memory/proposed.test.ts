@@ -27,6 +27,7 @@ import {
   done,
   loadEntry,
   memoryState,
+  openCopyHarness,
   openHarness,
   ownerApproval,
   pendingItem,
@@ -859,7 +860,7 @@ for (const [verb, kind, message] of invalidBatches)
 test("check uses the resolved memory instance", async () => {
   const h = (harness = await openHarness(["memory"], {
     "/blocks/memory-b": {
-      source: { path: "./blocks/memory" },
+      source: { builtin: "forge/memory" },
       rename: { memory: "memb", decision: "decb" },
       config: { approval: { ownerTags: ["custom"] } },
     },
@@ -872,21 +873,17 @@ test("check uses the resolved memory instance", async () => {
   await unspent(h, answer, "PROPOSAL_CHANGED");
 }, 30_000);
 
-for (const phase of ["ask", "reply"] as const)
-  test(`checks grant on ${phase}`, async () => {
+for (const phase of ["missing", "withdrawn"] as const)
+  test(`an outside memory copy is refused when its grant is ${phase}`, async () => {
     const effects = ["decision:write"];
-    const h = (harness = await openHarness(
-      ["memory"],
-      {},
-      phase === "ask" ? { grants: effects } : {},
+    const h = (harness = await openCopyHarness(
+      phase === "missing" ? effects : undefined,
     ));
     const decide = decision(h);
     const op = "memory.accept";
     let items = [absent];
-    let approval: unknown = claim;
-    if (phase === "reply") {
+    if (phase === "withdrawn") {
       items = [await pendingItem(h)];
-      approval = await storedReply(h, await decide(op, items));
       const trust = new LocalState(join(h.deviceRoot, "trust.sqlite"));
       try {
         const owner = (await trust.open(true))!;
@@ -905,7 +902,7 @@ for (const phase of ["ask", "reply"] as const)
         await trust.close();
       }
     }
-    await unspent(h, () => decide(op, items, approval), "GRANT_REQUIRED");
+    await unspent(h, () => decide(op, items), "GRANT_REQUIRED");
   }, 30_000);
 
 for (const level of ["project", "device"] as const)

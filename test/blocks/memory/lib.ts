@@ -37,6 +37,7 @@ import type {
   PutOptions,
   RangeOptions,
 } from "../../../src/ports/state.ts";
+import { publishAs, serveShipped } from "../../support/shipped-blocks.ts";
 import type { StoreLevels } from "../../../src/assembly/levels.ts";
 import type {
   Actor,
@@ -314,11 +315,6 @@ export function done(result: ResultEnvelope): unknown {
   return result.result;
 }
 
-const effects: Record<BlockName, string[]> = {
-  memory: ["memory:write", "decision:write"],
-};
-
-/** Build an assembly in temp folders, add the blocks by path, and admit and grant them as a human. */
 export async function openHarness(
   blocks: readonly BlockName[],
   settings: Readonly<Record<string, unknown>> = {},
@@ -327,15 +323,29 @@ export async function openHarness(
     readonly deviceRoot?: string;
     readonly project?: string;
     readonly terminal?: AssemblyOptions["terminal"];
-    readonly grants?: readonly string[];
   } = {},
 ): Promise<Harness> {
   const work = mkdtempSync(join(tmpdir(), "forge-l8-"));
   const root = join(work, place.project ?? "project");
   const deviceRoot = place.deviceRoot ?? join(work, "device");
   let assembly: Assembly | undefined;
+  let release = () => {};
   try {
     mkdirSync(root);
+    release = serveShipped(
+      Object.fromEntries(
+        blocks.map((name) => [
+          `forge/${name}`,
+          stageBlock(name, join(work, "builtins")),
+        ]),
+      ),
+    );
+    const trust = new LocalState(join(deviceRoot, "trust.sqlite"));
+    try {
+      await trust.open(true);
+    } finally {
+      await trust.close();
+    }
     const opened = await createAssembly({
       root,
       deviceRoot,
@@ -384,17 +394,13 @@ export async function openHarness(
           )
         : first;
     }
-    const stage = join(root, "blocks");
-    mkdirSync(stage);
-    for (const name of blocks) {
-      stageBlock(name, stage);
-      const added = await call("block.add", { path: `./blocks/${name}` });
-      const { digest } = done(added) as { digest: string };
-      done(await relay(call, "block.admit", { digest }));
-      const grant = { digest, effects: place.grants ?? effects[name] };
-      done(await relay(call, "config.grant", grant));
-    }
-    for (const [path, value] of Object.entries(settings)) {
+    for (const [path, value] of [
+      ...blocks.map((name) => [
+        `/blocks/${name}`,
+        { source: { builtin: `forge/${name}` } },
+      ]),
+      ...Object.entries(settings),
+    ] as [string, unknown][]) {
       const shown = done(await call("config.show", {})) as { revision: string };
       done(
         await call("config.apply", {
@@ -412,7 +418,11 @@ export async function openHarness(
       invoke,
       deviceOnly: () => ({ actor: agent, device: { id: opened.deviceRoot } }),
       async close() {
-        await opened.close();
+        try {
+          await opened.close();
+        } finally {
+          release();
+        }
         rmSync(work, { recursive: true, force: true });
       },
     };
@@ -420,8 +430,37 @@ export async function openHarness(
     try {
       await assembly?.close();
     } finally {
+      release();
       rmSync(work, { recursive: true, force: true });
     }
+    throw error;
+  }
+}
+
+export async function openCopyHarness(
+  effects: readonly string[] = ["memory:write", "decision:write"],
+  place: Parameters<typeof openHarness>[2] = {},
+): Promise<Harness> {
+  const h = await openHarness([], {}, place);
+  try {
+    publishAs("acme/memory", stageBlock("memory", join(h.root, "blocks")));
+    const path = "./blocks/memory";
+    mkdirSync(join(h.root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(h.root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { memory: { source: { path } } },
+      }),
+    );
+    const added = done(await h.call("block.add", { path }));
+    const { digest } = added as { digest: string };
+    const call = h.call.bind(h);
+    done(await relay(call, "block.admit", { digest }));
+    done(await relay(call, "config.grant", { digest, effects }));
+    return h;
+  } catch (error) {
+    await h.close();
     throw error;
   }
 }

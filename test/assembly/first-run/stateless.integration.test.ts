@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { publishAs } from "../../support/shipped-blocks.ts";
 
 test("help stays storage-independent while trust diagnostics fail on a refused store", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-stateless-"));
@@ -20,6 +21,7 @@ test("help stays storage-independent while trust diagnostics fail on a refused s
   cpSync(resolve("dist/src/blocks/work"), join(root, "work"), {
     recursive: true,
   });
+  publishAs("acme/work", join(root, "work"));
   const node = Bun.which("node");
   if (!node) throw new Error("Node runtime required");
   try {

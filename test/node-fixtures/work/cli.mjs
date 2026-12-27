@@ -147,18 +147,26 @@ console.log(
   "PASS installed CLI: create, ready, claim/replay, live ready, comment/readback, close/readback, unknown kind",
 );
 
-// A path copy of the same bytes and id is an outside block: refused until a human admits it.
-const { cpSync } = await import("node:fs");
-cpSync(join(installed, "dist/src/blocks/work"), join(root, "work-bytes"), {
-  recursive: true,
-});
+const { cpSync, readFileSync, writeFileSync } = await import("node:fs");
+const copy = join(root, "work-bytes");
+cpSync(join(installed, "dist/src/blocks/work"), copy, { recursive: true });
+const manifestPath = join(copy, "forge.block.json");
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+writeFileSync(manifestPath, JSON.stringify({ ...manifest, id: "acme/work" }));
+function selectWork(source) {
+  const { revision } = cli(["config", "show"]).result;
+  const patch = [{ op: "set", path: "/blocks/work/source", value: source }];
+  const input = JSON.stringify({ expectRevision: revision, patch });
+  cli(["config", "apply", "--input", input]);
+}
+selectWork({ path: "./work-bytes" });
 const added = cli(["block", "add", "./work-bytes"]);
 assert.equal(added.result.admitted, false);
 const digest = added.result.digest;
 assert.equal(
   call("show", { id: created.id }, undefined, 2).error.code,
   "ADMISSION_REQUIRED",
-  "a path block reusing a built-in id must not inherit its trust",
+  "a path block with the bytes of a built-in must not inherit its trust",
 );
 cli(["block", "admit", digest]);
 cli([
@@ -167,9 +175,12 @@ cli([
   "--input",
   JSON.stringify({ digest, effects: ["issue:write"] }),
 ]);
+const copied = call("create", { title: "Copy issue" }).result;
+assert.deepEqual(call("show", { id: copied.id }).result, copied);
+selectWork({ builtin: "forge/work" });
 assert.deepEqual(call("show", { id: created.id }).result, closed);
 console.log(
-  "PASS installed trust: built-in runs unadmitted; a same-id path copy needs admission",
+  "PASS installed trust: built-in runs unadmitted; a path copy needs admission",
 );
 
 const { pathToFileURL } = await import("node:url");

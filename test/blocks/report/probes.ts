@@ -89,6 +89,7 @@ export function stageProbe(
   path: string,
   marker: string,
   verb = "create",
+  id = "acme/report",
 ) {
   const where = join(root, path);
   mkdirSync(where, { recursive: true });
@@ -105,6 +106,7 @@ export function stageProbe(
   const files = {
     "forge.block.json": JSON.stringify({
       ...manifest,
+      id,
       entry: "index.cjs",
       requires: [manifest.requires[0]],
       operations: {
@@ -146,9 +148,11 @@ export async function proveCopies(f: Fixture, call: Call, row: unknown) {
       f.root,
       path.startsWith(".") ? path : "node_modules/" + path,
       name,
+      undefined,
+      `acme/${name}`,
     );
     const added = ok(await call("block.add", { path }));
-    expect(added).toMatchObject({ blockId: "forge/report", admitted: false });
+    expect(added).toMatchObject({ blockId: `acme/${name}`, admitted: false });
     const digest = String(added.digest);
     configured[name] = { source, rename: { report: name } };
     f.configure({ ...configured });
@@ -175,11 +179,7 @@ export async function proveCopies(f: Fixture, call: Call, row: unknown) {
   for (const [name, digest] of digests) {
     ok(await call("config.grant", { digest, effects: ["report:write"] }));
     ok(await call(name + ".save", { ...input, row }));
-    const copy = await readDeviceReport(
-      f.device,
-      "~copy/report/" + digest.slice(7),
-      fingerprint,
-    );
+    const copy = await readDeviceReport(f.device, `acme/${name}`, fingerprint);
     expect(copy.row?.value).toMatchObject({ summary: name });
   }
   expect(ok(await call("report.create", { message: summary }))).toMatchObject({

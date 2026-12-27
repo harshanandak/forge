@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { done, openHarness, type Harness } from "./lib.ts";
+import { done, openCopyHarness, type Harness } from "./lib.ts";
 
 setDefaultTimeout(60_000);
 
@@ -19,11 +19,10 @@ const REFUSAL =
   "This cursor belongs to a different search; repeat that search's query, level, projects, scope, tag and trust, or search again without a cursor";
 
 async function project(name: string, deviceRoot?: string): Promise<Harness> {
-  const harness = await openHarness(
-    ["memory"],
-    {},
-    { project: name, ...(deviceRoot === undefined ? {} : { deviceRoot }) },
-  );
+  const harness = await openCopyHarness(undefined, {
+    project: name,
+    ...(deviceRoot === undefined ? {} : { deviceRoot }),
+  });
   open.push(harness);
   return harness;
 }

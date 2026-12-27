@@ -10,6 +10,7 @@ import {
   done,
   loadEntry,
   memoryState,
+  openCopyHarness,
   openHarness,
   type Harness,
 } from "./lib.ts";
@@ -113,7 +114,7 @@ test("unscoped device and project notes keep baseline order and scope labels", a
 }, 60_000);
 
 test("alias changes between pages do not reorder or repeat baseline search results", async () => {
-  harness = await openHarness(["memory"]);
+  harness = await openCopyHarness();
   const alias = (scope: string) =>
     writeFileSync(
       join(harness!.deviceRoot, "memory-scopes.json"),

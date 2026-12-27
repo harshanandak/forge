@@ -5,7 +5,7 @@ import {
 // Runs under plain Node against the installed package: node journeys.mjs <package dir> [journey].
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -452,7 +452,6 @@ async function fence() {
   console.log("PASS fence");
 }
 
-const EFFECTS = ["memory:write", "decision:write"];
 const POLICY = { levels: { human: "nearest", agent: "required" } };
 
 /** Time one step of a journey; the packed suite prints these. */
@@ -497,19 +496,7 @@ async function host(at) {
   };
   return { call, ok, close: () => assembly.close() };
 }
-/** Select the block with the level policy; the first project also admits and grants it. */
-async function enable(project, admit) {
-  if (admit) {
-    mkdirSync(join(project.at, "blocks"), { recursive: true });
-    cpSync(
-      join(installed, "dist/src/blocks/memory"),
-      join(project.at, "blocks/memory"),
-      { recursive: true, filter: (path) => !path.endsWith(".map") },
-    );
-  }
-  const digest = admit
-    ? (await project.ok("block.check", { path: "./blocks/memory" })).digest
-    : undefined;
+async function enable(project) {
   const shown = await project.ok("config.show", {});
   await project.ok("config.apply", {
     expectRevision: shown.revision,
@@ -521,10 +508,6 @@ async function enable(project, admit) {
       },
     ],
   });
-  if (!admit) return;
-  // Admission and grants are per device, so the second project needs neither.
-  await project.ok("block.admit", { digest });
-  await project.ok("config.grant", { digest, effects: EFFECTS });
 }
 /**
  * Device and project levels end to end on the installed package: two projects on one device,
@@ -549,7 +532,7 @@ async function levels() {
   // that a new process would wait on, and the person step starts the CLI.
   const { device, own } = await step("setup", async () => {
     const notes = await within(root, async (alpha) => {
-      await enable(alpha, true);
+      await enable(alpha);
       const device = await agent(alpha)("memory.add", {
         text: "shared release checklist",
         level: "device",
@@ -561,7 +544,7 @@ async function levels() {
       });
       return { device, own };
     });
-    await within(betaRoot, (beta) => enable(beta, false));
+    await within(betaRoot, (beta) => enable(beta));
     return notes;
   });
   assert.match(
