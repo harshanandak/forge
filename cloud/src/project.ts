@@ -1687,7 +1687,7 @@ export class Project {
           } finally {
             this.#closeSockets("revoked", `token:${String(token.id)}`);
             if (opened !== undefined)
-              void this.#afterCommit(opened, openedHead);
+              void this.#afterCommit(opened, openedHead).catch(() => undefined);
           }
         },
       };
@@ -3046,20 +3046,36 @@ export class Project {
             return Response.json({ ok: true, value });
           } finally {
             if (typeof presented === "string") {
-              const ids =
-                value !== undefined && "revoked" in value
-                  ? value.revoked
-                  : tokenInventoryReadOnly(db, seal)
-                      .filter(
-                        ({ fields }) =>
-                          fields.approver === presented &&
-                          fields.revokedAt !== null,
-                      )
-                      .map(({ fields }) => fields.id);
+              let ids: string[];
+              try {
+                ids =
+                  value !== undefined && "revoked" in value
+                    ? value.revoked
+                    : tokenInventoryReadOnly(db, seal)
+                        .filter(
+                          ({ fields }) =>
+                            fields.approver === presented &&
+                            fields.revokedAt !== null,
+                        )
+                        .map(({ fields }) => fields.id);
+              } catch {
+                this.#closeSockets("revoked");
+                ids = [];
+              }
               for (const id of ids)
                 this.#closeSockets("revoked", `token:${id}`);
-            } else if (typeof input.id === "string")
-              this.#closeSockets("revoked", `token:${input.id}`);
+            } else if (typeof input.id === "string") {
+              let close = true;
+              if (value === undefined) {
+                try {
+                  close =
+                    authenticV3Token(db, seal, input.id)?.revokedAt !== null;
+                } catch {
+                  close = true;
+                }
+              }
+              if (close) this.#closeSockets("revoked", `token:${input.id}`);
+            }
             if (opened !== undefined)
               await this.#afterCommit(opened, openedHead);
           }

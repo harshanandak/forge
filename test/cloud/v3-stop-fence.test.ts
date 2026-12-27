@@ -8,13 +8,12 @@ import {
   test,
 } from "bun:test";
 import { writableStore } from "../../cloud/src/store.ts";
-import { signRoot, signRow } from "../../cloud/src/v3-seal.ts";
-import { readV3Value } from "../../cloud/src/v3-store.ts";
-import {
-  canonicalJson,
-  digestBytes,
-  digestValue,
-} from "../../src/core/config/pointer.ts";
+import { Project } from "../../cloud/src/project.ts";
+import { promoteV3 } from "../../cloud/src/v3-promote.ts";
+import { revokeV3Token } from "../../cloud/src/v3-tokens.ts";
+import { signRow } from "../../cloud/src/v3-seal.ts";
+import { append, readV3Value } from "../../cloud/src/v3-store.ts";
+import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import {
   guardFixture,
   portableOf,
@@ -70,12 +69,6 @@ afterEach(() => setSystemTime());
 type Fixture = ReturnType<typeof guardFixture>;
 type Json = Record<string, unknown>;
 type CommitRow = { sequence: number; body: string };
-type RootBody = Json & {
-  activationDigest?: string;
-  coveredHead: number;
-  incarnation: string;
-};
-
 const value = <T>(reply: { body: unknown }) =>
   (reply.body as { value: T }).value;
 const typed = (f: Fixture, call: object) =>
@@ -118,48 +111,6 @@ async function activatedTarget() {
   return target;
 }
 
-function promotionFrame(activation: CommitRow) {
-  const activated = frameOf(activation);
-  const activationTime = activated.time as number;
-  const sequence = activation.sequence + 1;
-  const at = activationTime + 2;
-  const activationDigest = digestBytes(activation.body);
-  const principal = digestValue(["promotion-owner", "fixture"]);
-  const input = digestValue(["fixture-approval", sequence]);
-  return canonicalJson({
-    activationDigest,
-    approval: {
-      id: "00000000-0000-4000-8000-000000000001",
-      operationDigest: digestValue(["restore.promote", activationDigest]),
-      approver: digestValue(["owner", "fixture"]),
-      approvedAt: activationTime + 1,
-      expiresAt: activationTime + 600_000,
-    },
-    events: [
-      {
-        type: "restore.promote",
-        actor: "owner",
-        at: new Date(at).toISOString(),
-      },
-    ],
-    format: "forge-cloud-commit/3",
-    operation: "restore.promote",
-    outcome: {
-      id: `c2:${digestValue(["promotion-id", sequence]).slice(7)}`,
-      scope: { family: "command", principal, version: 2 },
-      fingerprint: canonicalJson({
-        scope: { principal, version: 2 },
-        input,
-      }),
-      status: "ok",
-      result: { state: "promoted", stopped: true, sequence },
-      retryUntil: at + 3_600_000,
-    },
-    sequence,
-    time: at,
-  });
-}
-
 async function postPromotionLease(sequence: number) {
   const scratch = guardFixture(env);
   await provision(scratch);
@@ -188,21 +139,31 @@ async function installPromotedRoot(
   f: Fixture,
   options: { lease?: boolean } = {},
 ) {
-  const rootRow = f.db
-    .query<{ body: string }, []>("SELECT body FROM cloud_v3_root")
-    .get();
-  const rows = commitRows(f);
-  if (!rootRow || rows.length !== 1)
-    throw new Error("unexpected activated restore shape");
-  const activation = rows[0]!;
-  const root = JSON.parse(rootRow.body) as RootBody;
-  const promote = promotionFrame(activation);
-  const promoteSequence = activation.sequence + 1;
-  f.db.run("INSERT INTO cloud_v3_commits VALUES (?, ?, ?)", [
-    promoteSequence,
-    promote,
-    signRow(f.seal(), root.incarnation, promoteSequence, promote),
-  ]);
+  const db = writableStore(f.storage);
+  const seal = f.seal();
+  const image = recovered(db, seal);
+  const root = image.root;
+  const approval = {
+    id: "00000000-0000-4000-8000-000000000001",
+    operationDigest: digestValue(["restore.promote", root.activationDigest]),
+    approver: digestValue(["owner", "fixture"]),
+    approvedAt: time + 1,
+    expiresAt: time + 600_000,
+  };
+  const { sequence: promoteSequence } = promoteV3({
+    db,
+    seal,
+    image,
+    project: "a",
+    admit: Project.admitLeaseRequest,
+    now: time + 2,
+    authority: {
+      approval,
+      receiptInput: approval,
+      retryUntil: time + 3_600_000,
+      spend: () => undefined,
+    },
+  });
   if (options.lease === true) {
     const sequence = promoteSequence + 1;
     const lease = canonicalJson(await postPromotionLease(sequence));
@@ -212,17 +173,6 @@ async function installPromotedRoot(
       signRow(f.seal(), root.incarnation, sequence, lease),
     ]);
   }
-  const { activationDigest: _activationDigest, ...ordinary } = root;
-  const promoted = {
-    ...ordinary,
-    generation: 2,
-    parentDigest: digestValue(root),
-  };
-  const body = canonicalJson(promoted);
-  f.db.run("UPDATE cloud_v3_root SET body=?, seal=? WHERE id=1", [
-    body,
-    signRoot(f.seal(), body),
-  ]);
   f.restart();
 }
 
@@ -428,4 +378,54 @@ test("v3 export refuses while activated then succeeds after promotion and checkp
     recovered(writableStore(f.storage), f.seal()).head,
   );
   expect(exported.pages).toHaveLength(3);
+});
+
+test("revoke releases a lease without reading a damaged global control slot", async () => {
+  const f = await promotedFixture({ lease: true });
+  using _db = f.db;
+  const issued = await f.send("devices", {
+    device: "laptop",
+    session: "fixture",
+    ttlMs: 3_600_000,
+  });
+  const db = writableStore(f.storage);
+  const image = recovered(db, f.seal());
+  image.entries.control.get = () => {
+    throw new Error("damaged control");
+  };
+  const result = revokeV3Token(
+    db,
+    f.seal(),
+    value<{ id: string }>(issued).id,
+    time,
+    () => image,
+  );
+  expect(result).toMatchObject({ released: ["issue:work-2"] });
+});
+
+test("a stopped root refuses a mixed release batch after checking image freshness", async () => {
+  const f = await promotedFixture({ lease: true });
+  using _db = f.db;
+  const db = writableStore(f.storage);
+  const image = recovered(db, f.seal());
+  const batch = ["lease.release", "fixture.note"].map((operation) => ({
+    operation,
+    time,
+    events: [],
+  }));
+  const write = () => append(db, f.seal(), image, batch);
+  const before = commitRows(f);
+  expect(write).toThrow("The project is stopped");
+  expect(commitRows(f)).toEqual(before);
+  image.head--;
+  expect(write).toThrow("Cloud v3 root is unavailable");
+  expect(image.stale).toBe(true);
+});
+
+test("a promoted root with an unretained stage blocks export and status", async () => {
+  const f = await promotedFixture({ checkpoint: true });
+  using _db = f.db;
+  f.db.run("UPDATE cloud_v3_restore SET verified=0");
+  expect((await postExport(f)).status).toBe(409);
+  expect((await f.send("status")).status).toBe(503);
 });

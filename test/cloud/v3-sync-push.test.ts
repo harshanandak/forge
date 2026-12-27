@@ -341,7 +341,7 @@ test("sync closes revoked token sockets on the approver revoke path", async () =
   expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
-test("sync closes a token socket when releasing its leases throws during revoke", async () => {
+test("sync keeps a valid socket when lease release rolls back the revoke", async () => {
   const { f, issued } = await ready();
   const socket = await acceptedSocket(f, issued);
   expect(
@@ -383,8 +383,23 @@ test("sync closes a token socket when releasing its leases throws during revoke"
   const reply = await f.send("revoke", { id: issued.id });
   expect(reply.status).toBe(503);
   expect(valuePages.some((page) => page.startsWith("snapshot:"))).toBe(true);
-  expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+  expect(socket.closes).toEqual([]);
+  f.project().webSocketMessage(socket, "ping");
+  expect(socket.closes).toEqual([]);
 });
+
+for (const by of ["id", "approver"])
+  test(`sync fails closed when the ${by} revoke fallback cannot read tokens`, async () => {
+    const { f, issued } = await ready();
+    const socket = await acceptedSocket(f, issued);
+    f.db.run("UPDATE cloud_v3_tokens SET mac='broken'");
+    const reply = await f.send(
+      "revoke",
+      by === "id" ? { id: issued.id } : { approver: "a".repeat(64) },
+    );
+    expect(reply.status).toBe(503);
+    expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+  });
 
 test("sync closes an expired token at the next push", async () => {
   const { f, issued } = await ready();
@@ -997,7 +1012,7 @@ test("sync closes a login-minted token socket when the minter revoke callback ru
   expect(socket?.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
-test("sync pushes a lease release when the minter revoke callback runs", async () => {
+async function minterRelease(failPush: boolean) {
   let memberChecks = 0;
   const directory = {
     idFromName: (name: string) => name,
@@ -1049,6 +1064,15 @@ test("sync pushes a lease release when the minter revoke callback runs", async (
   );
   f.restart(true);
   const socket = await acceptedSocket(f, observer);
+  const open = f.socketHub.open;
+  let failed = false;
+  f.socketHub.open = (tag) => {
+    if (failPush && tag === undefined) {
+      failed = true;
+      throw new Error("push unavailable");
+    }
+    return open(tag);
+  };
   const started = await f.send(
     "loginstart",
     { device: "laptop", session: "run-1" },
@@ -1063,9 +1087,18 @@ test("sync pushes a lease release when the minter revoke callback runs", async (
     device_code: challenge.device_code,
   });
   expect(polled.status).toBe(500);
+  if (failPush) {
+    expect(failed).toBe(true);
+    return;
+  }
   expect(changed(socket)).toHaveLength(1);
   expect(changed(socket)[0]?.issues).toEqual(["forge-1"]);
-});
+}
+
+test("sync pushes a lease release when the minter revoke callback runs", () =>
+  minterRelease(false));
+test("sync handles a rejected push after the minter releases a lease", () =>
+  minterRelease(true));
 
 test("sync pushes the issue id for raw lease claim renew and release commits", async () => {
   const { f, issued } = await ready();
