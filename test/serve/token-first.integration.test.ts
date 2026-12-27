@@ -297,6 +297,25 @@ test("a token whose approver is not a member is refused without a write, and an 
   expect((await ask(port, "proj", "command", value.token)).status).toBe(200);
 }, 60_000);
 
+test("a project saved by a newer Forge is refused without a write, and only a valid token learns why", async () => {
+  const { dataDir } = await dataFolder("proj");
+  const { token } = await mint(dataDir, "proj");
+  edit(dataDir, "proj", (db) => {
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS domain_cloud_pragma (name TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT OR REPLACE INTO domain_cloud_pragma VALUES ('min_reader_version', 999); DROP TABLE forge_serve_kv; PRAGMA journal_mode=DELETE",
+    );
+  });
+  const port = await start(dataDir);
+  const before = contents(dataDir);
+  for (const route of ROUTES.filter((name) => name !== ADMIN_ONLY)) {
+    expect((await ask(port, "proj", route, token)).status).toBe(503);
+    expect(await ask(port, "proj", route, WRONG)).toEqual(
+      await ask(port, "ghost", route, WRONG),
+    );
+  }
+  expect(contents(dataDir)).toEqual(before);
+}, 60_000);
+
 test("a broken project answers exactly like a missing one and logs only the error code", async () => {
   const { dataDir, admin } = await dataFolder("brokenproj", "damaged");
   const token = (await mint(dataDir, "brokenproj")).token;

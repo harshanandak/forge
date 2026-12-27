@@ -403,3 +403,30 @@ test("inspect finds nothing without a file, a seal or a way to open read-only", 
   expect(await absent.inspect("ghost", unreachable)).toBeUndefined();
   expect(registry.existingSeal("ghost")).toBeUndefined();
 }, 30_000);
+
+test("closeAll waits for a running check to close its database", async () => {
+  const { registry } = setup();
+  registry.sealFor("proj");
+  const events: string[] = [];
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    () => Promise.reject(new Error("Unexpected open")),
+    () => {
+      events.push("closed");
+    },
+    () => Promise.resolve(makeDatabase()),
+  );
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const checking = projects.inspect("proj", () => {
+    started.resolve();
+    return finish.promise;
+  });
+  await started.promise;
+  const closing = projects.closeAll().then(() => events.push("done"));
+  await Bun.sleep(5);
+  finish.resolve();
+  await Promise.all([checking, closing]);
+  expect(events).toEqual(["closed", "done"]);
+}, 30_000);
