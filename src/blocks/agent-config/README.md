@@ -32,6 +32,7 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 - `skills` lists the skills the folder holds.
 - `variables` lists the environment variables that remote MCP servers need. Forge does not read their values.
 - `unsupported` lists the agents that get no MCP servers from this folder.
+- `blocks` lists the optional blocks named by the bundle and whether this device has approved each one.
 - `trust` reports whether this bundle matches the device's trusted pin or a valid signed `bundle.pin.json`.
 
 `forge setup init` binds this device to the folder's profile and optionally pins an Ed25519 owner public key under `FORGE_DEVICE_ROOT`. It requires attended owner confirmation and refuses cross-profile rebinding.
@@ -43,6 +44,20 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 Skills are written to `~/.agents/skills/`, and when `claude` is listed in `profile.harnesses` they are also written to `~/.claude/skills/` under the same ownership, journal, drift and rollback rules. Hooks are written to `~/.agents/hooks/` and workflows to `~/.t3/workflows/`. When a standalone file previously owned by Forge under one of those four folders is dropped from the bundle (or when `claude` is removed from `profile.harnesses`), apply deletes it if its content still matches the owned digest and refuses with `DRIFT_LOCAL_EDIT` if it was edited locally. Files Forge never owned, shared files such as `CLAUDE.md`, and files reached through links are never deleted. Rollback restores deleted files byte for byte from the private backup, and an interrupted apply unwinds deletions. Entries listed in `skills/external.json` are not installed by Forge; apply returns a `MANUAL_STEP` notice naming them.
 
 `forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
+
+## Optional blocks
+
+Set `blocks: blocks/optional.json` under `profile` to carry the list of optional blocks you use:
+
+```json
+{ "schemaVersion": "forge.agent-config-blocks/1", "blocks": [] }
+```
+
+Each of at most 64 entries has exactly these fields: `id` (listed once), `package`, an exact `version`, the `digest` that `forge block add` reports, and `effects`. A changed list changes the whole-bundle digest, so each device must trust it again. Forge reads and pushes only the file you name in `blocks/`. If you rename or drop it, commit the old file's removal with git.
+
+`forge setup check` reports each block as `admission_required`, `grants_required` or `approved` by this device's approvals for that exact digest. `forge setup apply` returns one `MANUAL_STEP` notice with the commands for the blocks still missing approval. Neither installs, admits or grants a listed block.
+
+## Routes
 
 Run `forge setup route --role build --json` from the trusted configuration folder after applying it. The result contains a primary target and ordered eligible fallbacks. Each target includes its provider, model and options. Unknown roles exit 6. Missing or inconsistent trust, placement, installed policy or committed state exits 4. The command writes nothing.
 
@@ -106,7 +121,7 @@ Keep the folder in a private git repository to sync it between devices. Both syn
 
 `forge setup pull` runs `git fetch` and `git merge --ff-only @{upstream}` in the folder. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
 
-`forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
+`forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json` and the file named by `blocks`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
 
 Both operations refuse when this device is bound to a different profile, and refuse until `forge setup init` has bound this device to the folder's profile.
 

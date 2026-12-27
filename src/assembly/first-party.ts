@@ -1,4 +1,5 @@
 import type { McpCandidate } from "../contract/mcp.ts";
+import type { OpenBlockTrust } from "./agent-config/listed-blocks.ts";
 import type { OwnerApproval } from "../core/trust/index.ts";
 import type {
   InvocationRequest,
@@ -47,6 +48,7 @@ export type ForegroundHandler = (
     manifestRoot: string;
     deviceRoot: string;
     noteUpgrade?: (warning: Warning) => void;
+    openBlockTrust?: OpenBlockTrust | undefined;
     attendedApproval?: (
       ask: string,
       displayAsk?: string,

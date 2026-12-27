@@ -24,6 +24,7 @@ import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
 import { MANIFEST_SCHEMA } from "../../blocks/agent-config/schemas.ts";
 import {
   compileBundle,
+  MANIFEST_PATH,
   type AgentConfigManifest,
 } from "../../blocks/agent-config/index.ts";
 import {
@@ -89,6 +90,7 @@ import {
   type Expected,
   type Settle,
 } from "./git-sync.ts";
+import type { OpenBlockTrust } from "./listed-blocks.ts";
 import { auditHarnessMemory } from "./migrate.ts";
 import {
   createApplyBackup,
@@ -117,8 +119,15 @@ const CONFIGURATION = {
     "skills",
     "workflows",
   ],
-  files: ["agent-config.yaml", PIN_PATH],
+  files: [MANIFEST_PATH, PIN_PATH],
 };
+const configurationFor = (...manifests: readonly AgentConfigManifest[]) => ({
+  folders: CONFIGURATION.folders,
+  files: [
+    ...CONFIGURATION.files,
+    ...new Set(manifests.flatMap(({ profile }) => profile.blocks ?? [])),
+  ],
+});
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
 const MAX_TRUST_REVISION = 1_000_000_000;
@@ -154,7 +163,15 @@ function installedState({ path, owns, content }: RenderedFile): string {
 }
 
 function loadAndRender(root: string) {
-  const files = readNamedFiles(root, CONFIGURATION);
+  const named = readNamedFiles(root, { folders: [], files: [MANIFEST_PATH] });
+  const manifest = parseSource(
+    MANIFEST_PATH,
+    new TextDecoder().decode(named.get(MANIFEST_PATH)),
+    MANIFEST_SCHEMA,
+    yamlConfigCodec,
+  );
+  const parsed = manifest.ok ? [manifest.value as AgentConfigManifest] : [];
+  const files = readNamedFiles(root, configurationFor(...parsed));
   const compiled = compileBundle(files, yamlConfigCodec);
   if (!compiled.ok) return invalid(compiled.problems);
   const { bundle } = compiled;
@@ -182,8 +199,17 @@ async function requireApproval(
     );
 }
 
-function check(root: string, deviceRoot: string) {
+async function check(
+  root: string,
+  deviceRoot: string,
+  _args: object,
+  _approve: AttendedApproval,
+  _signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
+) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const { listedBlocks } = await import("./listed-blocks.ts");
+  const listed = await listedBlocks(bundle.listedBlocks, openBlockTrust);
   const trust = readDeviceTrust(deviceRoot);
   const applied = readAppliedState(deviceRoot);
   const pinBytes = files.get(PIN_PATH);
@@ -212,6 +238,7 @@ function check(root: string, deviceRoot: string) {
       skills: bundle.skills.map(({ name }) => name),
       variables: mcp.variables,
       unsupported: mcp.unsupported,
+      blocks: listed.states,
       trust: state.ok
         ? { state: "trusted", source: state.source, revision: state.revision }
         : { state: state.code.toLowerCase(), message: state.message },
@@ -643,7 +670,8 @@ async function apply(
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
 ): Promise<object> {
   return withAgentConfigLock(deviceRoot, async () => {
     const nonInteractive = args.nonInteractive === true;
@@ -734,6 +762,8 @@ async function apply(
       envPresent,
       profile,
     } = prepared;
+    const { listedBlocks } = await import("./listed-blocks.ts");
+    const listed = await listedBlocks(bundle.listedBlocks, openBlockTrust);
     const home = homedir();
     const skillNames = claudeSkillNamesFromPaths([
       ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
@@ -893,7 +923,7 @@ async function apply(
       changedSections: plan.changedSections,
       written: changedWrites.map(({ path }) => path),
       ...(writtenBackupId !== undefined ? { backupId: writtenBackupId } : {}),
-      notices: plan.notices,
+      notices: [...plan.notices, ...listed.notices],
     };
   });
 }
@@ -1000,7 +1030,8 @@ async function pull(
   deviceRoot: string,
   signal?: AbortSignal,
 ): Promise<object> {
-  const profile = loadAndRender(root).bundle.manifest.profile.name;
+  const { manifest: local } = loadAndRender(root).bundle;
+  const profile = local.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
   const probe = probeGit(root);
@@ -1046,14 +1077,15 @@ async function pull(
     yamlConfigCodec,
   );
   if (!parsed.ok) return invalid(parsed.problems);
-  if ((parsed.value as AgentConfigManifest).profile.name !== profile)
+  const incoming = parsed.value as AgentConfigManifest;
+  if (incoming.profile.name !== profile)
     refuse(
       "INPUT_CONFLICT",
       "Upstream configuration belongs to a different profile.",
     );
   await assertNoConfigFilters(
     git,
-    [...CONFIGURATION.folders, ...CONFIGURATION.files],
+    Object.values(configurationFor(local, incoming)).flat(),
     "pulling",
     target,
   );
@@ -1085,7 +1117,8 @@ async function push(
   approve: AttendedApproval,
   signal?: AbortSignal,
 ): Promise<object> {
-  const profile = loadAndRender(root).bundle.manifest.profile.name;
+  const { manifest } = loadAndRender(root).bundle;
+  const profile = manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const message = typeof args.message === "string" ? args.message.trim() : "";
   if (message.length === 0 || [...message].length > 200)
@@ -1094,7 +1127,7 @@ async function push(
       "message is required and must be at most 200 characters.",
     );
   const git = gitRunner(root, 110_000, signal);
-  const candidates = [...CONFIGURATION.folders, ...CONFIGURATION.files];
+  const candidates = Object.values(configurationFor(manifest)).flat();
   await assertNoUnrelatedStagedPaths(git, candidates);
   await requireApproval(
     approve,
@@ -1109,8 +1142,11 @@ async function push(
   try {
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
-    const snapshot = loadAndRender(root).bundle.manifest.profile.name;
-    if (snapshot !== profile)
+    const snapshot = loadAndRender(root).bundle.manifest.profile;
+    if (
+      snapshot.name !== profile ||
+      snapshot.blocks !== manifest.profile.blocks
+    )
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
@@ -1180,7 +1216,8 @@ type Execute<T extends object> = (
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
 ) => Promise<T> | T;
 
 const handler =
@@ -1216,6 +1253,7 @@ const handler =
       input as Record<string, unknown>,
       approve,
       signal,
+      paths.openBlockTrust,
     );
     const result = unwrap ? unwrap(value) : value;
     const problem = outcome?.(value);
@@ -1261,12 +1299,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
-  [
-    "setup.apply",
-    handler((root, deviceRoot, args, approve, signal) =>
-      apply(root, deviceRoot, args, approve, signal),
-    ),
-  ],
+  ["setup.apply", handler(apply)],
   [
     "setup.pull",
     handler((root, deviceRoot, _args, _approve, signal) =>

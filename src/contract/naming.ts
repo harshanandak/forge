@@ -13,6 +13,9 @@ import {
   validateVerb,
 } from "../generated/validators.ts";
 
+export const PACKAGE_NAME: string =
+  "^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$";
+
 /** Nouns core owns. */
 export const CORE_NOUNS: readonly string[] = [
   "block",

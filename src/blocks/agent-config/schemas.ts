@@ -1,3 +1,6 @@
+import common from "../../../schemas/common.json" with { type: "json" };
+import config from "../../../schemas/config.json" with { type: "json" };
+import { PACKAGE_NAME } from "../../contract/naming.ts";
 import type { SchemaObject } from "../../contract/schema.ts";
 import { SECRET_PROVIDERS } from "./mcp.ts";
 
@@ -80,6 +83,11 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           mcp: fileIn("mcp"),
           workflows: list(fileIn("workflows")),
           hooks: list(fileIn("hooks")),
+          blocks: {
+            type: "string",
+            maxLength: 256,
+            pattern: "^blocks(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\\.json$",
+          },
           delivery: { const: ["fs"] },
           secretBlock: {
             ...closed(
@@ -147,6 +155,31 @@ export const MCP_SCHEMA: SchemaObject = closed(
     },
   },
   ["mcpServers"],
+);
+
+export const BLOCKS_SCHEMA: SchemaObject = closed(
+  {
+    schemaVersion: { const: "forge.agent-config-blocks/1" },
+    blocks: {
+      ...list(
+        closed(
+          {
+            id: common.$defs.BlockId,
+            package: {
+              ...config.$defs.PackageSource.properties.package,
+              pattern: PACKAGE_NAME,
+            },
+            version: common.$defs.SemVer,
+            digest: common.$defs.Digest,
+            effects: list(common.$defs.EffectName),
+          },
+          ["id", "package", "version", "digest", "effects"],
+        ),
+      ),
+      maxItems: 64,
+    },
+  },
+  ["schemaVersion", "blocks"],
 );
 
 export function skillSchema(name: string): SchemaObject {

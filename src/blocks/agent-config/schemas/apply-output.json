@@ -69,7 +69,8 @@
               "disableBuiltinMemory",
               "enableCodeMode",
               "enableToolSearch",
-              "externalSkills"
+              "externalSkills",
+              "blocks"
             ]
           },
           "instruction": {

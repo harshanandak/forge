@@ -9,6 +9,7 @@
     "skills",
     "variables",
     "unsupported",
+    "blocks",
     "trust"
   ],
   "properties": {
@@ -78,6 +79,31 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "package",
+          "version",
+          "digest",
+          "state",
+          "missingEffects"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "digest": { "type": "string" },
+          "state": {
+            "enum": ["admission_required", "grants_required", "approved"]
+          },
+          "missingEffects": { "type": "array", "items": { "type": "string" } }
+        }
       }
     },
     "trust": {
