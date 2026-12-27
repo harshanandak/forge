@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "oneOf": [
+    { "required": ["artifact", "created", "scanned", "personalData"] },
+    { "required": ["artifacts", "total"] },
+    { "required": ["artifact", "path"] },
+    { "required": ["id", "deleted"] }
+  ],
+  "properties": {
+    "artifact": {
+      "type": "object",
+      "required": ["id", "name", "size", "digest", "mediaType", "createdAt"],
+      "properties": { "size": { "type": "integer", "minimum": 0 } },
+      "additionalProperties": { "type": "string" }
+    },
+    "created": { "type": "boolean" },
+    "scanned": { "type": "boolean" },
+    "personalData": { "type": "boolean" },
+    "notice": { "type": "string" },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "#/properties/artifact" }
+    },
+    "total": { "type": "integer", "minimum": 0 },
+    "path": { "type": "string" },
+    "id": { "type": "string" },
+    "deleted": { "const": true }
+  },
+  "additionalProperties": false
+}
