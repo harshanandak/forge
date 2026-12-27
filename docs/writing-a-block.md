@@ -1,7 +1,7 @@
 # Writing a block
 
 Start with `examples/hello-block/`, also included in the `@southbrick/forge` npm
-package. It has five files and no dependencies:
+package. It has five block files, a `package.json` and no dependencies:
 
 - `forge.block.json` declares the block and its operations.
 - `input.schema.json` requires a nonempty text `name` and rejects unknown fields.
@@ -197,6 +197,17 @@ the result as `storageApproved`.
 Run `npx forge block withdraw <block id>` to remove that approval without a prompt.
 State, admission, grants, other devices and any hosted approval are unaffected.
 Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
+
+## Check it as a package
+
+An optional block in this repository lives in `blocks/<name>/` and must work
+without the repository. From a checkout, after `bun run build`, run
+`bun tools/check-block-package.ts <folder>`. It packs the folder, installs it
+offline in an empty project, then checks, adds, admits, grants and runs it.
+The folder needs a `package.json` with a `name`, the manifest's `version`,
+`"private": true` and a `files` list naming the manifest and every file it names.
+Install scripts are refused, and so is any `require` or `import` left in `entry`.
+`docs.json` needs an example for one operation that runs in an empty project.
 
 ## Second machine or resumed VM
 
