@@ -186,6 +186,27 @@ linux(
 );
 
 linux(
+  "a folder on a file system that keeps no birth time can't be chosen",
+  async () => {
+    await sandbox(async ({ docs, record, device }) => {
+      const original = linuxDeviceFs.fstat;
+      const missing = spyOn(linuxDeviceFs, "fstat").mockImplementation((fd) => {
+        const info = original(fd);
+        info.birthtimeNs = 0n;
+        return info;
+      });
+      try {
+        expect(await choose(device, identity, docs)).toBeUndefined();
+      } finally {
+        missing.mockRestore();
+      }
+      expect(() => statSync(record)).toThrow();
+    });
+  },
+  10_000,
+);
+
+linux(
   "links, hidden, protected and outside folders store nothing",
   async () => {
     await sandbox(async ({ home, docs, record, device }) => {

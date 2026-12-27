@@ -6,47 +6,6 @@ import type {
 } from "../../ports/device-files.ts";
 import { eligibleFolder } from "./paths.ts";
 
-const remote = new Set([
-  "sshd",
-  "sshd-session",
-  "dropbear",
-  "mosh-server",
-  "telnetd",
-]);
-export function localLogin(
-  env: Readonly<Record<string, string | undefined>>,
-  pid: number,
-  read: (
-    pid: number,
-  ) => { name: string; words?: readonly string[]; parent: number } | undefined,
-): boolean {
-  const marker =
-    /^(SSH_|TMUX|STY$|XRDP|VNC|REMOTEHOST|VSCODE|CODESPACES|GITPOD|WETTY|TTYD|WEBTERM)/i;
-  if (
-    Object.keys(env).some((key) => marker.test(key) && env[key] !== undefined)
-  )
-    return false;
-  const seen = new Set<number>();
-  while (Number.isSafeInteger(pid) && pid > 0 && !seen.has(pid)) {
-    seen.add(pid);
-    const entry = read(pid);
-    if (
-      !entry ||
-      [entry.name, ...(entry.words ?? [])].some(
-        (word) =>
-          remote.has(word.split("/").at(-1)!) ||
-          /tmux|screen|xrdp|vnc|code-server|vscode|wetty|ttyd|webterm|shellinabox|gotty|jetbrains|remote-dev/i.test(
-            word,
-          ),
-      )
-    )
-      return false;
-    if (pid === 1) return entry.parent === 0;
-    pid = entry.parent;
-  }
-  return false;
-}
-
 export interface FolderIdentity {
   readonly person: string;
   readonly device: string;
