@@ -1,0 +1,15 @@
+{
+  "name": "@forge/artifacts",
+  "version": "0.1.0",
+  "private": true,
+  "files": [
+    "forge.block.json",
+    "docs.json",
+    "index.cjs",
+    "delete.schema.json",
+    "get.schema.json",
+    "list.schema.json",
+    "output.schema.json",
+    "put.schema.json"
+  ]
+}

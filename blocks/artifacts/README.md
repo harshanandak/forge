@@ -13,6 +13,9 @@ npx forge artifact get <id> copy.png
 npx forge artifact delete <id>
 ```
 
+If you install the folder with npm instead (`npm install <folder>`), add it by its package name:
+`npx forge block add @forge/artifacts`. The other commands stay the same.
+
 - Files can be up to 32 MiB. Text that looks like it holds a secret, or cannot be checked, is refused. The result
   says when text holds an email address or phone number, and when a file is not text and was not checked.
 - `--classification` accepts `public`, `team` or `internal` (the default). It is a label only. The same content is kept once per
