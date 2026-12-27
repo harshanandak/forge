@@ -1348,7 +1348,7 @@
     {
       "id": "forge.serve",
       "title": "Serve foreground commands",
-      "summary": "Run the foreground Forge serve commands when the serve block is enabled.",
+      "summary": "Run the foreground Forge serve commands when the serve block is enabled. Use serve start with --device-requests PROJECT to accept device requests for one project.",
       "status": "beta",
       "docs": ["src/blocks/serve/README.md"],
       "operations": [

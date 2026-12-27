@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { repoRoot } from "./lib/repo.ts";
 
-test("no route or command reaches device requests yet", () => {
+test("only the serve bridge reaches device requests", () => {
   const sources = ["src", "cloud/src"].flatMap((root) =>
     [...new Bun.Glob("**/*.ts").scanSync(resolve(repoRoot, root))].map(
       (file) => `${root}/${file.replaceAll("\\", "/")}`,
@@ -15,5 +15,5 @@ test("no route or command reaches device requests yet", () => {
     ),
   );
   expect(sources).toContain("cloud/src/serve-device-requests.ts");
-  expect(users).toEqual([]);
+  expect(users).toEqual(["cloud/src/serve-bridge.ts"]);
 }, 5000);
