@@ -1,6 +1,14 @@
 ﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { PACKAGE_NAME, reservedPublisherRefusal } from "../contract/naming.ts";
@@ -26,8 +34,8 @@ const shown = (s: string) =>
 
 /** The plan's authoring filename is mapped at capture, before any code is loaded. */
 export const blockCapture: FileCapturePort = {
-  open(root, shipped) {
-    const handle = nodeFileCapture.open(root, shipped);
+  open(root, shipped, shownAs) {
+    const handle = nodeFileCapture.open(root, shipped, shownAs);
     const manifestPath = existsSync(join(root, "forge.block.json"))
       ? "forge.block.json"
       : "block.json";
@@ -45,6 +53,21 @@ export const blockCapture: FileCapturePort = {
     };
   },
 };
+
+export function projectCapture(project: string): FileCapturePort {
+  return {
+    open(folder, shipped) {
+      const inside = [project, realpathSync(project)]
+        .map((root) => relative(root, folder))
+        .find((path) => !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path));
+      return blockCapture.open(
+        folder,
+        shipped,
+        inside === undefined ? basename(folder) : inside || ".",
+      );
+    },
+  };
+}
 
 export function readCheckedDigests(file: URL): ReadonlySet<string> {
   try {
@@ -171,7 +194,7 @@ export function captureOutsideBlock(
   source: BlockSource,
   folder: string = resolveConfiguredBlock(root, source),
 ): CapturedBlock {
-  const captured = captureInstalledBlock(folder, blockCapture);
+  const captured = captureInstalledBlock(folder, projectCapture(root));
   const error = reservedPublisherRefusal(captured.manifest.id, source);
   if (error) throw new ForgeFailure(error);
   return captured;

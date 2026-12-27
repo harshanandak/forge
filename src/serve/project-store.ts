@@ -138,15 +138,19 @@ export class ProjectStore {
     handle.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
-  closeAll(): Promise<void> {
-    this.#closePromise ??= this.#closeAll().catch((error: unknown) => {
-      this.#closePromise = undefined;
-      throw error;
-    });
+  closeAll({
+    checkpoint = true,
+  }: { checkpoint?: boolean } = {}): Promise<void> {
+    this.#closePromise ??= this.#closeAll(checkpoint).catch(
+      (error: unknown) => {
+        this.#closePromise = undefined;
+        throw error;
+      },
+    );
     return this.#closePromise;
   }
 
-  async #closeAll(): Promise<void> {
+  async #closeAll(checkpoint: boolean): Promise<void> {
     this.#closing = true;
     await Promise.allSettled(this.#checks);
     const pending = [...this.#handles.entries()];
@@ -163,7 +167,7 @@ export class ProjectStore {
       }
       let failed = false;
       try {
-        this.checkpoint(settled.value);
+        if (checkpoint) this.checkpoint(settled.value);
       } catch (error) {
         failed = true;
         errors.push(error);
