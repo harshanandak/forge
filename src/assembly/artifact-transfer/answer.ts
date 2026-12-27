@@ -1,6 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import {
+  ANSWER_MS,
   ARTIFACT_BYTES,
   readRequest,
   writePiece,
@@ -10,7 +11,6 @@ import {
 
 const OPEN_REQUESTS = 16;
 const OPEN_PER_CALLER = 4;
-const ANSWER_MS = 20_000;
 
 export interface OfferedArtifact {
   readonly store: Pick<ArtifactStore, "get">;

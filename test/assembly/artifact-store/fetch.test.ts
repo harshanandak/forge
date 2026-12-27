@@ -16,6 +16,8 @@ import {
   writeRequest,
 } from "../../../src/assembly/artifact-transfer/format.ts";
 import { offerSource } from "../../../src/assembly/artifact-transfer/approval.ts";
+import { connectTrusted } from "../../../src/assembly/mesh-commands.ts";
+import { meshIdentity } from "../../../src/assembly/mesh-identity.ts";
 import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -98,9 +100,11 @@ const stored = () =>
     .flatMap((name) => fs.readdirSync(join(deviceRoot, name)));
 
 test("a fetched artifact is checked and lands in the block's own store", async () => {
-  const fetched = await service(holding(bytes)).fetch(of, "hub", limits);
+  const key = randomUUID();
+  const block = service(holding(bytes));
+  const fetched = await block.fetch(key, of, "hub", limits);
   expect(fetched).toEqual({
-    key: fetched.key,
+    key,
     digest: of,
     size: bytes.length,
     scanned: true,
@@ -122,12 +126,33 @@ test("fetching needs both the contact and the store effect, and never connects w
   for (const missing of effects) {
     const left = effects.filter((effect) => effect !== missing);
     const block = service(connect, { effects: left });
-    expect(await failure(block.fetch(of, "hub", limits))).toMatchObject({
+    expect(
+      await failure(block.fetch(randomUUID(), of, "hub", limits)),
+    ).toMatchObject({
       code: "EFFECT_UNDECLARED",
       message: `This artifact store method requires ${missing}`,
     });
   }
   expect(connected).toBe(0);
+}, 20_000);
+
+test("a key that already holds an artifact is refused before connecting, and keeps its bytes", async () => {
+  const key = randomUUID();
+  const store = blockArtifactStore(deviceRoot, mine);
+  await store.put(key, bytes, { ...limits, expectedDigest: of });
+  let connected = 0;
+  const block = service((...args) => {
+    connected++;
+    return holding(Buffer.from("other"))(...args);
+  });
+  for (const taken of [key, "../outside"])
+    expect(
+      await failure(block.fetch(taken, digest("other"), "hub", limits)),
+    ).toMatchObject({
+      code: taken === key ? "INPUT_CONFLICT" : "UNAVAILABLE",
+    });
+  expect(connected).toBe(0);
+  expect(stored()).toEqual([key]);
 }, 20_000);
 
 const mismatch = new ForgeFailure({
@@ -195,8 +220,69 @@ const refusals: readonly [
 ];
 for (const [name, connect, body, error] of refusals)
   test(`${name} stores nothing and is named`, async () => {
-    const work = service(connect).fetch(digest(body), "hub", limits);
+    const work = service(connect).fetch(
+      randomUUID(),
+      digest(body),
+      "hub",
+      limits,
+    );
     expect(await failure(work)).toMatchObject(error);
+    expect(stored()).toEqual([]);
+  }, 20_000);
+
+const trusted = { nodeId: "desk", role: "hub" } as const;
+for (const [name, change, device, message, repair] of [
+  [
+    "nobody is trusted",
+    { peers: [] },
+    "desk",
+    "trusts no other device",
+    "forge mesh trust",
+  ],
+  [
+    "connections are off",
+    { enabled: false },
+    "desk",
+    "connections are off",
+    "mesh-node.json",
+  ],
+  [
+    "the role is off",
+    { enabled: false, role: "off" },
+    "desk",
+    "connections are off",
+    "mesh-node.json",
+  ],
+  [
+    "the device is unknown",
+    {},
+    "dsk",
+    'No trusted device is named "dsk". Trusted: desk.',
+    "forge mesh trust",
+  ],
+  [
+    "the device has no route",
+    {},
+    "desk",
+    "desk has no route this device can use",
+    "--replace, --port",
+  ],
+] as const)
+  test(`when ${name}, a fetch says what to do next and stores nothing`, async () => {
+    await meshIdentity(deviceRoot).acquire();
+    const publicKeyPem = publicKey.export({ format: "pem", type: "spki" });
+    writeMeshNodeConfig(deviceRoot, {
+      v: 1,
+      enabled: true,
+      role: "worker",
+      nodeId: "laptop",
+      peers: [{ ...trusted, publicKeyPem }],
+      ...change,
+    });
+    const block = service(connectTrusted(deviceRoot));
+    const error = await failure(block.fetch(randomUUID(), of, device, limits));
+    expect(error?.message).toContain(message);
+    expect(error?.repair).toContain(repair);
     expect(stored()).toEqual([]);
   }, 20_000);
 
@@ -212,7 +298,7 @@ test("a limit that is not a number allows nothing, and no limit goes past 16 MiB
     [holding(bytes), NaN],
     [large, Infinity],
   ] as const) {
-    const work = service(connect).fetch(of, "hub", { maxBytes });
+    const work = service(connect).fetch(randomUUID(), of, "hub", { maxBytes });
     expect(await failure(work)).toMatchObject({ code: "LIMIT_EXCEEDED" });
   }
 }, 20_000);
@@ -224,7 +310,9 @@ test("a cancel while connecting is not reported as an offline device", async () 
     return Promise.reject(new Error("aborted"));
   };
   const block = service(connect, { signal: cancel.signal });
-  expect(await failure(block.fetch(of, "hub", limits))).toMatchObject({
+  expect(
+    await failure(block.fetch(randomUUID(), of, "hub", limits)),
+  ).toMatchObject({
     code: "SERVICE_EXPIRED",
   });
 }, 20_000);
@@ -241,7 +329,9 @@ test("a deadline that passes while the bytes are being saved stores nothing", as
       deadline: 1,
       deadlineNow: () => now,
     });
-    expect(await failure(block.fetch(of, "hub", limits))).toMatchObject({
+    expect(
+      await failure(block.fetch(randomUUID(), of, "hub", limits)),
+    ).toMatchObject({
       code: "INVOCATION_TIMEOUT",
     });
     expect(flush).toHaveBeenCalled();

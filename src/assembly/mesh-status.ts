@@ -12,7 +12,11 @@ import {
   type MeshStatus,
 } from "../contract/mesh-status.ts";
 import { buildIdentity, type BuildIdentity } from "../version.ts";
-import type { MeshAnswer, MeshLimits } from "./mesh-exchange.ts";
+import type {
+  MeshAnswer,
+  MeshExchangeChannel,
+  MeshLimits,
+} from "./mesh-exchange.ts";
 import { peerRoutes, withPeer, type MeshNodeDeps } from "./mesh-node.ts";
 import { sampleMeshTelemetry } from "./mesh-telemetry-sampler.ts";
 
@@ -86,7 +90,9 @@ function explain(
       tried.length
         ? `${peer} could not be reached. Routes tried: ${tried.join(", ")}.${also}`
         : `${peer} has no route this device can use.${also}`,
-      `Check that ${peer} is on and listening, that the saved port is the one it printed, and that this device can connect to it.${tried.includes("SSH") ? " For SSH, ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes to it must work without a question." : ""}`,
+      !tried.length
+        ? `Run forge mesh trust for ${peer} again with the same name, role and key, and add --replace, --port and one of --ssh, --lan or --tailscale.`
+        : `Check that ${peer} is on and listening, that the saved port is the one it printed, and that this device can connect to it.${tried.includes("SSH") ? " For SSH, ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes to it must work without a question." : ""}`,
       "safe",
     );
   if (reason?.code === "PEER_IDENTITY_MISMATCH")
@@ -109,15 +115,15 @@ function explain(
       );
 }
 
-export async function askMeshStatus(
+export async function askPeer<T>(
   config: MeshNodeConfig,
   nodeId: string,
   self: { privateKey: KeyObject },
   deps: MeshNodeDeps,
   signal: AbortSignal,
-): Promise<MeshStatus> {
-  const limited = { limits: meshStatusLimits, ...deps };
-  const tried = peerRoutes(config, nodeId, limited).map(
+  use: (channel: MeshExchangeChannel) => Promise<T>,
+): Promise<T> {
+  const tried = peerRoutes(config, nodeId, deps).map(
     ({ kind }) => routeNames[kind] ?? kind,
   );
   const stops: string[] = [];
@@ -126,17 +132,16 @@ export async function askMeshStatus(
     deps.onCloseError?.(error);
   }
   let connected = false;
-  let reply: Uint8Array;
   try {
-    reply = await withPeer(
+    return await withPeer(
       config,
       nodeId,
       self,
-      { ...limited, onCloseError },
+      { ...deps, onCloseError },
       signal,
       (channel) => {
         connected = true;
-        return channel.exchange(encodeStatusRequest(), signal);
+        return use(channel);
       },
     );
   } catch (error) {
@@ -149,6 +154,19 @@ export async function askMeshStatus(
       );
     throw explain(error, nodeId, tried, connected, stops);
   }
+}
+
+export async function askMeshStatus(
+  config: MeshNodeConfig,
+  nodeId: string,
+  self: { privateKey: KeyObject },
+  deps: MeshNodeDeps,
+  signal: AbortSignal,
+): Promise<MeshStatus> {
+  const limited = { limits: meshStatusLimits, ...deps };
+  const reply = await askPeer(config, nodeId, self, limited, signal, (peer) =>
+    peer.exchange(encodeStatusRequest(), signal),
+  );
   const answer = decodeStatus(reply);
   if (answer === undefined)
     throw failed(
