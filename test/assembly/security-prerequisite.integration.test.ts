@@ -150,6 +150,7 @@ test("block.add refuses a path copy at an occupied built-in instance name", asyn
       source: { builtin: "forge/report" },
       rename: { report: "feedback" },
     },
+    "acme-report": { source: { builtin: "forge/work" }, enabled: false },
   });
   const before = readFileSync(f.config);
   await f.withAssembly(async ({ call }) => {

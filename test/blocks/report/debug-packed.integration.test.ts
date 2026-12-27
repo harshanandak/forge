@@ -142,7 +142,7 @@ test("R9 installed CLI and MCP expose show only by selection and read it in read
   ).not.toContain(privateInput);
 });
 
-test("R9 renamed shipped show keeps its provenance and an admitted same-id show gets ordinary state", async () => {
+test("R9 renamed shipped show keeps its provenance and an admitted outside show gets ordinary state", async () => {
   using f = packedReportFixture();
   const builtin = {
     source: { builtin: "forge/report" },
@@ -155,7 +155,7 @@ test("R9 renamed shipped show keeps its provenance and an admitted same-id show 
     return f.envelope(response.stdout);
   });
   const added = ok(run(["block", "add", "./probe"]));
-  expect(added).toMatchObject({ blockId: "forge/report", admitted: false });
+  expect(added).toMatchObject({ blockId: "acme/report", admitted: false });
   ok(run(["block", "admit", String(added.digest)]));
   const blocks = {
     builtin,

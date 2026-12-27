@@ -4,7 +4,6 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -16,7 +15,8 @@ import { PassThrough, Readable, Writable } from "node:stream";
 import { createAssembly } from "#built-assembly";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
 import { LocalState } from "../../src/assembly/state.ts";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import { publishAs } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 
 setDefaultTimeout(30_000);
 
@@ -315,7 +315,7 @@ test(
 );
 
 test(
-  "stdio MCP keeps serving the orient prompt of an admitted path-sourced work block",
+  "stdio MCP serves the orient prompt of shipped work and never of an admitted path copy",
   async () => {
     const root = realpathSync(
       mkdtempSync(join(tmpdir(), "forge-mcp-trust-prompt-")),
@@ -325,31 +325,18 @@ test(
     const wire = connectWire();
     const tracker = trackHandles(trustPath);
     try {
-      const source = join(import.meta.dirname, "../../src/blocks/work");
-      cpSync(source, join(root, "work"), {
-        recursive: true,
-        filter: (path) => !path.endsWith(".cts"),
-      });
-      writeFileSync(
-        join(root, "work", "entry.cjs"),
-        await inlineWorkPrimitives(
-          new Bun.Transpiler({ loader: "ts" }).transformSync(
-            readFileSync(join(source, "entry.cts"), "utf8"),
-          ),
-          join(source, "record-primitives.ts"),
-        ),
-      );
+      publishAs("acme/work", await stageWork(join(root, "work")));
       mkdirSync(join(root, ".forge"), { recursive: true });
-      writeFileSync(
-        join(root, ".forge", "config.yaml"),
-        JSON.stringify({
-          schemaVersion: "forge.config/1",
-          blocks: {
-            work: { source: { path: "./work" }, bind: { state: "core" } },
-          },
-          mcp: { expose: ["issue.orient"] },
-        }),
-      );
+      const select = (source: object) =>
+        writeFileSync(
+          join(root, ".forge", "config.yaml"),
+          JSON.stringify({
+            schemaVersion: "forge.config/1",
+            blocks: { work: { source, bind: { state: "core" } } },
+            mcp: { expose: ["issue.orient"] },
+          }),
+        );
+      select({ path: "./work" });
       await seedTrust(trustPath);
       const assembly = await createAssembly({
         root,
@@ -387,15 +374,28 @@ test(
               arguments: { issue: "work-1" },
             })
           ).error?.message;
-        expect(await promptNames()).not.toContain("orient");
-        expect(await fetchOrient()).toContain("Unknown prompt");
+        const servesTool = async () =>
+          ((await wire.rpc("tools/list", {})).result?.tools ?? []).some(
+            (tool) => tool.name === "issue_orient",
+          );
+        const refusesPrompt = async () => {
+          expect(await promptNames()).not.toContain("orient");
+          expect(await fetchOrient()).toContain("Unknown prompt");
+          expect(tracker.stats().live).toBe(0);
+        };
+        expect(await servesTool()).toBe(false);
+        await refusesPrompt();
         writeTrustFromPeer(trustPath, digest, true);
+        expect(await servesTool()).toBe(true);
+        await refusesPrompt();
+        writeTrustFromPeer(trustPath, digest, false);
+        expect(await servesTool()).toBe(false);
+        select({ builtin: "forge/work" });
         expect(await promptNames()).toContain("orient");
         expect(await fetchOrient()).not.toContain("Unknown prompt");
         expect(tracker.stats().live).toBe(0);
-        writeTrustFromPeer(trustPath, digest, false);
-        expect(await promptNames()).not.toContain("orient");
-        expect(tracker.stats().live).toBe(0);
+        select({ path: "./work" });
+        await refusesPrompt();
       } finally {
         await opened.handle.close();
         await assembly.close();

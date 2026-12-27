@@ -994,7 +994,7 @@ try {
     const path = join(root, "probe");
     const manifest = block(path, "inspect");
     const legacy = "forge/report";
-    manifest.id = legacy;
+    manifest.id = "acme/report";
     manifest.requires = [{ slot: "records", interface: "forge.state@1" }];
     manifest.operations["inspect.echo"].context = "device";
     rewrite(path, "forge.block.json", manifest);

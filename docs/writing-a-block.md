@@ -39,7 +39,9 @@ it in the packed journey. Replace `hello.say` with your declared operation name.
 ## Manifest fields
 
 `schemaVersion: forge.block/1` selects the manifest contract. `id` is
-`publisher/name`; replace `example.org/hello` with your own identity. `version`
+`publisher/name`; replace `example.org/hello` with your own identity. Publishers
+such as `forge`, `forge.tools` and `dev.forge` are reserved for the blocks Forge
+ships: using one, even for a copy of a shipped block, returns `NAME_RESERVED`. `version`
 is a semantic version. `authorAbi: forge.author/v2` and
 `profile: trusted-action/v2` select the current handler contract.
 `entry` names the self-contained CommonJS file; it cannot require dependencies.

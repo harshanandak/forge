@@ -6,16 +6,12 @@ import {
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
-import {
-  captureInstalledBlock,
-  codeFile,
-  type CapturedBlock,
-} from "../core/catalog/index.ts";
+import { codeFile, type CapturedBlock } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
 import { checkBlockDocs } from "./block-docs.ts";
 import {
-  projectCapture,
+  captureOutsideBlock,
   resolveConfiguredBlock,
   sourceFor,
 } from "./capture.ts";
@@ -241,7 +237,7 @@ export async function runBlockDev(
         reattach = false;
       }
       if (input.op !== undefined) {
-        captured = captureInstalledBlock(folder, projectCapture(root));
+        captured = captureOutsideBlock(root, sourceFor(input.path), folder);
         const { docs, operations } = captured.manifest;
         checkBlockDocs(captured.text(docs), Object.keys(operations), docs);
       }

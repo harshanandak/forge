@@ -59,8 +59,8 @@ The next start renames it to `.ingesting-<pid>` and ingests up to 256 KiB/1000 l
 ## Device state
 
 Built-in reports are stored in the device namespace `~builtin/forge-report-v1`.
-Ordinary state handlers in admitted path or package copies of `forge/report` use
-their captured digest's namespace and cannot access the built-in filing host.
+A path or package copy must use its own block id: `forge/report` is refused there. Its
+state handlers use that id's namespace and cannot access the built-in filing host.
 Existing rows in the former `forge/report` namespace are left in place.
 
 Report context records the Forge version, operating system, and whether filing

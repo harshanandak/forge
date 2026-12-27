@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test, spyOn } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import {
   existsSync,
-  writeFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,12 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
 import { memoryFtsPath } from "../../../src/adapters/store-sqlite/memory-fts.ts";
-import { fileURLToPath } from "node:url";
-import { blockCapture } from "../../../src/assembly/capture.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
+import { serveShipped } from "../../support/shipped-blocks.ts";
 import {
   stageBlock,
   done,
+  openCopyHarness,
   openHarness,
   ownerApproval,
   type Harness,
@@ -26,10 +24,7 @@ import {
 
 const open: Harness[] = [];
 const temps: string[] = [];
-let restoreCapture: (() => void) | undefined;
 afterEach(async () => {
-  restoreCapture?.();
-  restoreCapture = undefined;
   for (const harness of open.splice(0).reverse()) await harness.close();
   for (const dir of temps.splice(0).reverse())
     rmSync(dir, { recursive: true, force: true });
@@ -40,23 +35,7 @@ const agent = { caller: "agent" as const };
 async function harness(
   place: { readonly deviceRoot?: string; readonly project?: string } = {},
 ): Promise<Harness> {
-  if (!open.length) {
-    const work = mkdtempSync(join(tmpdir(), "forge-index-builtin-"));
-    temps.push(work);
-    const staged = stageBlock("memory", work);
-    const source = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-    const original = blockCapture.open.bind(blockCapture);
-    const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
-      original(path === source ? staged : path),
-    );
-    restoreCapture = () => capture.mockRestore();
-  }
-  const h = await openHarness([], {}, place);
-  mkdirSync(join(h.root, ".forge"), { recursive: true });
-  writeFileSync(
-    join(h.root, ".forge/config.yaml"),
-    "schemaVersion: forge.config/1\nblocks:\n  memory:\n    source: { builtin: forge/memory }\n",
-  );
+  const h = await openHarness(["memory"], {}, place);
   open.push(h);
   return h;
 }
@@ -316,12 +295,9 @@ test("integration: search on an empty non-existent project creates no store and 
   const root = join(work, "project");
   const deviceRoot = join(work, "device");
   mkdirSync(root);
-  const staged = stageBlock("memory", join(work, "builtins"));
-  const source = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-  const openBlock = blockCapture.open.bind(blockCapture);
-  const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
-    openBlock(path === source ? staged : path),
-  );
+  const release = serveShipped({
+    "forge/memory": stageBlock("memory", join(work, "builtins")),
+  });
   const assembly = await createAssembly({ root, deviceRoot });
   try {
     const res = await assembly.catalog.invoke({
@@ -342,7 +318,7 @@ test("integration: search on an empty non-existent project creates no store and 
     expect(existsSync(join(deviceRoot, "records.sqlite"))).toBe(false);
     expect(existsSync(join(deviceRoot, "cache", "memory-fts"))).toBe(false);
   } finally {
-    capture.mockRestore();
+    release();
     await assembly.close();
   }
 }, 60_000);
@@ -415,8 +391,8 @@ test("integration: an indexed match on accepted text still says a pending edit i
   expect(existsSync(sidecar)).toBe(true);
 }, 60_000);
 
-test("an admitted copy named forge/memory cannot use the device index", async () => {
-  const h = await openHarness(["memory"]);
+test("an admitted copy of the memory block cannot use the device index", async () => {
+  const h = await openCopyHarness();
   open.push(h);
   done(
     await h.call(
