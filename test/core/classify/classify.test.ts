@@ -594,7 +594,7 @@ test("deep percent and backslash escapes never silently pass", () => {
 }, 5000);
 
 test("escaped fullwidth letters normalize after Unicode and UTF-8 decoding", () => {
-  for (const prefix of ["\\uff47", "%EF%BD%87"]) {
+  for (const prefix of ["\\uff47", encodeURIComponent("\uff47")]) {
     expect(classify(prefix + fakeGithubToken.slice(1)).rendered).toBe(
       "[redacted]",
     );
