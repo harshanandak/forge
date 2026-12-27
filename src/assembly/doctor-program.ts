@@ -58,6 +58,9 @@ export function forgeVersion(text: string): string | undefined {
   }
 }
 
+export const programName = (path: string): string =>
+  path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+
 export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
   const system = await run("uname -s");
   if (system === undefined || system.exitCode === 255)
@@ -86,6 +89,7 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
         .endsWith(name),
     ),
   );
+  const unusable = new Set<string>();
   for (const [path, command] of ordered) {
     const answer = await run(`${command} ${ASK_IDENTITY}`);
     const version =
@@ -97,12 +101,19 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
         version,
         doctor: `${command} doctor --json`,
       };
+    const problem =
+      answer === undefined
+        ? "did not answer"
+        : answer.exitCode === 0
+          ? `is not ${FORGE_PACKAGE} or is too old to say so`
+          : "failed when asked for its version";
+    unusable.add(`${programName(path)} ${problem}`);
   }
   return {
     kind: "missing",
     detail:
       ordered.length === 0
         ? `Found neither ${NEWEST_NAME_FIRST.join(" nor ")} there. Install ${FORGE_PACKAGE} on that machine.`
-        : `Found ${ordered.map(([path]) => path).join(", ")}, but no program there identified itself as ${FORGE_PACKAGE}, so none was used. Install ${FORGE_PACKAGE} on that machine.`,
+        : `No program there could be used: ${[...unusable].join(", ")}. Install ${FORGE_PACKAGE} on that machine.`,
   };
 }

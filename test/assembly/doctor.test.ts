@@ -16,7 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { doctor, outcome, shareDoctor } from "../../src/assembly/doctor.ts";
-import { POSIX_SEARCH } from "../../src/assembly/doctor-program.ts";
+import {
+  POSIX_SEARCH,
+  WINDOWS_SEARCH,
+} from "../../src/assembly/doctor-program.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
 import type { ProcessPort, SpawnOptions } from "../../src/ports/process.ts";
 const reply = JSON.stringify({
@@ -453,7 +456,7 @@ test("doctor names the remote program, its package and version, and reports an o
     checks: {
       "lab/program": {
         status: "pass",
-        detail: "/usr/bin/forge is @southbrick/forge 0.0.18.",
+        detail: "forge is @southbrick/forge 0.0.18.",
       },
     },
   });
@@ -468,11 +471,66 @@ test("doctor names the remote program, its package and version, and reports an o
     launches,
   });
   expect(old.code).toBe(2);
-  expect(old.text).toContain("Found /usr/bin/forge, but");
+  expect(old.text).toContain(
+    "No program there could be used: forge is not @southbrick/forge",
+  );
   expect(launches.some((args) => args.at(-1)!.endsWith(" doctor --json"))).toBe(
     false,
   );
 }, 5000);
+for (const [what, folder, file, windows] of [
+  ["a user name", "/home/annlee/.local/bin/", "forge-next", false],
+  [
+    "spaces and punctuation",
+    "/srv/Ann Lee (old), v1.2; #3 & co/",
+    "forge",
+    false,
+  ],
+  [
+    "a Windows user name with a space",
+    "C:\\Users\\Ann Lee\\npm\\",
+    "forge-next.cmd",
+    true,
+  ],
+] as const)
+  for (const usable of [true, false])
+    test(`doctor shows only the file name of ${usable ? "a used" : "an unusable"} remote program whose path has ${what}`, async () => {
+      const { value } = await probe();
+      const launches: (readonly string[])[] = [];
+      const r = await probe({
+        hosts: ["lab"],
+        remote: { stdout: JSON.stringify(value), code: 0 },
+        machine: (command) =>
+          command === "uname -s"
+            ? { stdout: windows ? "" : "Linux", code: windows ? 1 : 0 }
+            : command === POSIX_SEARCH || command === WINDOWS_SEARCH
+              ? { stdout: `${folder}${file}\n`, code: 0 }
+              : { stdout: usable ? identity() : "3.1.0", code: 0 },
+        launches,
+      });
+      expect(r.value.result).toMatchObject({
+        checks: usable
+          ? {
+              "lab/program": {
+                detail: `${file} is @southbrick/forge 0.0.18.`,
+              },
+            }
+          : {
+              "lab/doctor": {
+                detail: `No program there could be used: ${file} is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.`,
+              },
+            },
+      });
+      const shown = JSON.stringify(r.value) + r.text;
+      for (const part of [folder, "annlee", "Ann Lee", "/srv", "Users"])
+        expect(shown).not.toContain(part);
+      const asked = launches.map((args) => args.at(-1)!);
+      expect(
+        asked.filter((command) =>
+          command.includes(windows ? file : `'${folder}${file}'`),
+        ),
+      ).toHaveLength((usable ? 2 : 1) + (windows ? 1 : 0));
+    }, 5000);
 test(
   "a shared report hides the user name in a remote program path",
   () =>

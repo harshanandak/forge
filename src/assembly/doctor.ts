@@ -2,7 +2,7 @@ import { validateWithSchema } from "../contract/schema.ts";
 import { validateResultEnvelope } from "../generated/validators.ts";
 import inputSchema from "../core/config/schemas/doctor.input.json" with { type: "json" };
 import outputSchema from "../core/config/schemas/doctor.output.json" with { type: "json" };
-import { FORGE_PACKAGE, findForge } from "./doctor-program.ts";
+import { FORGE_PACKAGE, findForge, programName } from "./doctor-program.ts";
 import { sshOptions } from "./ssh-options.ts";
 import { randomUUID } from "node:crypto";
 import { hostname, homedir, userInfo } from "node:os";
@@ -318,7 +318,7 @@ export async function doctor(
     const { path, version } = program;
     checks[host + "/program"] = {
       status: "pass",
-      detail: `${path} is ${FORGE_PACKAGE} ${version}.`,
+      detail: `${programName(path)} is ${FORGE_PACKAGE} ${version}.`,
     };
     const readings = await remote(host, program.doctor);
     if (readings) {

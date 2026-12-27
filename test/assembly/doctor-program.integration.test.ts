@@ -98,7 +98,11 @@ test.skipIf(process.platform === "win32")(
     const old = m.install(join(m.bin, "forge"), "3.1.0");
     const found = await findForge(m.run);
     expect(found.kind).toBe("missing");
-    expect(JSON.stringify(found)).toContain(old);
+    expect(found).toEqual({
+      kind: "missing",
+      detail:
+        "No program there could be used: forge is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.",
+    });
     expect(await Bun.file(m.ran).text()).toBe(`${old} --version --json\n`);
   },
 );
@@ -160,6 +164,39 @@ test("on Windows the npm launcher runs by name and its path comes from where.exe
     "forge-next.cmd --version --json",
   ]);
 });
+
+test("each unusable program is named with what was wrong, once and without its folder", async () => {
+  const folders = [
+    "/home/annlee/bin",
+    "/srv/Ann Lee (old), v1.2; #3 & co/bin",
+    "/opt/quiet",
+  ];
+  const paths = folders.map((folder) => `${folder}/forge`);
+  const next = "/home/annlee/.local/bin/forge-next";
+  const asked: string[] = [];
+  const found = await findForge((command) => {
+    if (command === "uname -s")
+      return Promise.resolve({ exitCode: 0, stdout: "Linux" });
+    if (command === POSIX_SEARCH)
+      return Promise.resolve({
+        exitCode: 0,
+        stdout: [...paths, next].join("\n"),
+      });
+    asked.push(command);
+    if (command.includes("/opt/quiet/")) return Promise.resolve(undefined);
+    return Promise.resolve({
+      exitCode: command.includes(next) ? 127 : 0,
+      stdout: "3.1.0 /home/annlee",
+    });
+  });
+  expect(found).toEqual({
+    kind: "missing",
+    detail:
+      "No program there could be used: forge-next failed when asked for its version, forge is not @southbrick/forge or is too old to say so, forge did not answer. Install @southbrick/forge on that machine.",
+  });
+  for (const path of [...paths, next])
+    expect(asked.some((command) => command.includes(`'${path}'`))).toBe(true);
+}, 5_000);
 
 test("a machine that cannot be reached is not searched", async () => {
   const { commands, run } = scripted({}, 255);
