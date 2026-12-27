@@ -7,8 +7,62 @@ import {
   type HumanApproval,
 } from "../core/trust/human-receipt.ts";
 import type { StateClient } from "../ports/state.ts";
-import { OwnerError, type ownerKeys } from "./owner-key.ts";
+import { OwnerError, type ownerKeys, type PublicKeys } from "./owner-key.ts";
 
+type ApprovalState = Pick<StateClient, "get" | "put">;
+function observeClock(state: ApprovalState, now: number) {
+  const key = "owner-clock";
+  const prior = state.get(key);
+  const high = prior?.value ?? 0;
+  if (
+    typeof high !== "number" ||
+    !Number.isSafeInteger(high) ||
+    high > now + 60000
+  )
+    refuse("APPROVAL_REQUIRED", "Check the device clock before approving.");
+  if (now > high) state.put(key, now, { expectRevision: prior?.revision ?? 0 });
+}
+export function verifyPending(
+  state: ApprovalState,
+  expected: HumanApproval,
+  keys: PublicKeys,
+  now: number,
+): boolean {
+  observeClock(state, now);
+  const id = expected.requestId;
+  if (!/^[a-f0-9-]{36}$/.test(id)) return false;
+  const stored = state.get(id);
+  const row = stored?.value as
+    | {
+        id: string;
+        status: string;
+        expiresAt: number;
+        binding: string;
+        receipt: unknown;
+      }
+    | undefined;
+  if (
+    !stored ||
+    row?.id !== id ||
+    row.status !== "pending" ||
+    !(row.expiresAt > now) ||
+    row.binding !== expected.digest ||
+    !verifyHumanReceipt(row.receipt, expected, keys.trusted, keys.revoked, now)
+      .ok
+  )
+    return false;
+  state.put(
+    id,
+    {
+      ...row,
+      status: "used",
+      at: new Date(now).toISOString(),
+      method: "signed",
+    },
+    { expectRevision: stored.revision },
+  );
+  return true;
+}
 export async function signPending(options: {
   state: Pick<StateClient, "get" | "put">;
   request: string;
@@ -76,7 +130,8 @@ export async function signPending(options: {
   return options.prompt(
     `Request ${quoteDisplayText(row.ask)}\nProject ${quoteDisplayText(basename(projectRoot))}\n${display}\nSign only. This does not approve or run the operation.\nPassphrase`,
     (pass) => {
-      return keys.withKey(pass, ({ privateKey, trusted, revoked }) => {
+      return keys.withKey(pass, ({ privateKey, trusted, revoked, trust }) => {
+        if (trust.enforce) observeClock(state, now());
         if (now() >= approval.expiresAt)
           throw new OwnerError("The request or signing window expired.");
         if (state.get(requestId)?.revision !== stored.revision)

@@ -9,6 +9,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
+import { ForgeFailure } from "../contract/failure.ts";
 import { join } from "node:path";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import {
@@ -42,10 +43,14 @@ const damaged = () =>
 const decode = (text: string) => Buffer.from(text, "base64url");
 const encode = (bytes: Buffer) => bytes.toString("base64url");
 const random = (bytes: number) => encode(randomBytes(bytes));
+export interface PublicKeys {
+  trusted: Map<string, KeyObject>;
+  revoked: Set<string>;
+}
 interface Trust {
   trusted: Record<string, string>;
   revoked: string[];
-  enforce: false;
+  enforce: boolean;
 }
 function derive(pass: Buffer, salt: string, N: number) {
   return scryptSync(pass, decode(salt), 32, {
@@ -187,7 +192,10 @@ export function ownerKeys(
         const ids = Object.keys(trust.trusted);
         if (
           (source !== undefined && JSON.stringify(trust) !== source) ||
-          trust.enforce !== false ||
+          typeof trust.enforce !== "boolean" ||
+          Object.keys(trust).length !== 3 ||
+          Array.isArray(trust.trusted) ||
+          typeof trust.trusted !== "object" ||
           ids.length !== count ||
           !Array.isArray(trust.revoked) ||
           trust.revoked.length < count - 1 ||
@@ -203,11 +211,46 @@ export function ownerKeys(
         lock.release();
       }
     } catch (error) {
+      if (error instanceof ForgeFailure) throw error;
       if (error instanceof OwnerError) return deny(error.message);
       return damaged();
     }
   }
+  function publicKeys(trust: Trust): PublicKeys {
+    return {
+      trusted: new Map(
+        Object.entries(trust.trusted).map(([id, pem]) => [
+          id,
+          createPublicKey(pem),
+        ]),
+      ),
+      revoked: new Set(trust.revoked),
+    };
+  }
   return {
+    enforced<T>(run: (keys: PublicKeys) => T): T | undefined {
+      return locked((_, trust) =>
+        trust.enforce ? run(publicKeys(trust)) : undefined,
+      );
+    },
+    enforce(on: boolean, pass?: Buffer): { enforce: boolean } {
+      const save = (path: string, trust: Trust) => {
+        trust.enforce = on;
+        writePrivateTextAtomic(join(path, "trust.json"), JSON.stringify(trust));
+        return { enforce: on };
+      };
+      if (pass)
+        return this.withKey(pass, ({ path, trust }) => save(path, trust));
+      return locked((path, trust) => {
+        if (
+          on ||
+          !trust.enforce ||
+          Object.keys(trust.trusted).length !== trust.revoked.length
+        )
+          throw new OwnerError("Revoke the lost key first.");
+        return save(path, trust);
+      });
+    },
     init(pass: Buffer, repeat: Buffer): string {
       let characters = 0;
       for (const byte of pass) if ((byte & 192) !== 128) characters++;
@@ -259,24 +302,20 @@ export function ownerKeys(
       pass: Buffer,
       use: (key: {
         privateKey: KeyObject;
+        path: string;
+        trust: Trust;
         trusted: Map<string, KeyObject>;
         revoked: Set<string>;
       }) => T,
     ): T {
-      return locked((_, trust, _next, _files, read) => {
-        const trusted = new Map(
-          Object.entries(trust.trusted).map(([id, pem]) => [
-            id,
-            createPublicKey(pem),
-          ]),
-        );
-        const revoked = new Set(trust.revoked);
+      return locked((path, trust, _next, _files, read) => {
+        const { trusted, revoked } = publicKeys(trust);
         if (trusted.size === revoked.size)
           throw new OwnerError("Owner key missing or revoked.");
         const privateKey = unseal(read("key.json"), pass, N);
         const id = keyIdOf(createPublicKey(privateKey));
         if (!trusted.has(id) || revoked.has(id)) return damaged();
-        return use({ privateKey, trusted, revoked });
+        return use({ privateKey, trusted, revoked, path, trust });
       });
     },
   };

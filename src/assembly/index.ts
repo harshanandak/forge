@@ -51,11 +51,6 @@ import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import type * as ReportDebug from "./report-debug.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
-import {
-  ownerKeys,
-  requireOwnerTerminal,
-  withPassphrase,
-} from "./owner-key.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
 import {
@@ -218,6 +213,8 @@ import {
   memoryOwnerDisplayAsk,
   memoryOwnerOp,
   ownerApproval,
+  enforcedApproval,
+  signedEvidence,
 } from "./approval.ts";
 import {
   harnessIdentity,
@@ -1001,6 +998,15 @@ async function assemble(
   ) {
     const { direct, input } = await openApproval(request, privateFailure);
     checkCancellation(signal);
+    if (request.op !== "block.revoke" && request.op !== "report.share") {
+      const proof = await enforcedApproval({
+        ...direct,
+        effects,
+        ask,
+        displayAsk,
+      });
+      if (proof) return proof;
+    }
     let warning: string | undefined;
     if (input.approval === undefined && !relayedOnly) {
       // No relayed evidence: a person at a terminal types the phrase; otherwise a script with no
@@ -3965,16 +3971,42 @@ async function assemble(
             };
           }
           if (
+            request.op === "owner.enforce" ||
             request.op === "owner.key-init" ||
             request.op === "owner.key-revoke" ||
             request.op === "owner.approve"
           ) {
+            const { ownerKeys, requireOwnerTerminal, withPassphrase } =
+              await import("./owner-key.ts");
             requireOwnerTerminal(
               process.env,
               process.stdin.isTTY === true,
               process.stderr.isTTY === true,
             );
             const keys = ownerKeys(deviceRoot);
+            if (request.op === "owner.enforce") {
+              if (input.lost === true) {
+                if (
+                  input.off !== true ||
+                  !(await typedConfirmation(
+                    request.op,
+                    "Disable signed approvals after key loss? Chat replies, typed confirmations and owner.json can authorize changes again.",
+                    signal,
+                  ))
+                )
+                  refuse(
+                    "APPROVAL_REQUIRED",
+                    "Confirm the loss of signature protection.",
+                  );
+                return success(request.op, keys.enforce(false));
+              }
+              return success(
+                request.op,
+                await withPassphrase("Owner passphrase", (pass) =>
+                  keys.enforce(input.on === true, pass),
+                ),
+              );
+            }
             if (request.op === "owner.approve") {
               const { signPending } = await import("./owner-sign.ts");
               const { direct } = await openApproval(request, true);
@@ -5640,7 +5672,7 @@ async function assemble(
                       request.input,
                     );
             };
-            await approveWithSignal(
+            const proof = await approveWithSignal(
               signal,
               target!.declaration.effects,
               { ...request, input: owned.input },
@@ -5653,7 +5685,10 @@ async function assemble(
                 ...request,
                 input: {
                   ...(request.input as Record<string, unknown>),
-                  approval: { by: "owner", quote: owned.quote },
+                  approval: {
+                    by: "owner",
+                    quote: signedEvidence(proof) ?? owned.quote,
+                  },
                 },
               };
           }

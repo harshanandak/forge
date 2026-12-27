@@ -421,7 +421,8 @@
         }
       },
       "additionalProperties": false,
-      "required": ["request", "quote", "source"]
+      "required": ["request"],
+      "oneOf": [{ "maxProperties": 1 }, { "required": ["quote", "source"] }]
     },
     "ApprovalAudit": {
       "type": "object",

@@ -722,3 +722,78 @@ test("withdraw help scopes approval to this device", async () => {
     "Other devices and any hosted approval are unaffected",
   );
 }, 5000);
+
+import { withoutAgentEnv } from "../support/agent-env.ts";
+import { ownerKeys } from "../../src/assembly/owner-key.ts";
+import { signPending } from "../../src/assembly/owner-sign.ts";
+
+test("enforcement replaces chat and owner.json with a signed single-use retry", async () => {
+  await inSandbox(async (sandbox) => {
+    const f = await open(sandbox, "signed", { identity: "none" });
+    const { root: projectRoot, deviceRoot, digest, call } = f;
+    const store = LocalState.deviceTrust(deviceRoot);
+    const keys = ownerKeys(deviceRoot, 1024);
+    const pass = Buffer.from("test enforcement only");
+    const prior = process.env.FORGE_HARNESS;
+    try {
+      keys.init(pass, pass);
+      keys.enforce(true, pass);
+      const state = (await store.open(true))!.client("forge/core-approvals", {
+        kind: "human",
+        id: "test",
+      });
+      for (const [op, input] of [
+        ["project.init", {}],
+        ["store.reinit", {}],
+        ["owner.policy", { unattended: ["block.admit", "config.grant"] }],
+        ["block.admit", { digest }],
+        ["config.grant", { digest, effects: ["notes:write"] }],
+        ["block.enroll", { id: ID }],
+      ] as const) {
+        delete process.env.FORGE_HARNESS;
+        const refusal = await withoutAgentEnv(() => call(op, input));
+        expect(refusal).toMatchObject({ error: { code: "APPROVAL_REQUIRED" } });
+        const {
+          request: { id: request, ask },
+        } = refusal.result as { request: { id: string; ask: string } };
+        expect(ask.length).toBeGreaterThan(10);
+        expect(refusal).toHaveProperty(
+          "error.repair",
+          expect.stringContaining("forge owner approve " + request),
+        );
+        process.env.FORGE_HARNESS = "codex";
+        expect(
+          await call(op, {
+            ...input,
+            approval: {
+              request,
+              quote: "yes",
+              source: { harness: "codex", thread: "chat" },
+            },
+          }),
+        ).toHaveProperty("error.code", "APPROVAL_REQUIRED");
+        await signPending({
+          state,
+          keys,
+          deviceRoot,
+          projectRoot,
+          request,
+          prompt: (_text, run) => Promise.resolve(run(pass)),
+        });
+        const retry = () => call(op, { ...input, approval: { request } });
+        done(await retry());
+        if (op === "owner.policy")
+          expect(await retry()).toHaveProperty(
+            "error.code",
+            "APPROVAL_REQUIRED",
+          );
+      }
+      await f.relayed("block.revoke", { digest });
+    } finally {
+      if (prior === undefined) delete process.env.FORGE_HARNESS;
+      else process.env.FORGE_HARNESS = prior;
+      await store.close();
+      await f.close();
+    }
+  });
+}, 30000);

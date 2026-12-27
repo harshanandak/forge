@@ -53,6 +53,11 @@
         { "input": { "request": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
       ]
     },
+    "owner.enforce": {
+      "title": "Require signed owner approvals",
+      "summary": "Use --on or --off and your passphrase in an attended terminal. After revoking a lost key use --off --lost and confirm the loss of protection.",
+      "examples": [{ "input": { "on": true } }]
+    },
     "owner.policy": {
       "title": "Set the unattended policy",
       "summary": "List the commands scripts and CI may run without approval. These are block.admit and config.grant, and they need no agent session. Writes owner.json in the device folder and needs the owner's reply.",

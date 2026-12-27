@@ -275,8 +275,12 @@ through `forge block check` above before admission.
 
 ### Owner signing keys
 
-Run `forge owner key-init` yourself at an attended terminal outside an agent session. Enter at least 12 characters twice. Keep the returned key ID for `forge owner key-revoke <keyId>`. Type the confirmation to retire that key before creating another. Each numbered directory under the device's `owner` folder holds an encrypted Ed25519 key and a separate trust file with public keys and revoked IDs. Enforcement stays off. A determined program running as the same OS user is outside this protection (forge-886).
+Run `forge owner key-init` yourself at an attended terminal outside an agent session. Enter at least 12 characters twice. Keep the returned key ID for `forge owner key-revoke <keyId>`. Type the confirmation to retire that key before creating another. Each numbered directory under the device's `owner` folder holds an encrypted Ed25519 key and a separate trust file with public keys and revoked IDs. Enforcement defaults to off. A determined program running as the same OS user can still edit the files (forge-886).
 
 Run `forge owner approve <requestId>` in the requesting project. Read the displayed request and check its values before entering your passphrase. Device and project IDs are SHA-256 hashes of the exact roots used for the request. The digest is the existing SHA-256 binding over operation, input and both roots. Effects are the sorted, unique requested effects, the captured block's declared effects for admission, or the operation's declared effects otherwise. Older requests without these details still work through the existing approval path. Ask for a fresh request to sign one.
 
-The verified receipt stays on the pending record for the same ID. It expires after at most 15 minutes. Signing never runs an operation, marks a request used or replaces the existing approval step.
+The verified receipt stays on the pending record for the same ID. It expires after at most 15 minutes. Signing does not run the operation. With enforcement off, approvals still work as before.
+
+Run `forge owner enforce --on` with your passphrase to require signatures. A refusal gives the request in words and the command to sign. After signing, you or an agent can retry the same input with `"approval":{"request":"<requestId>"}`. Forge checks the current key, operation, arguments, effects, device and project and spends the receipt before the change. A failed change can require a new request. Chat replies, terminal confirmations and owner.json alone no longer grant authority. Withdrawals and revocations remain available.
+
+Use `forge owner enforce --off` with your passphrase to restore ordinary approvals. If you lost the key, revoke it first, then run `forge owner enforce --off --lost` and confirm that unsigned approvals will work again.

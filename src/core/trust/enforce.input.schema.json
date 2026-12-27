@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "on": { "type": "boolean", "const": true },
+    "off": { "type": "boolean", "const": true },
+    "lost": { "type": "boolean", "const": true }
+  },
+  "oneOf": [{ "required": ["on"] }, { "required": ["off"] }],
+  "additionalProperties": false
+}

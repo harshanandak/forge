@@ -390,3 +390,111 @@ for (const mode of ["no key", "key", "signed"]) {
     15000,
   );
 }
+
+import { enforcedApproval } from "../../src/assembly/approval.ts";
+test("signed requests bind live inputs, effects, roots and key status, expire and resist clock rollback", async () => {
+  const deviceRoot = device(),
+    store = new LocalState(join(deviceRoot, "trust.sqlite"));
+  const keys = ownerKeys(deviceRoot, 1024);
+  const key = keys.init(pass(), pass());
+  expect(() => keys.enforce(true, Buffer.from("incorrect"))).toThrow(
+    "passphrase",
+  );
+  keys.enforce(true, pass());
+  expect(() => keys.enforce(false, Buffer.from("incorrect"))).toThrow(
+    "passphrase",
+  );
+  try {
+    const state = (await store.open(true))!.client("forge/core-approvals", {
+      kind: "human",
+      id: "owner",
+    });
+    let time = 1000000;
+    const options = {
+      state,
+      deviceRoot,
+      projectRoot: "project",
+      op: "block.admit",
+      input: { digest: "example" },
+      effects: ["test:write"],
+      ask: "Admit example?",
+      relay: { harness: "local", id: "owner", pid: 1 },
+      now: () => time,
+    };
+    async function pending() {
+      try {
+        await enforcedApproval(options);
+      } catch (error) {
+        if (error instanceof ApprovalRequired && error.request)
+          return error.request.id;
+        throw error;
+      }
+      throw Error("missing refusal");
+    }
+    const request = await pending(),
+      other = await pending();
+    const sign = () =>
+      signPending({
+        ...options,
+        keys,
+        request,
+        prompt: (_text, run) => Promise.resolve(run(pass())),
+      });
+    await sign();
+    const input = { ...options.input, approval: { request } };
+    const retry = (
+      changes: Partial<Parameters<typeof enforcedApproval>[0]> = {},
+    ) => enforcedApproval({ ...options, input, ...changes });
+    const row = state.get(request)!;
+    state.put(
+      other,
+      { ...(row.value as object), id: other },
+      { expectRevision: 1 },
+    );
+    const second = device(),
+      secondKeys = ownerKeys(second, 1024);
+    secondKeys.init(pass(), pass());
+    secondKeys.enforce(true, pass());
+    for (const change of [
+      { input: { ...input, approval: { request: other } } },
+      { input: { ...input, digest: "changed" } },
+      { effects: ["more:write"] },
+      { projectRoot: "different" },
+      { deviceRoot: second },
+      { op: "config.grant" },
+    ])
+      await expect(retry(change)).rejects.toThrow(ApprovalRequired);
+    time += 900000;
+    await expect(retry()).rejects.toThrow(ApprovalRequired);
+    await sign();
+    time += 70000;
+    await pending();
+    time -= 60001;
+    await expect(retry()).rejects.toThrow("clock");
+    time++;
+    await keys.revoke(key, () => Promise.resolve(true));
+    await expect(retry()).rejects.toThrow(ApprovalRequired);
+    const trust = join(deviceRoot, "owner", "1", "trust.json");
+    if (process.platform !== "win32") {
+      chmodSync(trust, 0o644);
+      await expect(retry()).rejects.toThrow("private");
+      chmodSync(trust, 0o600);
+    }
+    writeFileSync(trust, "{");
+    await expect(retry()).rejects.toThrow("private");
+    rmSync(trust);
+    await expect(retry()).rejects.toThrow("private");
+  } finally {
+    await store.close();
+  }
+}, 15000);
+
+test("disabling without a passphrase requires retirement of the lost key", async () => {
+  const { keys, id } = fixture();
+  keys.enforce(true, pass());
+  expect(() => keys.enforce(false)).toThrow("Revoke");
+  await keys.revoke(id, () => Promise.resolve(true));
+  expect(() => keys.enforce(true, pass())).toThrow("revoked");
+  expect(keys.enforce(false)).toEqual({ enforce: false });
+  expect(keys.enforced(() => true)).toBeUndefined();
+}, 5000);

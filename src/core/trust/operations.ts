@@ -74,6 +74,16 @@ export const operations: Record<string, OperationDeclaration> = {
     callers: ["human"],
     args: ["request"],
   },
+  "owner.enforce": {
+    context: "device",
+    foregroundOnly: true,
+    idempotent: true,
+    stability: "experimental",
+    effects: ["block:write"],
+    input: "trust/enforce.input.schema.json",
+    output: "trust/enforce.output.schema.json",
+    callers: ["human"],
+  },
   "owner.policy": {
     output: "trust/policy.output.schema.json",
     context: "device",

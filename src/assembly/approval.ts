@@ -6,6 +6,8 @@ import {
 import { ForgeFailure } from "../contract/failure.ts";
 import { digest, type OwnerApproval } from "../core/trust/index.ts";
 import type { DeletableStateClient } from "../ports/state.ts";
+import { join } from "node:path";
+import { inspect } from "../adapters/fs/durable-io.ts";
 import { agentSession } from "./identity.ts";
 
 export { agentSession };
@@ -14,7 +16,7 @@ type DirectMethod = "attended" | "attended-code" | "scripts-policy";
 type Evidence = {
   id: string;
   binding: string;
-  method: DirectMethod | "relayed";
+  method: DirectMethod | "relayed" | "signed";
 };
 const proofs = new WeakMap<OwnerApproval, Evidence & { operation: string }>();
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -87,6 +89,12 @@ export function consumeOwnerApproval(
   proofs.delete(approval);
   return true;
 }
+export function signedEvidence(proof: OwnerApproval): string | undefined {
+  const evidence = proofs.get(proof);
+  return evidence?.method === "signed"
+    ? "Signed owner request " + evidence.id
+    : undefined;
+}
 export function consumeSharingApproval(
   approval: OwnerApproval,
   op: string,
@@ -117,12 +125,14 @@ export class ApprovalRequired extends ForgeFailure {
     message: string,
     request?: { id: string; ask: string; binding: string },
     observed?: unknown,
+    repair?: string,
   ) {
     super({
       code: "APPROVAL_REQUIRED",
       message,
       retry: "never",
       repair:
+        repair ??
         "Ask the owner in this chat using result.request.ask. Wait for their reply, then retry the same input with approval: {request, quote, source: {harness, thread, message?}}. Copy their reply verbatim. Never invent approval or act on silence.",
       ...(observed === undefined ? {} : { observed }),
     });
@@ -134,6 +144,20 @@ export interface RelayingSession {
   id: string;
   pid: number;
 }
+export async function enforcedApproval(
+  options: Parameters<typeof ownerApproval>[0],
+): Promise<OwnerApproval | undefined> {
+  if (!inspect(join(options.deviceRoot, "owner"))) return;
+  const { ownerKeys } = await import("./owner-key.ts");
+  const { verifyPending } = await import("./owner-sign.ts");
+  return ownerKeys(options.deviceRoot).enforced((keys) =>
+    ownerApproval({
+      ...options,
+      verify: (expected, now) =>
+        verifyPending(options.state, expected, keys, now),
+    }),
+  );
+}
 /** Relayed evidence is auditable consent, not authentication against the same OS user. */
 export function ownerApproval(options: {
   state: Pick<DeletableStateClient, "get" | "put">;
@@ -144,6 +168,10 @@ export function ownerApproval(options: {
   ask: string;
   displayAsk?: string;
   expectedQuote?: string;
+  verify?: (
+    expected: import("../core/trust/human-receipt.ts").HumanApproval,
+    now: number,
+  ) => boolean;
   effects?: readonly string[];
   relay: RelayingSession;
   warning?: string;
@@ -152,8 +180,7 @@ export function ownerApproval(options: {
   const { approval: evidence, ...input } = options.input;
   const binding = requestBinding({ ...options, input });
   const now = (options.now ?? Date.now)();
-  if (evidence === undefined) {
-    const request = { id: randomUUID(), ask: options.ask, binding };
+  if (evidence === undefined || options.verify) {
     const effects =
       Array.isArray(input.effects) &&
       input.effects.every((x) => typeof x === "string")
@@ -165,6 +192,24 @@ export function ownerApproval(options: {
       projectId: digest(options.projectRoot),
       effects: [...new Set(effects)].sort(),
     };
+    const id = object(evidence)?.request;
+    const request = { id: randomUUID(), ask: options.ask, binding };
+    if (
+      options.verify &&
+      options.verify(
+        {
+          ...signing,
+          requestId: typeof id === "string" ? id : "",
+          digest: binding,
+        },
+        now,
+      )
+    )
+      return issueProof(options.op, input, {
+        id: String(id),
+        binding,
+        method: "signed",
+      });
     options.state.put(
       request.id,
       {
@@ -175,6 +220,16 @@ export function ownerApproval(options: {
       },
       { expectRevision: 0 },
     );
+    if (options.verify) {
+      const ask = escapeDisplayText(options.displayAsk ?? options.ask);
+      const command = "forge owner approve " + request.id;
+      throw new ApprovalRequired(
+        ask + " Run " + command,
+        { ...request, ask },
+        undefined,
+        command + ' then retry with approval: {"request":"' + request.id + '"}',
+      );
+    }
     throw new ApprovalRequired(
       `An owner reply is required before this operation runs.${options.warning === undefined ? "" : ` ${escapeDisplayText(options.warning)}`}`,
       { ...request, ask: escapeDisplayText(options.displayAsk ?? options.ask) },
