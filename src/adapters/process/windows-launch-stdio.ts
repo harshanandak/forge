@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
+import type { SpawnOptions } from "../../ports/process.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
 import type { WindowsJob } from "./windows-job.ts";
@@ -19,6 +20,7 @@ const EARLY_POLLS_MS = [1, 2, 4, 8];
 export interface CapturedLaunchOptions extends Omit<LaunchOptions, "pipes"> {
   /** Written to the command's stdin, which is then closed. Without it stdin is the NUL device. */
   readonly stdin?: string;
+  readonly converse?: SpawnOptions["converse"];
   readonly onStdout: (chunk: Buffer) => void;
   readonly onStderr: (chunk: Buffer) => void;
   /** After four quick checks, how often to look for the exit when the pipes stay open. */
@@ -175,7 +177,9 @@ export async function launchCapturedWith(
     const stderr = await openPipe(nonce);
     pipes.push(stderr);
     const stdin =
-      options.stdin === undefined ? undefined : await openPipe(nonce);
+      options.stdin === undefined && !options.converse
+        ? undefined
+        : await openPipe(nonce);
     if (stdin !== undefined) pipes.push(stdin);
     await hooks.beforeLaunch?.({
       stdout: stdout.name,
@@ -289,6 +293,21 @@ function attach(
         // A command that never reads stdin keeps this open until dispose destroys it.
         socket.once("finish", () => socket.destroy());
         socket.end(input);
+      })
+      .catch(fail);
+  }
+
+  if (stdin !== undefined && options.converse) {
+    const { converse } = options;
+    stdin.connection
+      .then(({ socket }) => {
+        sockets.push(socket);
+        socket.on("error", () => undefined);
+        socket.once("finish", () => socket.destroy());
+        converse({
+          write: (text) => void socket.write(text),
+          end: () => void socket.end(),
+        });
       })
       .catch(fail);
   }

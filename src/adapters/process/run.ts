@@ -14,7 +14,7 @@ import {
   type ContainmentScope,
 } from "./containment.ts";
 import { captureStreams } from "./capture.ts";
-import { runProcessTree } from "./process-tree.ts";
+import { lingers, runProcessTree } from "./process-tree.ts";
 import {
   MAX_SUPERVISORS,
   validateSupervision,
@@ -52,6 +52,8 @@ function validate(options: SpawnOptions): void {
         options.maxOutputBytes)
   )
     bad("capture headBytes + tailBytes must fit maxOutputBytes.");
+  if (options.converse && options.stdin !== undefined)
+    bad("converse and stdin cannot be combined.");
   if (!existsSync(options.cwd))
     bad(`the working directory "${options.cwd}" does not exist.`);
   for (const [name, value] of Object.entries(options.env)) {
@@ -203,6 +205,7 @@ async function runInJob(
       env: options.env,
       pollIntervalMs: config.pollIntervalMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+      ...(options.converse ? { converse: options.converse } : {}),
       onStdout: (chunk) => stdout.push(chunk),
       onStderr: (chunk) => stderr.push(chunk),
     });
@@ -227,6 +230,10 @@ async function runInJob(
     }
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", cancel);
+    const leftBehind =
+      options.converse &&
+      commandExited &&
+      (await lingers(() => scope.job.activeCount() > 0));
     let stop: Awaited<ReturnType<typeof stopCaptured>> | undefined;
     let cleanupFailure: unknown;
     try {
@@ -261,6 +268,7 @@ async function runInJob(
       // The command itself is always part of what ended; the job snapshot adds anything it left behind.
       stoppedPids: [...new Set([launch.pid, ...stop.stopped])],
       confirmed: true,
+      ...(options.converse ? { leftBehind: leftBehind === true } : {}),
       pidSnapshotComplete: true,
       supervisorResidentBytes: 0,
     };
