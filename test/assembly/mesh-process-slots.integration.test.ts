@@ -19,7 +19,7 @@ const { signal } = new AbortController();
 const runtime = { kind: "resolved", path: process.execPath } as const;
 const place = { cwd: import.meta.dirname, env: {}, maxOutputBytes: 1000 };
 const stuck =
-  "process.on('SIGTERM',()=>{});process.stdout.write(String(process.pid));setInterval(()=>{},1000)";
+  "process.on('SIGTERM',()=>{});process.stdout.write(String(process.pid));setTimeout(()=>{},20_000)";
 const real = createProcessPort({
   supervision: {
     cleanupTimeoutMs: 4000,
