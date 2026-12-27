@@ -274,6 +274,7 @@ const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadStatus = lazy(() => import("./status.ts"));
 const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
@@ -3271,6 +3272,77 @@ async function assemble(
               };
             return { ...success(request.op, result), warnings: call.warnings };
           }
+          if (request.op === "project.status") {
+            const watching = input.watch === true;
+            if (watching && (!foreground || request.caller !== "human"))
+              throw new ForgeFailure(foregroundRequired);
+            if (
+              watching &&
+              (process.stdin.isTTY !== true ||
+                process.stdin.destroyed ||
+                process.stdin.readableEnded ||
+                agentSession(process.env))
+            )
+              throw new ForgeFailure({
+                ...foregroundRequired,
+                message:
+                  "project status --watch requires a human at an interactive terminal. Omit --watch for a single snapshot.",
+              });
+            const { readStatusSnapshot, watchStatus } = await loadStatus();
+            const binding = cloudBindingMod ?? (await loadCloudBinding());
+            const read = (s: AbortSignal) =>
+              readStatusSnapshot(
+                {
+                  manifestRoot,
+                  stateRoot,
+                  readConfig: () => callScope().config.show(),
+                  cloudBinding: () =>
+                    binding.cloudBinding(root, location, undefined, stateRoot),
+                  reconcile: (rs) =>
+                    direct.invoke(
+                      callScope(),
+                      {
+                        ...request,
+                        caller: "human",
+                        op: "block.reconcile",
+                        input: {},
+                        dryRun: false,
+                      },
+                      false,
+                      false,
+                      undefined,
+                      rs,
+                      undefined,
+                      false,
+                      {},
+                    ),
+                  checkLocalStore: async (ws) => {
+                    const lease = await projectState.acquire(false, ws);
+                    await lease.close();
+                  },
+                },
+                s,
+              );
+            if (!watching) {
+              const snap = await read(signal ?? new AbortController().signal);
+              return { ...success(request.op, snap), warnings: call.warnings };
+            }
+            const { suppressStreamedEnvelope } = await import("./command.ts");
+            const snap = await watchStatus(read, {
+              ...(typeof input.intervalMs === "number"
+                ? { intervalMs: input.intervalMs }
+                : {}),
+              ...(typeof input.maxTicks === "number"
+                ? { maxTicks: input.maxTicks }
+                : {}),
+              ...(signal ? { signal } : {}),
+              emit: (frame) => {
+                process.stdout.write(`${JSON.stringify(frame)}\n`);
+              },
+            });
+            suppressStreamedEnvelope();
+            return { ...success(request.op, snap), warnings: call.warnings };
+          }
           const configHandler = call.configOperations[request.op];
           if (configHandler) {
             if (!validateConfigValue(entry.declaration, "input", request.input))
@@ -5177,7 +5249,8 @@ async function assemble(
                 if (
                   namespace === "forge/work" &&
                   current.catalog.resolve(scope.op).operation.declaredOp ===
-                    "lane.release"
+                    "lane.release" &&
+                  typeof (request.input as { id?: string }).id === "string"
                 ) {
                   const id = (request.input as { id: string }).id;
                   scope.authorizeFinalizer?.(

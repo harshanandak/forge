@@ -2,7 +2,7 @@
   "operations": {
     "lane.release": {
       "title": "Release lane",
-      "summary": "Release a hand-closed lane; with attempt, release an attempt without a live lease, including a missing worktree. Refuse dirty or ignored work and pending closes. Keep the branch. Normal lanes require a closed issue without a receipt or live lease.",
+      "summary": "Release a clean unregistered worktree with --worktree <path> --pr <number> after verifying its HEAD merged into main. For registered lanes, keep the branch and require a closed issue without a receipt or an unleased attempt. Refuse live leases and pending closes.",
       "examples": [
         {
           "input": {

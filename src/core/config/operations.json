@@ -105,6 +105,15 @@
       "foregroundOnly": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "project.status": {
+      "input": "schemas/status.input.json",
+      "output": "schemas/status.output.json",
+      "context": "project",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
     }
   }
 }

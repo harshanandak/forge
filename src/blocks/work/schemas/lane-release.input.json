@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "attempt": { "type": "string", "pattern": "^attempt-[1-9][0-9]*$" },
+    "worktree": { "type": "string", "minLength": 1 },
+    "pr": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "discardIgnored": { "type": "boolean" }
+  },
+  "oneOf": [
+    {
+      "required": ["id"],
+      "properties": { "worktree": false, "pr": false, "discardIgnored": false }
+    },
+    {
+      "required": ["worktree", "pr"],
+      "properties": { "id": false, "attempt": false }
+    }
+  ],
+  "additionalProperties": false
+}

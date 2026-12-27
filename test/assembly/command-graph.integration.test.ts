@@ -201,7 +201,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "23e998a32610086e7af996f0e355eddc0aeaf333c131fe1bbeae4310b4e84960",
+      "90413d93e5ac4c26fa4abb64a7e28e14d850fbd1bb385d13ded54fbeff406695",
     );
   } finally {
     removeQuietly(root);
@@ -217,7 +217,7 @@ test("root JSON help preserves the full catalog contract apart from block code d
     expect(
       sha(help.replace(digest, '"sha256:block"')),
       "Full JSON help contract",
-    ).toBe("301bca179e72b024315102e51c447a6208f0d05f7f078b766edb675346f88432");
+    ).toBe("2a5e948995f0fa035c761b2c5d8ce322bac1877af00385128852879b3082a1bc");
   } finally {
     removeQuietly(root);
   }
@@ -490,7 +490,7 @@ function expandedSchema(schema: Record<string, unknown>) {
 test.each([
   [
     "legacy",
-    "5f3fb1ed792fd35a205fe5a511852775aa45072fef834808c9b830520e6a845b",
+    "4dc14a511599da945a6e08cb588090b5164bde1af125777962493087315e3f0d",
   ],
   [
     "compact",
@@ -660,7 +660,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "59dc0520d4f8422b434d6326e5506d9f3fcb823c02af2f69677c813439ff70a5",
+      "1c5fb469cf75b2c58345ea4c9441d38e62cd00849a94748ec7fa0da98c9b5385",
     );
 
     const listed = (json: string) =>

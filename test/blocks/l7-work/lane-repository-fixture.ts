@@ -28,7 +28,7 @@ const built = (name: string) =>
 const { createProcessPort, processStartTime, proveAdvisoryGit } = (await import(
   built("adapters/process/index")
 )) as typeof import("../../../src/adapters/process/index.ts");
-export { processStartTime };
+export { createProcessPort, processStartTime };
 
 export async function advisoryGitAvailable(
   repo: string,
@@ -197,6 +197,7 @@ export async function laneCommands(
   root: string,
   repo: string,
   device?: string,
+  processPort?: ReturnType<typeof createProcessPort>,
 ) {
   const { createAssembly, localContext } = (await import(
     built("assembly/index")
@@ -217,7 +218,7 @@ export async function laneCommands(
     root: repo,
     deviceRoot,
     singleFlight: true,
-    providers: { env },
+    providers: { env, ...(processPort && { processPort }) },
   });
   const controller = new AbortController();
   const active = new Set<Promise<unknown>>();
