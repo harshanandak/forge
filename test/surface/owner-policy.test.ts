@@ -63,6 +63,11 @@ async function open(
   const deviceRoot = join(work, "device");
   mkdirSync(root);
   mkdirSync(deviceRoot);
+  if (process.platform === "win32") {
+    privateFileGuard(windowsPrivateFiles(), {
+      requireOwner: "device",
+    }).directory(deviceRoot, true);
+  }
   cpSync(
     resolve(import.meta.dirname, "../../examples/hello-block"),
     join(root, "hello"),
