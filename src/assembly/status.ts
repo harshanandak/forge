@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { entryKind } from "../adapters/fs/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -164,4 +165,81 @@ export async function readStatusSnapshot(
     storage,
     blocks,
   };
+}
+
+export interface WatchOptions {
+  intervalMs?: number;
+  maxTicks?: number;
+  signal?: AbortSignal;
+  listenSignals?: boolean;
+  emit: (snap: StatusSnapshot) => void;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+const sortKeys = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(sortKeys)
+    : asObj(v)
+      ? Object.fromEntries(
+          Object.keys(v as object)
+            .sort()
+            .map((k) => [k, sortKeys((v as Record<string, unknown>)[k])]),
+        )
+      : v;
+
+export const snapshotDigest = (snap: StatusSnapshot): string =>
+  createHash("sha256")
+    .update(JSON.stringify(sortKeys(snap)))
+    .digest("hex");
+
+const waitOrAbort = (ms: number, signal: AbortSignal): Promise<void> =>
+  signal.aborted
+    ? Promise.resolve()
+    : new Promise<void>((res) => {
+        const done = () => {
+          clearTimeout(t);
+          signal.removeEventListener("abort", done);
+          res();
+        };
+        const t = setTimeout(done, ms);
+        signal.addEventListener("abort", done, { once: true });
+      });
+
+export async function watchStatus(
+  read: (signal: AbortSignal) => Promise<StatusSnapshot>,
+  opts: WatchOptions,
+): Promise<StatusSnapshot> {
+  const ctrl = new AbortController();
+  const stop = () => ctrl.abort();
+  const listen = opts.listenSignals !== false;
+  if (opts.signal?.aborted) stop();
+  else opts.signal?.addEventListener("abort", stop, { once: true });
+  if (listen) {
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  }
+  try {
+    let last: string | undefined;
+    for (let ticks = 1; ; ticks += 1) {
+      const snap = await read(ctrl.signal);
+      const digest = snapshotDigest(snap);
+      if (digest !== last) {
+        last = digest;
+        opts.emit(snap);
+      }
+      if (
+        ctrl.signal.aborted ||
+        (opts.maxTicks !== undefined && ticks >= opts.maxTicks)
+      )
+        return snap;
+      await (opts.sleep ?? waitOrAbort)(opts.intervalMs ?? 2000, ctrl.signal);
+      if (ctrl.signal.aborted) return snap;
+    }
+  } finally {
+    opts.signal?.removeEventListener("abort", stop);
+    if (listen) {
+      process.removeListener("SIGINT", stop);
+      process.removeListener("SIGTERM", stop);
+    }
+  }
 }

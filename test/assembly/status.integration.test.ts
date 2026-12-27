@@ -8,6 +8,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  dispatchLocalCommand,
+  suppressStreamedEnvelope,
+} from "../../src/assembly/command.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
 import {
   PROJECT_MANIFEST,
@@ -15,9 +19,14 @@ import {
 } from "../../src/assembly/project-manifest.ts";
 import {
   readStatusSnapshot,
+  watchStatus,
   type StatusHost,
+  type StatusSnapshot,
 } from "../../src/assembly/status.ts";
-import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  ForgeFailure,
+  foregroundRequired,
+} from "../../src/contract/failure.ts";
 import { fakeProcess } from "../adapters/process/fake-process.ts";
 
 function tempRepo(): { root: string; close: () => void } {
@@ -236,6 +245,190 @@ test("forge project status surfaces real errors when manifest, cloud binding, bl
       mode: "local",
       error: "SQLITE_BUSY: database is locked",
     });
+  } finally {
+    fixture.close();
+  }
+}, 30_000);
+
+test("forge project status --watch emits initial snapshot, emits again only when state changes, and exits cleanly on abort or maxTicks", async () => {
+  const emitted: StatusSnapshot[] = [];
+  const base: StatusSnapshot = {
+    initialized: { manifest: false, config: true },
+    config: { valid: true, problemCount: 0, enabledBlocks: ["work"] },
+    storage: { mode: "uninitialized" },
+    blocks: { ready: true, pendingCount: 0, pending: [] },
+  };
+  const changed: StatusSnapshot = {
+    ...base,
+    blocks: {
+      ready: false,
+      pendingCount: 1,
+      pending: [{ name: "x", status: "invalid" }],
+    },
+  };
+  const snapshots = [base, base, changed, changed];
+  let idx = 0;
+  await watchStatus(() => Promise.resolve(snapshots[idx++] ?? changed), {
+    intervalMs: 500,
+    maxTicks: 4,
+    listenSignals: false,
+    emit: (frame) => emitted.push(frame),
+    sleep: () => Promise.resolve(),
+  });
+  expect(emitted).toEqual([base, changed]);
+
+  const controller = new AbortController();
+  let ticks = 0;
+  await watchStatus(
+    () => {
+      ticks += 1;
+      return Promise.resolve(base);
+    },
+    {
+      intervalMs: 60_000,
+      listenSignals: false,
+      signal: controller.signal,
+      emit: () => {},
+      sleep: (_ms, signal) => {
+        controller.abort();
+        expect(signal.aborted).toBe(true);
+        return Promise.resolve();
+      },
+    },
+  );
+  expect(ticks).toBe(1);
+}, 30_000);
+
+test("forge project status --watch stops cleanly on SIGINT and removes listeners", async () => {
+  const beforeSigint = process.listenerCount("SIGINT");
+  const beforeSigterm = process.listenerCount("SIGTERM");
+  const emitted: StatusSnapshot[] = [];
+  const snap: StatusSnapshot = {
+    initialized: { manifest: false, config: false },
+    config: { valid: true, problemCount: 0, enabledBlocks: [] },
+    storage: { mode: "uninitialized" },
+    blocks: { ready: true, pendingCount: 0, pending: [] },
+  };
+  const pending = watchStatus(() => Promise.resolve(snap), {
+    intervalMs: 60_000,
+    emit: (frame) => emitted.push(frame),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(process.listenerCount("SIGINT")).toBe(beforeSigint + 1);
+  process.emit("SIGINT", "SIGINT");
+  await pending;
+  expect(emitted).toHaveLength(1);
+  expect(process.listenerCount("SIGINT")).toBe(beforeSigint);
+  expect(process.listenerCount("SIGTERM")).toBe(beforeSigterm);
+}, 30_000);
+
+test("forge project status --watch shows an error after the first frame and exits non-zero", async () => {
+  const fixture = tempRepo();
+  const written: string[] = [];
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk: string | Uint8Array) => {
+    written.push(
+      typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"),
+    );
+    return true;
+  };
+  try {
+    const assembly = await createAssembly({
+      root: fixture.root,
+      deviceRoot: join(fixture.root, "device"),
+      project: true,
+      providers: { processPort: fakeProcess([]), env: {} },
+    });
+    try {
+      const exitCode = await dispatchLocalCommand(
+        ["project", "status", "--watch", "--max-ticks", "2"],
+        assembly,
+        {
+          ...assembly.catalog,
+          invoke: async () => {
+            const first: StatusSnapshot = {
+              initialized: { manifest: false, config: false },
+              config: { valid: true, problemCount: 0, enabledBlocks: [] },
+              storage: { mode: "uninitialized" },
+              blocks: { ready: true, pendingCount: 0, pending: [] },
+            };
+            let ticks = 0;
+            await watchStatus(
+              () => {
+                ticks += 1;
+                if (ticks === 2)
+                  return Promise.reject(new Error("second tick failed"));
+                return Promise.resolve(first);
+              },
+              {
+                intervalMs: 500,
+                maxTicks: 2,
+                listenSignals: false,
+                emit: (frame) => {
+                  process.stdout.write(`${JSON.stringify(frame)}\n`);
+                },
+                sleep: () => Promise.resolve(),
+              },
+            );
+            suppressStreamedEnvelope();
+            return {
+              ok: true,
+              op: "project.status",
+              status: "OK",
+              result: first,
+              warnings: [],
+            };
+          },
+        },
+      );
+      expect(exitCode).not.toBe(0);
+      const output = written.join("");
+      expect(output).toContain('"mode":"uninitialized"');
+      expect(output).not.toContain("second tick failed");
+      expect(JSON.parse(output.trim().split("\n")[1]!)).toMatchObject({
+        ok: false,
+        status: "FAIL",
+        error: { code: "INTERNAL" },
+      });
+    } finally {
+      await assembly.close();
+    }
+  } finally {
+    process.stdout.write = originalWrite;
+    fixture.close();
+  }
+}, 30_000);
+
+test("forge project status --watch refuses non-foreground or MCP callers", async () => {
+  const fixture = tempRepo();
+  try {
+    const assembly = await createAssembly({
+      root: fixture.root,
+      deviceRoot: join(fixture.root, "device"),
+      project: true,
+      providers: { processPort: fakeProcess([]), env: {} },
+    });
+    try {
+      for (const caller of ["agent", "human"] as const) {
+        const refused = await assembly.catalog.invoke({
+          schemaVersion: "forge.invocation/1",
+          op: "project.status",
+          input: { watch: true },
+          caller,
+          context: {
+            actor: { id: "u1", kind: caller },
+            project: { id: fixture.root },
+          },
+          requestId: `watch-${caller}`,
+        });
+        expect(refused).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE", message: foregroundRequired.message },
+        });
+      }
+    } finally {
+      await assembly.close();
+    }
   } finally {
     fixture.close();
   }
