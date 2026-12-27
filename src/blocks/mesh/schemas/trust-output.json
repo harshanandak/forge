@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "role", "route", "saved"],
+  "properties": {
+    "name": { "type": "string" },
+    "role": { "enum": ["hub", "worker"] },
+    "route": { "enum": ["ssh", "lan", "tailscale", "none"] },
+    "saved": { "enum": ["added", "replaced", "unchanged"] }
+  }
+}
