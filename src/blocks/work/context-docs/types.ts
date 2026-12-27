@@ -48,7 +48,7 @@ export interface ContextSource {
 
 export interface ContextDocReader {
   list(directory: string): readonly string[];
-  read(path: string): string | undefined;
+  read(path: string, maxBytes?: number): string | undefined;
   isDirectory(path: string): boolean;
   isSymlink(path: string): boolean;
 }
