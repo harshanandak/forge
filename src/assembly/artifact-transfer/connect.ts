@@ -16,12 +16,14 @@ export type DeviceConnection = <T>(
 function notConnected(error: unknown): never {
   if (
     error instanceof ForgeFailure &&
-    error.error.code === "PEER_IDENTITY_MISMATCH"
+    error.error.code === "PEER_IDENTITY_MISMATCH" &&
+    !error.error.repair
   )
     refuse(
       "PEER_IDENTITY_MISMATCH",
       "The device that answered is not the one you named. Nothing was stored.",
     );
+  if (error instanceof ForgeFailure && error.error.repair) throw error;
   return refuse(
     "UNAVAILABLE",
     "This device could not connect to the other device. It may be offline or missing from this device's settings. Nothing was stored.",

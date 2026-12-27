@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { digest as digestOf, refuse } from "../../core/trust/index.ts";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import {
@@ -17,6 +16,7 @@ interface Inspected {
   readonly personalData: boolean;
 }
 export interface ArtifactFetch extends ArtifactRequest {
+  readonly key: string;
   readonly exchange: (
     request: Uint8Array,
     signal: AbortSignal,
@@ -93,9 +93,8 @@ export async function fetchArtifact(
       "INPUT_INVALID",
       "A download needs a block namespace, a project id and a sha256 digest",
     );
-  const { store, digest, timeoutMs = DOWNLOAD_MS } = asked;
+  const { key, store, digest, timeoutMs = DOWNLOAD_MS } = asked;
   const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-  const key = randomUUID();
   try {
     const body = await download(asked, limit);
     const inspected = await asked.refuseSecrets(body, () =>

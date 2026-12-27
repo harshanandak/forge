@@ -2,7 +2,8 @@
 
 One of your devices can ask another whether it is up, which Forge build it
 runs and how loaded it is. They talk directly, with no cloud. The commands
-work in any folder.
+work in any folder. A trusted device can also copy the files you offer it: see
+[the artifacts block](../blocks/artifacts/README.md#copy-a-file-to-another-of-your-devices).
 
 ## Name this device
 

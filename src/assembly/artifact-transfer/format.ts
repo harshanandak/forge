@@ -1,5 +1,7 @@
 export const MESSAGE_BYTES = 1_048_576;
 export const ARTIFACT_BYTES = 16_777_216;
+export const ANSWER_MS = 20_000;
+export const PIECE_MS: number = ANSWER_MS + 10_000;
 const HEADER_BYTES = 1024;
 const PIECE_BYTES: number = MESSAGE_BYTES - HEADER_BYTES;
 
@@ -11,7 +13,7 @@ export const REFUSALS = {
 } as const;
 export type Refusal = keyof typeof REFUSALS;
 
-const FORMAT = "forge-artifact/1";
+export const FORMAT = "forge-artifact/1";
 const DIGEST = "sha256:[0-9a-f]{64}";
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const REQUEST = new RegExp(

@@ -27,7 +27,7 @@
     },
     "mesh.listen": {
       "title": "Answer your trusted devices",
-      "summary": "Answer trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",
+      "summary": "Answer status questions and send offered files to trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",
       "examples": [{ "input": { "port": 4820 } }]
     },
     "mesh.status": {

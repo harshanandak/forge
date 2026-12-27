@@ -97,6 +97,7 @@ async function download(onPiece: (count: number, cut: () => void) => unknown) {
         return await fetchArtifact(
           {
             ...asked,
+            key: randomUUID(),
             exchange: (request, over) => channel.exchange(request, over),
             store: receiver,
             refuseSecrets,

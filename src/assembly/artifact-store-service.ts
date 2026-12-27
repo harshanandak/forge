@@ -77,6 +77,7 @@ export interface ArtifactStoreService {
   withdraw(digest: string, device?: string): Promise<boolean>;
   offers(): Promise<readonly SharedArtifact[]>;
   fetch(
+    key: string,
     digest: string,
     device: string,
     limits: ArtifactLimits,
@@ -349,7 +350,7 @@ export function createArtifactStoreService(
         (await offers.list()).map(shared),
       );
     },
-    async fetch(digest, device, { maxBytes }) {
+    async fetch(key, digest, device, { maxBytes }) {
       const { connect } = owner;
       const asked = allow(FETCH_EFFECT);
       const store = open("write");
@@ -358,17 +359,20 @@ export function createArtifactStoreService(
           "UNAVAILABLE",
           "Device connections are off on this device, so nothing was fetched",
         );
+      if (await store.stat(key).catch(translate))
+        refuse("INPUT_CONFLICT", "This key already holds an artifact");
       return await fetchFromDevice(
         connect,
         device,
         {
           ...asked,
+          key,
           digest,
           maxBytes,
           store: {
-            put: (key, body, options) =>
-              store.put(key, body, { ...options, beforePublish: checkActive }),
-            delete: (key) => store.delete(key),
+            put: (to, body, options) =>
+              store.put(to, body, { ...options, beforePublish: checkActive }),
+            delete: (stored) => store.delete(stored),
           },
           refuseSecrets,
         },

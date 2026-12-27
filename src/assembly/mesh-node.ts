@@ -21,6 +21,7 @@ import { type MeshRoute, openMesh, type StopOptions } from "./node-mesh.ts";
 
 const host = "127.0.0.1";
 const maxConnections = 16;
+const maxConnectionsPerDevice: number = maxConnections / 2;
 export type MeshNodeDeps = StopOptions &
   Pick<LanOptions, "lookup"> &
   Pick<TailscaleOptions, "process" | "env" | "cwd" | "dialAddressOverride"> &
@@ -71,6 +72,18 @@ export async function withPeer<T>(
     return use(channel);
   });
 }
+export function deviceShare() {
+  const open = new Map<string, number>();
+  return (nodeId: string, connection: AbortSignal) => {
+    connection.throwIfAborted();
+    const count = open.get(nodeId) ?? 0;
+    if (count >= maxConnectionsPerDevice)
+      throw new Error("Too many connections from one device");
+    open.set(nodeId, count + 1);
+    const leave = () => open.set(nodeId, (open.get(nodeId) ?? 1) - 1);
+    connection.addEventListener("abort", leave, { once: true });
+  };
+}
 export interface MeshListener {
   port: number;
   closed: Promise<void>;
@@ -91,6 +104,7 @@ export async function listenMesh(
   if (!config.enabled || role === "off") throw refused("Mesh is off");
   signal.throwIfAborted();
   const current = deps.current ?? (() => config);
+  const admit = deviceShare();
   const ended = new AbortController();
   const closed = Promise.withResolvers<void>();
   const server = createServer((socket) => {
@@ -123,6 +137,7 @@ export async function listenMesh(
       role,
       privateKey,
       lookup,
+      admit,
       async handle(...args) {
         checkTrust();
         const reply = await handle(...args);
