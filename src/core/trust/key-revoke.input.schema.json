@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "properties": { "keyId": { "type": "string", "pattern": "^[a-f0-9]{64}$" } },
+  "additionalProperties": false,
+  "required": ["keyId"]
+}

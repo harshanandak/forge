@@ -175,7 +175,7 @@ function isPlainObjectJson(text: string): boolean {
   }
 }
 export type DeviceFilesDirectory =
-  "accounts" | "cloud" | "device-access" | "mesh";
+  "accounts" | "cloud" | "device-access" | "mesh" | "owner";
 export interface DeviceFileChecks {
   parent(path: string, childExists: boolean): string | undefined;
   directory(path: string, created?: boolean): void;
@@ -266,7 +266,7 @@ export function createDeviceFiles(
     )
       refuse();
     if (
-      folder === "mesh" &&
+      (folder === "mesh" || folder === "owner") &&
       !owned &&
       !security &&
       (foreign(st) || (st.mode & 0o022) !== 0)

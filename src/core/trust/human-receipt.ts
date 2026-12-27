@@ -38,7 +38,7 @@ type Refusal =
 type Verification =
   { ok: true; receipt: HumanReceipt } | { ok: false; reason: Refusal };
 
-function keyIdOf(key: KeyObject): string {
+export function keyIdOf(key: KeyObject): string {
   const raw = key.export({ format: "jwk" }).x;
   if (!raw) throw new TypeError("Missing public key");
   return createHash("sha256")

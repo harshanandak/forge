@@ -217,6 +217,18 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "owner.key-init",
+          "cli": "forge owner key-init",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "owner.key-revoke",
+          "cli": "forge owner key-revoke",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "owner.policy",
           "cli": "forge owner policy",
           "mcp": { "exposure": "human-only" }

@@ -272,3 +272,7 @@ they are checked once, at Forge build time, and shipped packed (metadata and
 schemas in one bundled file inside the `@southbrick/forge` package) instead
 of being re-validated from disk on every start. Your blocks always go
 through `forge block check` above before admission.
+
+### Owner signing keys
+
+Run `forge owner key-init` yourself at an attended terminal outside an agent session. Enter at least 12 characters twice. Keep the returned key ID for `forge owner key-revoke <keyId>`. Type the confirmation to retire that key before creating another. Each numbered directory under the device's `owner` folder holds an encrypted Ed25519 key and a separate trust file with public keys and revoked IDs. Enforcement stays off. A determined program running as the same OS user is outside this protection (forge-886).

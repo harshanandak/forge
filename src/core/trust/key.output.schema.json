@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "required": ["keyId"],
+  "properties": { "keyId": { "type": "string" } },
+  "additionalProperties": false
+}

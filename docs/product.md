@@ -269,6 +269,8 @@ Check and add blocks, manage admission and grants, and set the owner approval po
 - `forge/core` / `block.revoke` · CLI `forge block revoke` · MCP human-only
 - `forge/core` / `block.withdraw` · CLI `forge block withdraw` · MCP human-only
 - `forge/core` / `config.grant` · CLI `forge config grant` · MCP human-only
+- `forge/core` / `owner.key-init` · CLI `forge owner key-init` · MCP human-only
+- `forge/core` / `owner.key-revoke` · CLI `forge owner key-revoke` · MCP human-only
 - `forge/core` / `owner.policy` · CLI `forge owner policy` · MCP human-only
 
 ### Policy commands

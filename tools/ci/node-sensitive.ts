@@ -15,6 +15,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the CLI in a separate process while the device trust store is locked.",
   "test/assembly/up.integration.test.ts":
     "Runs the built setup CLI with Node for skills and block admission.",
+  "test/assembly/owner-key.test.ts":
+    "Loads the assembly and process-backed device lock.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/mesh-identity.integration.test.ts":

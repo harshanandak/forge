@@ -51,6 +51,11 @@ import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import type * as ReportDebug from "./report-debug.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
+import {
+  ownerKeys,
+  requireOwnerTerminal,
+  withPassphrase,
+} from "./owner-key.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
 import {
@@ -3949,6 +3954,28 @@ async function assemble(
               }),
               warnings: call.warnings,
             };
+          }
+          if (
+            request.op === "owner.key-init" ||
+            request.op === "owner.key-revoke"
+          ) {
+            requireOwnerTerminal(
+              process.env,
+              process.stdin.isTTY === true,
+              process.stderr.isTTY === true,
+            );
+            const keys = ownerKeys(deviceRoot);
+            const keyId =
+              request.op === "owner.key-init"
+                ? await withPassphrase("New passphrase", (pass) =>
+                    withPassphrase("Repeat passphrase", (repeat) =>
+                      keys.init(pass, repeat),
+                    ),
+                  )
+                : await keys.revoke(String(input.keyId), (op, ask) =>
+                    typedConfirmation(op, ask, signal),
+                  );
+            return success(request.op, { keyId });
           }
           if (request.op === "owner.policy") {
             const unattended = input.unattended as string[];
