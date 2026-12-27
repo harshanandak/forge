@@ -1,3 +1,4 @@
+import { isDeviceFolder } from "../core/catalog/device-folder.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
@@ -17,6 +18,8 @@ export type StateEnrollment = Binding &
   Readonly<Record<"schemaVersion" | "approvedAt", string>>;
 
 function interfaceReason(name: string): string {
+  if (isDeviceFolder(name))
+    return "it can read a folder on this device, which is never shared";
   if (name.startsWith("forge.state@2"))
     return "its asynchronous state calls are not supported here yet";
   if (name.startsWith("forge.project-state@"))
@@ -30,12 +33,16 @@ export function requireSimpleStateBlock({ manifest }: CapturedBlock): void {
       "INPUT_INVALID",
       `Block ${manifest.id} cannot have its storage approved: ${reason}.`,
     );
+  const requires = (manifest.requires ?? []).map((slot) => slot.interface);
+  const folder = requires.find(isDeviceFolder);
+  if (folder !== undefined)
+    no(`it requires ${folder}; ${interfaceReason(folder)}`);
   const state = manifest.distribution?.state;
   if (state?.scope !== "project")
     return no("it does not declare distribution.state with scope project");
   if (state.containsSecrets) no(`it says its state holds secrets; ${UNBUILT}`);
   if (state.protection !== "standard") no(`it asks for e2ee; ${UNBUILT}`);
-  for (const { interface: name } of manifest.requires ?? [])
+  for (const name of requires)
     if (name !== "forge.state@1")
       no(`it requires ${name}; ${interfaceReason(name)}`);
   for (const [op, { context, effects }] of Object.entries(

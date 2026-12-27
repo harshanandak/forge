@@ -45,6 +45,10 @@ import {
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
+  DEVICE_FOLDER,
+  requireDeviceFolderRules,
+} from "../core/catalog/device-folder.ts";
+import {
   DEFAULT_RUNTIME_LIMITS,
   Runtime,
   refuseDryRun,
@@ -250,6 +254,7 @@ import {
   ASSEMBLY_PROVIDES,
   assemblyProvides,
   createAssemblyProviders,
+  createDeviceFolderService,
   advisorySupervision,
   createGitScope,
   gitCapability,
@@ -1867,6 +1872,7 @@ async function assemble(
     name: string,
     call: CallScope,
   ): { docs: DocsRecords; instance: BlockInstance } {
+    requireDeviceFolderRules(block.manifest);
     let configured = instance;
     let docs = checkedDocs.get(block);
     if (docs === undefined) {
@@ -3935,9 +3941,20 @@ async function assemble(
           if (request.op === "block.admit" || request.op === "config.grant") {
             await ensureTrust(false);
             const digest = String(input.digest);
-            const candidates = [...snapshot(call).blocks.values()].filter(
+            const current = snapshot(call);
+            const candidates = [...current.blocks.values()].filter(
               (block) => block.digest === digest,
             );
+            for (const { source } of current.unavailable) {
+              let block: CapturedBlock;
+              try {
+                block = call.captured(source);
+              } catch {
+                continue;
+              }
+              if (block.digest === digest)
+                requireDeviceFolderRules(block.manifest);
+            }
             if (!candidates.length)
               refuse(
                 "NOT_FOUND",
@@ -4905,6 +4922,7 @@ async function assemble(
             },
           ],
           ["forge.environment@1.0.0", (scope) => providers.environment(scope)],
+          [DEVICE_FOLDER, createDeviceFolderService],
           ["forge.crypto@1.0.0", (scope) => providers.crypto(scope)],
           [
             "forge.runner-output@1.0.0",
