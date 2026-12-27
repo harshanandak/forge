@@ -937,7 +937,16 @@ function atomicRuntime<Input, Output>(
   };
 }
 const MAX_OUTPUT_BYTES = 1_048_576;
-const MAX_LIST_BYTES = (MAX_OUTPUT_BYTES * 7) / 8;
+const MAX_OUTPUT_NODES = 100_000;
+
+function outputNodes(value: unknown): number {
+  if (value === null || typeof value !== "object") return 1;
+  let nodes = 1;
+  for (const child of Array.isArray(value) ? value : Object.values(value))
+    nodes += outputNodes(child);
+  return nodes;
+}
+
 function boundedItem(
   state: LeaseStateClient,
   value: object,
@@ -1299,7 +1308,8 @@ function list(
   input: WorkListInput,
   mode?: "ready" | "blocked" | "stale",
   config?: WorkConfig,
-): { items: readonly TrackerItem[]; truncated: boolean } {
+  crypto?: CryptoService,
+) {
   let records = rawState.list("issue:");
   const state =
     records.length > 0
@@ -1356,15 +1366,78 @@ function list(
     records = records.toSorted(
       (a, b) => rank(order, stored(a)) - rank(order, stored(b)),
     );
+  const { after, limit = 1000, ...filters } = input;
+  let fingerprint: string | undefined;
+  const cursor = (position: number) => {
+    if (!crypto)
+      fail("UNAVAILABLE", "Issue pagination requires crypto service");
+    fingerprint ??= crypto.sha256(
+      canonical([
+        mode ?? "list",
+        order,
+        filters,
+        records.map((record) => stored(record).id),
+      ]),
+    );
+    return position + ":" + fingerprint;
+  };
+  let offset = 0;
+  if (after !== undefined) {
+    offset = Number(after.split(":")[0]);
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 1 ||
+      offset >= records.length ||
+      cursor(offset) !== after
+    )
+      fail(
+        "INPUT_INVALID",
+        "Invalid or stale after cursor. Restart with the same filters.",
+      );
+  }
   const items: TrackerItem[] = [];
   let bytes = 0;
-  for (const record of records.slice(0, input.limit ?? 1000)) {
-    const shown = item(state, record, ids);
-    bytes += jsonBytes(shown) + 1;
-    if (items.length && bytes > MAX_LIST_BYTES) break;
+  let nodes = 4;
+  const skipped: string[] = [];
+  const skip = (id: string) => {
+    if (items.length || skipped.length === limit) return false;
+    const extra = jsonBytes(id) + (skipped.length ? 1 : 13);
+    if (bytes + extra > MAX_OUTPUT_BYTES - 256) return false;
+    bytes += extra;
+    nodes += skipped.length ? 1 : 2;
+    skipped.push(id);
+    return true;
+  };
+  while (offset < records.length && items.length < limit) {
+    const shown = item(state, records[offset]!, ids);
+    const count = outputNodes(shown);
+    if (nodes + count > MAX_OUTPUT_NODES) {
+      if (count + 4 <= MAX_OUTPUT_NODES || !skip(shown.id)) break;
+      offset++;
+      continue;
+    }
+    const size = jsonBytes(shown) + (items.length ? 1 : 0);
+    if (bytes + size > MAX_OUTPUT_BYTES - 256) {
+      const envelope =
+        offset + 1 < records.length
+          ? { items: [], truncated: true, next: cursor(offset + 1) }
+          : { items: [], truncated: false };
+      if (bytes + size + jsonBytes(envelope) > MAX_OUTPUT_BYTES) {
+        if (size + jsonBytes(envelope) <= MAX_OUTPUT_BYTES || !skip(shown.id))
+          break;
+        offset++;
+        continue;
+      }
+    }
     items.push(shown);
+    bytes += size;
+    nodes += count;
+    offset++;
   }
-  return { truncated: records.length > items.length, items };
+  const page = skipped.length ? { items, skipped } : { items };
+  return offset < records.length
+    ? { ...page, truncated: true, next: cursor(offset) }
+    : { ...page, truncated: false };
 }
 /** `id` and `dependsOn` are stored ids; `given` is the id as the caller wrote it. */
 function update(
@@ -5186,7 +5259,13 @@ const REASON_REFUSAL =
 const listOperation =
   (mode?: "ready" | "blocked" | "stale") =>
   ({ input, services, config }: HandlerCall<WorkListInput>) =>
-    list(client(services), input, mode, config as WorkConfig | undefined);
+    list(
+      client(services),
+      input,
+      mode,
+      config as WorkConfig | undefined,
+      (services as { crypto?: CryptoService }).crypto,
+    );
 const operations: Operations<WorkOperations> = {
   "lane.control": () =>
     fail("UNAVAILABLE", "Lane control requires a cloud-bound project"),
