@@ -15,6 +15,8 @@ import { selectStateNamespace } from "./state-namespace.ts";
 
 const NOTES = "forge/core-block-sources";
 const VERSION = "forge.block-sources/1";
+const PROJECT_ONLY =
+  /^forge\.(?:project-state|device-project-state|artifact-store)@/;
 
 export type NoteScope = "project" | "device";
 type Block = Pick<CapturedBlock, "digest" | "shipped" | "manifest">;
@@ -190,4 +192,100 @@ export function checkPeerSource(
   const repair =
     "From that project, add this block and run forge block admit for it yourself in a terminal.";
   throw new ForgeFailure(sourceChanged(block, use, note, repair));
+}
+
+export function storedScopes({ manifest }: Block): NoteScope[] {
+  const slots = (manifest.requires ?? []).map((slot) => slot.interface);
+  const contexts = Object.values(manifest.operations).map((op) => op.context);
+  const own = slots.some((name) => name.startsWith("forge.state@"));
+  const inProject = contexts.some((at) => at === "project" || at === "leased");
+  return [
+    ...(slots.some((name) => PROJECT_ONLY.test(name)) || (own && inProject)
+      ? (["project"] as const)
+      : []),
+    ...(own && contexts.includes("device") ? (["device"] as const) : []),
+  ];
+}
+
+export function sourceConflict(
+  owner: StateOwner | undefined,
+  block: Block,
+  source: BlockSource,
+  context: SourceContext,
+): ForgeError | undefined {
+  if ("builtin" in source) return undefined;
+  for (const scope of storedScopes(block)) {
+    const use = describeUse(block, source, scope, context);
+    const { error } = refusal(owner, block, use);
+    if (error) return error;
+  }
+  return undefined;
+}
+
+export interface SourceApproval {
+  readonly conflict: string | undefined;
+  readonly text: string;
+  save(owner: StateOwner, actor: Actor): void;
+}
+
+export async function planSourceApproval(
+  owner: StateOwner | undefined,
+  blocks: readonly (readonly [Block, BlockSource])[],
+  context: SourceContext,
+  countRecords: (
+    scope: NoteScope,
+    namespace: string,
+  ) => Promise<number | undefined>,
+): Promise<SourceApproval> {
+  const plans = new Map<string, { note: Note; sources: string[] }>();
+  const texts = new Set<string>();
+  let conflict: string | undefined;
+  for (const [block, source] of blocks) {
+    if ("builtin" in source) continue;
+    for (const scope of storedScopes(block)) {
+      const use = describeUse(block, source, scope, context);
+      const where = scope === "device" ? "on this device" : "in this project";
+      const id = block.manifest.id;
+      if (use.key === undefined || use.source === undefined) {
+        texts.add(
+          `This project has no identity yet, so ${id} can read but not save records ${where} until you run forge project init.`,
+        );
+        continue;
+      }
+      let plan = plans.get(use.key);
+      if (!plan) {
+        const note = readNote(owner, use.key);
+        plan = { note, sources: [...note.sources] };
+        plans.set(use.key, plan);
+        const count = note.revision
+          ? 0
+          : await countRecords(scope, use.namespace);
+        if (count === undefined)
+          texts.add(
+            `Forge could not check for records of ${id} saved before it tracked sources ${where}. This block gets any there are.`,
+          );
+        else if (count > 0)
+          texts.add(
+            `${id} has ${count} record${count === 1 ? "" : "s"} saved before Forge tracked sources ${where}. This block gets them.`,
+          );
+      }
+      if (plan.sources.includes(use.source)) continue;
+      if (plan.sources.length > 0) {
+        conflict = `Records saved as ${id} ${where} belong to ${listed(plan.sources)}. This block comes from ${named(use.source)}.`;
+        texts.add(
+          `${conflict} If you approve, this block gets what the other source saved, and both can use it.`,
+        );
+      }
+      plan.sources.push(use.source);
+    }
+  }
+  return {
+    conflict,
+    text: [...texts].map((text) => ` ${text}`).join(""),
+    save(writer, actor) {
+      for (const [key, { note, sources }] of plans)
+        if (sources.length > note.sources.length)
+          saveNote(writer, key, sources, actor, note.revision);
+    },
+  };
 }

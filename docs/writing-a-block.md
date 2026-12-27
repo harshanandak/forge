@@ -104,8 +104,10 @@ operations then count as project writes too, and a cloud-connected project refus
 
 Saved records belong to the block's source: its package name, or the project its
 folder is in. A block with the same id from another source is refused with
-`BLOCK_SOURCE_CHANGED`. Saving project records, or device-wide records from a folder
-block, needs a project id: run `forge project init` once. Reading does not.
+`BLOCK_SOURCE_CHANGED` until a person runs `forge block admit` for it in a
+terminal; both can then use the records. Saving project records, or device-wide
+records from a folder block, needs a project id: run `forge project init` once.
+Reading does not.
 
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond

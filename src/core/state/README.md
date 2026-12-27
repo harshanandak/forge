@@ -82,7 +82,9 @@ source keys. Record namespaces keep their names, and older builds ignore the not
 
 - The note is committed before the first write. The first source to write claims an unnoted namespace.
 - A source missing from the note is refused for reads and writes with `BLOCK_SOURCE_CHANGED`.
-- Records without a note stay readable, and reading writes nothing.
+- `block admit` records the source. When the note names another source, it says so, and only a person
+  at a terminal can allow the new one; both can then use the records.
+- Records without a note stay readable, and reading writes nothing. `block admit` counts them.
 - Without `.forge/project.json`, project records can be read but not written. A package can still use
   device-wide records; a folder block can only read them.
 - A read of another project follows that project's note. One folder source there admits any folder block.

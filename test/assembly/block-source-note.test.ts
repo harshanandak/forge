@@ -2,7 +2,10 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkBlockSource } from "../../src/assembly/block-source-note.ts";
+import {
+  checkBlockSource,
+  storedScopes,
+} from "../../src/assembly/block-source-note.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { CapturedBlock } from "../../src/core/catalog/index.ts";
 import type { BlockSource } from "../../src/generated/types.ts";
@@ -44,7 +47,7 @@ test("the shared check refuses a swapped artifact store block before it opens a 
     checkBlockSource({
       block: artifacts,
       source,
-      scope: "project",
+      scope: storedScopes(artifacts)[0]!,
       context: { root, manifestRoot: root },
       reader: await trust.open(false),
       claim: write
@@ -70,4 +73,24 @@ test("the shared check refuses a swapped artifact store block before it opens a 
   } finally {
     await trust.close();
   }
+});
+
+test("approval looks at every kind of storage filed under a block's id", () => {
+  const scopes = (requires: string[], context?: string) =>
+    storedScopes(block(requires, context));
+  for (const name of [
+    "forge.state@1",
+    "forge.state@2",
+    "forge.project-state@1",
+    "forge.device-project-state@1",
+    "forge.artifact-store@1",
+  ])
+    expect(scopes([name])).toEqual(["project"]);
+  expect(scopes(["forge.state@1"], "leased")).toEqual(["project"]);
+  expect(scopes(["forge.state@1"], "device")).toEqual(["device"]);
+  expect(scopes(["forge.state@1", "forge.project-state@1"], "device")).toEqual([
+    "project",
+    "device",
+  ]);
+  expect(scopes(["forge.process@1"])).toEqual([]);
 });
