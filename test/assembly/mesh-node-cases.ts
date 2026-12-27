@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { once } from "node:events";
 import { connect as dial, createServer, type Socket } from "node:net";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MeshExchangeChannel } from "../../src/assembly/mesh-exchange.ts";
 import {
@@ -11,6 +11,17 @@ import {
   withPeer,
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
+import { answerByStart } from "../../src/assembly/mesh-answer.ts";
+import {
+  answerMeshStatus,
+  askMeshStatus,
+  meshStatusLimits,
+} from "../../src/assembly/mesh-status.ts";
+import {
+  decodeStatus,
+  encodeStatusRequest,
+  meshStatusRequest,
+} from "../../src/contract/mesh-status.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import {
   validateMeshNodeConfig,
@@ -421,6 +432,219 @@ check("a taken port is reported and leaves nothing behind", async () => {
     listenMesh(deskSettings(), answer, { port: listener.port }, signal),
     { code: "EADDRINUSE" },
   );
+  await listener.close();
+});
+
+const load = { cpuPressurePct: 7, freeMemoryMb: 512, freeDiskMb: 1024 };
+const build = { version: "0.0.18", commit: "c".repeat(40), dirty: true };
+const answerStatus = () =>
+  answerByStart({
+    [meshStatusRequest]: answerMeshStatus("/unused", build, () =>
+      Promise.resolve(load),
+    ),
+  });
+async function refusedStatus(
+  work: Promise<unknown>,
+  code: string,
+  words: RegExp,
+) {
+  await assert.rejects(
+    work,
+    (reason: { error?: { code: string; message: string } }) => {
+      assert.equal(reason.error?.code, code);
+      assert.match(reason.error.message, words);
+      return true;
+    },
+  );
+}
+check("a trusted device answers with its build and load only", async () => {
+  const listener = await listening(deskSettings(), { handle: answerStatus() });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const status = await askMeshStatus(config, "desk", self, deps, signal);
+  assert.deepEqual(status, {
+    forge: { version: "0.0.18", commit: "c".repeat(40), modified: true },
+    load,
+  });
+  await listener.close();
+});
+check("the real load sample is accepted by the asking side", async () => {
+  const listener = await listening(deskSettings(), {
+    handle: answerMeshStatus(tmpdir()),
+  });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const status = await askMeshStatus(config, "desk", self, deps, signal);
+  assert.equal(status.forge.commit, null);
+  assert(status.load.freeMemoryMb > 0);
+  await listener.close();
+});
+check("one connection gets one status answer", async () => {
+  const listener = await listening(deskSettings(), { handle: answerStatus() });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  await withPeer(config, "desk", self, deps, signal, async (channel) => {
+    const first = await channel.exchange(encodeStatusRequest(), signal);
+    assert.deepEqual(decodeStatus(first), {
+      forge: { version: "0.0.18", commit: "c".repeat(40), modified: true },
+      load,
+    });
+    const second = channel.exchange(encodeStatusRequest(), signal);
+    await assert.rejects(second, failure);
+  });
+  await listener.close();
+});
+check("an unknown request is refused and the listener lives on", async () => {
+  const listener = await listening(deskSettings(), { handle: answerStatus() });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  for (const [request, refusal] of [
+    ["forge.mesh-status/9 ", "unknown_version"],
+    ["forge.mesh-run/1 {}", "unknown_kind"],
+    ["forge.mesh-status/1 more", "invalid_request"],
+    ["forge.mesh-status/1", "invalid_request"],
+    ["__proto__/1 ", "invalid_request"],
+    ["constructor/1 ", "unknown_kind"],
+    ["", "invalid_request"],
+  ] as const) {
+    const reply = await withPeer(config, "desk", self, deps, signal, (c) =>
+      c.exchange(bytes(request), signal),
+    );
+    assert.equal(decodeStatus(reply), refusal);
+  }
+  await askMeshStatus(config, "desk", self, deps, signal);
+  await listener.close();
+});
+for (const [name, reply, code, words] of [
+  ["a refusal", '{"refused":"unknown_version"}', "UNSUPPORTED", /version/],
+  [
+    "a failed load sample",
+    '{"refused":"load_unavailable"}',
+    "UNAVAILABLE",
+    /load/,
+  ],
+  ["a malformed reply", "{}", "OUTPUT_INVALID", /cannot read/],
+  [
+    "an oversized reply",
+    " ".repeat(2000),
+    "UNAVAILABLE",
+    /stopped before it answered/,
+  ],
+] as const)
+  check(`${name} becomes a clear error`, async () => {
+    const listener = await listening(deskSettings(), {
+      handle: () => bytes(reply),
+    });
+    const { deps } = standIns();
+    const config = laptopSettings({ lan: listener.port });
+    const work = askMeshStatus(config, "desk", self, deps, signal);
+    await refusedStatus(work, code, words);
+    await listener.close();
+  });
+check("a load sample that fails is refused without its reason", async () => {
+  const handle = answerMeshStatus("/unused", build, () =>
+    Promise.reject(new Error("/home/secret")),
+  );
+  const { signal: connection } = new AbortController();
+  const peer = { nodeId: "laptop", role: "worker" } as const;
+  const reply = await handle(encodeStatusRequest(), peer, connection);
+  assert.equal(Buffer.from(reply).toString(), '{"refused":"load_unavailable"}');
+});
+check("a device that never answers is given up on in time", async () => {
+  const listener = await listening(deskSettings(), {
+    handle: () => new Promise(() => undefined),
+  });
+  const { deps } = standIns();
+  const limits = { ...meshStatusLimits, exchangeMs: 100 };
+  const config = laptopSettings({ lan: listener.port });
+  const work = askMeshStatus(config, "desk", self, { ...deps, limits }, signal);
+  await refusedStatus(work, "UNAVAILABLE", /stopped before it answered/);
+  await listener.close();
+});
+check("an untrusted caller is told it was not accepted", async () => {
+  const listener = await listening(deskSettings(stranger.publicKey), {
+    handle: answerStatus(),
+  });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const work = askMeshStatus(config, "desk", self, deps, signal);
+  await refusedStatus(work, "AUTH_FORBIDDEN", /did not accept this device/);
+  assert.deepEqual(listener.seen, []);
+  await listener.close();
+});
+check("a wrong key is its own error and tries no other route", async () => {
+  const right = await listening(deskSettings(), { handle: answerStatus() });
+  const wrong = await listening(deskSettings(), { key: stranger.privateKey });
+  const { deps, running } = standIns(right.port);
+  const config = laptopSettings({ lan: wrong.port, ssh: right.port });
+  const work = askMeshStatus(config, "desk", self, deps, signal);
+  await refusedStatus(
+    work,
+    "PEER_IDENTITY_MISMATCH",
+    /did not prove it is desk/,
+  );
+  assert.deepEqual([...wrong.seen, ...right.seen], []);
+  assert.equal(running(), 0);
+  await Promise.all([right.close(), wrong.close()]);
+});
+check("nobody listening fails fast and names the routes tried", async () => {
+  const { deps } = standIns();
+  const port = await pickFreePort();
+  const config = laptopSettings({ lan: port, tailscale: port });
+  const started = performance.now();
+  const work = askMeshStatus(config, "desk", self, deps, signal);
+  await refusedStatus(
+    work,
+    "TRANSPORT_UNREACHABLE",
+    /Routes tried: LAN, Tailscale\.$/,
+  );
+  assert(performance.now() - started < 1500);
+});
+
+for (const [name, code] of [
+  ["a wrong key", "PEER_IDENTITY_MISMATCH"],
+  ["a cancelled request", "UNAVAILABLE"],
+] as const)
+  check(`${name} also tells of a helper that did not stop`, async () => {
+    const control = new AbortController();
+    const listener = await listening(deskSettings(), {
+      ...(name === "a wrong key" && { key: stranger.privateKey }),
+      handle() {
+        control.abort();
+        return new Promise(() => undefined);
+      },
+    });
+    const { deps } = standIns(listener.port);
+    const stuck = () => new Promise<never>(() => undefined);
+    const work = askMeshStatus(
+      laptopSettings({ ssh: listener.port }),
+      "desk",
+      self,
+      { ...deps, teardownMs: 50, process: { ...deps.process, run: stuck } },
+      control.signal,
+    );
+    await refusedStatus(work, code, /SSH teardown unconfirmed/);
+    await listener.close();
+  });
+check("each request goes to the answerer named at its start", async () => {
+  const answer = answerByStart({
+    "forge-artifact/1": (request) => request,
+    [meshStatusRequest]: answerMeshStatus("/unused", build, () =>
+      Promise.resolve(load),
+    ),
+  });
+  const listener = await listening(deskSettings(), { handle: answer });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const other = "forge-artifact/1 part 1 of 2";
+  await withPeer(config, "desk", self, deps, signal, async (channel) => {
+    for (let part = 0; part < 2; part += 1) {
+      const reply = await channel.exchange(bytes(other), signal);
+      assert.equal(Buffer.from(reply).toString(), other);
+    }
+    const status = await channel.exchange(encodeStatusRequest(), signal);
+    assert.equal(typeof decodeStatus(status), "object");
+  });
   await listener.close();
 });
 
