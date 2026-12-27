@@ -684,12 +684,17 @@ function ensureRoot(
 
 export async function prepareServeToken(db: SqlDatabase, sealText: string) {
   const seal = sealFor(sealText);
-  const state = stateFor(db);
   const prepared = await prepareV3Token();
   return (input: CloudDeviceInput, now: number) => {
-    ensureRoot(state.db, seal, state);
-    const retire = retireFor(state.db, seal);
-    return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+    const cached = states.has(db);
+    try {
+      const state = stateFor(db);
+      ensureRoot(state.db, seal, state);
+      const retire = retireFor(state.db, seal);
+      return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+    } finally {
+      if (!cached) states.delete(db);
+    }
   };
 }
 
