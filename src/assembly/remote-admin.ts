@@ -1,4 +1,10 @@
-import { inspect, readPrivateText } from "../adapters/fs/durable-io.ts";
+import { readBoundedUtf8 } from "../surface/stdin-input.ts";
+import {
+  createPrivateDirectory,
+  inspect,
+  readPrivateText,
+  sameFile,
+} from "../adapters/fs/durable-io.ts";
 import { dirname, resolve } from "node:path";
 import {
   validateStoredOrigin,
@@ -13,6 +19,7 @@ import {
 import { readSecretFile, type RemoteDeps } from "./remote-connect.ts";
 import { writeToken } from "./private-token.ts";
 import {
+  failure,
   digest,
   object,
   conflict,
@@ -20,12 +27,12 @@ import {
 } from "./remote-migrate-protocol.ts";
 
 export async function remoteAdmin(
-  route: "devices" | "revoke" | "status",
+  route: "devices" | "revoke" | "status" | "dump",
   input: unknown,
   deps: RemoteDeps,
 ): Promise<unknown> {
   if (
-    route === "devices" &&
+    (route === "devices" || route === "dump") &&
     process.platform !== "linux" &&
     process.platform !== "win32"
   )
@@ -76,7 +83,9 @@ export async function remoteAdmin(
   const bad = () => unavailable("Invalid admin response.");
   async function send(action: string, body?: object) {
     const http = (deps.fetch as typeof fetch | undefined) ?? fetch;
-    const limit = AbortSignal.timeout(action === route ? 50000 : 5000);
+    const limit = AbortSignal.timeout(
+      action === route || route === "dump" ? 50000 : 5000,
+    );
     const signal = deps.signal ? AbortSignal.any([deps.signal, limit]) : limit;
     const response = await http(`${origin}/p/${project}/${action}`, {
       method: body ? "POST" : "GET",
@@ -88,7 +97,24 @@ export async function remoteAdmin(
       signal,
       ...(body && { body: JSON.stringify(body) }),
     }).catch(() => undefined);
-    const result = object(await response?.json().catch(() => undefined));
+    async function read() {
+      if (route !== "dump") return response?.json();
+      if (!response?.body) throw bad();
+      const body = await readBoundedUtf8(response.body, 8 * 1024 * 1024);
+      if (body.kind !== "ok") throw bad();
+      return JSON.parse(body.text) as unknown;
+    }
+    const result = object(await read().catch(() => undefined));
+    if (route === "dump") {
+      const code = object(result?.error)?.code;
+      if (code === "INPUT_CONFLICT")
+        throw conflict("For v3 projects use cloud/scripts/v3-backup.mjs.");
+      if (code === "DUMP_CHANGED")
+        throw failure(
+          code,
+          "Project changed during dump. Retry in a new folder.",
+        );
+    }
     const value = object(result?.value);
     if (
       action === "devices" &&
@@ -114,6 +140,71 @@ export async function remoteAdmin(
     "domain_cloud_requests",
     "domain_cloud_command_receipts",
   ];
+  if (route === "dump") {
+    const path = resolve(deps.root, field("out"));
+    if (unsafe(path)) throw invalid("Invalid output path.");
+    if (inspect(path)) throw conflict("Output already exists.");
+    try {
+      createPrivateDirectory(path);
+      if (process.platform === "win32")
+        privateFileGuard(windowsPrivateFiles()).directory(path, true);
+    } catch {
+      throw conflict("Cannot create a new private output folder.");
+    }
+    const folder = inspect(path);
+    if (!folder?.isDirectory()) throw conflict("Output folder changed.");
+    const marker = writeToken(
+      path,
+      ".incomplete",
+      Buffer.from("Incomplete dump"),
+    );
+    try {
+      const credential = (text: string) =>
+        text.includes(adminToken) || /fct_[a-f0-9]{16}\.[\w-]{43}/.test(text);
+      let cursor = "start";
+      for (let page = 0; page < tables.length * 30000; page++) {
+        const value = await send("dump?cursor=" + encodeURIComponent(cursor));
+        const { next, last } = value;
+        const bytes = Buffer.from(
+          JSON.stringify(value, (key, item: unknown) => {
+            if (
+              credential(key) ||
+              (typeof item === "string" && credential(item))
+            )
+              throw bad();
+            return item;
+          }),
+        );
+        const current = inspect(path);
+        if (!current || !sameFile(current, folder))
+          throw conflict("Output folder changed.");
+        if (
+          value.format !== "forge-cloud-dump-page/2" ||
+          value.page !== page ||
+          !object(value.tables) ||
+          bytes.length > 4 * 1024 * 1024 ||
+          typeof last !== "boolean" ||
+          (last
+            ? next !== null
+            : typeof next !== "string" || !next || next.length > 3145827)
+        )
+          throw bad();
+        writeToken(
+          path,
+          String(page).padStart(6, "0") + ".json",
+          bytes,
+        ).release();
+        if (last) {
+          marker.rollback();
+          return { pages: page + 1, path };
+        }
+        cursor = String(next);
+      }
+      throw unavailable("Dump exceeds the page limit.");
+    } finally {
+      marker.release();
+    }
+  }
   if (route === "status") {
     const {
       initialized,

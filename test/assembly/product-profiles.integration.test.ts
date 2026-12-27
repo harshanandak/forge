@@ -115,6 +115,7 @@ const everyProject = new Set([
   "cloud.remote-provision",
   "cloud.remote-revoke",
   "cloud.remote-status",
+  "cloud.remote-dump",
 ]);
 const profiles = [
   {

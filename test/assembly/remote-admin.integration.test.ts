@@ -1,3 +1,4 @@
+import { mkdirSync, readdirSync } from "node:fs";
 import { test, expect } from "bun:test";
 import {
   linkSync,
@@ -13,6 +14,7 @@ import {
   privateEntry,
   privateFileGuard,
 } from "../../src/adapters/store-sqlite/private-files.ts";
+import manifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { guardFixture } from "../cloud/v3-project.fixture.ts";
 
 test("remote admin keeps both credentials out of success, refusal and recovery output", async () => {
@@ -22,7 +24,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       ? privateFileGuard(windowsPrivateFiles())
       : undefined;
   guard?.directory(cwd, true);
-  const admin = crypto.randomUUID();
+  const admin = crypto.randomUUID() + '"\\';
   writeFileSync(join(cwd, "admin"), admin, { mode: 0o600 });
   const cloud = guardFixture({
     FORGE_CLOUD_PROJECT: "a",
@@ -33,7 +35,26 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     redirect = false,
     race = false;
   const calls: string[] = [],
-    secrets: string[] = [admin];
+    secrets: string[] = [admin, "private-record"];
+  const page = (n: number) => ({
+    format: fault === "format" ? "bad" : "forge-cloud-dump-page/2",
+    page: fault === "number" ? 5 : n,
+    last: n === 1,
+    next:
+      n === 1
+        ? null
+        : fault === "cursor"
+          ? admin
+          : fault === "device-cursor"
+            ? "fct_0123456789abcdef." + "a".repeat(43)
+            : "a+b&c",
+    ...(fault === "large" && { extra: "x".repeat(4 * 1024 * 1024) }),
+    ...(fault === "echo" && { extra: admin }),
+    ...(fault === "credential" && {
+      extra: "fct_0123456789abcdef." + "a".repeat(43),
+    }),
+    tables: { state_records: [{ body: "private-record" }] },
+  });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -42,6 +63,21 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       calls.push(path);
       if (req.headers.get("authorization") !== "Bearer " + admin)
         return new Response(null, { status: 401 });
+      if (fault === "deadline") return new Promise<Response>(() => {});
+      if (path === "/p/a/dump") {
+        const cursor = new URL(req.url).searchParams.get("cursor");
+        if (req.method !== "GET" || !["start", "a+b&c"].includes(cursor ?? ""))
+          return new Response(null, { status: 400 });
+        if (fault === "INPUT_CONFLICT" || (cursor !== "start" && fault))
+          return Response.json(
+            { ok: false, error: { code: fault, message: admin } },
+            { status: 409 },
+          );
+        return Response.json({
+          ok: true,
+          value: page(cursor === "start" ? 0 : 1),
+        });
+      }
       if (redirect)
         return Response.redirect(new URL(req.url).origin + "/unexpected");
       if (deny)
@@ -121,6 +157,105 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     return { code, ...reply };
   }
   try {
+    expect(manifest.operations["cloud.remote-dump"].timeoutMs).toBe(
+      12 * 24 * 60 * 60 * 1000,
+    );
+    const dump = (name: string) => run("dump", "--out", name);
+    if (process.platform === "darwin") {
+      expect((await dump("backup")).error.message).toContain(
+        "Linux or Windows",
+      );
+      expect(readdirSync(cwd)).not.toContain("backup");
+      expect(
+        (
+          await run(
+            "provision",
+            "--device",
+            "laptop",
+            "--session",
+            "session1",
+            "--ttl-ms",
+            "60000",
+            "--out",
+            "device",
+          )
+        ).error.message,
+      ).toContain("Linux or Windows");
+      expect(calls).toEqual([]);
+      return;
+    }
+    const folder = join(cwd, "backup");
+    expect((await dump("backup")).result).toEqual({ pages: 2, path: folder });
+    guard?.directory(folder);
+    const files = readdirSync(folder).sort();
+    expect(files).toEqual(["000000.json", "000001.json"]);
+    files.forEach((name, n) => {
+      const file = join(folder, name);
+      expect(privateEntry(file, false)).toBe(true);
+      guard?.file(file);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(page(n));
+    });
+    expect((await dump("backup")).code).not.toBe(0);
+    expect(calls).toHaveLength(2);
+    fault = "deadline";
+    const config = join(cwd, ".forge");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(
+      join(config, "config.yaml"),
+      `schemaVersion: forge.config/1
+blocks:
+  cloud:
+    source: { builtin: forge/cloud }
+    enabled: true
+    operationTimeouts:
+      cloud.remote-dump: 300
+`,
+    );
+    const interrupted = await dump("partial");
+    expect(readdirSync(join(cwd, "partial"))).toContain(".incomplete");
+    expect(interrupted.error.message).toContain("new folder");
+    expect(interrupted.error.message).toContain("only read");
+    rmSync(join(config, "config.yaml"));
+    for (fault of [
+      "DUMP_CHANGED",
+      "OTHER",
+      "INPUT_CONFLICT",
+      "number",
+      "format",
+      "large",
+      "echo",
+      "credential",
+      "cursor",
+      "device-cursor",
+    ]) {
+      const before = calls.length;
+      const result = await dump(fault);
+      expect(result.code).not.toBe(0);
+      if (fault === "INPUT_CONFLICT" || fault === "DUMP_CHANGED")
+        expect(result.error).toMatchObject({ code: fault });
+      if (fault === "INPUT_CONFLICT")
+        expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
+      if (fault.endsWith("cursor")) expect(calls.length).toBe(before + 1);
+      if (
+        [
+          "number",
+          "format",
+          "large",
+          "echo",
+          "credential",
+          "cursor",
+          "device-cursor",
+        ].includes(fault)
+      )
+        expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
+      if (fault === "OTHER" || fault === "DUMP_CHANGED")
+        expect(readdirSync(join(cwd, fault)).sort()).toEqual([
+          ".incomplete",
+          "000000.json",
+        ]);
+    }
+    fault = "";
+    secrets.pop();
     const provision = (out: string, ttl = "60000") =>
       run(
         "provision",
@@ -138,13 +273,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
         out,
       );
 
-    if (process.platform === "darwin") {
-      expect((await provision("device")).error.message).toContain(
-        "Linux or Windows",
-      );
-      expect(calls).toEqual([]);
-      return;
-    }
+    calls.length = 0;
     expect(
       (
         await run(
@@ -199,7 +328,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       result: { released: [] },
     });
     deny = true;
-    const refused = await provision("other");
+    const refused = await provision("denied-device");
     expect(refused.error.message).not.toContain("may have been created");
     for (const result of [refused, await run("revoke", "--id", id)])
       expect(result.code).not.toBe(0);

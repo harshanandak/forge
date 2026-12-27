@@ -2397,6 +2397,7 @@ async function assemble(
   const deviceRemote = new Set([
     "cloud.remote-status",
     "cloud.remote-hold",
+    "cloud.remote-dump",
     "cloud.remote-provision",
     "cloud.remote-revoke",
   ]);
@@ -5610,6 +5611,23 @@ async function assemble(
             request,
             signal === undefined ? undefined : { signal },
           );
+        if (
+          !result.ok &&
+          result.error.code === "INVOCATION_TIMEOUT" &&
+          target?.builtin &&
+          target.blockId === "forge/cloud" &&
+          target.declaredOp === "cloud.remote-dump"
+        ) {
+          const recovery =
+            "The server was only read. Do not use a dump marked .incomplete. Retry in a new folder.";
+          result = {
+            ...result,
+            error: {
+              ...result.error,
+              message: result.error.message + " " + recovery,
+            },
+          };
+        }
         observed?.finish(result);
         observed = undefined;
         if (
