@@ -7,7 +7,9 @@ import {
   type MeshListener,
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
+import { helperRuns, openMesh } from "../../src/assembly/node-mesh.ts";
 import { validateMeshNodeConfig } from "../../src/contract/mesh-config.ts";
+import { signMeshProof } from "../../src/ports/node-mesh.ts";
 import type { ProcessResult } from "../../src/ports/process.ts";
 setDefaultTimeout(8000);
 
@@ -225,6 +227,49 @@ test.concurrent(
     const reason = await refusal(run(["ssh"], signal, stranger.publicKey));
     expect(reason.error?.code).toBe("PEER_IDENTITY_MISMATCH");
     expect(events).toEqual(["ssh started", "ssh stopped"]);
+  },
+);
+test.concurrent(
+  "a stalled session close still waits for the helper to stop",
+  async () => {
+    let stopped = false;
+    const { publicKey, privateKey } = desk;
+    const channel = {
+      encrypted: true,
+      binding: "session",
+      prove: (nonce: Uint8Array) =>
+        Promise.resolve(signMeshProof(channel, "hub", privateKey, nonce)),
+      close: () => new Promise<void>(() => undefined),
+    };
+    const route = {
+      kind: "ssh-opentunnel" as const,
+      probe: () => Promise.resolve(true),
+      connect: () => Promise.resolve(channel),
+      async stop() {
+        await delay(60);
+        return (stopped = true);
+      },
+    };
+    const target = { role: "hub" as const, publicKey };
+    await openMesh(target, [route], signal, () => (stopped = false), 100);
+    expect(stopped).toBe(true);
+  },
+);
+test.concurrent(
+  "stopping a route cancels a helper its caller never cancelled",
+  async () => {
+    const { deps, events, reports } = helpers(slow);
+    const route = helperRuns(deps.process, "SSH", deps);
+    void route.run({ kind: "resolved", path: "ssh" }, [], {
+      cwd: ".",
+      env: {},
+      timeoutMs: 1,
+      maxOutputBytes: 1,
+      signal,
+    });
+    expect(await route.stop()).toBe(true);
+    expect(events).toEqual(["ssh started", "ssh stopped"]);
+    expect(reports).toEqual([]);
   },
 );
 for (const [code, reported] of [
