@@ -571,17 +571,19 @@ test("integration: name lookup finds later registrations and reports every match
     const device = LocalState.deviceRecords(fresh.deviceRoot);
     try {
       const owner = (await device.open(true))!;
-      for (let i = 0; i <= 1001; i++) {
-        const name =
-          i === 1001 ? "late" : i === 0 || i === 1000 ? "shared" : "other";
-        owner.put(
-          "forge/core-projects",
-          `project/${i.toString(16).padStart(16, "0")}`,
-          { name, root: join(fresh.root, "missing") },
-          { kind: "human", id: "tester" },
-          { expectRevision: 0 },
-        );
-      }
+      owner.putMany(
+        "forge/core-projects",
+        Array.from({ length: 1002 }, (_, i) => ({
+          key: `project/${i.toString(16).padStart(16, "0")}`,
+          value: {
+            name:
+              i === 1001 ? "late" : i === 0 || i === 1000 ? "shared" : "other",
+            root: join(fresh.root, "missing"),
+          },
+          expectRevision: 0,
+        })),
+        { kind: "human", id: "tester" },
+      );
     } finally {
       await device.close();
     }
