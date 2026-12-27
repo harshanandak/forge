@@ -8,6 +8,8 @@ import { probeTcp, connectMeshTcp, type OpenChannel } from "./mesh-tcp.ts";
 import { clampMs } from "./mesh-session.ts";
 import { helperRuns, type MeshRoute, type StopOptions } from "./node-mesh.ts";
 
+const tunnelLimitMs = 900_000;
+const slowLinkSetupMs = 10_000;
 export type SshOptions = StopOptions & {
   enabled?: boolean;
   destination: string;
@@ -19,6 +21,7 @@ export type SshOptions = StopOptions & {
   cwd: string;
   env: Record<string, string>;
   probeTcp?: typeof probeTcp;
+  connectMs?: number;
   onStartupError?: (error: Error) => void;
 };
 function destinationParts(destination: string) {
@@ -86,6 +89,7 @@ export function meshSsh(
     process,
     cwd,
     probeTcp: probe = probeTcp,
+    connectMs = slowLinkSetupMs,
   } = options;
   const peer = destinationParts(options.destination);
   if (
@@ -109,6 +113,7 @@ export function meshSsh(
   }
   return {
     kind: "ssh-opentunnel",
+    connectMs,
     stop: helpers.stop,
     async probe(_, ms, signal) {
       if (signal.aborted || resolve()?.kind !== "resolved") return false;
@@ -125,7 +130,7 @@ export function meshSsh(
         cwd,
         env,
         signal,
-        timeoutMs: 60000,
+        timeoutMs: tunnelLimitMs,
         maxOutputBytes: 65536,
       });
       void child.result
@@ -155,7 +160,7 @@ export function meshSsh(
         tunnel.abort();
         if (!(await child.stop())) throw new Error("SSH teardown unconfirmed");
       }
-      const deadline = performance.now() + 1500;
+      const deadline = performance.now() + connectMs;
       const remaining = () => deadline - performance.now();
       try {
         for (let wait = 10; remaining() > 0; wait = Math.min(100, wait * 2)) {

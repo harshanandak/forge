@@ -24,7 +24,9 @@ const maxConnections = 16;
 export type MeshNodeDeps = StopOptions &
   Pick<LanOptions, "lookup"> &
   Pick<TailscaleOptions, "process" | "env" | "cwd" | "dialAddressOverride"> &
-  Pick<SshOptions, "localPort" | "probeTcp"> & { limits?: MeshLimits };
+  Pick<SshOptions, "localPort" | "probeTcp" | "connectMs"> & {
+    limits?: MeshLimits;
+  };
 
 function refused(message: string) {
   return new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });

@@ -16,7 +16,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { clampMs } from "./mesh-session.ts";
 
 export type MeshRoute<C extends MeshChannel = MeshChannel> =
-  TransportAdapter<C> & { stop?: () => Promise<boolean> };
+  TransportAdapter<C> & { stop?: () => Promise<boolean>; connectMs?: number };
 export interface StopOptions {
   teardownMs?: number;
   onCloseError?: (error: Error) => void;
@@ -30,6 +30,7 @@ export interface HelperRuns {
   stop: () => Promise<boolean>;
 }
 const forcedStopMs = 3000;
+const defaultStepMs = 1500;
 const neverStarted: ReadonlySet<unknown> = new Set([
   "SPAWN_FAILED",
   "INVALID_OPTIONS",
@@ -153,7 +154,7 @@ export async function openMesh<C extends MeshChannel, T>(
   routes: readonly MeshRoute<C>[],
   signal: AbortSignal,
   credentials: (channel: C, signal: AbortSignal) => T,
-  timeoutMs = 1500,
+  timeoutMs?: number,
 ): Promise<T> {
   signal.throwIfAborted();
   if (
@@ -164,7 +165,7 @@ export async function openMesh<C extends MeshChannel, T>(
   )
     throw mismatch();
   const key = target.publicKey;
-  const ms = Math.min(10000, Math.max(1, timeoutMs));
+  const ms = Math.min(10000, Math.max(1, timeoutMs ?? defaultStepMs));
   const sorted = [...routes].sort(
     (a, b) => priorities[a.kind] - priorities[b.kind],
   );
@@ -189,7 +190,7 @@ export async function openMesh<C extends MeshChannel, T>(
       const channel = await reachable(() =>
         bounded<C | undefined>(
           signal,
-          ms,
+          timeoutMs === undefined ? (route.connectMs ?? ms) : ms,
           async (s) => {
             const opened = await route.connect(target, s);
             if (s.aborted) {

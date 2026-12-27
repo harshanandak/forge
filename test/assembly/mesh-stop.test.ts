@@ -91,6 +91,7 @@ function helpers(stop: Stop, ready = false) {
     cwd: ".",
     localPort: listener.port,
     dialAddressOverride: "127.0.0.1",
+    connectMs: 1500,
     teardownMs: stop === stuck ? 150 : 5000,
     onCloseError: (error) => reports.push(error.message),
     probeTcp: (host) => Promise.resolve(ready || host !== "127.0.0.1"),
