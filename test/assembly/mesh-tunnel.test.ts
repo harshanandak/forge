@@ -90,6 +90,10 @@ async function connected(cancel = signal) {
     );
   return { ...opened, channel, works };
 }
+async function eventually(happened: () => boolean | Promise<boolean>) {
+  for (let tries = 0; tries < 200 && !(await happened()); tries++)
+    await delay(10);
+}
 test("a tunnel in use outlives a 120 s download and ends when its channel closes", async () => {
   const { channel, state, works } = await connected();
   await delay(seconds(downloadSeconds * 2));
@@ -102,20 +106,21 @@ test("cancelling the caller ends a connected tunnel", async () => {
   const control = new AbortController();
   const { state, works } = await connected(control.signal);
   control.abort();
-  await delay(20);
+  await eventually(() => !state.running);
   expect(state).toMatchObject({ running: false, timedOut: false });
   expect(await works()).toBe(false);
 });
 test("a helper that dies ends its channel", async () => {
   const { die, works } = await connected();
   die();
-  await delay(20);
+  await eventually(async () => !(await works()));
   expect(await works()).toBe(false);
 });
 test("a forgotten tunnel ends after 15 minutes", async () => {
   const { state, works } = await connected();
   expect(state.limitMs).toBe(900_000);
-  await delay(seconds(state.limitMs / 1000) + 50);
+  await delay(seconds(state.limitMs / 1000));
+  await eventually(() => !state.running);
   expect(state).toMatchObject({ running: false, timedOut: true });
   expect(await works()).toBe(false);
 });

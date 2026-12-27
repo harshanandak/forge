@@ -98,7 +98,7 @@ export function meshSsh(
       (p) => Number.isInteger(p) && p > 0 && p <= 65535,
     ) ||
     (knownHostsFile !== undefined &&
-      !/^(?!none$)[a-z0-9_./:\\-]+$/i.test(knownHostsFile))
+      !/^(?!none$)[a-z0-9_+./:\\-]+$/i.test(knownHostsFile))
   )
     return;
   const env = tunnelEnvironment(
