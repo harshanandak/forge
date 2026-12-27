@@ -139,7 +139,6 @@ export function isEphemeralTunnelOrigin(origin: string): boolean {
     return false;
   }
 }
-/** An origin that answers only from this device or its network, so the shared binding never holds it. */
 export const isDeviceOrigin = (origin: string): boolean =>
   isEphemeralTunnelOrigin(origin) ||
   (URL.canParse(origin) && isPrivateOriginHost(new URL(origin).hostname));
@@ -1457,13 +1456,11 @@ const sameBinding = (one: CloudBinding, other: CloudBinding): boolean =>
   one.origin === other.origin &&
   one.project === other.project;
 
-/** An address in the shared binding that only its writer can use gives way to this device's own. */
 const onThisDevice = (shared: CloudBinding, origin: string): CloudBinding =>
   isDeviceOrigin(shared.origin) && isDeviceOrigin(origin)
     ? { ...shared, origin }
     : shared;
 
-/** The binding in effect, undefined when absent; a malformed, unsafe or contradicted one fails closed. */
 export function readBinding(root: string): CloudBinding | undefined {
   return readBindingSnapshot(root)?.binding;
 }
@@ -1489,7 +1486,6 @@ function readBindingAt(
     : { path, binding: parseBinding(path, bytes), bytes };
 }
 
-/** What a disconnect removes: this device's own binding first, even when the shared one contradicts it. */
 export const readRemovableBinding = (
   root: string,
 ): BindingSnapshot | undefined =>
@@ -1512,7 +1508,6 @@ export function readBindingSnapshot(root: string): BindingSnapshot | undefined {
   return used;
 }
 
-/** The binding that a connect or login to `origin` must agree with. */
 export function bindingFor(
   root: string,
   origin: string | undefined,
@@ -1595,7 +1590,6 @@ export function writeTunnelBinding(
   }
 }
 
-/** Bind a moved project to its new server; the other file must not keep naming the one it left. */
 export function moveBinding(
   root: string,
   binding: CloudBinding,

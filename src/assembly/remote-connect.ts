@@ -1334,7 +1334,6 @@ function normalizePortFields(input: unknown): unknown {
   return fields;
 }
 
-/** Hides this device's address file from Git before it is written, and returns what the person must still do. */
 export async function keepAddressPrivate(
   deps: Pick<RemoteDeps, "root" | "env" | "process">,
   origin: string,
@@ -1359,7 +1358,6 @@ export async function keepAddressPrivate(
   return notes;
 }
 
-/** The main checkout when it holds this device's address, so a linked worktree acts on the shared connection. */
 export function connectionRoot(root: string): string {
   const { shared } = projectAuthorityRoots(root);
   return entryKind(shared, LOCAL_BINDING_PATH) === "missing" ? root : shared;
