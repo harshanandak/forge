@@ -158,13 +158,14 @@ for (const existing of [false, true]) {
       undefined,
       check,
       undefined,
-      async () => ({
-        enter(verify) {
-          verify();
-          return () => {};
-        },
-        close() {},
-      }),
+      () =>
+        Promise.resolve({
+          enter(verify) {
+            verify();
+            return () => {};
+          },
+          close() {},
+        }),
     );
     const device = await deviceState.acquire(true);
     const project = await projectState.acquire(true);
