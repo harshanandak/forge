@@ -1,18 +1,56 @@
+import { lookup } from "node:dns/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { createProcessPort } from "../adapters/process/index.ts";
 import { bindContext } from "../contract/context.ts";
+import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import {
+  type MeshNodeConfig,
+  validateMeshNodeConfig,
+} from "../contract/mesh-config.ts";
 import { meshStatusRequest } from "../contract/mesh-status.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { Warning } from "../generated/types.ts";
-import { agentSession } from "./approval.ts";
+import { agentSession, consumeOwnerApproval } from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import { readMeshNodeConfig, writeMeshNodeConfig } from "./mesh-config.ts";
 import { meshIdentity, type MeshKey } from "./mesh-identity.ts";
-import { listenMesh } from "./mesh-node.ts";
-import { answerMeshStatus, meshStatusLimits } from "./mesh-status.ts";
+import { listenMesh, type MeshNodeDeps, peerRoutes } from "./mesh-node.ts";
+import {
+  answerMeshStatus,
+  askMeshStatus,
+  meshStatusLimits,
+} from "./mesh-status.ts";
+import { pickFreePort } from "./remote-connect.ts";
 
+const helperStop = {
+  cleanupTimeoutMs: 2000,
+  pollIntervalMs: 25,
+  drainTimeoutMs: 250,
+  maxConcurrent: 1,
+};
 const keyText = (key: MeshKey) => key.publicKeyPem().split("\n")[1] ?? "";
+const keyPem = (text: string) =>
+  `-----BEGIN PUBLIC KEY-----\n${text}\n-----END PUBLIC KEY-----`;
+
+function meshDeps(deviceRoot: string, localPort: number): MeshNodeDeps {
+  return {
+    process: createProcessPort({ supervision: helperStop }),
+    cwd: deviceRoot,
+    localPort,
+    lookup: async (host) => (await lookup(host)).address,
+    env: Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    ),
+  };
+}
+
 type Call = Parameters<ForegroundHandler>;
 type Run = (
   args: Record<string, unknown>,
@@ -74,6 +112,95 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     key: text,
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
+};
+
+function chosenRoute(args: Record<string, unknown>) {
+  const { ssh, lan, tailscale, port, sshPort = 22, knownHosts } = args;
+  const routes = Object.entries({ ssh, lan, tailscale }).filter(
+    ([, value]) => value !== undefined,
+  );
+  if (routes.length > 1)
+    refuse("INPUT_INVALID", "Give one of --ssh, --lan or --tailscale.");
+  const [kind = "none"] = routes[0] ?? [];
+  if ((kind === "none") !== (port === undefined))
+    refuse(
+      "INPUT_INVALID",
+      "A route needs --port, the port the other device listens on. Give both or neither.",
+    );
+  const knownHostsFile = knownHosts ?? join(homedir(), ".ssh", "known_hosts");
+  const saved = {
+    none: {},
+    lan: { lan: { host: lan, port } },
+    tailscale: { tailscale: { machine: tailscale, port } },
+    ssh: {
+      ssh: { destination: ssh, sshPort, servePort: port, knownHostsFile },
+    },
+  }[kind];
+  const words =
+    kind === "none" ? "" : `${String(routes[0]?.[1])} port ${String(port)}`;
+  return { kind, saved, words };
+}
+
+const trust: Run = async (args, { request, paths }) => {
+  const { deviceRoot } = paths;
+  const { name, role, replace } = args;
+  const key = String(args.key);
+  const config = readMeshNodeConfig(deviceRoot);
+  const own = meshIdentity(deviceRoot).read();
+  if (!config.nodeId || !own)
+    refuse(
+      "INPUT_INVALID",
+      "Name this device first: forge mesh key --name <name>.",
+    );
+  if (key === keyText(own) || name === config.nodeId)
+    refuse("INPUT_INVALID", "This is this device's own name or key.");
+  const route = chosenRoute(args);
+  const before = config.peers.find(({ nodeId }) => nodeId === name);
+  const next: MeshNodeConfig = validateMeshNodeConfig({
+    ...config,
+    enabled: true,
+    transports: {
+      ...config.transports,
+      ...(route.kind !== "none" && { [route.kind]: { enabled: true } }),
+    },
+    peers: [
+      ...config.peers.filter((peer) => peer !== before),
+      { nodeId: name, role, publicKeyPem: keyPem(key), ...route.saved },
+    ],
+  });
+  const usable = peerRoutes(next, String(name), meshDeps(deviceRoot, 1));
+  if (route.kind !== "none" && usable.length === 0)
+    refuse(
+      "INPUT_INVALID",
+      "This route cannot be used. For --ssh give user@host with a plain host name or address, and a --known-hosts path without spaces.",
+    );
+  const result = { name, role, route: route.kind };
+  if (before && isDeepStrictEqual(before, next.peers.at(-1)))
+    return { ...result, saved: "unchanged" };
+  if (before && replace !== true)
+    refuse(
+      "INPUT_CONFLICT",
+      `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
+    );
+  const ask = (format: (text: string) => string) =>
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status while this device listens.`;
+  const approval = await paths.attendedApproval?.(
+    ask(String),
+    ask(quoteDisplayText),
+  );
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person can trust a device. Nothing was changed.",
+      { repair: "Run forge mesh trust yourself in a terminal and confirm it." },
+    );
+  if (!isDeepStrictEqual(readMeshNodeConfig(deviceRoot), config))
+    refuse(
+      "INPUT_CONFLICT",
+      "The mesh settings changed while you were confirming. Run it again.",
+    );
+  writeMeshNodeConfig(deviceRoot, next);
+  return { ...result, saved: before ? "replaced" : "added" };
 };
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -145,7 +272,33 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
   });
 };
 
+const status: Run = async (args, { paths, signal: parent, warnings }) => {
+  const { deviceRoot } = paths;
+  const name = String(args.name);
+  const { config, privateKey } = trustedSettings(deviceRoot);
+  const names = config.peers.map(({ nodeId }) => nodeId);
+  if (!names.includes(name))
+    refuse(
+      "INPUT_INVALID",
+      `No trusted device is named ${name}. Trusted: ${names.join(", ")}.`,
+    );
+  const deps = {
+    ...meshDeps(deviceRoot, await pickFreePort()),
+    onCloseError: ({ message }: Error) =>
+      void warnings.push({
+        code: "PROCESS_SUPERVISION",
+        message: `${message}: a helper program may still be running.`,
+      }),
+  };
+  const answer = await untilStopped(parent, (signal) =>
+    askMeshStatus(config, name, { privateKey }, deps, signal),
+  );
+  return { name, up: true, ...answer };
+};
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.key", handler(showKey)],
+  ["mesh.trust", handler(trust)],
   ["mesh.listen", handler(listen)],
+  ["mesh.status", handler(status)],
 ]);

@@ -86,7 +86,7 @@ function explain(
       tried.length
         ? `${peer} could not be reached. Routes tried: ${tried.join(", ")}.${also}`
         : `${peer} has no route this device can use.${also}`,
-      `Check that ${peer} is on and listening, that the saved port is the one it printed, and that this device can connect to it.`,
+      `Check that ${peer} is on and listening, that the saved port is the one it printed, and that this device can connect to it.${tried.includes("SSH") ? " For SSH, ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes to it must work without a question." : ""}`,
       "safe",
     );
   if (reason?.code === "PEER_IDENTITY_MISMATCH")
