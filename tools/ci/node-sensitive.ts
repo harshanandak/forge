@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/status.integration.test.ts":
+    "Checks local project status under Node.",
   "test/assembly/up.integration.test.ts":
     "Runs the built setup CLI with Node for skills and block admission.",
   "test/assembly/mesh-session.integration.test.ts":

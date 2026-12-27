@@ -20,6 +20,11 @@
       "summary": "Set up this project for Forge. Adds missing configuration, the project file and skills, and checks custom blocks. Existing configuration is kept and no background process starts.",
       "examples": [{ "command": "forge up --check" }]
     },
+    "project.status": {
+      "title": "Show project status",
+      "summary": "Show setup, config validity, storage and custom-block readiness offline.",
+      "examples": [{ "command": "forge project status" }]
+    },
     "owner.policy": {
       "title": "Set the unattended policy",
       "summary": "List the commands scripts and CI may run without approval. These are block.admit and config.grant, and they need no agent session. Writes owner.json in the device folder and needs the owner's reply.",

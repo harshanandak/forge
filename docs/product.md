@@ -178,6 +178,7 @@ Initialize a project identity and recover a missing local store with owner appro
 - Main witness `89bbe02e4b5ca702904d92e28cd113bbcf2e741b` · source `src/core/state/operations.ts` · tests `test/assembly/project-manifest.test.ts`
 - Docs `docs/reference/project-manifest.md`
 - `forge/core` / `project.init` · CLI `forge project init` · MCP human-only
+- `forge/core` / `project.status` · CLI `forge project status` · MCP conditional `project_status`
 - `forge/core` / `project.up` · CLI `forge up` · MCP human-only
 - `forge/core` / `store.reinit` · CLI `forge store reinit` · MCP human-only
 

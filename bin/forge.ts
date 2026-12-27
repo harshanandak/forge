@@ -44,6 +44,10 @@ async function main(): Promise<void> {
   let launch = false;
   if (
     daemonMode !== "0" &&
+    !(
+      (argv.includes("status") || argv.includes("project.status")) &&
+      (await import("../src/assembly/up-command.ts")).isStatusCommand(argv)
+    ) &&
     argv[0] !== "--mcp" &&
     argv[0] !== "--hook" &&
     !(

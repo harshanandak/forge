@@ -566,6 +566,7 @@ export const ONLY: Readonly<
       reason: "Reports about this installation",
       tools: ["report_create"],
     },
+    { reason: "Reads local project files", tools: ["project_status"] },
     {
       reason: "Discovers and installs blocks and skills in this checkout",
       tools: [

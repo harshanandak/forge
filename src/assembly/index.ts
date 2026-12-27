@@ -274,6 +274,7 @@ const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadStatus = lazy(() => import("./status.ts"));
 const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
 const loadReportTracker = lazy(() => import("./report-tracker.ts"));
@@ -3221,6 +3222,43 @@ async function assemble(
                 warnings: call.warnings,
               };
             return { ...success(request.op, result), warnings: call.warnings };
+          }
+          if (request.op === "project.status") {
+            const { readStatusSnapshot } = await loadStatus();
+            const binding = cloudBindingMod ?? (await loadCloudBinding());
+            const snap = await readStatusSnapshot(
+              {
+                manifestRoot,
+                stateRoot,
+                readConfig: () => callScope().config.show(),
+                cloudBinding: () =>
+                  binding.cloudBinding(root, location, undefined, stateRoot),
+                reconcile: (rs) =>
+                  direct.invoke(
+                    callScope(),
+                    {
+                      ...request,
+                      caller: "human",
+                      op: "block.reconcile",
+                      input: {},
+                      dryRun: false,
+                    },
+                    false,
+                    false,
+                    undefined,
+                    rs,
+                    undefined,
+                    false,
+                    {},
+                  ),
+                checkLocalStore: async (ws) => {
+                  const lease = await projectState.acquire(false, ws);
+                  await lease.close();
+                },
+              },
+              signal ?? new AbortController().signal,
+            );
+            return { ...success(request.op, snap), warnings: call.warnings };
           }
           const configHandler = call.configOperations[request.op];
           if (configHandler) {

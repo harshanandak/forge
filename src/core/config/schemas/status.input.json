@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/status.input.json",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
