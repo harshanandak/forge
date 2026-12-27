@@ -10,6 +10,8 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  linkSync,
+  renameSync,
   mkdtempSync,
   rmSync,
   statSync,
@@ -18,7 +20,14 @@ import {
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createAssembly, localCall } from "../../src/assembly/index.ts";
+import { writeOwnerPolicy } from "../fixtures/owner-approval.mjs";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import {
+  createAssembly,
+  localCall,
+  ownerPolicy,
+} from "../../src/assembly/index.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { PROJECT_MANIFEST } from "../../src/assembly/project-manifest.ts";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -65,12 +74,7 @@ async function open(
     assembly,
     call: (op: string, input: unknown) =>
       dispatch(assembly.catalog, op, input, options),
-    policy: (unattended: string[]) =>
-      writeFileSync(
-        join(deviceRoot, "owner.json"),
-        JSON.stringify({ unattended }),
-        { mode: 0o600 },
-      ),
+    policy: (unattended: string[]) => writeOwnerPolicy(deviceRoot, unattended),
   };
 }
 
@@ -193,6 +197,7 @@ test("FORGE_HARNESS=local-cli does not hide an agent session from the policy", a
 test("a malformed owner.json is ignored and says so", async () => {
   const h = await open(false);
   try {
+    h.policy([]);
     writeFileSync(
       join(h.deviceRoot, "owner.json"),
       '{"unattended":["block.admit",42]}',
@@ -403,4 +408,108 @@ test.skipIf(process.platform === "win32")(
     }
   },
   30_000,
+);
+
+test("missing policy is silent and a throwing guard gives a path-free warning", async () => {
+  const root = mkdtempSync(join(tmpdir(), "owner-read-"));
+  try {
+    const guard = () => {
+      throw new Error(root);
+    };
+    expect(await ownerPolicy(root)).toEqual({ ops: new Set() });
+    writeOwnerPolicy(root);
+    const result = await ownerPolicy(root, guard);
+    expect(result.ops.size).toBe(0);
+    expect(result.problem).toMatch(
+      /^owner.json was ignored: .+\. Write it again with forge owner policy\.$/u,
+    );
+    expect(result.problem).not.toContain(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("a replacement or linked policy cannot grant approval", async () => {
+  const root = mkdtempSync(join(tmpdir(), "owner-swap-"));
+  try {
+    const path = join(root, "owner.json");
+    writeOwnerPolicy(root, []);
+    const result = await ownerPolicy(root, () => {
+      renameSync(path, path + ".old");
+      writeOwnerPolicy(root);
+    });
+    expect(result.ops.size).toBe(0);
+    linkSync(path, path + ".link");
+    expect((await ownerPolicy(root, () => {})).ops.size).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+test.skipIf(process.platform !== "win32")(
+  "Windows ignores a writable policy without repairing it and honours a protected one",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "owner-acl-"));
+    try {
+      const native = windowsPrivateFiles();
+      privateFileGuard(native, { requireOwner: "device" }).directory(
+        root,
+        true,
+      );
+      writeOwnerPolicy(root);
+      const path = join(root, "owner.json");
+      expect((await ownerPolicy(root)).ops.has("block.admit")).toBe(true);
+      native.protect(path, `D:P(A;;FA;;;${native.sid})(A;;FW;;;WD)`);
+      const loose = native.read(path);
+      expect((await ownerPolicy(root)).ops.size).toBe(0);
+      expect(native.read(path)).toBe(loose);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
+test.skipIf(process.platform !== "win32")(
+  "Windows requires approval until owner.policy replaces a writable file",
+  async () => {
+    const h = await open(false);
+    try {
+      h.policy(["block.admit"]);
+      const native = windowsPrivateFiles();
+      native.protect(
+        join(h.deviceRoot, "owner.json"),
+        `D:P(A;;FA;;;${native.sid})(A;;FW;;;WD)`,
+      );
+      const added = await h.call("block.add", { path: "./hello" });
+      const digest = String(record(added.result)?.digest);
+      const refused = await h.call("block.admit", { digest });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "APPROVAL_REQUIRED" },
+      });
+      expect(JSON.stringify(refused)).toContain("owner.json was ignored");
+      const input = { unattended: ["block.admit"] };
+      const first = await h.call("owner.policy", input);
+      const request = String(record(record(first.result)?.request)?.id);
+      expect(
+        await h.call("owner.policy", {
+          ...input,
+          approval: {
+            request,
+            quote: "yes",
+            source: { harness: "codex", thread: "owner-chat" },
+          },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await h.call("block.admit", { digest })).toMatchObject({
+        ok: true,
+        result: { admitted: true },
+      });
+    } finally {
+      await h.assembly.close();
+      rmSync(h.work, { recursive: true, force: true });
+    }
+  },
+  30000,
 );

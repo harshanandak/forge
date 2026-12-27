@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,11 +114,34 @@ export function unattendedEnv(env) {
   );
 }
 /** Writes the owner's device policy that lets those scripts admit and grant without a relayed reply. */
-export function writeOwnerPolicy(deviceRoot) {
+export function writeOwnerPolicy(
+  deviceRoot,
+  unattended = ["block.admit", "config.grant"],
+) {
   mkdirSync(deviceRoot, { recursive: true });
   writeFileSync(
     join(deviceRoot, "owner.json"),
-    JSON.stringify({ unattended: ["block.admit", "config.grant"] }),
+    JSON.stringify({ unattended }),
     { mode: 0o600 },
   );
+  if (process.platform === "win32") {
+    const system = join(process.env.SystemRoot, "System32");
+    const options = { windowsHide: true, encoding: "utf8" };
+    const sid = execFileSync(
+      join(system, "whoami.exe"),
+      ["/user", "/fo", "csv", "/nh"],
+      options,
+    ).match(/S-1-[0-9-]+/u)?.[0];
+    assert.ok(sid);
+    execFileSync(
+      join(system, "icacls.exe"),
+      [
+        join(deviceRoot, "owner.json"),
+        "/inheritance:r",
+        "/grant:r",
+        `*${sid}:F`,
+      ],
+      options,
+    );
+  }
 }

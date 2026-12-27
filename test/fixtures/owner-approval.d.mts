@@ -39,4 +39,7 @@ export function relayedMemoryInput<Input extends { approval?: unknown }>(
 export function unattendedEnv(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined>;
-export function writeOwnerPolicy(deviceRoot: string): void;
+export function writeOwnerPolicy(
+  deviceRoot: string,
+  unattended?: string[],
+): void;
