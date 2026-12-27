@@ -618,15 +618,15 @@ test("a promotion approval that is pending denied spent or expired is refused", 
 test("promotion leaves an oversized activation body in storage", async () => {
   const { f, token, approval } = await approved();
   using _db = f.db;
-  const exec = f.storage.sql.exec.bind(f.storage.sql);
+  const query = f.storage.sql.exec.bind(f.storage.sql);
   let projected: unknown;
   f.storage.sql.exec = (sql, ...args) => {
     if (!sql.includes("FROM cloud_v3_commits WHERE sequence=?"))
-      return exec(sql, ...args);
+      return query(sql, ...args);
     f.db.run("UPDATE cloud_v3_commits SET body=?", [
       " ".repeat(PAGE_BYTES + 1),
     ]);
-    const rows = exec(sql, ...args).toArray();
+    const rows = query(sql, ...args).toArray();
     projected = rows[0]?.body;
     return { toArray: () => rows };
   };

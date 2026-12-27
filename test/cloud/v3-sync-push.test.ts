@@ -1182,7 +1182,7 @@ async function minterRelease(failPush: boolean) {
   );
   f.restart(true);
   const socket = await acceptedSocket(f, observer);
-  const open = f.socketHub.open;
+  const open = f.socketHub.open.bind(f.socketHub);
   let failed = false;
   f.socketHub.open = (tag) => {
     if (failPush && tag === undefined) {

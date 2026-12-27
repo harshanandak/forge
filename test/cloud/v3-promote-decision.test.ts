@@ -669,12 +669,12 @@ decisionCase(
   "retryable promotion callback storage failures require reconciliation",
   async (f, client, browser, approval) => {
     const choice = await honestChoice(client, f, approval, browser, "approve");
-    const exec = f.storage.sql.exec.bind(f.storage.sql);
+    const query = f.storage.sql.exec.bind(f.storage.sql);
     f.storage.sql.exec = (statement, ...bindings) => {
       if (
         !statement.includes("FROM cloud_v3_approval_browser WHERE state_hash")
       )
-        return exec(statement, ...bindings);
+        return query(statement, ...bindings);
       throw Object.assign(new Error("storage interrupted"), {
         retryable: true,
       });
