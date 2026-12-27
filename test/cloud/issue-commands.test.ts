@@ -3997,6 +3997,7 @@ test("ready refuses bad input before any work table is probed", async () => {
     { limit: 1.5 },
     { limit: 0 },
     { limit: 1001 },
+    { after: "1:cursor" },
   ]) {
     const got = await f.send({ ...readyCall, input }, { token });
     const name = JSON.stringify(input);
