@@ -121,6 +121,7 @@ export function createStateClient(options: {
   readonly allocated?: (key: string) => undefined;
   readonly onCommitted?: () => void;
   readonly writeGuard?: (() => void) | undefined;
+  readonly afterRead?: (() => void) | undefined;
 }): LeaseStateClient & RemovingStateClient & RetryStateClient {
   const {
     owner,
@@ -130,7 +131,14 @@ export function createStateClient(options: {
     requestId,
     onCommitted,
     writeGuard,
+    afterRead,
   } = options;
+  const read = <Value>(from: (state: StateOwner) => Value) => {
+    if (!owner) return undefined;
+    const value = from(owner);
+    afterRead?.();
+    return value;
+  };
   const combineGuard = (local?: () => void): (() => void) | undefined =>
     writeGuard === undefined
       ? local
@@ -248,18 +256,25 @@ export function createStateClient(options: {
     },
     now: () => Date.now(),
     formatComment,
-    namespaceRevision: () => owner?.namespaceRevision(namespace) ?? 0,
-    get: (key: string) => owner?.get(namespace, key),
-    list: (prefix?: string) => owner?.list(namespace, prefix) ?? [],
-    count: (prefix: string) => owner?.count(namespace, prefix) ?? 0,
-    maxNumber: (prefix: string) => owner?.maxNumber(namespace, prefix) ?? 0,
+    namespaceRevision: () =>
+      read((state) => state.namespaceRevision(namespace)) ?? 0,
+    get: (key: string) => read((state) => state.get(namespace, key)),
+    list: (prefix?: string) =>
+      read((state) => state.list(namespace, prefix)) ?? [],
+    count: (prefix: string) =>
+      read((state) => state.count(namespace, prefix)) ?? 0,
+    maxNumber: (prefix: string) =>
+      read((state) => state.maxNumber(namespace, prefix)) ?? 0,
     listRange: (range: RangeOptions) =>
-      owner?.listRange(namespace, range) ?? [],
+      read((state) => state.listRange(namespace, range)) ?? [],
     history: (options: HistoryOptions) =>
-      owner?.history(namespace, options) ?? [],
-    events: (key?: string) => owner?.events(namespace, key) ?? [],
-    lease: (subject: string) => owner?.lease(namespace, subject),
-    leases: (prefix?: string) => owner?.leases(namespace, prefix) ?? [],
+      read((state) => state.history(namespace, options)) ?? [],
+    events: (key?: string) =>
+      read((state) => state.events(namespace, key)) ?? [],
+    lease: (subject: string) =>
+      read((state) => state.lease(namespace, subject)),
+    leases: (prefix?: string) =>
+      read((state) => state.leases(namespace, prefix)) ?? [],
     appendLandingComment(input: LandingCommentInput, options?: BatchOptions) {
       const state = writable();
       const held = fence(`issue:${input.id}`);

@@ -284,6 +284,7 @@ const loadArtifactStoreService = lazy(
 );
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
+const loadSourceNote = lazy(() => import("./block-source-note.ts"));
 const loadStatus = lazy(() => import("./status.ts"));
 const loadUp = lazy(() => import("./up.ts"));
 const loadReportDebug = lazy(() => import("./report-debug.ts"));
@@ -3707,6 +3708,7 @@ async function assemble(
               ).kind === "bound";
             const { reconcileBlocks } = await loadBlockReconcile();
             const { approvedStorage } = await loadBlockEnroll();
+            const { sourceConflict } = await loadSourceNote();
             const storageApproved = await approvedStorage(
               trustState.currentReader,
               async () => (await readProjectRecords("forge/core-project")).id,
@@ -3726,6 +3728,11 @@ async function assemble(
               ),
               cloudBound,
               storageApproved,
+              sourceConflict: (block, source) =>
+                sourceConflict(trustState.currentReader, block, source, {
+                  root,
+                  manifestRoot,
+                }),
             });
             if (!reconciled.ready)
               return {
@@ -4010,9 +4017,10 @@ async function assemble(
             await ensureTrust(false);
             const digest = String(input.digest);
             const current = snapshot(call);
-            const candidates = [...current.blocks.values()].filter(
-              (block) => block.digest === digest,
+            const configured = [...current.blocks].filter(
+              ([, block]) => block.digest === digest,
             );
+            const candidates = configured.map(([, block]) => block);
             const refused = refusedDigest(root, current.unavailable, digest);
             if (refused) throw new ForgeFailure(refused);
             if (!candidates.length)
@@ -4035,24 +4043,75 @@ async function assemble(
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
             const blockIds = candidates.map((block) => block.manifest.id);
+            const countRecords = async (scope: string, namespace: string) => {
+              const inProject = scope === "project";
+              try {
+                const saved = inProject
+                  ? (await readProjectRecords(namespace)).records.length
+                  : 0;
+                const lease = await deviceState.acquire(false, signal);
+                try {
+                  const filed = inProject
+                    ? deviceProjectNamespace(namespace, manifestRoot)
+                    : namespace;
+                  return saved + (lease.value?.count(filed, "") ?? 0);
+                } finally {
+                  await lease.close();
+                }
+              } catch (error) {
+                if (
+                  error instanceof ForgeFailure &&
+                  error.error.code === "UNAVAILABLE"
+                )
+                  return undefined;
+                throw error;
+              }
+            };
+            const sources =
+              request.op === "block.admit"
+                ? await (
+                    await loadSourceNote()
+                  ).planSourceApproval(
+                    trustState.currentReader,
+                    configured.map(([name, block]) => [
+                      block,
+                      current.document.blocks[name]!.source,
+                    ]),
+                    { root, manifestRoot },
+                    countRecords,
+                  )
+                : undefined;
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
                 ? admissionAsk(
                     blockIds.map(format),
                     format(digest),
                     [...declared].map(format),
-                  )
+                  ) + (sources?.text ?? "")
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
-            const approval = await approve(
-              request,
-              ask(String),
-              ask(quoteDisplayText),
-            );
+            const approval = sources?.conflict
+              ? await attendedApproval(
+                  request,
+                  ask(String),
+                  ask(quoteDisplayText),
+                  signal,
+                )
+              : await approve(request, ask(String), ask(quoteDisplayText));
+            if (!approval)
+              refuse(
+                "APPROVAL_REQUIRED",
+                `${sources?.conflict} Only a person at a terminal can allow it.`,
+                {
+                  repair: `Run ${localForgeCommand(["block", "admit", digest])} yourself in a terminal, outside an agent session.`,
+                },
+              );
             checkCancellation(signal);
             trustActor = request.context.actor;
             try {
-              if (request.op === "block.admit") trust.admit(approval, digest);
-              else {
+              if (request.op === "block.admit") {
+                trust.admit(approval, digest);
+                sources?.save(trustState.current!, request.context.actor!);
+              } else {
                 trust.grant(approval, digest, effects);
               }
             } finally {
@@ -4107,9 +4166,17 @@ async function assemble(
             const [first] = candidates;
             if (!first) refuse("NOT_FOUND", "No custom block has this id");
             const storage = await loadBlockEnroll();
-            for (const [, block] of candidates) {
+            const { checkBlockSource } = await loadSourceNote();
+            for (const [name, block] of candidates) {
               trust.check(block.digest, []);
               storage.requireSimpleStateBlock(block);
+              await checkBlockSource({
+                block,
+                source: current.document.blocks[name]!.source,
+                scope: "project",
+                context: { root, manifestRoot },
+                reader: trustState.currentReader,
+              });
             }
             const namespace = selectStateNamespace(
               first[1],
@@ -5018,6 +5085,36 @@ async function assemble(
                   ? instanceCommands()(declaredOp)
                   : instanceCommands(instance)(declaredOp);
             let namespace: string | undefined;
+            const block = current.blocks.get(instance)!;
+            const { source } = current.document.blocks[instance]!;
+            const checkedUses = new Map<string, (() => void) | undefined>();
+            const checkSource = async (
+              noteScope: "project" | "device",
+              write: boolean,
+              project?: string,
+            ) => {
+              const use = `${noteScope}:${write}`;
+              if ("builtin" in source || checkedUses.has(use))
+                return checkedUses.get(use);
+              const { checkBlockSource } = await loadSourceNote();
+              const recheck = await checkBlockSource({
+                project,
+                block,
+                source,
+                scope: noteScope,
+                context: { root, manifestRoot },
+                reader: await ensureTrust(false),
+                claim:
+                  write && context.variant !== "stateless"
+                    ? {
+                        actor: context.actor,
+                        open: () => trustState.acquire(true, scope.signal),
+                      }
+                    : undefined,
+              });
+              checkedUses.set(use, recheck);
+              return recheck;
+            };
             if (
               workOperation === "lane.start" &&
               scope.op === request.op &&
@@ -5173,6 +5270,8 @@ async function assemble(
                       current.document.blocks[instance]!.source,
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
+                    checkSource: (write, project) =>
+                      checkSource("project", write, project),
                     openFiles: () => providers.openFiles(scope),
                   });
                   continue;
@@ -5234,6 +5333,9 @@ async function assemble(
                 );
                 const onDevice = deviceProject || context.variant === "device";
                 const projectWrite = !onDevice && write;
+                const noted =
+                  "builtin" in source ? undefined : await loadSourceNote();
+                const noteReader = noted && (await ensureTrust(false));
                 const retryInput = operation.declaration.retryKey === true &&
                   isIntentRequest(request.requestId) && {
                     retryInput: request.input,
@@ -5272,6 +5374,23 @@ async function assemble(
                       storePaths.set(storeKey, dbPath);
                     },
                     ...(tracker && { verifyOwner: tracker }),
+                    ...(noted && {
+                      checkOwn: async () => {
+                        if (write) beforeProjectWrite();
+                        return await checkSource("project", write);
+                      },
+                    }),
+                    checkPeer:
+                      noted &&
+                      ((peer) => {
+                        noted.checkPeerSource(
+                          noteReader,
+                          block,
+                          source,
+                          { root, manifestRoot },
+                          peer,
+                        );
+                      }),
                   });
                   leases.push({
                     ownership: "owned",
@@ -5287,6 +5406,10 @@ async function assemble(
                   // Register ordinary project writes too, retaining their original lease context.
                   await opened.levels.project();
                 }
+                const afterRead = await checkSource(
+                  onDevice && !deviceProject ? "device" : "project",
+                  write,
+                );
                 const storage = onDevice ? deviceState : projectState;
                 const deadlineNow = scope.deadlineNow;
                 const lease = await storage.acquire(
@@ -5356,6 +5479,7 @@ async function assemble(
                 }
                 const client = createStateClient({
                   owner,
+                  afterRead,
                   namespace: deviceProject
                     ? deviceProjectNamespace(namespace, manifestRoot)
                     : namespace,

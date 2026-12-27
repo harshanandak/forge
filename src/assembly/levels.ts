@@ -325,6 +325,8 @@ export function openLevels(options: {
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
+  readonly checkOwn?: () => Promise<(() => void) | undefined>;
+  readonly checkPeer?: ((projectId: string | undefined) => void) | undefined;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
   const handles: OwnedHandle<unknown>[] = [];
@@ -468,6 +470,7 @@ export function openLevels(options: {
   }
   async function openOwn(): Promise<ProjectStore | undefined> {
     options.checking?.();
+    const afterRead = await options.checkOwn?.();
     const lease = await acquire(options.projectState);
     handles.push(lease);
     const owner = lease.value;
@@ -509,6 +512,7 @@ export function openLevels(options: {
         context: context(root),
         write: options.write,
         requestId,
+        afterRead,
         ...("retryInput" in options && { retryInput: options.retryInput }),
         ...(options.write && options.onCommitted
           ? { onCommitted: options.onCommitted }
@@ -684,6 +688,12 @@ export function openLevels(options: {
         if (!probe || !unreachableStore(error)) throw error;
         return { status: "unavailable", identity: found.identity };
       }
+      const peerId =
+        recordedProjectId(
+          lease.value?.get(IDENTITY_NAMESPACE, IDENTITY_KEY)?.value,
+        ) ?? readProjectManifest(found.root)?.id;
+      const afterRead = () => options.checkPeer?.(peerId);
+      afterRead();
       options.onStorePath?.(
         `project/${found.identity.id}`,
         join(found.root, ".forge", "state.sqlite"),
@@ -697,6 +707,7 @@ export function openLevels(options: {
           context: context(found.root),
           write: false,
           requestId,
+          afterRead,
         }),
       };
     },

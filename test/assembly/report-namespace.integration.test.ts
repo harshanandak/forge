@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import { selectStateNamespace } from "../../src/assembly/state-namespace.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type Harness,
 } from "../blocks/memory/lib.ts";
 import { relay } from "../fixtures/owner-approval.ts";
+import { forgetNotes } from "./block-source-note.fixture.ts";
 
 setDefaultTimeout(30_000);
 
@@ -111,6 +113,8 @@ const inspect = async (h: Harness, input: object = {}) =>
 for (const version of [1, 2])
   test(`report copies scope device, project and peer state over v${version}`, async () => {
     const h = await openHarness([]);
+    mkdirSync(join(h.root, ".forge"), { recursive: true });
+    initProjectManifest(h.root);
     try {
       await seed(LocalState.deviceRecords(h.deviceRoot));
       stage(h.root, version);
@@ -142,6 +146,10 @@ for (const version of [1, 2])
           }),
         );
         expect(await add(other, true)).toBe(digest);
+        expect(
+          await other.call("inspect.list", {}, { caller: "agent" }),
+        ).toHaveProperty("error.code", "BLOCK_SOURCE_CHANGED");
+        await forgetNotes(h.deviceRoot);
         expect(await inspect(other)).toEqual(visible("first device"));
         expect(await inspect(other, { peer })).toEqual(projectMarker);
         stage(other.root, version, "second");

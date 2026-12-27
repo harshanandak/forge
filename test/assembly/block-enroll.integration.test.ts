@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
@@ -393,6 +394,8 @@ test("an approval is not seen from another project on the same device", async ()
   await inSandbox(async (sandbox) => {
     const one = await open(sandbox, "one", { identity: "none" });
     const two = await open(sandbox, "two", { identity: "none" });
+    initProjectManifest(one.root);
+    initProjectManifest(two.root);
     try {
       await one.admit();
       await one.grant();

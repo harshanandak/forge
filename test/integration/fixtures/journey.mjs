@@ -349,6 +349,10 @@ try {
     if (mode === "admission") console.log("PASS admission");
     else {
       assert.equal(cli(["block", "admit", digest]).result.admitted, true);
+      writeFileSync(
+        join(root, ".forge/project.json"),
+        '{"schema":1,"id":"11111111-1111-4111-8111-111111111111"}',
+      );
       const cliBump = cli(["semver", "bump", "1.4.2", "minor"]);
       const mcpBump = await server.call("semver_bump", {
         current: "1.4.2",

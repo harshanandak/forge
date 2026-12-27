@@ -1,5 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readProjectManifest } from "../../../src/assembly/project-manifest.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { done, openCopyHarness, type Harness } from "./lib.ts";
 
 setDefaultTimeout(60_000);
@@ -41,6 +43,24 @@ async function refused(h: Harness, input: object) {
     code: "INPUT_INVALID",
     message: REFUSAL,
   });
+}
+async function saveSources(deviceRoot: string, projects: readonly Harness[]) {
+  const state = LocalState.deviceTrust(deviceRoot);
+  try {
+    const owner = (await state.open(true))!;
+    const [namespace, key] = ["forge/core-block-sources", "device:acme/memory"];
+    const actor = { kind: "human", id: "test" } as const;
+    const expectRevision = owner.get(namespace, key)?.revision ?? 0;
+    const sources = projects.map(
+      ({ root }) => `folder:${readProjectManifest(root)!.id}`,
+    );
+    const note = { schemaVersion: "forge.block-sources/1", sources };
+    if (sources.length)
+      owner.put(namespace, key, note, actor, { expectRevision });
+    else owner.delete(namespace, key, actor, { expectRevision });
+  } finally {
+    await state.close();
+  }
 }
 async function emptyProject() {
   const h = await project("alpha");
@@ -160,7 +180,9 @@ test("integration: spellings that search for the same terms share a cursor", asy
 
 test("integration: an empty project's cursor is refused when altered or used for other levels or another project", async () => {
   const { h, first } = await emptyProject();
+  await saveSources(h.deviceRoot, []);
   const other = await project("beta", h.deviceRoot);
+  await saveSources(h.deviceRoot, [h, other]);
   const cursor = first.next!;
   const altered = `${cursor.startsWith("0") ? "1" : "0"}${cursor.slice(1)}`;
   const extraBound = cursor.replace(/:(\d+):/, ":$1.x:");

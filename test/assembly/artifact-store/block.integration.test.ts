@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -66,6 +67,7 @@ function writeBlock(root: string, name: string, strict: boolean) {
   writeFileSync(
     join(folder, "entry.cjs"),
     `module.exports = { "${op}": async ({ input, services: { store } }) => {
+      if (input.only === "put") return store.putFile(input.key, "shot.png", { maxBytes: 100 });
       const before = await store.stat(input.key);
       const put = await store.putFile(input.key, "shot.png", { maxBytes: 100 });
       const got = await store.getFile(input.key, input.output, {
@@ -209,6 +211,41 @@ test("an installed block needs the grant, then stores only its own bytes", async
   const other = { ...input, output: "second.png" };
   expect(await f.invoke("second.trip", other)).toMatchObject(trip);
   expect(f.stored()).toHaveLength(2);
+}, 30_000);
+
+test("a package swapped for another with the same id cannot reach its artifacts", async () => {
+  await using f = await project();
+  const use = (name: string) =>
+    writeFileSync(
+      join(f.root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { first: { source: { package: name } } },
+      }),
+    );
+  for (const name of ["store-a", "store-b"])
+    cpSync(join(f.root, "first"), join(f.root, "node_modules", name), {
+      recursive: true,
+    });
+  use("store-a");
+  const checked = await f.invoke("block.check", { path: "store-a" });
+  if (!checked.ok) throw Error(JSON.stringify(checked));
+  const { digest: block } = checked.result as { digest: string };
+  for (const [op, value] of [
+    ["block.admit", { digest: block }],
+    ["config.grant", { digest: block, effects }],
+  ] as const)
+    expect(await relay(f.invoke, op, value)).toMatchObject({ ok: true });
+  expect(await f.invoke("first.trip", input)).toMatchObject({ ok: true });
+  use("store-b");
+  for (const only of ["stat", "put"])
+    expect(
+      await f.invoke("first.trip", { ...input, only, output: "b.png" }),
+    ).toMatchObject({ ok: false, error: { code: "BLOCK_SOURCE_CHANGED" } });
+  use("store-a");
+  expect(
+    await f.invoke("first.trip", { ...input, output: "again.png" }),
+  ).toMatchObject({ ok: true, result: { before: { size: bytes.length } } });
 }, 30_000);
 
 for (const contained of [true, false])
