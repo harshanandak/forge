@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { transactionalKv } from "../../cloud/conformance/storage.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
