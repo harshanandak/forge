@@ -94,15 +94,18 @@ const WRAPPERS = new Map<string, Wrapper>([
 const GIT_PROGRAM = /^git(?:\.(?:exe|com|cmd|bat))?$/i;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const DYNAMIC = "\0";
-function shellWords(command: string): string[] {
-  const words: string[] = [];
+function shellCommands(command: string): string[][] {
+  const commands: string[][] = [[]];
   for (const [word] of command.matchAll(
     /(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\;|&<>()])+|[\n;|&<>()]/g,
   )) {
-    if (/^[\n;|&<>()]$/.test(word)) break;
-    words.push(word.replace(/"([^"]*)"|'([^']*)'|\\(.)/g, "$1$2$3"));
+    if (/^[\n;|&<>()]$/.test(word)) commands.push([]);
+    else
+      commands
+        .at(-1)!
+        .push(word.replace(/"([^"]*)"|'([^']*)'|\\(.)/g, "$1$2$3"));
   }
-  return words;
+  return commands;
 }
 function valueOption(word: string, wrapper: Wrapper) {
   if (word.startsWith("--")) {
@@ -138,7 +141,7 @@ function wrapsGit(words: readonly string[]): boolean {
       wrapper === WRAPPERS.get("env") &&
       /^(?:-S|--split-string)$/.test(found.option)
     )
-      rest.unshift(...shellWords(value));
+      rest.unshift(...shellCommands(value)[0]!);
   }
   rest.splice(0, wrapper.operands ?? 0);
   while (wrapper.assigns && ASSIGNMENT.test(rest[0] ?? "")) rest.shift();
@@ -176,7 +179,7 @@ function launchesWrappedGit(
   const items = topLevelItems(code.slice(list), masked.slice(list));
   if (list) return wrapsGit(items.map((item) => literalWord(item, programs)));
   const program = literalWord(items[0] ?? "", programs);
-  if (/\s/.test(program)) return wrapsGit(shellWords(program));
+  if (/\s/.test(program)) return shellCommands(program).some(wrapsGit);
   const open = /^[^,]*,\s*\[/.exec(masked)?.[0].length;
   if (!open) return false;
   const args = topLevelItems(code.slice(open), masked.slice(open));
@@ -412,6 +415,9 @@ for (const call of [
   'spawn("sudo", ["-u", user, "git", ...args])',
   'spawn("timeout", [String(limit(1, 2)), "git"])',
   "exec(`sudo -u ${user} git status`)",
+  'exec("cd x && sudo git status")',
+  'exec("ls; timeout 5 git status | cat")',
+  'exec("(env A=b git status)")',
   'exec("env A=\\"b c\\" git status")',
   'const program = "git"; spawnSync("nice", ["-n", "5", program])',
   'import { spawn as start } from "node:child_process"; start("setsid", ["git"])',
