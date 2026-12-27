@@ -179,7 +179,12 @@ export function createArtifactStoreService(
         const checked = await refuseSecrets(bytes, checkActive);
         const expectedDigest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
         const { signal } = scope;
-        const options = { expectedDigest, maxBytes, signal };
+        const options = {
+          expectedDigest,
+          maxBytes,
+          signal,
+          beforePublish: checkActive,
+        };
         return { ...(await store.put(key, bytes, options)), ...checked };
       });
     },

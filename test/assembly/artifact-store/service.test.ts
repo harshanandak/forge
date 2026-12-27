@@ -442,3 +442,22 @@ for (const stop of ["cancel", "deadline"] as const)
       await steps((store) => store.putFile(randomUUID(), "log", large)),
     ).toBeGreaterThan(6);
   }, 30_000);
+
+test("a deadline that passes while the bytes are being saved stores nothing", async () => {
+  let now = 0;
+  const real = fs.fsyncSync;
+  const flush = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    real(fd);
+    now = 2;
+  });
+  try {
+    const store = service({}, { deadline: 1, deadlineNow: () => now });
+    expect(
+      await code(() => store.putFile(randomUUID(), "shot.png", limits)),
+    ).toBe("INVOCATION_TIMEOUT");
+    expect(flush).toHaveBeenCalled();
+  } finally {
+    flush.mockRestore();
+  }
+  expect(storedNames()).toEqual([]);
+}, 5000);

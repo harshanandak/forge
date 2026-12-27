@@ -27,6 +27,7 @@ export interface ReadOptions {
 export interface PutOptions extends Omit<ReadOptions, "range"> {
   expectedDigest: string;
   maxBytes: number;
+  beforePublish?: () => void;
 }
 
 export type BlobInput = Uint8Array | AsyncIterable<Uint8Array>;
