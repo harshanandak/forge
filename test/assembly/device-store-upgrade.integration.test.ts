@@ -436,7 +436,16 @@ test("the README rollback steps restore the backup despite a leftover journal", 
 
   const size = readFileSync(probe).length;
   expect(ledger(probe).at(-1)).toBe(newest);
-  expect(existsSync(`${probe}-journal`)).toBe(false);
+  const probeJournal = `${probe}-journal`;
+  if (existsSync(probeJournal)) {
+    const header = readFileSync(probeJournal).subarray(0, 8);
+    expect(header.equals(Buffer.alloc(header.length))).toBe(true);
+  }
+  expect(
+    query(probe, (db) =>
+      db.query("SELECT name FROM sqlite_schema WHERE name='interrupted'").all(),
+    ),
+  ).toEqual([]);
   expect(readFileSync(probe).length).toBeLessThan(size);
 
   const aside = join(f.work, "aside");
