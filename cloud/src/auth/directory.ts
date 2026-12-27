@@ -504,7 +504,7 @@ export const memberRole = (
   );
 
 const MAX_ROLE_SQL_PROJECTS = 64;
-const MAX_ROLE_BATCH_PROJECTS = 256;
+export const MAX_ROLE_BATCH_PROJECTS = 256;
 
 export function memberRoles(
   db: SqlDatabase,
