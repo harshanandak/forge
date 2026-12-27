@@ -251,7 +251,7 @@ export async function registeredStoreCheck(
           code: "PROJECT_ID_CONFLICT",
           message:
             "The project store has moved or been replaced. Its identity differs from the store registered here.",
-          retry: "reconcile_first",
+          retry: "never",
           repair:
             "Restore the registered store from backup. For an intentional replacement, move the project to an unregistered folder and run forge issue list there.",
         });

@@ -186,7 +186,7 @@ test("a different store id under the same manifest leaves the database, WAL and 
         ok: false,
         error: {
           code: "PROJECT_ID_CONFLICT",
-          retry: "reconcile_first",
+          retry: "never",
           repair:
             "Restore the registered store from backup. For an intentional replacement, move the project to an unregistered folder and run forge issue list there.",
         },
