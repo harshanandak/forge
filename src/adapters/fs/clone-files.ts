@@ -32,6 +32,7 @@ import {
 } from "node:path";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
+  attempt,
   createPrivateDirectory,
   createPrivateFile,
   errorCode,
@@ -132,6 +133,11 @@ export interface CloneFileInspection {
 }
 
 const MAX_BYTES = 1_048_576;
+export const MAX_PROJECT_FILE_BYTES: number = 32 * MAX_BYTES;
+export interface ProjectFileBytes {
+  read(path: string, maxBytes: number): Uint8Array | undefined;
+  create(path: string, bytes: Uint8Array): void;
+}
 function failure(code: string, message: string): never {
   throw new ForgeFailure({
     code,
@@ -682,6 +688,7 @@ const laneSweepTimer = (
 function createCloneFilesAccess(
   options: CloneFilesOptions,
   hooks: CloneFilesTestHooks = {},
+  ceiling: number = MAX_BYTES,
 ): {
   readonly service: CloneFilesService;
   readonly readBytes: (
@@ -693,10 +700,11 @@ function createCloneFilesAccess(
     text: string,
     expected: string | null,
   ) => void;
+  readonly create: ProjectFileBytes["create"];
   readonly close: () => void;
 } {
   active(options);
-  const limit = boundedLimit(options.maxBytes ?? MAX_BYTES, MAX_BYTES);
+  const limit = boundedLimit(options.maxBytes ?? ceiling, ceiling);
   const roots: Readonly<Record<CloneFileArea, string>> = Object.freeze({
     project: validateRoot(options.projectRoot),
     git: validateRoot(options.gitDirectory),
@@ -848,7 +856,7 @@ function createCloneFilesAccess(
     area: CloneFileArea,
     path: string,
     condition: CloneFileCondition,
-    text?: string,
+    text?: string | Uint8Array,
     executable = false,
     keepMode = false,
   ): void {
@@ -858,9 +866,9 @@ function createCloneFilesAccess(
         "EFFECT_UNDECLARED",
         "Clone file mutation requires the declared files:write effect",
       );
-    if (text !== undefined && Buffer.byteLength(text, "utf8") > limit)
+    if (text !== undefined && Buffer.byteLength(text) > limit)
       failure("LIMIT_EXCEEDED", "Clone file exceeds the declared byte limit");
-    if (text !== undefined && !text.isWellFormed())
+    if (typeof text === "string" && !text.isWellFormed())
       failure("INPUT_INVALID", "Clone file text must be valid Unicode");
     const target = targetFor(area, path);
     if (text === undefined && stat(target) === null) {
@@ -871,6 +879,8 @@ function createCloneFilesAccess(
         );
       return;
     }
+    if (condition.expected === null && stat(target) !== null)
+      failure("INPUT_CONFLICT", "Clone file already exists");
     targetFor(area, path, true);
     const lock = `${target}.lock`;
     let fd: number;
@@ -997,7 +1007,18 @@ function createCloneFilesAccess(
               );
             throw error;
           }
-          removeDurable(lock);
+          try {
+            removeDurable(lock);
+          } catch (error) {
+            const published = stat(target);
+            if (
+              condition.expected === null &&
+              published !== null &&
+              sameFile(published, identity)
+            )
+              removeDurable(target);
+            throw error;
+          }
           promoted = true;
         }
         if (claimed !== undefined && stat(claimed) !== null)
@@ -1481,6 +1502,8 @@ function createCloneFilesAccess(
     },
     replaceKeepingMode: (path, text, expected) =>
       mutation("project", path, { expected }, text, false, true),
+    create: (path, bytes) =>
+      mutation("project", path, { expected: null }, bytes),
     readBytes(path: string, maxBytes: number): Uint8Array | undefined {
       checkActive();
       if (!options.read)
@@ -1520,6 +1543,34 @@ export function createCloneFilesLease(
 ): CloneFilesLease {
   const access = createCloneFilesAccess(options);
   return { service: access.service, close: access.close };
+}
+
+export function openProjectFileBytes(
+  options: CloneFilesOptions,
+  privateFolders: readonly string[],
+): ProjectFileBytes {
+  const access = createCloneFilesAccess(options, {}, MAX_PROJECT_FILE_BYTES);
+  const folders = [
+    options.gitDirectory,
+    options.commonDirectory,
+    ...privateFolders,
+  ].flatMap((folder) => stat(folder) ?? []);
+  const admit = (path: string): string => {
+    const segments = segmentsOf(path);
+    const reserved = segments.some((segment, index) => {
+      if (/^\.(?:git|forge)$/i.test(segment)) return true;
+      const parent = join(access.service.root, ...segments.slice(0, index + 1));
+      const info = attempt(() => stat(parent));
+      return !!info && folders.some((folder) => sameFile(folder, info));
+    });
+    if (reserved)
+      failure("INPUT_INVALID", "Git and Forge folders are not project files");
+    return path;
+  };
+  return {
+    read: (path, maxBytes) => access.readBytes(admit(path), maxBytes),
+    create: (path, bytes) => access.create(admit(path), bytes),
+  };
 }
 
 export function trackedFileIdentities(
