@@ -41,7 +41,7 @@ import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
-  captureBlock,
+  captureInstalledBlock,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
@@ -61,6 +61,10 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import {
+  proveAttendance,
+  type Attendance,
+} from "../core/runtime/attendance.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
@@ -1308,7 +1312,7 @@ async function assemble(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   )
-                : captureBlock(
+                : captureInstalledBlock(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   );
@@ -3744,7 +3748,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureBlock(folder, blockCapture);
+                : captureInstalledBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -4103,6 +4107,7 @@ async function assemble(
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
         beforeExecution = undefined;
+        let attendance: Attendance | undefined;
         if (target?.declaration.foregroundOnly) {
           if (
             !foreground ||
@@ -4202,10 +4207,24 @@ async function assemble(
               },
             );
           }
-          refuse(
-            "UNAVAILABLE",
-            "Foreground implementation is unavailable in this build.",
-          );
+          if (target.builtin)
+            refuse(
+              "UNAVAILABLE",
+              "Foreground implementation is unavailable in this build.",
+            );
+          if (
+            !process.stdout.isTTY ||
+            !attendedTerminal(
+              process.env,
+              process.stdin.isTTY,
+              process.stderr.isTTY,
+            )
+          )
+            throw new ForgeFailure({
+              ...foregroundRequired,
+              message: `${foregroundRequired.message} Type it yourself in a terminal, outside an agent session, without redirecting input, output or errors.`,
+            });
+          attendance = proveAttendance(request);
         }
         if (
           !call.inProject &&
@@ -4786,6 +4805,7 @@ async function assemble(
         const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
           new Runtime(catalog, trust, {
             ...options,
+            attendance,
             redactInput: redactInput || options?.redactInput === true,
           });
         if (routed && !tracker) {

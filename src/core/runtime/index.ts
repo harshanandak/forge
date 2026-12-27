@@ -4,6 +4,7 @@ import {
   TIMEOUT_BOUNDS,
 } from "./deadline.ts";
 import type { ClockPort } from "../../ports/clock.ts";
+import { attends, spendAttendance, type Attendance } from "./attendance.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
@@ -106,6 +107,7 @@ export interface RuntimeOptions {
   readonly limits?: Partial<RuntimeLimits>;
   readonly drainServicePreparation?: boolean;
   readonly redactInput?: boolean;
+  readonly attendance?: Attendance | undefined;
   readonly observeFailure?: (error: unknown) => void;
   /** Constructs clients exposing only scope.effects, never block-wide grants.
    * The embedding owns capability enforcement and partial-open rollback.
@@ -383,7 +385,8 @@ export class Runtime {
     accepted?.(request);
     const { block, operation } = this.#catalog.resolve(request.op);
     const declaration = operation.declaration;
-    if (declaration.foregroundOnly) throw new ForgeFailure(foregroundRequired);
+    if (declaration.foregroundOnly && !attends(this.#options.attendance, value))
+      throw new ForgeFailure(foregroundRequired);
     if (!declaration.callers.includes(request.caller))
       refuse("GRANT_REQUIRED", "caller is not permitted");
     if (request.dryRun === true) refuseDryRun();
@@ -508,6 +511,7 @@ export class Runtime {
     const expiry = inherited?.expiresAt ?? Infinity;
     try {
       const flight = this.preflight(value, (valid) => (request = valid));
+      spendAttendance(this.#options.attendance);
       request = flight.request;
       if (inherited && !Number.isFinite(expiry))
         refuse("INPUT_INVALID", "Invocation deadline must be finite");

@@ -513,3 +513,46 @@ test("a terminal claim refuses every unsourced non-TTY leased write and supports
     ).ok,
   ).toBe(true);
 }, 30_000);
+
+test("the hidden lease lookup never runs a foreground-only show", async () => {
+  const entry = (op: string, declaration: object) => ({
+    op,
+    declaredOp: op,
+    blockId: "example.org/vault",
+    admitted: true,
+    docs: { title: op, summary: op },
+    inputSchema: { type: "object", required: ["id"] },
+    outputSchema: {},
+    declaration: {
+      context: "leased",
+      leaseMode: "held",
+      effects: [],
+      callers: ["human"],
+      args: ["id"],
+      ...declaration,
+    },
+  });
+  const invoked: string[] = [];
+  const catalog = {
+    list: () => [
+      entry("vault.close", {}),
+      entry("vault.claim", { leaseMode: "acquire" }),
+      entry("vault.show", { context: "project", foregroundOnly: true }),
+    ],
+    invoke(request: { op: string }) {
+      invoked.push(request.op);
+      return Promise.resolve({ ok: true, op: request.op, warnings: [] });
+    },
+  } as unknown as SurfaceCatalog;
+  await dispatch(
+    catalog,
+    "vault.close",
+    { id: "one" },
+    {
+      caller: "human",
+      foreground: true,
+      context: { session: { id: "typed" } },
+    },
+  );
+  expect(invoked).toEqual(["vault.close"]);
+}, 30_000);

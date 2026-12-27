@@ -63,6 +63,12 @@ into a digest before executing code.
   hours returns the first result. Use it only when one `putNext` makes the whole effect. Built-in blocks
   that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
+- `foregroundOnly: true` (optional) lets only a person run the operation, by typing its
+  command in a terminal. It needs `callers: [human]` and no `retryKey`; otherwise
+  `block check` and `block add` refuse the block. Admission, grants, schemas and the
+  deadline apply as usual. Forge refuses it before the handler runs when input, output
+  or errors are redirected, in an agent session, and for calls from MCP, servers,
+  hooks, workflows, `catalog call`, `block dev` or another block.
 - `stability: stable` marks the public operation contract stable.
 
 A block may also declare `distribution`, an optional `forge.distribution/1`

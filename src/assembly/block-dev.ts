@@ -6,7 +6,10 @@ import {
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { captureBlock, type CapturedBlock } from "../core/catalog/index.ts";
+import {
+  captureInstalledBlock,
+  type CapturedBlock,
+} from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { ForgeError } from "../generated/types.ts";
 import { checkBlockDocs } from "./block-docs.ts";
@@ -232,7 +235,7 @@ export async function runBlockDev(
         reattach = false;
       }
       if (input.op !== undefined) {
-        captured = captureBlock(folder, blockCapture);
+        captured = captureInstalledBlock(folder, blockCapture);
         const { docs, operations } = captured.manifest;
         checkBlockDocs(captured.text(docs), Object.keys(operations), docs);
       }

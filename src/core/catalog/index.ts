@@ -355,6 +355,48 @@ export function captureBlock(
     .block;
 }
 
+export function captureInstalledBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits?: CaptureLimits,
+): CapturedBlock {
+  const { block, manifestLabel } = captureDetailed(rootPath, capture, limits);
+  requirePersonOnly(block.manifest, manifestLabel);
+  return block;
+}
+
+function requirePersonOnly(manifest: BlockManifest, label: string): void {
+  const problems = Object.entries(manifest.operations).flatMap(
+    ([op, { foregroundOnly, callers, retryKey }]) => {
+      if (foregroundOnly !== true) return [];
+      const pointer = `/operations/${op}`;
+      return [
+        ...(callers.some((caller) => caller !== "human")
+          ? [
+              {
+                pointer: `${pointer}/callers`,
+                keyword: "const",
+                message:
+                  'must be ["human"], because only a person can run a foregroundOnly operation',
+              },
+            ]
+          : []),
+        ...(retryKey === true
+          ? [
+              {
+                pointer: `${pointer}/retryKey`,
+                keyword: "const",
+                message:
+                  "must be left out, because a foregroundOnly operation cannot be retried",
+              },
+            ]
+          : []),
+      ];
+    },
+  );
+  if (problems.length > 0) throw new ForgeFailure(inputError(label, problems));
+}
+
 export interface PackedBlock {
   readonly digest: string;
   readonly files: Readonly<Record<string, string>>;
@@ -370,8 +412,10 @@ function captureDetailed(
   readonly block: CapturedBlock;
   readonly files: ReadonlyMap<string, string>;
   readonly hashes: ReadonlyMap<string, string>;
+  readonly manifestLabel: string;
 } {
   const source = capture.open(rootPath, shipped).value;
+  const manifestLabel = `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`;
   let bytes = 0;
   const files = new Map<string, string>();
   const hashes = new Map<string, string>();
@@ -395,7 +439,7 @@ function captureDetailed(
   if (!checked.ok)
     throw new ForgeFailure(
       inputError(
-        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
+        manifestLabel,
         new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE).validate(
           "block.json",
           parsed.value,
@@ -414,16 +458,13 @@ function captureDetailed(
   );
   if (duplicate >= 0)
     throw new ForgeFailure(
-      inputError(
-        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
-        [
-          {
-            pointer: `/requires/${duplicate}/slot`,
-            keyword: "unique",
-            message: `duplicates slot "${manifest.requires![duplicate]!.slot}"`,
-          },
-        ],
-      ),
+      inputError(manifestLabel, [
+        {
+          pointer: `/requires/${duplicate}/slot`,
+          keyword: "unique",
+          message: `duplicates slot "${manifest.requires![duplicate]!.slot}"`,
+        },
+      ]),
     );
   const paths = new Set([
     manifest.entry,
@@ -461,6 +502,7 @@ function captureDetailed(
     ),
     files,
     hashes,
+    manifestLabel,
   };
 }
 
@@ -791,7 +833,7 @@ export function addBlock(
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
 ): { readonly block: CapturedBlock; readonly admitted: boolean } {
-  const block = captureBlock(root, capture, limits);
+  const block = captureInstalledBlock(root, capture, limits);
   try {
     trust.check(block.digest, []);
     return { block, admitted: true };

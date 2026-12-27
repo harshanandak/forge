@@ -377,6 +377,23 @@ test("write tools are unlisted and direct or catalog writes have no effect", asy
   });
 });
 
+test("serve does not list or run a foreground operation of an installed block", async () => {
+  await useHarness(undefined, async (h) => {
+    const device = await mint(h);
+    const names = (await toolList(h, device.token)).map((tool) => tool.name);
+    expect(names).not.toContain("vault_open");
+    const direct = await replyOf(
+      await mcp(h, device.token, callTool("vault_open", { folder: "notes" })),
+    );
+    expect(direct.error?.message).toBe("Unknown tool or invalid arguments");
+    const nested = await replyOf(
+      await catalog(h, device.token, "vault.open", { folder: "notes" }),
+    );
+    expect(nested.result?.isError).toBe(true);
+    expect(toolText(nested)).toContain("NOT_FOUND");
+  });
+});
+
 test("the compact read list is unchanged with zero, one and one hundred blocks", async () => {
   await useHarness(undefined, async (h) => {
     const device = await mint(h);
