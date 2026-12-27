@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/doctor.output.json",
+  "type": "object",
+  "required": ["checks", "otherMcpServers"],
+  "properties": {
+    "otherMcpServers": { "const": "Other MCP servers were not checked." },
+    "checks": {
+      "type": "object",
+      "required": ["mcp", "filesystems", "disk", "memory", "processes"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "enum": [
+              "pass",
+              "failed",
+              "not finished",
+              "not available on this system"
+            ]
+          },
+          "detail": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

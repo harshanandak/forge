@@ -100,6 +100,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "doctor.check",
+          "cli": "forge doctor",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "laws.check",
           "cli": "forge laws check",
           "mcp": { "exposure": "conditional", "name": "laws_check" }
