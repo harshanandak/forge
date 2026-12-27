@@ -22,7 +22,7 @@ import * as store from "./v3-store.ts";
 
 const MEMORY_KEY_CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
 const MEMORY_COLLECTIONS = ["memory"] as const;
-interface NumberedKey {
+export interface NumberedKey {
   readonly number: number;
   readonly key: string;
 }
@@ -57,7 +57,7 @@ function cachedMemoryKeys(
   return built;
 }
 
-const noteKeysDescOf = (image: store.V3Image) =>
+export const noteKeysDescOf = (image: store.V3Image) =>
   cachedMemoryKeys(image, "noteKeysDesc", () => {
     const keys: NumberedKey[] = [];
     for (const key of image.entries.memory.keys()) {
@@ -144,7 +144,7 @@ function indexFieldBigrams(
   }
 }
 
-function readCheckedNote(
+export function readCheckedNote(
   db: SqlDatabase,
   image: store.V3Image,
   key: string,

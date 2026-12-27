@@ -24,6 +24,8 @@ export async function excludeStore(
   root: string,
   port: ProcessPort,
   environment: Readonly<Record<string, string | undefined>>,
+  files: readonly string[] = STORE_FILES,
+  rules: readonly string[] = [`${STORE}*`],
 ): Promise<Warning | undefined> {
   if (nearestCheckoutRoot(root) === undefined) return undefined;
   const config = environment["XDG_CONFIG_HOME"];
@@ -47,9 +49,9 @@ export async function excludeStore(
     return result.stdout;
   }
   const ignored = async () =>
-    (await git(["check-ignore", "--no-index", "--", ...STORE_FILES], 1))
+    (await git(["check-ignore", "--no-index", "--", ...files], 1))
       .split(/\r?\n/)
-      .filter(Boolean).length === STORE_FILES.length;
+      .filter(Boolean).length === files.length;
   try {
     const layout = [
       "--is-inside-work-tree",
@@ -64,11 +66,11 @@ export async function excludeStore(
       if (!common || prefix === undefined || rest.join("") !== "")
         throw new Error("Git reported an unexpected layout");
       const folder = prefix.replace(/[\\*?[]/g, "\\$&");
-      await addRuleWhenFree(realpath(common), `/${folder}${STORE}*`);
+      for (const rule of rules)
+        await addRuleWhenFree(realpath(common), `/${folder}${rule}`);
       if (!(await ignored())) throw new Error("Another rule wins");
     }
-    if ((await git(["ls-files", "--", ...STORE_FILES])) === "")
-      return undefined;
+    if ((await git(["ls-files", "--", ...files])) === "") return undefined;
     return {
       code: "STORE_TRACKED",
       message: `Git already tracks the project store, so ignore rules do not apply to it. Run \`git rm --cached -- "${STORE}*"\` in the project folder, then commit.`,

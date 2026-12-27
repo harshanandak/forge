@@ -29,6 +29,19 @@ const rec = (v: unknown) =>
 const itemsOf = (page: unknown, key: string) =>
   Array.isArray(rec(page)?.[key]) ? (rec(page)![key] as unknown[]) : [];
 
+export function requirePreflightProject(
+  requested: string | undefined,
+  project: string,
+  id: string,
+): void {
+  if (requested !== undefined && requested !== project && requested !== id)
+    fail(
+      "WRONG_SCOPE",
+      `Requested project "${requested}" does not match bound project "${project}".`,
+      `Omit project or pass "${project}".`,
+    );
+}
+
 export function resolvePreflightProject(input: {
   readonly root: string;
   readonly manifestRoot: string;
@@ -53,16 +66,7 @@ export function resolvePreflightProject(input: {
       "Run forge project init to bind this workspace first.",
     );
   const project = bound.name ?? bound.id;
-  if (
-    input.requestedProject !== undefined &&
-    input.requestedProject !== project &&
-    input.requestedProject !== bound.id
-  )
-    fail(
-      "WRONG_SCOPE",
-      `Requested project "${input.requestedProject}" does not match bound project "${project}".`,
-      `Omit project or pass "${project}".`,
-    );
+  requirePreflightProject(input.requestedProject, project, bound.id);
   return { project, manifest: bound };
 }
 

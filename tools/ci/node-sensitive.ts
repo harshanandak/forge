@@ -1,6 +1,10 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/structure/block-package.integration.test.ts":
+    "Packs every optional block with Node and npm.",
+  "test/tools/check-block-package.integration.test.ts":
+    "Packs changed copies of the example block with Node and npm.",
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
   "test/assembly/status.integration.test.ts":
@@ -11,8 +15,12 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the built setup CLI with Node for skills and block admission.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
+  "test/assembly/mesh-identity.integration.test.ts":
+    "Races two Node processes to create one device key.",
   "test/assembly/mesh-exchange.integration.test.ts":
     "Checks verified data exchange and stream cleanup in a Node process.",
+  "test/assembly/mesh-node.integration.test.ts":
+    "Checks configured device routes and the loopback listener in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":

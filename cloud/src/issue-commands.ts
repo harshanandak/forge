@@ -288,7 +288,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
       "INPUT_INVALID",
       "context.project must be the admitted project, with no root",
     );
-  if (call.dryRun === true && op !== "lane.stop")
+  if (call.dryRun === true && op !== "lane.stop" && op !== "memory.add")
     throw fail("UNAVAILABLE", "this profile has no dry-run execution contract");
   const bound = bindContext(declarationOf(op)!, {
     ...rest,
