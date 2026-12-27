@@ -206,7 +206,13 @@ export function createArtifactStoreService(
       return found && { size: found.size };
     },
     async delete(key) {
-      return await open("write").delete(key).catch(translate);
+      const store = open("write");
+      try {
+        return await store.delete(key, checkActive);
+      } catch (error) {
+        checkActive();
+        return translate(error);
+      }
     },
   };
 }
