@@ -220,6 +220,7 @@ test("signed memory and decision approvals keep a signed audit reference", async
     }),
   );
   const mcp = createMcpHandlers(h.assembly.catalog, {}, localCall(h.assembly));
+  let signedRequest = "";
   for (const [op, id] of [
     ["memory_forget", note.id],
     ["decision_adopt", "ADR-001"],
@@ -230,6 +231,7 @@ test("signed memory and decision approvals keep a signed audit reference", async
     });
     if (!first) throw Error(op);
     const approval = await sign(first);
+    if (op === "memory_forget") signedRequest = approval.request;
     expect(await mcp.callTool(op, { id, approval })).toMatchObject({
       ok: true,
     });
@@ -237,7 +239,7 @@ test("signed memory and decision approvals keep a signed audit reference", async
   expect(done(await h.call("memory.show", { id: note.id }))).toMatchObject({
     approval: {
       by: "owner",
-      quote: { text: expect.stringContaining("Signed owner request") },
+      quote: { text: "Signed owner request " + signedRequest },
     },
   });
 }, 30000);
