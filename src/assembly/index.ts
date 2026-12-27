@@ -279,6 +279,9 @@ const loadSkills = lazy(() => import("./skills.ts"));
 const loadSkillManifests = lazy(() => import("./skill-manifests.ts"));
 const loadCloudAuthority = lazy(() => import("./cloud-authority.ts"));
 const loadCloudBinding = lazy(() => import("./cloud-binding.ts"));
+const loadArtifactStoreService = lazy(
+  () => import("./artifact-store-service.ts"),
+);
 const loadBlockReconcile = lazy(() => import("./block-reconcile.ts"));
 const loadBlockEnroll = lazy(() => import("./block-enroll.ts"));
 const loadStatus = lazy(() => import("./status.ts"));
@@ -5092,6 +5095,33 @@ async function assemble(
                       configured
                         ? (lease.value?.list("forge/check", prefix) ?? [])
                         : [],
+                  });
+                  continue;
+                }
+                if (
+                  interfaceSatisfies(
+                    "forge.artifact-store@1.0.0",
+                    binding.interface,
+                  )
+                ) {
+                  requireProjectContext(
+                    context,
+                    "The artifact store requires project context",
+                  );
+                  if (scope.processContainment === "strict") {
+                    const found = await providers.processPort.containment?.();
+                    strictFilesVerified ||= found?.available === true;
+                  }
+                  const { createArtifactStoreService } =
+                    await loadArtifactStoreService();
+                  clients[binding.slot] = createArtifactStoreService(scope, {
+                    deviceRoot,
+                    namespace: selectStateNamespace(
+                      current.blocks.get(instance)!,
+                      current.document.blocks[instance]!.source,
+                    ),
+                    project: readProjectManifest(manifestRoot)?.id,
+                    openFiles: () => providers.openFiles(scope),
                   });
                   continue;
                 }

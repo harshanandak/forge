@@ -238,6 +238,7 @@ export function folderArtifactStore(
           guard?.file(stage);
           if (options.signal?.aborted)
             throw new BlobError("BLOB_UPLOAD_INTERRUPTED");
+          options.beforePublish?.();
           try {
             publishExclusive(stage, path);
             return { ...result, created: true };

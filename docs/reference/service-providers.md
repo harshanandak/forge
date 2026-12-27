@@ -152,6 +152,33 @@ worktrees of one project on a device share the records. Writes need the operatio
 `<noun>:write` effect. They are not project writes, so a project connected to Forge
 cloud allows them; the records are never synced, enrolled or sent to a server.
 
+## Artifact store
+
+`forge.artifact-store@1` keeps copies of project files on this device. File bytes never pass through the block.
+Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
+
+| Method                                             | Returns                                            | Effects                              |
+| -------------------------------------------------- | -------------------------------------------------- | ------------------------------------ |
+| `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read` |
+| `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write` |
+| `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                |
+| `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`               |
+
+`key` is a lowercase version 4 UUID. `path` follows the `forge.files@1` rules: relative to the project, a regular file,
+no `..` and no links. Git's and Forge's own folders are refused. `getFile` only creates a new file, and a failed or
+cancelled copy leaves none. `maxBytes` can lower the 32 MiB cap but not raise it. `putFile` with an existing key returns
+`created: false` when the bytes match and refuses different bytes. Digests are `sha256:` plus lowercase hex.
+
+`putFile` checks text for secrets before it stores anything and refuses a match with `SECRET_FOUND`. Text it cannot
+check is refused too. An email address or phone number alone is stored with `personalData: true`. Text means valid
+UTF-8 without a NUL byte; anything else is stored unchecked with `scanned: false`. Checking 32 MiB of text took 4 to
+26 seconds in a local measurement, so give an operation that accepts full-size text a `timeoutMs` of 120000. When time
+runs out the call fails and stores nothing.
+
+Each block id sees only its own bytes in the current project. A missing key and a key that belongs to another block or
+project look the same. A project connected to Forge cloud works the same: the bytes stay on this device and nothing is
+sent. The store records no names: the block owns those.
+
 ## Verified receipts
 
 `forge.receipts@1` exposes only `get(id)` and `supersededBy(id)`, returning verified `{ id, status, subject, checked }` evidence (`checked` lists each check name with its status), or `undefined` when absent. `supersededBy(id)` returns the newest verified receipt that supersedes the given one for the same subject and a shared check (the check gate's newest-applicable rule), or `undefined` when none does. Damaged receipts are refused; the backing namespace and writes are never exposed.
