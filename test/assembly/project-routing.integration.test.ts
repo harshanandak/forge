@@ -287,15 +287,16 @@ for (const fault of ["config", "store"] as const) {
       if (refused.ok)
         throw new Error("Broken project unexpectedly accepted the write");
       const project = realpathSync.native(broken);
-      if (fault === "config") {
-        expect(refused.error.message).toContain(
-          `Project ${basename(project)}: .forge/config.yaml`,
+      expect(refused.error.message).toContain(
+        `Project ${basename(project)}: ${fault === "config" ? ".forge/config.yaml" : ""}`,
+      );
+      for (const spelling of [
+        project.replaceAll("\\", "/"),
+        project.replaceAll("/", "\\"),
+      ])
+        expect(JSON.stringify(refused.error)).not.toContain(
+          JSON.stringify(spelling).slice(1, -1),
         );
-        for (const spelling of [project, project.replaceAll("\\", "/")])
-          expect(JSON.stringify(refused.error)).not.toContain(
-            JSON.stringify(spelling).slice(1, -1),
-          );
-      } else expect(refused.error.message).toContain(project);
     } finally {
       removeQuietly(f.sandbox);
     }

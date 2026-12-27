@@ -4006,7 +4006,7 @@ async function assemble(
                   if (owner !== undefined && !existsSync(projectPath))
                     throw new StateUnavailable({
                       kind: "unavailable",
-                      reason: `Project ${stateRoot}: ${missingStore(projectPath) ?? `Missing Forge store at ${projectPath}. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
+                      reason: `Project ${basename(stateRoot)}: ${missingStore(".forge/state.sqlite") ?? `Missing Forge store at .forge/state.sqlite. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
                       remedy:
                         "Restore the project store before serving Board requests",
                     });
