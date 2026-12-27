@@ -16,6 +16,7 @@ import { blockCapture } from "../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import { captureBlock } from "../../src/core/catalog/index.ts";
+import * as publicRuntime from "../../src/assembly/runtime.ts";
 import type { BlockSource, ResultEnvelope } from "../../src/generated/types.ts";
 import {
   done,
@@ -403,6 +404,40 @@ test("block add checks both package pins exactly and removal stays available aft
     ).toBe("INPUT_CONFLICT");
     expect(code(await h.call("block.remove", { name: "greeter" }))).toBe("ok");
   });
+}, 10000);
+
+test("the public runtime API honours a package version pin", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-public-pin-"));
+  try {
+    const { folder, spec } = place(
+      root,
+      "package",
+      "greeter",
+      "acme/greeter",
+      "greeting",
+    );
+    writeFileSync(join(folder, "package.json"), '{"version":"1.2.3"}');
+    cpSync(join(folder, "forge.block.json"), join(folder, "block.json"));
+    const { Catalog, TrustStore: Trust, nodeFileCapture } = publicRuntime;
+    for (const block of [
+      publicRuntime.captureBlock(folder, nodeFileCapture),
+      publicRuntime.addBlock(folder, new Trust(), nodeFileCapture).block,
+    ]) {
+      const open = (version: string) => () =>
+        new Catalog(
+          {
+            schemaVersion: "forge.config/1",
+            blocks: { greeter: { source: { package: spec, version } } },
+          },
+          new Map([["greeter", block]]),
+          "1.0.0",
+        );
+      expect(open("1.2.3")).not.toThrow();
+      expect(open("1.2.4")).toThrow("is now 1.2.3");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }, 10000);
 
 test("a missing or unreadable package version matters only with a version pin", async () => {
