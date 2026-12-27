@@ -106,7 +106,7 @@ const broken = (): never =>
     "The other device sent data that does not match its description. The folder is unchanged.",
   );
 
-const sha256 = (bytes: Uint8Array) =>
+export const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
 async function download(

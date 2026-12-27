@@ -93,6 +93,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for the built agent configuration command.",
   "test/assembly/agent-config/rollback.integration.test.ts":
     "Launches selected Node for built agent configuration apply and direct rollback operation coverage.",
+  "test/assembly/agent-config/device-answer.integration.test.ts":
+    "Launches selected Node to pull the shared configuration over a real mesh session.",
   "test/assembly/agent-config/migrate.integration.test.ts":
     "Launches selected Node for direct agent configuration migrate operation coverage.",
   "test/assembly/agent-config/init.integration.test.ts":
