@@ -38,6 +38,7 @@ import {
 } from "../../generated/schemas.ts";
 import { digest, refuse } from "../trust/index.ts";
 import type { TrustStore } from "../trust/index.ts";
+import { requireDeviceFolderRules } from "./device-folder.ts";
 import { nounRefusal } from "../../contract/naming.ts";
 import {
   parseInterfaceVersionRef,
@@ -646,6 +647,7 @@ export class Catalog {
       if (instance.enabled === false) continue;
       const manifest = this.#blocks.get(name)?.manifest;
       if (manifest === undefined) continue;
+      requireDeviceFolderRules(manifest);
       if (
         manifest.forgeVersion !== undefined &&
         (forgeVersion === undefined ||

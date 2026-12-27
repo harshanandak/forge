@@ -44,6 +44,21 @@ the project's `.forge/cloud.json` binding last. It requires the `files:write` an
 effects on the current operation, follows the invocation's cancellation and deadline, and never returns the token.
 It sends no bearer token and follows no redirect. It also supplies `logout(input)`, which needs only `files:write`.
 
+## Device folder
+
+`forge.device-folder@1.0.0` is reserved for listing and reading files in one folder a person chose.
+Only core supplies it. Folder access is not available yet: `list()` and `read(name)` refuse with
+`UNAVAILABLE` and touch no file. They return no file names or text to the block.
+
+`block check`, `block admit` and assembly refuse a block that requires it unless all of these hold:
+
+- every operation sets `foregroundOnly: true`, `callers: ["human"]` and `context: device`;
+- the only effect in the block is `device-folder:read`, granted with `config grant`;
+- it requires no other service, provides no interface and sets no `retryKey`;
+- it declares no `distribution` and no `enforces`.
+
+Such a block cannot be enrolled in a cloud project.
+
 ## Process
 
 `forge.process@1` implements the existing `ProcessPort` unchanged and adds `cwd`, the

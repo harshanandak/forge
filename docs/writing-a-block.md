@@ -74,6 +74,9 @@ requires `e2ee`, and `state` requires `publish: true`. The declaration is a
 request only: it grants nothing, enables no sync and changes no runtime
 behaviour. Unknown fields, including any `rpc` declaration, are refused.
 
+A block that requires `forge.device-folder@1` must follow
+[stricter rules](reference/service-providers.md#device-folder) in every operation.
+
 For device-only records, declare `context: device` on the operation and obtain
 `forge.state@1` from core. That capability writes the device store. In Forge
 0.0.1, a project connected to Forge cloud refuses unsupported local project-state writes,

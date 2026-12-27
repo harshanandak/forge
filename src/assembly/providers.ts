@@ -37,6 +37,10 @@ import type {
   SpawnOptions,
 } from "../ports/process.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
+import {
+  DEVICE_FOLDER,
+  DEVICE_FOLDER_EFFECT,
+} from "../core/catalog/device-folder.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
@@ -312,6 +316,7 @@ export const ASSEMBLY_PROVIDES: readonly string[] = [
   "forge.project-state@2.0.0",
   "forge.receipts@1.0.0",
   "forge.memory-search@1.0.0",
+  DEVICE_FOLDER,
 ];
 export function assemblyProvides(required: string): boolean {
   return ASSEMBLY_PROVIDES.some((provided) =>
@@ -329,6 +334,30 @@ function active(scope: ServiceScope): void {
     refuse("SERVICE_EXPIRED", "Invocation was cancelled");
   if (timeLeft(scope) <= 0)
     refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
+}
+
+export interface DeviceFolderService {
+  list(): Promise<void>;
+  read(name: string): Promise<void>;
+}
+
+export function createDeviceFolderService(
+  scope: ServiceScope,
+): DeviceFolderService {
+  const unavailable = () =>
+    Promise.resolve().then(() => {
+      active(scope);
+      if (!scope.effects.includes(DEVICE_FOLDER_EFFECT))
+        refuse(
+          "EFFECT_UNDECLARED",
+          `Folder access requires ${DEVICE_FOLDER_EFFECT} on this operation`,
+        );
+      refuse(
+        "UNAVAILABLE",
+        "Folder access is not available in this version of Forge.",
+      );
+    });
+  return { list: unavailable, read: unavailable };
 }
 
 /** The runtime also wraps this capability, drains pending calls and revokes cached methods. */
