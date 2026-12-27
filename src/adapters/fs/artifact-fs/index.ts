@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   BlobError,
   checkedBody,
@@ -25,6 +26,14 @@ import {
   writeAllSync,
 } from "../durable-io.ts";
 
+export interface ArtifactFolderGuard {
+  directory(path: string, created: boolean): void;
+  file(path: string): void;
+}
+
+const publishChecks = 20;
+const publishCheckDelayMs = 5;
+
 function unavailable(): never {
   throw new BlobError("BLOB_UNAVAILABLE");
 }
@@ -39,11 +48,13 @@ function directory(
   return info;
 }
 
-function privateFolder(root: string) {
+function privateFolder(root: string, guard?: ArtifactFolderGuard) {
   directory(dirname(root));
+  let created = false;
   if (!entryIdentity(root)) {
     try {
       createPrivateDirectory(root);
+      created = true;
     } catch (error) {
       if (errorCode(error) !== "EEXIST") throw error;
     }
@@ -55,6 +66,7 @@ function privateFolder(root: string) {
       (info.mode & 0o077n) !== 0n)
   )
     unavailable();
+  guard?.directory(root, created);
   return info;
 }
 
@@ -77,7 +89,14 @@ function singleEntry(
   return current?.nlink === 1n && sameFile(current, info);
 }
 
-function trusted(path: string) {
+async function publicationSettled(path: string) {
+  for (let check = 0; check < publishChecks; check++) {
+    if (entryIdentity(path)?.nlink !== 2n) return;
+    await delay(publishCheckDelayMs);
+  }
+}
+
+function trusted(path: string, guard?: ArtifactFolderGuard) {
   const info = entryIdentity(path);
   if (!info) throw new BlobError("BLOB_MISSING");
   if (
@@ -87,11 +106,12 @@ function trusted(path: string) {
     (process.platform !== "win32" && (info.mode & 0o077n) !== 0n)
   )
     unavailable();
+  guard?.file(path);
   return info;
 }
 
-function read(path: string, options: ReadOptions) {
-  const info = trusted(path);
+function read(path: string, options: ReadOptions, guard?: ArtifactFolderGuard) {
+  const info = trusted(path, guard);
   checkRead(Number(info.size), options);
   return readSameBytes(path, info);
 }
@@ -99,8 +119,9 @@ function read(path: string, options: ReadOptions) {
 export function folderArtifactStore(
   folder: string,
   platform: NodeJS.Platform = process.platform,
+  guard?: ArtifactFolderGuard,
 ): ArtifactStore {
-  if (process.platform === "win32" || platform === "win32") {
+  if (!guard && (process.platform === "win32" || platform === "win32")) {
     const refuse = () =>
       Promise.reject<never>(new BlobError("BLOB_UNAVAILABLE"));
     return {
@@ -123,12 +144,13 @@ export function folderArtifactStore(
         directory(dirname(root));
         if (!entryIdentity(root)) return missing();
       }
-      const info = privateFolder(root);
+      const path = join(root, key);
+      if (guard) await publicationSettled(path);
+      const info = privateFolder(root, guard);
       const verify = () => {
         if (!sameFile(info, directory(root))) unavailable();
       };
-
-      return await operation(join(root, key), verify);
+      return await operation(path, verify);
     } catch (error) {
       if (error instanceof BlobError) throw error;
       unavailable();
@@ -140,7 +162,7 @@ export function folderArtifactStore(
       () => undefined,
       (path) => {
         try {
-          return { key, size: Number(trusted(path).size) };
+          return { key, size: Number(trusted(path, guard).size) };
         } catch (error) {
           if (error instanceof BlobError && error.code === "BLOB_MISSING")
             return undefined;
@@ -175,6 +197,7 @@ export function folderArtifactStore(
             });
           });
           verifyStage();
+          guard?.file(stage);
           if (options.signal?.aborted)
             throw new BlobError("BLOB_UPLOAD_INTERRUPTED");
           try {
@@ -182,7 +205,9 @@ export function folderArtifactStore(
             return { ...result, created: true };
           } catch (error) {
             if (errorCode(error) !== "EEXIST") throw error;
-            if (trusted(path).size !== BigInt(result.size))
+            if (guard) await publicationSettled(path);
+            verify();
+            if (trusted(path, guard).size !== BigInt(result.size))
               throw new BlobError("BLOB_DIGEST_MISMATCH");
             checkedBody(read(path, options), options);
             return { ...result, created: false };
@@ -206,7 +231,7 @@ export function folderArtifactStore(
         () => {
           throw new BlobError("BLOB_MISSING");
         },
-        (path) => checkedBody(read(path, options), options),
+        (path) => checkedBody(read(path, options, guard), options),
       );
     },
     delete(key) {
@@ -215,7 +240,7 @@ export function folderArtifactStore(
         () => false,
         (path) => {
           try {
-            trusted(path);
+            trusted(path, guard);
             removeDurable(path);
             return true;
           } catch (error) {
