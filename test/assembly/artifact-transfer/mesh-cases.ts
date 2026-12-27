@@ -8,11 +8,13 @@ import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
 import { answerArtifactRequests } from "../../../src/assembly/artifact-transfer/answer.ts";
 import { fetchArtifact } from "../../../src/assembly/artifact-transfer/fetch.ts";
 import { ARTIFACT_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
+import { createArtifactOffers } from "../../../src/assembly/artifact-transfer/offers.ts";
 import {
   acceptMeshExchange,
   createMeshExchange,
 } from "../../../src/assembly/mesh-exchange.ts";
 import { openMesh } from "../../../src/assembly/node-mesh.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { digest } from "../../../src/core/trust/index.ts";
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), "transfer-")));
@@ -40,14 +42,13 @@ const options = { maxBytes: ARTIFACT_BYTES, expectedDigest: asked.digest };
 const key = randomUUID();
 await holder.put(key, bytes, options);
 
-const allowed = new Set(["laptop"]);
-const answer = answerArtifactRequests((request, nodeId) =>
-  Promise.resolve(
-    allowed.has(nodeId) && request.digest === asked.digest
-      ? { store: holder, key }
-      : undefined,
-  ),
+const offers = createArtifactOffers(
+  LocalState.deviceRecords(join(base, "records")),
+  () => holder,
 );
+const mine = offers.forBlock(asked, signal);
+await mine.offer(asked.digest, key, ["laptop"]);
+const answer = answerArtifactRequests(offers.lookup);
 
 async function download(onPiece: (count: number, cut: () => void) => unknown) {
   const [near, far] = duplexPair();
@@ -110,15 +111,15 @@ assert(bytes.equals(body));
 assert.deepEqual(received(), [whole.key]);
 
 let pieces = 0;
-const withdrawn = await download((count) => {
+const withdrawn = await download(async (count) => {
   pieces = count;
-  if (count === 5) allowed.clear();
+  if (count === 5) await mine.withdraw(asked.digest, "laptop");
 });
 assert.match(outcome(withdrawn), /does not offer this artifact/);
 assert.equal(pieces, 5);
 assert.deepEqual(received(), [whole.key]);
 
-allowed.add("laptop");
+await mine.offer(asked.digest, key, ["laptop"]);
 const lost = await download((count, cut) => count === 5 && cut());
 assert.match(outcome(lost), /connection to the other device was lost/);
 assert.deepEqual(received(), [whole.key]);
