@@ -236,6 +236,15 @@ function accountGuard(launcher, { repo, layout, runAs }, findings) {
   }
 }
 
+function tryReclaimScratch(repo) {
+  try {
+    withScratch([repo]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function seal(manifest) {
   const home = process.env.HOME;
   if (process.platform !== "linux" || !absolutePath(home))
@@ -252,9 +261,7 @@ function seal(manifest) {
       "SANDBOX_PREREQUISITE_MISSING",
       "Git 2.42 or newer is required",
     );
-  try {
-    withScratch([manifest.repo.dir]);
-  } catch {}
+  tryReclaimScratch(manifest.repo.dir);
 
   const findings = [];
   const preflight = () => {
