@@ -5,7 +5,11 @@ import { renamedOperation } from "../contract/mcp.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
 import type { TrustRecord } from "../core/trust/index.ts";
-import type { BlockInstance, BlockSource } from "../generated/types.ts";
+import type {
+  BlockInstance,
+  BlockSource,
+  ForgeError,
+} from "../generated/types.ts";
 import { isPackageName } from "./capture.ts";
 import type { UnavailableBlock } from "./index.ts";
 import { selectStateNamespace, writesProjectState } from "./state-namespace.ts";
@@ -63,6 +67,10 @@ export interface ReconcileInput {
   readonly approvedDigests: (blockId: string) => readonly string[];
   readonly cloudBound: boolean;
   readonly storageApproved: (namespace: string) => boolean;
+  readonly sourceConflict?: (
+    block: CapturedBlock,
+    source: BlockSource,
+  ) => ForgeError | undefined;
 }
 
 const OUTSIDE_PROJECT = "[outside project]";
@@ -194,14 +202,16 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
           .flatMap(([, operation]) => operation.effects),
       );
       const grantable = missingEffects.filter((effect) => usable.has(effect));
-      const status: ReconcileStatus = !admitted
+      const conflict = input.sourceConflict?.(captured, instance.source);
+      const approved = admitted && conflict === undefined;
+      const status: ReconcileStatus = !approved
         ? "admission_required"
         : grantable.length > 0
           ? "grants_required"
           : blocked.length > 0
             ? "cloud_unsupported"
             : "ready";
-      const next = approvalCommands(captured.digest, admitted, grantable);
+      const next = approvalCommands(captured.digest, approved, grantable);
       const admittedBefore =
         next.length > 0 ? earlierAdmissions(captured, input) : [];
       blocks.push({
@@ -215,9 +225,11 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
         ...(admittedBefore.length > 0 && { admittedBefore }),
         next,
         ...(captured.manifest.distribution?.state?.scope === "project" && {
-          storageApproved: input.storageApproved(
-            selectStateNamespace(captured, instance.source),
-          ),
+          storageApproved:
+            conflict === undefined &&
+            input.storageApproved(
+              selectStateNamespace(captured, instance.source),
+            ),
         }),
         ...(blocked.length > 0
           ? {
@@ -227,6 +239,7 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
                 .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
             }
           : {}),
+        ...(conflict && { reason: `${conflict.message} ${conflict.repair}` }),
       });
       continue;
     }

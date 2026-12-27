@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import { reportFixture } from "../blocks/report/fixtures.ts";
 import { publishAs } from "../support/shipped-blocks.ts";
 
@@ -765,7 +766,10 @@ async function openCustomBlock(
 ) {
   const root = join(sandbox, `${name}-${cloud ? "cloud" : "local"}`);
   if (cloud) bindCloudProject(root);
-  else mkdirSync(join(root, ".forge"), { recursive: true });
+  else {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    initProjectManifest(root);
+  }
   writeCustomBlock(join(root, "blocks", name), {
     id: `example.org/${name}`,
     op: `${name}.save`,

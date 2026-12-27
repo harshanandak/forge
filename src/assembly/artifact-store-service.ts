@@ -92,6 +92,7 @@ interface Owner {
   readonly state: DeviceRecords;
   readonly running?: RunningBlock;
   readonly connect?: DeviceConnection | undefined;
+  readonly checkSource?: (write: boolean) => Promise<void>;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
 
@@ -221,10 +222,22 @@ export function createArtifactStoreService(
       refuse("CONTEXT_MISSING", "The artifact store needs a Forge project");
     return { namespace, project };
   };
-  const open = (access: "read" | "write") =>
-    blockArtifactStore(deviceRoot, allow(`artifact-store:${access}`));
+  const checked = async (effect: string, write: boolean) => {
+    const target = allow(effect);
+    if (owner.checkSource) {
+      await owner.checkSource(write);
+      checkActive();
+    }
+    return target;
+  };
+  const open = async (access: "read" | "write") =>
+    blockArtifactStore(
+      deviceRoot,
+      await checked(`artifact-store:${access}`, access === "write"),
+    );
   const withOffers = async <T>(
     effect: string,
+    write: boolean,
     use: (offers: BlockOffers) => Promise<T>,
     changed: () => boolean = () => false,
   ): Promise<T> => {
@@ -232,7 +245,7 @@ export function createArtifactStoreService(
     try {
       return await use(
         offers.forBlock(
-          allow(effect),
+          await checked(effect, write),
           scope.signal,
           owner.running && offerSource(owner.running),
         ),
@@ -273,7 +286,7 @@ export function createArtifactStoreService(
   };
   return {
     async putFile(key, path, limits) {
-      const store = open("write");
+      const store = await open("write");
       return await withFiles(async (files) => {
         const maxBytes = capped(limits);
         const bytes = files.read(path, maxBytes);
@@ -291,7 +304,7 @@ export function createArtifactStoreService(
       });
     },
     async getFile(key, path, limits) {
-      const store = open("read");
+      const store = await open("read");
       const { expectedDigest } = limits;
       if (!/^sha256:[a-f0-9]{64}$/.test(expectedDigest))
         refuse("INPUT_INVALID", "An artifact copy needs its sha256 digest");
@@ -304,11 +317,11 @@ export function createArtifactStoreService(
       });
     },
     async stat(key) {
-      const found = await open("read").stat(key).catch(translate);
+      const found = await (await open("read")).stat(key).catch(translate);
       return found && { size: found.size };
     },
     async delete(key) {
-      const store = open("write");
+      const store = await open("write");
       let started = false;
       const start = () => {
         if (!started) checkActive();
@@ -316,6 +329,7 @@ export function createArtifactStoreService(
       };
       return await withOffers(
         "artifact-store:write",
+        true,
         (offers) =>
           offers.whileHeld(async (withdrawKey) => {
             const withdrew = withdrawKey(key, start);
@@ -336,24 +350,24 @@ export function createArtifactStoreService(
       );
     },
     async offer(key, digest, devices) {
-      return await withOffers(SHARE_EFFECT, async (offers) => {
+      return await withOffers(SHARE_EFFECT, true, async (offers) => {
         return shared(await offers.offer(digest, key, devices));
       });
     },
     async withdraw(digest, device) {
-      return await withOffers(SHARE_EFFECT, (offers) =>
+      return await withOffers(SHARE_EFFECT, true, (offers) =>
         offers.withdraw(digest, device),
       );
     },
     async offers() {
-      return await withOffers(SHARE_EFFECT, async (offers) =>
+      return await withOffers(SHARE_EFFECT, false, async (offers) =>
         (await offers.list()).map(shared),
       );
     },
     async fetch(key, digest, device, { maxBytes }) {
       const { connect } = owner;
       const asked = allow(FETCH_EFFECT);
-      const store = open("write");
+      const store = await open("write");
       if (!connect)
         refuse(
           "UNAVAILABLE",

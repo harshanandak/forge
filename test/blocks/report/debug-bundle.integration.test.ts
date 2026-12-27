@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { initProjectManifest } from "../../../src/assembly/project-manifest.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { recordOccurrence } from "../../../src/blocks/report/store.ts";
 import { jsonEqual } from "../../../src/contract/schema.ts";
@@ -324,6 +325,7 @@ test("R2 an admitted report copy cannot read or overwrite a renamed built-in's l
     },
     probe: { source: { path: "./probe" }, rename: { report: "probe" } },
   });
+  initProjectManifest(f.root);
   await f.withAssembly(async ({ call, cli }) => {
     const { digest, blockId } = ok(
       await call("block.add", { path: "./probe" }),

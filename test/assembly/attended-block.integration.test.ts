@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createForgeEngine } from "../../src/assembly/engine.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { relay } from "../fixtures/owner-approval.ts";
@@ -112,6 +113,7 @@ async function fixture(trust: "none" | "admitted" | "granted") {
     join(root, ".forge/config.yaml"),
     "schemaVersion: forge.config/1\nblocks: {}\n",
   );
+  initProjectManifest(root);
   writeBlock(root);
   const env = Object.fromEntries(
     Object.entries({

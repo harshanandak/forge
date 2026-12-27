@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { initProjectManifest } from "../../src/assembly/project-manifest.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import {
   done,
@@ -110,6 +111,8 @@ const inspect = async (h: Harness, input: object = {}) =>
 for (const version of [1, 2])
   test(`report copies scope device, project and peer state over v${version}`, async () => {
     const h = await openHarness([]);
+    mkdirSync(join(h.root, ".forge"), { recursive: true });
+    initProjectManifest(h.root);
     try {
       await seed(LocalState.deviceRecords(h.deviceRoot));
       stage(h.root, version);
