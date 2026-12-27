@@ -11,6 +11,10 @@ for (const [name, file] of [
     "one block's offer reaches the same block on another device until it is withdrawn, and another block cannot touch it",
     "./service-cases.ts",
   ],
+  [
+    "a download stops at the next piece when the grant, the block, its version or the device changes, and other offers go on",
+    "./revocation-cases.ts",
+  ],
 ] as const)
   test(
     name,

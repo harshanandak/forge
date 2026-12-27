@@ -17,6 +17,8 @@ export function digest(value: string | Uint8Array): string {
   return `sha256:${createHash("sha256").update(value).digest("hex")}`;
 }
 
+export const TRUST_NAMESPACE = "forge/core-trust";
+
 export interface TrustRecord {
   readonly admitted: boolean;
   readonly effects: readonly string[];

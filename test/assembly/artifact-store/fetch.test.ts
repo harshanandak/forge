@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,10 +15,16 @@ import {
   ARTIFACT_BYTES,
   writeRequest,
 } from "../../../src/assembly/artifact-transfer/format.ts";
+import { offerSource } from "../../../src/assembly/artifact-transfer/approval.ts";
 import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { digest } from "../../../src/core/trust/index.ts";
+import {
+  setGrant,
+  sharingGrant,
+  sharingProject,
+} from "../../fixtures/sharing-project.ts";
 
 const effects = [FETCH_EFFECT, "artifact-store:write"];
 const mine = { namespace: "example.org/one", project: randomUUID() };
@@ -26,7 +32,8 @@ const bytes = Buffer.from("mail someone@example.com");
 const of = digest(bytes);
 const limits = { maxBytes: 100 };
 const { signal } = new AbortController();
-const laptop = { nodeId: "laptop", role: "worker" } as const;
+const { publicKey } = generateKeyPairSync("ed25519");
+const laptop = { nodeId: "laptop", role: "worker", publicKey } as const;
 let base: string;
 let deviceRoot: string;
 let state: LocalState;
@@ -275,8 +282,13 @@ test("a process has one answerer, which refuses everything but artifact requests
     const key = randomUUID();
     const store = blockArtifactStore(deviceRoot, mine);
     await store.put(key, bytes, { ...limits, expectedDigest: of });
+    const publicKeyPem = publicKey.export({ format: "pem", type: "spki" });
+    const peers = [{ nodeId: "laptop", role: "worker", publicKeyPem }];
+    writeMeshNodeConfig(deviceRoot, { v: 1, peers });
+    const shared = sharingProject(join(base, "project"), mine);
+    await setGrant(deviceRoot, shared.digest(), sharingGrant);
     await deviceArtifactOffers(deviceRoot, state)
-      .forBlock(mine, signal)
+      .forBlock(mine, signal, offerSource(shared.running))
       .offer(of, key, ["laptop"]);
     const good = writeRequest({ ...mine, digest: of }, 0);
     const reply = await requests.handle(good, laptop, signal);
