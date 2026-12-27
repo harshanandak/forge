@@ -18,7 +18,10 @@ import {
 // (.forge/cloud.json) holds no secret; it is written only after the credential has read back.
 import { randomBytes } from "node:crypto";
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
-import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
+import {
+  createDeviceFiles,
+  type DeviceFileChecks,
+} from "../adapters/fs/device-identity.ts";
 import {
   isPrivateOriginHost,
   isTrailingDotStoredOrigin,
@@ -161,10 +164,6 @@ export interface CredentialStoreOptions {
   readonly attempts?: number;
   readonly handles?: ForgeHandleStore | Unavailable;
 }
-type PrivateChecks = {
-  directory(path: string, created?: boolean): void;
-  file(path: string): void;
-};
 
 const DAY_MS = 86_400_000;
 const FILE_LIMIT = 1_048_576;
@@ -252,7 +251,7 @@ const keyOf = (key: CredentialKey): string =>
 /** The home's cloud folder as private device files, with the host's native checks on Windows. */
 export function openCloudFiles(
   home: PrivateLocation | undefined,
-  security?: PrivateChecks,
+  security?: DeviceFileChecks,
   /** Inspection only: the folder is verified, never rewritten. `native` stands in for the Windows calls. */
   inspect?: { readonly native?: (() => PrivateFiles) | undefined },
 ): DeviceFiles {
@@ -268,10 +267,14 @@ export function openCloudFiles(
     requireOwner: true,
     ...(inspect === undefined ? {} : { protectDirectories: false }),
   };
-  const host: PrivateChecks | undefined =
+  const host: DeviceFileChecks | undefined =
     security ??
     (process.platform === "win32" || inspect?.native !== undefined
       ? {
+          parent(path, childExists) {
+            guard ??= privateFileGuard(native(), options);
+            return guard.parent(path, childExists);
+          },
           directory(path, created) {
             guard ??= privateFileGuard(native(), options);
             guard.directory(path, created);

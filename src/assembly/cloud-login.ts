@@ -22,7 +22,10 @@ import {
 // to the cloud. The forge/cloud block declares the operation; this is the service it calls.
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
-import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import {
+  nodeDeviceIdentity,
+  type DeviceFileChecks,
+} from "../adapters/fs/device-identity.ts";
 import {
   createCloudHttp,
   validateOrigin,
@@ -102,10 +105,7 @@ export interface CloudLoginDeps {
   /** Progress lines; the default writes to stderr. */
   readonly progress?: (line: string) => void;
   /** Private-file checks for the credential folder; the host default is used when left out. */
-  readonly security?: {
-    directory(path: string, created?: boolean): void;
-    file(path: string): void;
-  };
+  readonly security?: DeviceFileChecks;
   readonly process?: ProcessPort;
   readonly handles?: ForgeHandleStore | Unavailable;
   readonly handoff?: ProcessHandoffPort;

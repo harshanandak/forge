@@ -713,6 +713,10 @@ export function createAssemblyProviders(
         home,
         process.platform === "win32"
           ? {
+              parent(path, childExists) {
+                security ??= privateFileGuard(windowsPrivateFiles());
+                return security.parent(path, childExists);
+              },
               directory(path, created) {
                 security ??= privateFileGuard(windowsPrivateFiles());
                 security.directory(path, created);
