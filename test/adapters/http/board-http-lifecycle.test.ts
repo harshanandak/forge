@@ -28,9 +28,8 @@ type Listen = (
   },
 ) => Promise<Managed>;
 
-const listenManaged = (
-  board as unknown as { listenBoardHttpManaged: Listen }
-).listenBoardHttpManaged;
+const listenManaged = (board as unknown as { listenBoardHttpManaged: Listen })
+  .listenBoardHttpManaged;
 
 const ok: BoardHttpResponse = { status: 200, body: { ok: true } };
 

@@ -139,10 +139,7 @@ export const listenBoardHttpManaged: ManagedBoardHttpListener = (
         const refusal = beforeBody?.(input.method ?? "", path, headers);
         if (refusal) return reply(output, refusal);
         if (Number(input.headers["content-length"]) > bodyLimit)
-          return reply(
-            output,
-            rejection(413, "too_large", "Body too large."),
-          );
+          return reply(output, rejection(413, "too_large", "Body too large."));
         if (expectation === "unsupported")
           return reply(
             output,
@@ -152,10 +149,7 @@ export const listenBoardHttpManaged: ManagedBoardHttpListener = (
         const body = await readBody(input);
         if (socket.destroyed || signal.aborted) return;
         if (!body)
-          return reply(
-            output,
-            rejection(413, "too_large", "Body too large."),
-          );
+          return reply(output, rejection(413, "too_large", "Body too large."));
         const result = await route({
           method: input.method ?? "",
           target,
