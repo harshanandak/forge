@@ -220,6 +220,24 @@ export async function migrateCloudToServe(
       rememberedPin = journal.envelopeDigest;
       promoted = journal;
     }
+    const sourceRestore = await call(input.source, "restore/verify", "GET")
+      .then(valueOf)
+      .catch((error: unknown) => {
+        if (
+          inputConflict(error) &&
+          error.error.message ===
+            "Restore verification reads only an activated restore before promotion"
+        )
+          return undefined;
+        throw error;
+      });
+    if (digest(sourceRestore?.envelopeDigest))
+      throw conflict(
+        "The source project is an activated restore awaiting promotion.",
+        "Finish promoting the source project before retrying the migration.",
+      );
+    if (sourceRestore !== undefined && sourceRestore.activated !== false)
+      throw unavailable("The source restore state was invalid");
     sourceHeld = true;
     const held = valueOf(
       await call(
