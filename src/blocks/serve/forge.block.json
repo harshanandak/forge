@@ -55,6 +55,42 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.device-requests": {
+      "cli": "serve.device.requests",
+      "input": "schemas/device-requests-input.json",
+      "output": "schemas/device-requests-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-approve": {
+      "cli": "serve.device.approve",
+      "input": "schemas/device-approve-input.json",
+      "output": "schemas/device-approve-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-deny": {
+      "cli": "serve.device.deny",
+      "input": "schemas/device-deny-input.json",
+      "output": "schemas/device-deny-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.backup": {
       "cli": "serve.backup",
       "input": "schemas/backup-input.json",

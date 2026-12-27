@@ -39,7 +39,9 @@ import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
 import { remoteHold } from "./remote-hold.ts";
 import {
+  connectionRoot,
   createRemote,
+  keepAddressPrivate,
   readSecretFile,
   type ProcessIdentity,
 } from "./remote-connect.ts";
@@ -49,12 +51,12 @@ import type {
   CloudLogoutResult,
 } from "../ports/cloud-login.ts";
 import {
+  bindingFor,
   checkBindingBytes,
   openCloudFiles,
   parseDeviceCredential,
   parseFanoutCredential,
-  readBinding,
-  readBindingSnapshot,
+  readRemovableBinding,
   removeBinding,
   resolveTarget,
   writeBinding,
@@ -358,7 +360,7 @@ async function login(
   const target = resolveTarget(
     asked,
     manifest.id,
-    readBinding(deps.root),
+    bindingFor(deps.root, asked.origin),
     store.associations(manifest.id),
   );
   const hostPin = store.hostPin?.(target);
@@ -447,6 +449,8 @@ async function login(
     identity: manifest.id,
     ...target,
   } as const;
+  for (const line of await keepAddressPrivate(deps, target.origin))
+    progress(line);
   const authority = await openAuthorityLock(deps.root);
   let binding: CloudLoginResult["binding"];
   let finalPinCheck: PinCheckResult | undefined;
@@ -468,7 +472,8 @@ async function login(
               "The project identity changed during login.",
               "INPUT_CONFLICT",
             );
-          resolveTarget(target, manifest.id, readBinding(deps.root), []);
+          const agreed = bindingFor(deps.root, target.origin);
+          resolveTarget(target, manifest.id, agreed, []);
         }),
       undefined,
       given.acceptHostChange,
@@ -563,7 +568,7 @@ async function logout(
     if (deps.signal.aborted) throw cancelled("logout");
   };
   checkActive();
-  const snapshot = readBindingSnapshot(deps.root);
+  const snapshot = readRemovableBinding(deps.root);
   if (snapshot === undefined)
     return { status: "not-bound", tokenRevoked: false };
   const { binding, bytes } = snapshot;
@@ -578,7 +583,7 @@ async function logout(
     });
   if (binding.identity !== manifest.id)
     throw failed(
-      ".forge/cloud.json belongs to a different project identity",
+      `${snapshot.path} belongs to a different project identity`,
       "INPUT_CONFLICT",
     );
   const store = cloudCredentialStoreFor(
@@ -613,12 +618,13 @@ function logoutBindingStep(tokenId: string | undefined, run: () => void): void {
 /** The login service one invocation gets. */
 export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
   const remote = createRemote(deps);
+  const bound = () => ({ ...deps, root: connectionRoot(deps.root) });
   return {
     login: (input) => login(deps, input),
-    logout: (input) => logout(deps, input),
+    logout: async (input) => logout(bound(), input),
     remoteConnect: (input) => remote.connect(input),
-    remoteStatus: (input) => remote.status(input),
-    remoteDisconnect: (input) => remote.disconnect(input),
+    remoteStatus: async (input) => createRemote(bound()).status(input),
+    remoteDisconnect: async (input) => createRemote(bound()).disconnect(input),
     remoteAdmin: (route, input) => remoteAdmin(route, input, deps),
     remoteHold: (input) =>
       remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),

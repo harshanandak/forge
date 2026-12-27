@@ -331,7 +331,7 @@ class Host {
       mint,
       attempt,
       sshLog,
-      binding: join(root, ".forge", "cloud.json"),
+      binding: join(root, ".forge", "local.json"),
       credentials: join(env.FORGE_DEVICE_ROOT, "cloud", "credentials.json"),
       filesHolding: (text: string) =>
         [root, join(this.dir, home), env.FORGE_DEVICE_ROOT].flatMap((base) =>

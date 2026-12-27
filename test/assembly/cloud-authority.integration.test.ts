@@ -53,6 +53,7 @@ import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
 import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
 import { LocalState } from "../../src/assembly/state.ts";
+import { packProjectPreflight } from "../../src/blocks/work/project-preflight.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { evidenceInput } from "../blocks/work/lane-evidence-fixture.ts";
 import { escapeDisplayText } from "../../src/contract/display-text.ts";
@@ -301,6 +302,7 @@ const WRITES = [
 const SERVED = [
   ...READS,
   ...WRITES,
+  "issue.preflight",
   "lane.stop",
   "lane.control",
   "lane.resume",
@@ -1062,7 +1064,7 @@ test("a bound project's issue show is answered by the cloud with the stored toke
     expect(body).toMatchObject({ context: { device: { id: "dev-1" } } });
   }));
 
-test("the routing decision serves show, list, ready, blocked, stale, comments, links, create, comment, update, dep, link, close, claim, renew and release, refuses every other operation of the work block by name, and leaves other blocks local", () => {
+test("the routing decision serves show, list, preflight, ready, blocked, stale, comments, links, create, comment, update, dep, link, close, claim, renew and release, refuses every other operation of the work block by name, and leaves other blocks local", () => {
   // The refused set is exactly the manifest minus the served list: a served name the manifest does not declare would hide here.
   for (const op of SERVED) expect(MANIFEST_OPS).toContain(op);
   expect(DECLARED).toHaveLength(
@@ -5543,18 +5545,130 @@ const WORK_MEMORY = JSON.stringify({
     memory: { source: { builtin: "forge/memory" } },
   },
 });
-test("issue.preflight through the catalog refuses on a bound project before nested reads", () =>
+const SERVER_PACKET = (() => {
+  const packed = packProjectPreflight({
+    project: fx.PROJECT,
+    incarnation: "server-incarnation",
+    visibility: "cloud",
+    decisions: [
+      {
+        id: "ADR-001",
+        revision: 2,
+        status: "adopted",
+        title: "Server decision",
+        summary: "Server decision",
+        updatedAt: iso(NOW),
+      },
+    ],
+    notes: [],
+    priorities: [],
+    doc_drift: [],
+    mandatoryRules: [],
+  });
+  if (!packed.ok) throw new Error(packed.refusal.message);
+  return packed.packet;
+})();
+for (const [blocks, config] of [
+  ["work and memory", WORK_MEMORY],
+  ["work only", WORK],
+] as const)
+  for (const input of [{}, { project: fx.PROJECT }, { project: fx.PROJECT_ID }])
+    test(`issue.preflight with ${JSON.stringify(input)} on a bound project with ${blocks} returns the server packet unchanged from one request`, () =>
+      using(
+        { config, steps: [() => answer(SERVER_PACKET, "issue.preflight")] },
+        async (r) => {
+          const result = await r.assembly.catalog.invoke(
+            r.request("issue.preflight", input),
+          );
+          expect(result).toEqual({
+            ok: true,
+            op: "issue.preflight",
+            status: "OK",
+            result: SERVER_PACKET,
+            warnings: [],
+          });
+          expect(r.net.calls.map(({ body }) => body)).toMatchObject([
+            { requestId: "r-1", op: "issue.preflight" },
+          ]);
+          expect((r.net.calls[0]!.body as { input: unknown }).input).toEqual(
+            {},
+          );
+        },
+      ));
+test("issue.preflight for another project is WRONG_SCOPE on a bound project before any request", () =>
   using({ config: WORK_MEMORY }, async (r) => {
-    const result = await r.assembly.catalog.invoke(
-      r.request("issue.preflight", {}),
-    );
-    expect(result).toMatchObject({
+    expect(
+      await r.assembly.catalog.invoke(
+        r.request("issue.preflight", { project: "other" }),
+      ),
+    ).toMatchObject({
       ok: false,
-      error: { code: "INPUT_INVALID", message: notServed("issue.preflight") },
+      error: {
+        code: "WRONG_SCOPE",
+        message: `Requested project "other" does not match bound project "${fx.PROJECT}".`,
+        repair: `Omit project or pass "${fx.PROJECT}".`,
+      },
     });
     expect(r.net.calls).toHaveLength(0);
-    expect(r.sentinel?.mock.calls.length ?? 0).toBe(0);
   }));
+for (const [name, setup, code, message, requests] of [
+  [
+    "an offline server",
+    {
+      steps: [
+        () => {
+          throw new Error("offline");
+        },
+      ],
+    },
+    "UNAVAILABLE",
+    "The Forge cloud gave no usable answer.",
+    1,
+  ],
+  [
+    "an older server without the operation",
+    { steps: [() => refusing("UNKNOWN_COMMAND")] },
+    "UNKNOWN_COMMAND",
+    "This command is unavailable in the Forge cloud.",
+    1,
+  ],
+  [
+    "a refused login",
+    { steps: [() => refusing("AUTH_INVALID")] },
+    "AUTH_INVALID",
+    "The cloud credential is invalid.",
+    1,
+  ],
+  ["no saved login", { creds: false }, "AUTH_REQUIRED", undefined, 0],
+  [
+    "a packet that breaks the output schema",
+    {
+      steps: [
+        () =>
+          answer({ ...SERVER_PACKET, snapshot_rev: "bad" }, "issue.preflight"),
+      ],
+    },
+    "UNAVAILABLE",
+    undefined,
+    1,
+  ],
+] as const satisfies readonly (readonly [
+  string,
+  Setup,
+  string,
+  string | undefined,
+  number,
+])[])
+  test(`issue.preflight on a bound project with ${name} is ${code} with no local packet`, () =>
+    using({ config: WORK_MEMORY, ...setup }, async (r) => {
+      const result = await r.assembly.catalog.invoke(
+        r.request("issue.preflight", {}),
+      );
+      failed(result, code);
+      if (message) expect(result).toMatchObject({ error: { message } });
+      expect(result).not.toHaveProperty("result");
+      expect(r.net.calls).toHaveLength(requests);
+    }));
 test("issue.preflight through the catalog still packs local state on an unbound project", () =>
   using(
     { config: WORK_MEMORY, bind: false, creds: false, sentinel: false },
