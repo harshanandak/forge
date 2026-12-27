@@ -310,7 +310,8 @@ export function createArtifactStoreService(
       return await withOffers("artifact-store:write", async (offers) => {
         await offers.withdrawKey(key);
         const deleted = await store.delete(key, checkActive).catch(translate);
-        await offers.withdrawKey(key);
+        const uncancellable = new AbortController().signal;
+        await offers.withdrawKey(key, uncancellable);
         return deleted;
       });
     },

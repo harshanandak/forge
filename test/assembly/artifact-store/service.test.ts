@@ -476,7 +476,7 @@ for (const stop of ["cancel", "deadline"] as const)
     ).toBeGreaterThan(6);
     expect(await service().delete(added)).toBe(true);
     expect(await steps((store) => store.delete(key))).toBe(
-      stop === "cancel" ? 1 : 2,
+      stop === "cancel" ? 2 : 3,
     );
     expect(storedNames()).toEqual([]);
   }, 30_000);

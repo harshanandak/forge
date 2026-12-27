@@ -40,7 +40,7 @@ export interface BlockOffers {
     devices: readonly string[],
   ): Promise<ArtifactOffer>;
   withdraw(digest: string, device?: string): Promise<boolean>;
-  withdrawKey(key: string): Promise<void>;
+  withdrawKey(key: string, until?: AbortSignal): Promise<void>;
   list(): Promise<readonly ArtifactOffer[]>;
 }
 export interface ArtifactOffers {
@@ -221,7 +221,7 @@ export function createArtifactOffers(
         });
         return done !== undefined;
       },
-      withdrawKey: (key) => withdrawKey(owner, key, signal),
+      withdrawKey: (key, until = signal) => withdrawKey(owner, key, until),
       list: async () => readable(owner, await list(owner, signal), signal),
     }),
     async lookup(asked, { nodeId, publicKey }, signal) {
