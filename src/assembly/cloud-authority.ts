@@ -81,6 +81,7 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly commandsFor?: (op: string) => readonly string[];
   readonly localFallback?: boolean;
   readonly coordinate?: (
     flight: Preflight,
@@ -295,9 +296,11 @@ export async function deviceNoteWarnings(
     root,
     stateRoot,
     localState,
+    commandsFor,
     inProject,
   }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState"> & {
     readonly inProject: boolean;
+    readonly commandsFor?: (op: string) => readonly string[];
   },
   blockId: string,
   declared: string,
@@ -306,7 +309,7 @@ export async function deviceNoteWarnings(
 ): Promise<Warning[]> {
   if (blockId === "forge/cloud")
     return CONNECTS.has(declared)
-      ? localNoteWarnings(localState, "connect")
+      ? localNoteWarnings(localState, "connect", commandsFor)
       : [];
   if (
     blockId !== MEMORY_BLOCK ||
@@ -320,7 +323,7 @@ export async function deviceNoteWarnings(
   } catch {
     connected = true;
   }
-  return connected ? [localReadWarning(declared)] : [];
+  return connected ? [localReadWarning(declared, commandsFor)] : [];
 }
 
 /** The cloud's envelope for a bound project's served operation; undefined when the local runtime should run. */
@@ -633,8 +636,7 @@ export async function selectCloud(
         throw new ForgeFailure({
           code: "UNAVAILABLE",
           retry: "never",
-          message:
-            "Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check forge issue list or forge issue comments --id <id>. A new intent_id in --input runs the command without the recovery record.",
+          message: `Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id>. A new intent_id in --input runs the command without the recovery record.`,
         });
       }
       const client = createCloudLeaseClient({
@@ -685,8 +687,7 @@ export async function selectCloud(
         throw new ForgeFailure({
           code: "INPUT_CONFLICT",
           retry: "reconcile_first",
-          message:
-            "The earlier write outcome is unknown. Check forge issue list or forge issue comments --id <id> before using a new intent_id.",
+          message: `The earlier write outcome is unknown. Check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id> before using a new intent_id.`,
         });
       if (
         pending &&
@@ -775,9 +776,20 @@ export async function selectCloud(
                   message:
                     "This is the shared note. Omit --source shared to read the copy on this device.",
                 },
-                ...(await localNoteWarnings(deps.localState)),
+                ...(await localNoteWarnings(
+                  deps.localState,
+                  "answer",
+                  deps.commandsFor,
+                )),
               ]
-            : [...cacheWarnings, ...(await localNoteWarnings(deps.localState))]
+            : [
+                ...cacheWarnings,
+                ...(await localNoteWarnings(
+                  deps.localState,
+                  "answer",
+                  deps.commandsFor,
+                )),
+              ]
           : cacheWarnings,
     };
   } catch (error) {

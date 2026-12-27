@@ -108,6 +108,15 @@
       "summary": "Approve one custom block's project storage on this device and see its size against runtime.sharedInlineBytes. Nothing syncs yet. Needs the owner's reply.",
       "examples": [{ "input": { "id": "example.org/notes" } }]
     },
+    "block.withdraw": {
+      "title": "Withdraw a block's storage approval",
+      "summary": "Remove only the named block's storage approval for this project on this device. Block state, admission and grants are unchanged. Other devices and any hosted approval are unaffected.",
+      "examples": [{ "input": { "id": "example.org/notes" } }]
+    },
+    "mcp.install": {
+      "title": "Install Forge in an MCP client",
+      "summary": "Preview Cursor settings. Use --apply to write and --replace to overwrite an edited Forge entry. T3 Code is manual only. Add the shown stdio server in Settings > Tools and start a new agent session. Remove it there to undo."
+    },
     "skills.sync": {
       "title": "Sync skills",
       "summary": "Sync skills and companions into each enabled adapter's skills directory. --check writes nothing and exits 1 for files sync would write or delete, or for read failures. Plain sync exits 1 for write or remove failures while continuing other skills. User entries, including oversized SKILL.md files at Forge's skill paths, are skipped with a warning and kept untouched. To repair generated-file drift, run forge skills sync; it overwrites edits to generated files."

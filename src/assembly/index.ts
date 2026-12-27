@@ -72,7 +72,6 @@ import {
   formatProblem as schemaDiagnostic,
 } from "../contract/input-error.ts";
 import {
-  cliWords,
   CORE_NOUNS,
   nounCollisions,
   nounRefusal,
@@ -89,6 +88,7 @@ import {
 } from "../generated/validators.ts";
 import {
   cliOperation,
+  commandsFor,
   renamedOperation,
   type McpCandidate,
 } from "../contract/mcp.ts";
@@ -1275,19 +1275,6 @@ async function assemble(
       retry: failure?.retry ?? "never",
     });
   }
-  function commandsFor(
-    candidates: readonly McpCandidate[],
-    declaredOp: string,
-    include?: (entry: McpCandidate) => boolean,
-  ): readonly string[] {
-    return candidates
-      .filter(
-        (entry) =>
-          entry.declaredOp === declaredOp && (!include || include(entry)),
-      )
-      .map((entry) => `forge ${cliWords(cliOperation(entry))!.join(" ")}`);
-  }
-
   function agentObservations(show: ShowResult) {
     return show.instances.flatMap(({ enabled, source, name }) =>
       enabled && "builtin" in source && source.builtin === "forge/agent"
@@ -3460,6 +3447,21 @@ async function assemble(
             }
             return { ...success(request.op, output), warnings: call.warnings };
           }
+          if (request.op === "mcp.install") {
+            const { installMcp } = await import("./mcp-install.ts");
+            try {
+              return success(request.op, installMcp(input, process.env));
+            } catch (error) {
+              throw new ForgeFailure({
+                code: "MCP_INSTALL_FAILED",
+                message:
+                  error instanceof Error
+                    ? error.message
+                    : "Cannot install Forge",
+                retry: "never",
+              });
+            }
+          }
           if (request.op === "skills.sync") {
             await ensureTrust(false);
             const show = call.config.show();
@@ -3974,6 +3976,33 @@ async function assemble(
                   },
             );
           }
+          if (request.op === "block.withdraw") {
+            const storage = await loadBlockEnroll();
+            const id = String(input.id);
+            const { id: project } =
+              await readProjectRecords("forge/core-project");
+            const reader = await ensureTrust(false);
+            const changed = await storage.withdrawEnrollment(
+              reader,
+              project,
+              id,
+              request.context.actor!,
+              async () => {
+                const owner = (await ensureTrust(true))!;
+                checkCancellation(signal);
+                return owner;
+              },
+            );
+            const outcome = changed
+              ? "Storage approval withdrawn."
+              : "No storage approval found. Nothing changed.";
+            return success(request.op, {
+              id,
+              changed,
+              message:
+                outcome + " Block state, admission and grants are unchanged.",
+            });
+          }
           if (request.op === "block.enroll") {
             await ensureTrust(false);
             const current = snapshot(call);
@@ -4267,6 +4296,12 @@ async function assemble(
             cloudAuthorityMod ?? (await ensureCloud()).authority;
           return selectCloud(
             {
+              commandsFor: (op) =>
+                commandsFor(
+                  current.candidates,
+                  op,
+                  (entry) => entry.builtin === true,
+                ),
               localFallback,
               root,
               stateRoot,
@@ -4849,13 +4884,15 @@ async function assemble(
             (scope) => providers.runnerOutput(scope),
           ],
         ];
-        const instanceCommands = (instance: string) => (declaredOp: string) =>
+        const instanceCommands = (instance?: string) => (declaredOp: string) =>
           commandsFor(
             current.candidates,
             declaredOp,
             (entry) =>
               entry.builtin === true &&
-              current.catalog.resolve(entry.op).operation.instance === instance,
+              (instance === undefined ||
+                current.catalog.resolve(entry.op).operation.instance ===
+                  instance),
           );
         let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
@@ -4867,7 +4904,11 @@ async function assemble(
             const clients: Record<string, unknown> = {};
             let strictFilesVerified = false;
             if (current.blocks.get(instance)?.shipped)
-              clients.commandsFor = instanceCommands(instance);
+              clients.commandsFor = (declaredOp: string) =>
+                current.blocks.get(instance)?.manifest.id === "forge/agent" &&
+                declaredOp === "memory.rules"
+                  ? instanceCommands()(declaredOp)
+                  : instanceCommands(instance)(declaredOp);
             let namespace: string | undefined;
             if (
               workOperation === "lane.start" &&
@@ -5800,6 +5841,12 @@ async function assemble(
               stateRoot,
               localState: () => projectState.acquire(false, signal),
               inProject: call.inProject,
+              commandsFor:
+                target.blockId === "forge/cloud"
+                  ? instanceCommands()
+                  : instanceCommands(
+                      current.catalog.resolve(request.op).operation.instance,
+                    ),
             },
             target.blockId,
             target.declaredOp ?? "",

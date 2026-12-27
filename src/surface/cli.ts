@@ -395,6 +395,7 @@ export async function runCli(
               coreHelpNouns,
               rootHelpDescription,
               note,
+              entries,
             ),
           };
     }

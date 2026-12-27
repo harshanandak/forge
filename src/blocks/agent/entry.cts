@@ -29,6 +29,7 @@ interface Adapter {
 interface DetectCall {
   readonly config: { readonly adapters: readonly Adapter[] };
   readonly services: {
+    readonly commandsFor?: (op: string) => readonly string[];
     readonly environment: {
       select(names: readonly string[]): Readonly<Record<string, string>>;
       readonly nodeExecutable?: string;
@@ -331,7 +332,7 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
     const memory = adapter.memory?.kind === "hook" ? adapter.memory : undefined;
     if (!guard && !memory)
       return {
-        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard; configure memory startup in the underlying harness with forge agent guard <harness>; otherwise run forge memory rules at session start.`,
+        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard; configure memory startup in the underlying harness with ${call.services.commandsFor?.("agent.guard")[0] ?? "forge agent guard"} <harness>; otherwise run ${call.services.commandsFor?.("memory.rules")[0] ?? "forge memory rules"} at session start.`,
       };
     if (guard && memory && guard.file !== memory.file)
       fail(
