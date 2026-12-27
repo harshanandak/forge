@@ -8,7 +8,7 @@ import { agentSession } from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import { readMeshNodeConfig, writeMeshNodeConfig } from "./mesh-config.ts";
-import { meshIdentity, type MeshKey } from "./mesh-identity.ts";
+import { meshIdentity, type MeshKey, withMeshLock } from "./mesh-identity.ts";
 import { listenMesh } from "./mesh-node.ts";
 import { answerMeshStatus, meshStatusLimits } from "./mesh-status.ts";
 
@@ -42,8 +42,8 @@ const handler =
     return { ok: true, op, status: "OK", result, warnings };
   };
 
-const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
-  let config = readMeshNodeConfig(deviceRoot);
+function settingsFor(deviceRoot: string, name: unknown, role: unknown) {
+  const config = readMeshNodeConfig(deviceRoot);
   if (!config.nodeId && name === undefined)
     refuse(
       "INPUT_INVALID",
@@ -58,15 +58,22 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
       "INPUT_CONFLICT",
       `This device is already named ${config.nodeId} with role ${config.role}. Nothing was changed, because other devices trust it by that name and role.`,
     );
+  return config;
+}
+
+const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
+  settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
-  if (!config.nodeId) {
+  const config = await withMeshLock(deviceRoot, () => {
+    const current = settingsFor(deviceRoot, name, role);
+    if (current.nodeId) return current;
     writeMeshNodeConfig(deviceRoot, {
-      ...config,
+      ...current,
       nodeId: name,
       role: role ?? "worker",
     });
-    config = readMeshNodeConfig(deviceRoot);
-  }
+    return readMeshNodeConfig(deviceRoot);
+  });
   const text = keyText(key);
   return {
     name: config.nodeId,

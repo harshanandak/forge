@@ -66,56 +66,56 @@ export interface MeshIdentity {
   acquire(): Promise<MeshKey>;
 }
 
+const openFiles = (deviceRoot: string, verifyOnly = false) =>
+  createDeviceFiles(
+    { deviceRoot },
+    process.platform === "win32"
+      ? privateFileGuard(windowsPrivateFiles(), {
+          requireOwner: true,
+          verifyOnly,
+        })
+      : undefined,
+    "mesh",
+    processStartTime,
+  );
+
+export async function withMeshLock<T>(
+  deviceRoot: string,
+  run: () => T,
+): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    let lock;
+    try {
+      lock = guarded(() => openFiles(deviceRoot).lock());
+    } catch (error) {
+      if (!busy(error) || tries >= lockAttempts) throw error;
+      await wait(lockRetryMs);
+      continue;
+    }
+    try {
+      return run();
+    } finally {
+      lock.release();
+    }
+  }
+}
+
 export function meshIdentity(deviceRoot: string): MeshIdentity {
-  const open = (verifyOnly = false) =>
-    createDeviceFiles(
-      { deviceRoot },
-      process.platform === "win32"
-        ? privateFileGuard(windowsPrivateFiles(), {
-            requireOwner: true,
-            verifyOnly,
-          })
-        : undefined,
-      "mesh",
-      processStartTime,
-    );
   function read(verifyOnly = false): MeshKey | undefined {
     return guarded(() => {
-      const text = open(verifyOnly).read(file);
+      const text = openFiles(deviceRoot, verifyOnly).read(file);
       return text === undefined ? undefined : decode(text);
     });
   }
   function create(): MeshKey {
     const { privateKey } = generateKeyPairSync("ed25519");
-    open().write(file, encode(privateKey));
+    openFiles(deviceRoot).write(file, encode(privateKey));
     return new MeshKey(privateKey);
-  }
-  function attempt(): MeshKey {
-    return guarded(() => {
-      const lock = open().lock();
-      try {
-        return read() ?? create();
-      } finally {
-        lock.release();
-      }
-    });
   }
   return {
     read: () => read(true),
-    async acquire() {
-      for (let tries = 1; ; tries++) {
-        const saved = read();
-        if (saved) return saved;
-        try {
-          return attempt();
-        } catch (error) {
-          if (!busy(error)) throw error;
-          const raced = read();
-          if (raced) return raced;
-          if (tries >= lockAttempts) throw error;
-          await wait(lockRetryMs);
-        }
-      }
-    },
+    acquire: async () =>
+      read() ??
+      withMeshLock(deviceRoot, () => guarded(() => read() ?? create())),
   };
 }

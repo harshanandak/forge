@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { withMeshLock } from "../../src/assembly/mesh-identity.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import {
   devices,
@@ -82,6 +83,17 @@ test("mesh key refuses to rename a named device", async () => {
       error: { code: "INPUT_CONFLICT" },
     });
   expect(settings()).toBe(before);
+});
+test("overlapping first calls with different names give the device one name", async () => {
+  const names = ["one", "two", "three"];
+  const running = names.map((name) => desk.run("mesh", "key", "--name", name));
+  await withMeshLock(desk.root, () => Bun.sleepSync(2500));
+  const replies = await Promise.all(running);
+  const won = names.filter((_, at) => replies[at]!.ok);
+  expect(won).toHaveLength(1);
+  expect(JSON.parse(settings())).toMatchObject({ nodeId: won[0] });
+  for (const answer of replies.filter(({ ok }) => !ok))
+    expect(answer).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
 });
 test("the default command list does not grow, and mesh help still works", async () => {
   const list = await desk.run("--help", "--json");
