@@ -117,7 +117,12 @@ export function createCloudReplyRefreshCapacity(
     },
     releaseForced() {
       forced = Math.max(0, forced - 1);
-      for (const listener of [...listeners]) listener();
+      for (const listener of [...listeners]) {
+        listener();
+        if (forced < limit) continue;
+        if (listeners.delete(listener)) listeners.add(listener);
+        break;
+      }
     },
     tryAcquireFetch() {
       if (fetching >= limit) return false;
@@ -568,19 +573,29 @@ export function createCloudReplyRefresher(options: {
     mode?: "resync",
   ) {
     const requests = new Map<string, Request>();
+    let admittedFromBatch = false;
     for (const target of targets) {
       const key = keyOf(target.op, target.input);
       if (requests.has(key)) continue;
-      const existing = forced.get(key) ?? pending.get(key);
+      const waiting = pending.get(key);
+      if (waiting && mode === "resync") hadPendingResync = true;
+      const existing = forced.get(key) ?? waiting;
       const request = existing ?? { target, refreshed: false };
       requests.set(key, request);
       if (existing || stopped || !CLOUD_REPLY_CACHED_READS.includes(target.op))
         continue;
-      if (!admit(key, request) && mode === "resync") {
-        pending.set(key, request);
-        hadPendingResync = true;
-        unsubscribe ??= capacity.onForcedRelease(promote);
+      if (admit(key, request)) {
+        admittedFromBatch = true;
+        continue;
       }
+      if (mode === "resync") hadPendingResync = true;
+      else if (
+        admittedFromBatch ||
+        forcedSlots.size + pending.size >= CLOUD_REPLY_REFRESH_HOT_LIMIT
+      )
+        continue;
+      pending.set(key, request);
+      unsubscribe ??= capacity.onForcedRelease(promote);
     }
     if (forced.size) wake?.();
     if (forced.size || pending.size) forcedDrain ??= drainForced();

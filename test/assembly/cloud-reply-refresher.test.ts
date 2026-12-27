@@ -593,6 +593,72 @@ const hotTargets = (...ids: number[]) =>
 const targetKeys = (...ids: number[]) =>
   hotTargets(...ids).map((target) => keyOf(target.op, target.input));
 
+test("an ordinary hint gets a turn before another project's resync backlog drains", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  const gate = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  const busy = forcedFixture(capacity, gate.promise);
+  const waiting = forcedFixture(capacity, hold.promise);
+  const resync = busy.refresher.refreshNow(hotTargets(1, 2, 3), "resync");
+  await flush();
+  const hint = waiting.refresher.refreshNow(hotTargets(4));
+  await flush();
+  expect(waiting.fetched).toEqual([]);
+  gate.resolve();
+  await flush();
+  expect(waiting.fetched).toEqual(hotTargets(4).map((target) => target.input));
+  expect(busy.fetched.length).toBeLessThan(3);
+  hold.resolve();
+  expect(await hint).toEqual({ refreshed: targetKeys(4), dropped: [] });
+  expect((await resync).refreshed).toEqual(targetKeys(1, 2, 3));
+});
+
+test("ordinary hints blocked by the pool share one bounded set of waiting keys", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  expect(capacity.admitForced()).toBe(true);
+  const { refresher, fetched } = forcedFixture(capacity);
+  const first = refresher.refreshNow(hotTargets(1, 2, 3));
+  const second = refresher.refreshNow(hotTargets(3, 4, 5));
+  capacity.releaseForced();
+  expect(await first).toEqual({ refreshed: targetKeys(1, 2, 3), dropped: [] });
+  expect(await second).toEqual({
+    refreshed: targetKeys(3, 4),
+    dropped: targetKeys(5),
+  });
+  expect(fetched).toEqual(hotTargets(1, 2, 3, 4).map((target) => target.input));
+  expect(capacity.admitForced()).toBe(true);
+  expect(capacity.admitForced()).toBe(false);
+});
+
+test("stopping a waiting project cancels its hint before the forced slot returns", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  expect(capacity.admitForced()).toBe(true);
+  const { refresher, fetched } = forcedFixture(capacity);
+  const hint = refresher.refreshNow(hotTargets(1));
+  refresher.stop();
+  await refresher.settle();
+  expect(await hint).toEqual({ refreshed: [], dropped: targetKeys(1) });
+  capacity.releaseForced();
+  await flush();
+  expect(fetched).toEqual([]);
+  expect(capacity.admitForced()).toBe(true);
+});
+
+test("resync joining a waiting ordinary hint still reports a failed fetch as dropped", async () => {
+  const capacity = createCloudReplyRefreshCapacity(1);
+  expect(capacity.admitForced()).toBe(true);
+  const gate = Promise.withResolvers<void>();
+  const { refresher, fetched } = forcedFixture(capacity, gate.promise);
+  const hint = refresher.refreshNow(hotTargets(1));
+  const resync = refresher.refreshNow(hotTargets(1), "resync");
+  capacity.releaseForced();
+  await flush();
+  gate.reject(new Error("cloud down"));
+  const dropped = { refreshed: [], dropped: targetKeys(1) };
+  expect(await Promise.all([hint, resync])).toEqual([dropped, dropped]);
+  expect(fetched).toEqual([INPUT]);
+});
+
 test("resync refreshes three new hot rows after a full forced queue", async () => {
   const { refresher, fetched } = forcedFixture();
   const first = refresher.refreshNow(hotTargets(1, 2, 3, 4));
