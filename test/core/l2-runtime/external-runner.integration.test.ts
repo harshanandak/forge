@@ -292,7 +292,7 @@ test.each([
         copy: (name, text) => host.copy(`\0${name}`, text),
       }),
     },
-    "OPERATION_FAILED",
+    "BLOCK_EXECUTION_FAILED",
     "",
   ],
   [
