@@ -312,6 +312,30 @@ test("settlement cancels and drains a process the handler did not await", async 
   expect(stopped).toBe(true);
 }, 5000);
 
+test("a block that asks for a tunnel gets the ordinary command limit", async () => {
+  const f = fixture(
+    "async ({services,input}) => { await services.process.run({kind:'resolved',path:'fake'}, [], {cwd:'/',env:{},tunnel:true,timeoutMs:100,maxOutputBytes:100}); return input; }",
+  );
+  const asked: unknown[] = [];
+  const port = {
+    capability: "forge.process/v1",
+    resolve: () => ({ kind: "resolved" as const, path: "fake" }),
+    run: (_: unknown, __: unknown, { tunnel }: { tunnel?: boolean }) => {
+      asked.push(tunnel);
+      return Promise.resolve({});
+    },
+  };
+  const services = () =>
+    Promise.resolve({
+      ownership: "borrowed" as const,
+      value: { process: port },
+    });
+  expect(await f.runtime({ services }).invoke(f.request)).toMatchObject({
+    ok: true,
+  });
+  expect(asked).toEqual([false]);
+}, 5000);
+
 test("revoking trust while an async handler waits prevents its next service write", async () => {
   const f = fixture(
     "async ({services}) => { await services.wait(); return services.write(); }",
