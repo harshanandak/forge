@@ -374,7 +374,7 @@ const idleCheckpointAt = (
     snapshot.newestCommitTime === null
   )
     return null;
-  return snapshot.newestCommitTime > now
+  return snapshot.newestCommitTime > now + V3_IDLE_CHECKPOINT_MS
     ? now
     : snapshot.newestCommitTime + V3_IDLE_CHECKPOINT_MS;
 };
