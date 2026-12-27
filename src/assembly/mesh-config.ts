@@ -1,4 +1,3 @@
-import type { BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
@@ -19,6 +18,7 @@ import {
   validateMeshNodeConfig,
 } from "../contract/mesh-config.ts";
 
+type BigIntStats = NonNullable<ReturnType<typeof pathInfo>>;
 const limit = 65536;
 const file = "mesh-node.json";
 const windowsGuard = (verifyOnly: boolean) =>
