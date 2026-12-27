@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+import { nodeProjectFiles } from "../adapters/fs/project-files.ts";
 import { readBoundedUtf8 } from "../surface/stdin-input.ts";
 import {
+  privateNames,
   createPrivateDirectory,
   inspect,
   readPrivateText,
@@ -27,7 +30,7 @@ import {
 } from "./remote-migrate-protocol.ts";
 
 export async function remoteAdmin(
-  route: "devices" | "revoke" | "status" | "dump",
+  route: "devices" | "revoke" | "status" | "dump" | "restore",
   input: unknown,
   deps: RemoteDeps,
 ): Promise<unknown> {
@@ -81,7 +84,7 @@ export async function remoteAdmin(
   )
     throw invalid("Invalid admin arguments.");
   const bad = () => unavailable("Invalid admin response.");
-  async function send(action: string, body?: object) {
+  async function send(action: string, body?: object | string) {
     const http = (deps.fetch as typeof fetch | undefined) ?? fetch;
     const limit = AbortSignal.timeout(
       action === route || route === "dump" ? 50000 : 5000,
@@ -95,7 +98,9 @@ export async function remoteAdmin(
       },
       redirect: "manual",
       signal,
-      ...(body && { body: JSON.stringify(body) }),
+      ...(body && {
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }),
     }).catch(() => undefined);
     async function read() {
       if (route !== "dump") return response?.json();
@@ -140,6 +145,92 @@ export async function remoteAdmin(
     "domain_cloud_requests",
     "domain_cloud_command_receipts",
   ];
+  function count(n: unknown) {
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw bad();
+    return n;
+  }
+  if (route === "restore") {
+    const folder = resolve(deps.root, field("from"));
+    const malformed = () => invalid("Invalid or incomplete v2 dump folder.");
+    const files = nodeProjectFiles(folder, { strict: true });
+    const filename = (page: number) => String(page).padStart(6, "0") + ".json";
+    function read(page: number) {
+      const data = files.read(filename(page), 4 * 1024 * 1024);
+      const body = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(data);
+      return { body, hash: createHash("sha256").update(data).digest("hex") };
+    }
+    let hashes: string[];
+    try {
+      if (!inspect(folder)?.isDirectory()) throw malformed();
+      const names = privateNames(folder).sort();
+      if (!names.length || names.length > tables.length * 30000)
+        throw malformed();
+      hashes = names.map((name, page) => {
+        if (name !== filename(page)) throw malformed();
+        const { body, hash } = read(page);
+        const value = object(JSON.parse(body));
+        const last = page === names.length - 1;
+        if (
+          value?.format !== "forge-cloud-dump-page/2" ||
+          Object.keys(value).length !== 5 ||
+          value.page !== page ||
+          value.last !== last ||
+          !object(value.tables) ||
+          (last
+            ? value.next !== null
+            : typeof value.next !== "string" ||
+              !value.next ||
+              value.next.length > 3145827)
+        )
+          throw malformed();
+        return hash;
+      });
+    } catch {
+      throw malformed();
+    }
+    const status = await send("status");
+    if ("v3" in status || "selected" in status || "restore" in status)
+      throw conflict("For v3 projects use cloud/scripts/v3-backup.mjs.");
+    if (status.initialized === true)
+      throw conflict("Project already initialized. Check status and dump.");
+    const usage = object(status.dump);
+    const rows = object(usage?.rows);
+    if (status.initialized !== false || !usage || !rows) throw bad();
+    if (usage.bytes !== 0 || tables.some((table) => rows[table] !== 0))
+      throw conflict("Target is not empty. Check status and dump.");
+    const restored = Object.fromEntries(tables.map((t) => [t, 0]));
+    for (const [page, expected] of hashes.entries()) {
+      const last = page === hashes.length - 1;
+      try {
+        const { body, hash } = read(page);
+        if (hash !== expected) throw malformed();
+        const value = await send(route, body);
+        if (value.page !== page || value.done !== last) throw bad();
+        const rows = object(value.restored);
+        for (const t of tables)
+          restored[t] = count(restored[t]! + count(rows?.[t]));
+        if (last) {
+          const { stopWindow } = value;
+          if (
+            !Array.isArray(stopWindow) ||
+            stopWindow.length !== 2 ||
+            count(stopWindow[0]) > count(stopWindow[1]) ||
+            unsafe(JSON.stringify({ restored, stopWindow }))
+          )
+            throw bad();
+          return { restored, stopWindow };
+        }
+      } catch {
+        throw unavailable(
+          `Restore page ${page} failed. Local pages are unchanged. ${last ? "The project may be initialized. Inspect status and dump before retrying." : "The server may have staged pages. Rerun to restart at page 0."}${page === 0 ? " For v3 use cloud/scripts/v3-backup.mjs." : ""}`,
+        );
+      }
+    }
+    throw bad();
+  }
   if (route === "dump") {
     const path = resolve(deps.root, field("out"));
     if (unsafe(path)) throw invalid("Invalid output path.");
@@ -216,11 +307,6 @@ export async function remoteAdmin(
       selectionReason,
     } = await send(route);
     if (typeof initialized !== "boolean") throw bad();
-    function count(n: unknown) {
-      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0)
-        throw bad();
-      return n;
-    }
     function status() {
       const d = object(dump),
         r = object(restore),

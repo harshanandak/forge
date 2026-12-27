@@ -2398,6 +2398,7 @@ async function assemble(
     "cloud.remote-status",
     "cloud.remote-hold",
     "cloud.remote-dump",
+    "cloud.remote-restore",
     "cloud.remote-provision",
     "cloud.remote-revoke",
   ]);
@@ -5616,10 +5617,13 @@ async function assemble(
           result.error.code === "INVOCATION_TIMEOUT" &&
           target?.builtin &&
           target.blockId === "forge/cloud" &&
-          target.declaredOp === "cloud.remote-dump"
+          (target.declaredOp === "cloud.remote-dump" ||
+            target.declaredOp === "cloud.remote-restore")
         ) {
           const recovery =
-            "The server was only read. Do not use a dump marked .incomplete. Retry in a new folder.";
+            target.declaredOp === "cloud.remote-dump"
+              ? "The server was only read. Do not use a dump marked .incomplete. Retry in a new folder."
+              : "Local pages are unchanged. The server may have staged pages or completed restore. Check remote status first. If still uninitialized, rerun restore from page 0.";
           result = {
             ...result,
             error: {
