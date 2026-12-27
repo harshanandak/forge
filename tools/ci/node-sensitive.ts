@@ -441,6 +441,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Conservatively retains npm-shaped Node shim fixtures for activation proof.",
   "test/tools/release/journeys.integration.test.ts":
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
+  "test/tools/internal-release.integration.test.ts":
+    "Runs the forge-next installer and its launchers with Node and npm.",
   "test/tools/source-selection.test.ts":
     "Conservatively retains synthetic Node-launch guard fixtures.",
   "test/version/lazy-assembly.integration.test.ts":
