@@ -1787,14 +1787,13 @@ if (
       await journeyAdmin(project, "GET", "status"),
       "journey status",
     );
-  const coveredHeadOf = async (project: string): Promise<number> => {
-    const status = await journeyStatus(project);
-    assert.equal(
-      typeof status.v3?.coveredHead,
-      "number",
-      JSON.stringify(status),
+  const commitHeadOf = async (project: string): Promise<number> => {
+    const { image } = okValue<{ image: { head: number } }>(
+      await journeyAdmin(project, "POST", "provision", "{}"),
+      "journey commit head",
     );
-    return status.v3!.coveredHead;
+    assert.equal(typeof image.head, "number");
+    return image.head;
   };
   const journeyCall = (
     who: Caller,
@@ -1936,7 +1935,7 @@ if (
       };
     };
     const page = await call(approval.url);
-    assert.equal(page.status, 200, page.text.slice(0, 200));
+    assert.equal(page.status, 200);
     const csrf =
       /^__Host-forge_promote=([^;]+)/.exec(
         page.headers.get("set-cookie") ?? "",
@@ -1948,7 +1947,7 @@ if (
       { csrf, id: approval.approval },
       cookie,
     );
-    assert.equal(preview.status, 200, preview.text.slice(0, 200));
+    assert.equal(preview.status, 200);
     const ticket =
       /action="\/promote-approval\/approve">[^]*?name="ticket" value="([^"]+)"/.exec(
         preview.text,
@@ -1959,7 +1958,7 @@ if (
       { csrf, ticket, confirm: "yes" },
       cookie,
     );
-    assert.equal(decision.status, 302, decision.text.slice(0, 200));
+    assert.equal(decision.status, 302);
     const location = decision.headers.get("location") ?? "";
     assert.notEqual(location, "", "the owner sign-in redirects upstream");
     const state = new URL(location).searchParams.get("s") ?? "";
@@ -1971,8 +1970,8 @@ if (
     );
     const query = new URLSearchParams({ state, code: "owner" });
     const callback = await call(`/callback?${query}`, undefined, bind);
-    assert.equal(callback.status, 200, callback.text.slice(0, 200));
-    assert.ok(callback.text.includes("approved"), callback.text.slice(0, 200));
+    assert.equal(callback.status, 200);
+    assert.ok(callback.text.includes("approved"), `status ${callback.status}`);
   };
   let a: Caller | undefined;
   let b: Caller | undefined;
@@ -2170,7 +2169,6 @@ if (
           };
           sendText(Buffer.from("ping"));
           assert.equal((await nextFrame(1)).payload.toString(), "pong");
-          const pushed = nextFrame(1);
           const item = typedOk<Item>(
             await journeyCall(who, {
               requestId: "journey-sync-create",
@@ -2179,7 +2177,7 @@ if (
               context: asProject(who),
             }),
           );
-          const frame = JSON.parse((await pushed).payload.toString()) as {
+          const frame = JSON.parse((await nextFrame(1)).payload.toString()) as {
             type?: string;
             issues?: string[];
             epoch?: string;
@@ -2189,7 +2187,6 @@ if (
           assert.ok(frame.issues?.includes(item.id), JSON.stringify(frame));
           assert.match(String(frame.epoch), /^sha256:/);
           assert.equal(typeof frame.head, "number");
-          const helloReply = nextFrame(1);
           const helloPayload = Buffer.from(
             JSON.stringify({
               type: "hello",
@@ -2199,17 +2196,16 @@ if (
           );
           sendText(helloPayload);
           const helloFrame = JSON.parse(
-            (await helloReply).payload.toString(),
+            (await nextFrame(1)).payload.toString(),
           ) as { type?: string; epoch?: string; head?: number };
           assert.equal(helloFrame.type, "ok");
           assert.equal(helloFrame.epoch, frame.epoch);
           assert.equal(helloFrame.head, frame.head);
-          const closing = nextFrame(8);
           const revoked = await admin(journeyProject, "revoke", {
             id: device.id,
           });
           assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
-          assert.equal((await closing).payload.readUInt16BE(0), 4401);
+          assert.equal((await nextFrame(8)).payload.readUInt16BE(0), 4401);
         } finally {
           socket.destroy();
         }
@@ -2645,8 +2641,7 @@ if (
         assert.equal(added[0]?.title, "Journey dropped reply");
         const committedId = added[0].id;
         const stored = typedOk<Item>(await journeyCall(callerA, call));
-        assert.equal(stored.id, committedId);
-        assert.equal(stored.title, "Journey dropped reply");
+        assert.deepEqual(stored, added[0]);
         const idsAfter = await journeyIds(callerA, "issue.list");
         assert.equal(idsAfter.filter((id) => id === committedId).length, 1);
         assert.deepEqual(
@@ -2662,7 +2657,7 @@ if (
       "journey-v3 9: a frame over PAGE_BYTES is refused STORAGE_LIMIT_EXCEEDED and the head is unchanged",
       async () => {
         const callerA = a!;
-        const headBefore = await coveredHeadOf(journeyProject);
+        const headBefore = await commitHeadOf(journeyProject);
         const idsBefore = await journeyIds(callerA, "issue.list");
         const reply = await journeyCall(callerA, {
           requestId: "journey-overflow-1",
@@ -2675,7 +2670,7 @@ if (
           reply.body.error?.message,
           "This write is too large to keep in the project's history",
         );
-        assert.equal(await coveredHeadOf(journeyProject), headBefore);
+        assert.equal(await commitHeadOf(journeyProject), headBefore);
         assert.deepEqual(await journeyIds(callerA, "issue.list"), idsBefore);
       },
       60_000,
