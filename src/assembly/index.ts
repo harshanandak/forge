@@ -3202,7 +3202,10 @@ async function assemble(
               input,
               request.dryRun,
             );
-            if (result.steps.some((step) => step.status === "needs_action"))
+            if (
+              result.steps.some((step) => step.status === "needs_action") ||
+              (input.check === true && !result.ready)
+            )
               return {
                 ok: false,
                 op: request.op,
