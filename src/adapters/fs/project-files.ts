@@ -19,7 +19,7 @@ export function nodeProjectFiles(
   options: { beforeOpen?: () => void; strict?: boolean } = {},
 ) {
   return {
-    read(path: string, maxBytes: number): Uint8Array {
+    read(path: string, maxBytes: number, prefix = false): Uint8Array {
       const refuse = (why: string): never => {
         throw new Error(`refusing "${path}": ${why}`);
       };
@@ -79,8 +79,11 @@ export function nodeProjectFiles(
           )
         )
           refuse("project root or file changed during open");
-        if (opened.size > maxBytes) throw fileLimitExceeded(path, maxBytes);
-        const readLimit = options.strict ? Number(opened.size) : maxBytes;
+        if (!prefix && opened.size > maxBytes)
+          throw fileLimitExceeded(path, maxBytes);
+        const readLimit = options.strict
+          ? Math.min(Number(opened.size), maxBytes)
+          : maxBytes;
         const buffer = Buffer.allocUnsafe(readLimit + 1);
         let count = 0;
         while (count <= readLimit) {
@@ -88,6 +91,7 @@ export function nodeProjectFiles(
           if (read === 0) break;
           count += read;
         }
+        if (prefix && count > maxBytes) return buffer.subarray(0, maxBytes);
         if (count > maxBytes) throw fileLimitExceeded(path, maxBytes);
         if (
           options.strict &&
