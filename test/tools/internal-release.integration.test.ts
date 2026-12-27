@@ -270,7 +270,7 @@ test.skipIf(windows)(
 folder=$(pwd)
 rm "$0"
 kill -9 $PPID
-while [ ! -e "${go}" ]; do sleep 0.05; done
+while [ -d "${f.work}" ] && [ ! -e "${go}" ]; do sleep 0.05; done
 rm -rf "$folder/node_modules"
 : > "${late}"
 `,
