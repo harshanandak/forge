@@ -67,18 +67,21 @@ export interface MeshIdentity {
 }
 
 export function meshIdentity(deviceRoot: string): MeshIdentity {
-  const open = () =>
+  const open = (verifyOnly = false) =>
     createDeviceFiles(
       { deviceRoot },
       process.platform === "win32"
-        ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+        ? privateFileGuard(windowsPrivateFiles(), {
+            requireOwner: true,
+            verifyOnly,
+          })
         : undefined,
       "mesh",
       processStartTime,
     );
-  function read(): MeshKey | undefined {
+  function read(verifyOnly = false): MeshKey | undefined {
     return guarded(() => {
-      const text = open().read(file);
+      const text = open(verifyOnly).read(file);
       return text === undefined ? undefined : decode(text);
     });
   }
@@ -98,7 +101,7 @@ export function meshIdentity(deviceRoot: string): MeshIdentity {
     });
   }
   return {
-    read,
+    read: () => read(true),
     async acquire() {
       for (let tries = 1; ; tries++) {
         const saved = read();
@@ -106,9 +109,10 @@ export function meshIdentity(deviceRoot: string): MeshIdentity {
         try {
           return attempt();
         } catch (error) {
+          if (!busy(error)) throw error;
           const raced = read();
           if (raced) return raced;
-          if (!busy(error) || tries >= lockAttempts) throw error;
+          if (tries >= lockAttempts) throw error;
           await wait(lockRetryMs);
         }
       }

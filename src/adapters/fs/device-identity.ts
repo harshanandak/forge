@@ -246,6 +246,13 @@ export function createDeviceFiles(
       (foreign(st) || (st.mode & 0o022) !== 0)
     )
       refuse();
+    if (
+      folder === "mesh" &&
+      !owned &&
+      !security &&
+      (foreign(st) || (st.mode & 0o022) !== 0)
+    )
+      permissions();
     if (owned || (created && folder === "mesh")) {
       if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));

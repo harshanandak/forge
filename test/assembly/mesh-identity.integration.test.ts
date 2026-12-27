@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import * as durableIo from "../../src/adapters/fs/durable-io.ts";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import {
   readMeshNodeConfig,
   writeMeshNodeConfig,
@@ -196,6 +197,64 @@ test.skipIf(!posix)(
   20_000,
 );
 
+test.skipIf(!posix)(
+  "a device folder that others can change is refused before a key is made or used",
+  async () => {
+    const { root, file } = sandbox();
+    mkdirSync(root);
+    chmodSync(root, 0o777);
+    await refusal(() => meshIdentity(root).acquire());
+    expect(existsSync(join(root, "mesh"))).toBe(false);
+    chmodSync(root, 0o755);
+    await meshIdentity(root).acquire();
+    const saved = readFileSync(file);
+    chmodSync(root, 0o777);
+    for (const run of [
+      () => meshIdentity(root).read(),
+      () => meshIdentity(root).acquire(),
+    ])
+      expect((await refusal(run)).error.message).toContain("open to others");
+    expect(readFileSync(file).equals(saved)).toBe(true);
+  },
+  20_000,
+);
+
+test.skipIf(posix)(
+  "reading refuses a folder open to others without changing its access",
+  async () => {
+    const { root, file } = sandbox();
+    await meshIdentity(root).acquire();
+    rmSync(file);
+    const folder = join(root, "mesh");
+    const native = windowsPrivateFiles();
+    native.protect(
+      folder,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;FR;;;S-1-5-32-545)`,
+    );
+    const before = native.read(folder);
+    await refusal(() => meshIdentity(root).read());
+    expect(native.read(folder)).toBe(before);
+  },
+  20_000,
+);
+
+test("a key whose save could not be confirmed is an error, not a success", async () => {
+  const { root, file } = sandbox();
+  const rename = durableIo.replaceDurable;
+  const spy = spyOn(durableIo, "replaceDurable").mockImplementation(
+    (from, to) => {
+      rename(from, to);
+      if (to === file) throw new Error("directory sync failed");
+    },
+  );
+  try {
+    await refusal(() => meshIdentity(root).acquire());
+  } finally {
+    spy.mockRestore();
+  }
+  expect(meshIdentity(root).read()).toBeDefined();
+}, 20_000);
+
 test("the private key is absent from every printed form", async () => {
   const { root, file } = sandbox();
   const key = await meshIdentity(root).acquire();
@@ -264,6 +323,7 @@ test("two processes starting at once end with one key", async () => {
     const deadline = Date.now() + 15_000;
     while (!ready.every((path) => existsSync(path)) && Date.now() < deadline)
       await Bun.sleep(5);
+    expect(ready.every((path) => existsSync(path))).toBe(true);
     writeFileSync(go, "");
     const [left, right] = await finished;
     expect(left).toContain("BEGIN PUBLIC KEY");
