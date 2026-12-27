@@ -1,3 +1,5 @@
+import { win32 } from "node:path";
+
 export const FORGE_PACKAGE = "@southbrick/forge";
 const NEWEST_NAME_FIRST = ["forge-next", "forge"] as const;
 const ASK_IDENTITY = "--version --json";
@@ -73,13 +75,20 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
     system.exitCode === 0 && /^[A-Za-z]+$/.test(system.stdout.trim());
   const listed = await run(posix ? POSIX_SEARCH : WINDOWS_SEARCH);
   const programs = new Map<string, string>();
+  const hiddenCopies = new Set<string>();
   for (const line of listed?.stdout.split(/\r?\n/) ?? []) {
     if (posix && POSIX_PATH.test(line))
       programs.set(line, `sh -c '${WITH_ITS_OWN_FOLDER_ON_PATH}' '${line}'`);
     const name = posix ? undefined : WINDOWS_PATH.exec(line)?.[1];
-    const command = `${name?.toLowerCase()}.cmd`;
-    if (name !== undefined && ![...programs.values()].includes(command))
-      programs.set(line, command);
+    if (name === undefined) continue;
+    const command = `${name.toLowerCase()}.cmd`;
+    const first = [...programs].find(([, value]) => value === command);
+    if (!first) programs.set(line, command);
+    else if (
+      win32.normalize(first[0]).toLowerCase() !==
+      win32.normalize(line).toLowerCase()
+    )
+      hiddenCopies.add(command);
   }
   const ordered = NEWEST_NAME_FIRST.flatMap((name) =>
     [...programs].filter(([path]) =>
@@ -107,7 +116,11 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
         : answer.exitCode === 0
           ? `is not ${FORGE_PACKAGE} or is too old to say so`
           : "failed when asked for its version";
-    unusable.add(`${programName(path)} ${problem}`);
+    const hint =
+      answer?.exitCode === 0 && hiddenCopies.has(command)
+        ? " (it hides another launcher with the same name later on PATH)"
+        : "";
+    unusable.add(`${programName(path)} ${problem}${hint}`);
   }
   return {
     kind: "missing",

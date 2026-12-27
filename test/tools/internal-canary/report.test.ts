@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   compareReports,
+  pairProofs,
   proofs,
   runProofs,
   type Report,
@@ -26,10 +27,22 @@ function report(machine: string, change: Partial<Report> = {}): Report {
   };
 }
 
+function asks(machine: string, peer: string, change: Partial<Report> = {}) {
+  const passed = pairProofs.map(([id]) => ({
+    id,
+    status: "PASS" as const,
+    sentence: "It worked.",
+    ms: 1,
+  }));
+  const schemaVersion = "forge.canary-check/1" as const;
+  return { schemaVersion, machine, peer, commit, proofs: passed, ...change };
+}
+const both = [asks("one", "two"), asks("two", "one")];
+
 test(
-  "machines with the same build and every proof passed are a pass",
+  "machines with the same build and every proof passed in both directions are a pass",
   () => {
-    const result = compareReports([report("one"), report("two")]);
+    const result = compareReports([report("one"), report("two"), ...both]);
     expect(result.status).toBe("PASS");
     expect(result.same).toBe(true);
   },
@@ -48,6 +61,29 @@ test.each([
       compareReports([report("one"), report("two"), report("three", change)])
         .status,
     ).toBe("FAIL");
+  },
+  TIMEOUT,
+);
+
+test(
+  "each direction is shown, and a missing, failed or other-build one is never a pass",
+  () => {
+    const runs = [report("one"), report("two")];
+    const [there, back] = both as [Report, Report];
+    const half = compareReports([...runs, there]);
+    expect(half.status).toBe("INCOMPLETE");
+    expect(half.pairs.map((row) => [row.direction, row.revocation])).toEqual([
+      ["one asks two", "PASS"],
+      ["two asks one", "NOT_EXECUTED"],
+    ]);
+    const failed = { ...back.proofs[0]!, status: "FAIL" as const };
+    const broken = { ...back, proofs: [failed, ...back.proofs.slice(1)] };
+    expect(compareReports([...runs, there, broken]).status).toBe("FAIL");
+    const other = { ...back, commit: "d".repeat(40) };
+    expect(compareReports([...runs, there, other]).status).toBe("FAIL");
+    expect(compareReports([report("one"), ...both]).status).toBe("INCOMPLETE");
+    expect(() => compareReports([...runs, there, there])).toThrow("label");
+    expect(() => compareReports(both)).toThrow("result of run");
   },
   TIMEOUT,
 );
@@ -74,11 +110,15 @@ test(
         index === 0 ? { ...proof, status } : proof,
       ),
     });
-    expect(compareReports([report("one"), missing]).status).toBe("INCOMPLETE");
-    expect(compareReports([report("one"), first("NOT_EXECUTED")]).status).toBe(
+    expect(compareReports([report("one"), missing, ...both]).status).toBe(
       "INCOMPLETE",
     );
-    expect(compareReports([report("one"), first("FAIL")]).status).toBe("FAIL");
+    expect(
+      compareReports([report("one"), first("NOT_EXECUTED"), ...both]).status,
+    ).toBe("INCOMPLETE");
+    expect(compareReports([report("one"), first("FAIL"), ...both]).status).toBe(
+      "FAIL",
+    );
   },
   TIMEOUT,
 );
@@ -113,7 +153,7 @@ test(
 test(
   "a proof that throws fails with a safe message and later proofs still run",
   async () => {
-    const later = proofs.at(-1)![2] as () => Promise<string>;
+    const later = pairProofs.at(-1)![2] as () => Promise<string>;
     const results = await runProofs(
       [
         [
@@ -132,7 +172,7 @@ test(
       ["later", "NOT_EXECUTED"],
     ]);
     expect(JSON.stringify(results)).not.toContain("someone");
-    expect(results[2]?.sentence).toBe("Not in this build yet.");
+    expect(results[2]?.sentence).toContain("mesh status PEER");
   },
   TIMEOUT,
 );

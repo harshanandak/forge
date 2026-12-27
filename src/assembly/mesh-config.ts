@@ -4,6 +4,7 @@ import {
   errorCode,
   inspect as pathInfo,
   readPrivateText,
+  sameFile,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
@@ -17,6 +18,7 @@ import {
   validateMeshNodeConfig,
 } from "../contract/mesh-config.ts";
 
+type BigIntStats = NonNullable<ReturnType<typeof pathInfo>>;
 const limit = 65536;
 const file = "mesh-node.json";
 const windowsGuard = (verifyOnly: boolean) =>
@@ -53,34 +55,78 @@ export function hasMeshNodeConfig(deviceRoot: string): boolean {
     return invalidMeshConfig();
   }
 }
-export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+function readSnapshot(
+  deviceRoot: string,
+  path: string,
+  held: BigIntStats,
+  live: boolean,
+): MeshNodeConfig {
+  const guard = process.platform === "win32" ? windowsGuard(true) : undefined;
+  guard?.directory(deviceRoot);
+  guard?.file(path);
+  let identity: BigIntStats | undefined;
+  const verifyCurrent = (opened: BigIntStats) => {
+    const current = inspect(path);
+    if (
+      !current ||
+      !sameFile(current, opened) ||
+      current.ctimeNs !== opened.ctimeNs ||
+      current.size !== opened.size ||
+      current.nlink !== 1n
+    )
+      invalidMeshConfig();
+  };
+  const verifyOpened = (opened: BigIntStats) => {
+    if (opened.ino === 0n) invalidMeshConfig();
+    identity = opened;
+    if (sameFile(held, opened)) return;
+    checkDeviceDirectory(deviceRoot);
+    verifyCurrent(opened);
+    if (guard) {
+      guard.file(path);
+      verifyCurrent(opened);
+    }
+  };
+  const text = readPrivateText(
+    deviceRoot,
+    path,
+    limit,
+    live ? undefined : held,
+    live ? verifyOpened : undefined,
+    true,
+  );
+  const config = validateMeshNodeConfig(parseJsonWithUniqueNames(text));
+  if (live) {
+    if (!identity) invalidMeshConfig();
+    verifyCurrent(identity);
+  }
+  return config;
+}
+function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
   const path = join(deviceRoot, file);
   try {
     const held = inspect(path);
     if (!held) return defaultMeshNodeConfig();
-    if (process.platform === "win32") {
-      const guard = windowsGuard(true);
-      guard.directory(deviceRoot);
-      guard.file(path);
+    try {
+      return readSnapshot(deviceRoot, path, held, live);
+    } catch (error) {
+      if (!live) throw error;
+      const replacement = inspect(path);
+      if (!replacement || sameFile(held, replacement)) throw error;
+      return readSnapshot(deviceRoot, path, replacement, live);
     }
-    const text = readPrivateText(
-      deviceRoot,
-      path,
-      limit,
-      held,
-      undefined,
-      true,
-    );
-    return validateMeshNodeConfig(parseJsonWithUniqueNames(text));
   } catch (error) {
     if (errorCode(error) === "ENOENT") return defaultMeshNodeConfig();
     return invalidMeshConfig();
   }
 }
+export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+  return readConfig(deviceRoot, false);
+}
 export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   for (let retries = 2; ; retries--)
     try {
-      return readMeshNodeConfig(deviceRoot);
+      return readConfig(deviceRoot, true);
     } catch (error) {
       if (retries === 0) throw error;
     }
