@@ -33,7 +33,13 @@ const save = async ({ input, services }) => {
   await state.put(input.key, input.text, { expectRevision: (await state.get(input.key))?.revision ?? 0 });
   return input.level ? { id: (await services.levels.project()).identity.id } : {};
 };
-const read = async ({ input, services }) => ({ value: (await (await pick(services, input)).get(input.key))?.value ?? null });
+const read = async ({ input, services }) => {
+  const state = await pick(services, input);
+  const value = async () => (await state.get(input.key))?.value ?? null;
+  let found = await value();
+  while (input.wait && found === null) found = await value();
+  return { value: found };
+};
 module.exports = OPS;
 `;
 

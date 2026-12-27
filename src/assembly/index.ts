@@ -5045,15 +5045,18 @@ async function assemble(
             let namespace: string | undefined;
             const block = current.blocks.get(instance)!;
             const { source } = current.document.blocks[instance]!;
-            const checkedUses = new Set<string>();
+            const checkedUses = new Map<string, (() => void) | undefined>();
             const checkSource = async (
               noteScope: "project" | "device",
               write: boolean,
+              project?: string,
             ) => {
               const use = `${noteScope}:${write}`;
-              if ("builtin" in source || checkedUses.has(use)) return;
+              if ("builtin" in source || checkedUses.has(use))
+                return checkedUses.get(use);
               const { checkBlockSource } = await loadSourceNote();
-              await checkBlockSource({
+              const recheck = await checkBlockSource({
+                project,
                 block,
                 source,
                 scope: noteScope,
@@ -5067,7 +5070,8 @@ async function assemble(
                       }
                     : undefined,
               });
-              checkedUses.add(use);
+              checkedUses.set(use, recheck);
+              return recheck;
             };
             if (
               workOperation === "lane.start" &&
@@ -5224,7 +5228,8 @@ async function assemble(
                       current.document.blocks[instance]!.source,
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
-                    checkSource: (write) => checkSource("project", write),
+                    checkSource: (write, project) =>
+                      checkSource("project", write, project),
                     openFiles: () => providers.openFiles(scope),
                   });
                   continue;
@@ -5330,7 +5335,7 @@ async function assemble(
                     ...(noted && {
                       checkOwn: async () => {
                         if (write) beforeProjectWrite();
-                        await checkSource("project", write);
+                        return await checkSource("project", write);
                       },
                     }),
                     checkPeer:
@@ -5359,7 +5364,7 @@ async function assemble(
                   // Register ordinary project writes too, retaining their original lease context.
                   await opened.levels.project();
                 }
-                await checkSource(
+                const afterRead = await checkSource(
                   onDevice && !deviceProject ? "device" : "project",
                   write,
                 );
@@ -5432,6 +5437,7 @@ async function assemble(
                 }
                 const client = createStateClient({
                   owner,
+                  afterRead,
                   namespace: deviceProject
                     ? deviceProjectNamespace(namespace, manifestRoot)
                     : namespace,

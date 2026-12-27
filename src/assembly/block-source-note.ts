@@ -134,6 +134,7 @@ export async function checkBlockSource(options: {
   readonly source: BlockSource;
   readonly scope: NoteScope;
   readonly context: SourceContext;
+  readonly project?: string | undefined;
   readonly reader: StateOwner | undefined;
   readonly claim?:
     | {
@@ -141,10 +142,16 @@ export async function checkBlockSource(options: {
         readonly open: () => Promise<OwnedHandle<StateOwner | undefined>>;
       }
     | undefined;
-}): Promise<void> {
+}): Promise<(() => void) | undefined> {
   const { block, source, claim } = options;
-  if ("builtin" in source) return;
+  if ("builtin" in source) return undefined;
   const use = describeUse(block, source, options.scope, options.context);
+  if (options.project !== undefined && options.project !== use.project)
+    refuse(
+      "INPUT_CONFLICT",
+      "This project's identity changed while the block was running",
+      { repair: "Run the command again." },
+    );
   const { key, source: from } = use;
   if (claim && (key === undefined || from === undefined))
     refuse("UNAVAILABLE", "This project has no identity yet", {
@@ -155,7 +162,8 @@ export async function checkBlockSource(options: {
     if (error) throw new ForgeFailure(error);
     return noted;
   };
-  if (settled(options.reader) || !claim || !key || !from) return;
+  if (settled(options.reader)) return undefined;
+  if (!claim || !key || !from) return () => void settled(options.reader);
   const lease = await claim.open();
   try {
     const owner = lease.value;
@@ -170,6 +178,7 @@ export async function checkBlockSource(options: {
         )
           throw error;
       }
+    return undefined;
   } finally {
     await lease.close();
   }

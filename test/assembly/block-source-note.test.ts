@@ -43,8 +43,9 @@ test("the shared check refuses a swapped artifact store block before it opens a 
   const trust = LocalState.deviceTrust(join(root, "device"));
   const artifacts = block(["forge.artifact-store@1"]);
   let opened = 0;
-  const check = async (source: BlockSource, write: boolean) =>
+  const check = async (source: BlockSource, write: boolean, project?: string) =>
     checkBlockSource({
+      project,
       block: artifacts,
       source,
       scope: storedScopes(artifacts)[0]!,
@@ -61,7 +62,15 @@ test("the shared check refuses a swapped artifact store block before it opens a 
         : undefined,
     });
   try {
+    expect(
+      await check({ package: "notes-a" }, true, "another").catch(String),
+    ).toContain("INPUT_CONFLICT");
+    await trust.open(true);
+    const unclaimed = await check({ package: "notes-b" }, false);
+    unclaimed!();
     await check({ package: "notes-a" }, true);
+    expect(unclaimed).toThrow("notes-a");
+    expect(await check({ package: "notes-a" }, false)).toBeUndefined();
     await check({ package: "notes-a" }, true);
     expect(opened).toBe(1);
     for (const write of [false, true])

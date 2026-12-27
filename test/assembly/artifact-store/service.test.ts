@@ -123,6 +123,29 @@ for (const [label, other] of [
     expect(await service().stat(key)).toEqual({ size: bytes.length });
   }, 5000);
 
+test("a source claimed during a read keeps the bytes and their size back", async () => {
+  const key = randomUUID();
+  await service().putFile(key, "shot.png", limits);
+  const asked: unknown[] = [];
+  const store = service({
+    checkSource: (...args) => {
+      asked.push(args);
+      return Promise.resolve(() => {
+        throw new Error("claimed");
+      });
+    },
+  });
+  await expect(store.stat(key)).rejects.toThrow("claimed");
+  await expect(store.getFile(key, "copy.png", options)).rejects.toThrow(
+    "claimed",
+  );
+  expect(fs.existsSync(join(root, "copy.png"))).toBe(false);
+  expect(asked).toEqual([
+    [false, "project-one"],
+    [false, "project-one"],
+  ]);
+}, 5000);
+
 test("only regular files inside the project can be read or created", async () => {
   fs.writeFileSync(join(base, "outside"), bytes);
   fs.symlinkSync(join(base, "outside"), join(root, "file-link"));

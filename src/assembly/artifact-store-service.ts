@@ -49,7 +49,10 @@ interface Owner {
   readonly deviceRoot: string;
   readonly namespace: string;
   readonly project: string | undefined;
-  readonly checkSource?: (write: boolean) => Promise<void>;
+  readonly checkSource?: (
+    write: boolean,
+    project: string,
+  ) => Promise<(() => void) | undefined>;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
 
@@ -136,14 +139,13 @@ export function createArtifactStoreService(
       );
     if (!project)
       refuse("CONTEXT_MISSING", "The artifact store needs a Forge project");
-    if (owner.checkSource) {
-      await owner.checkSource(access === "write");
-      checkActive();
-    }
+    const afterRead = await owner.checkSource?.(access === "write", project);
+    if (owner.checkSource) checkActive();
     const folder = createHash("sha256")
       .update(JSON.stringify([namespace, project]))
       .digest("hex");
-    return privateArtifactStore(join(deviceRoot, `artifact-store-${folder}`));
+    const path = join(deviceRoot, `artifact-store-${folder}`);
+    return { store: privateArtifactStore(path), afterRead };
   };
   const withFiles = async <T>(
     use: (files: ProjectFileBytes) => T | Promise<T>,
@@ -176,7 +178,7 @@ export function createArtifactStoreService(
   };
   return {
     async putFile(key, path, limits) {
-      const store = await open("write");
+      const { store } = await open("write");
       return await withFiles(async (files) => {
         const maxBytes = capped(limits);
         const bytes = files.read(path, maxBytes);
@@ -194,7 +196,7 @@ export function createArtifactStoreService(
       });
     },
     async getFile(key, path, limits) {
-      const store = await open("read");
+      const { store, afterRead } = await open("read");
       const { expectedDigest } = limits;
       if (!/^sha256:[a-f0-9]{64}$/.test(expectedDigest))
         refuse("INPUT_INVALID", "An artifact copy needs its sha256 digest");
@@ -202,16 +204,19 @@ export function createArtifactStoreService(
         const { signal } = scope;
         const options = { expectedDigest, maxBytes: capped(limits), signal };
         const { size, body } = await store.get(key, options);
+        afterRead?.();
         files.create(path, body);
         return { size };
       });
     },
     async stat(key) {
-      const found = await (await open("read")).stat(key).catch(translate);
+      const { store, afterRead } = await open("read");
+      const found = await store.stat(key).catch(translate);
+      afterRead?.();
       return found && { size: found.size };
     },
     async delete(key) {
-      const store = await open("write");
+      const { store } = await open("write");
       try {
         return await store.delete(key, checkActive);
       } catch (error) {

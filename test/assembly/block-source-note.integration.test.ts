@@ -329,6 +329,26 @@ test("device-wide storage without a project id works for a package, and a folder
   });
 });
 
+test("a read that began before any note cannot return what another source saves meanwhile", async () => {
+  await sandbox(async ({ open, deviceRoot }) => {
+    const device = { contexts: ["device"], state: "forge.state@2" } as const;
+    const reader = open("one", ONE);
+    await reader.install(A, device);
+    done(await reader.call("notes.save-device", { ...row, key: "old" }));
+    const writer = open("two", TWO);
+    writer.use(B, { ...device, mark: "b" });
+    await writer.confirm(B);
+    await writer.grant(B);
+    await forgetNotes(deviceRoot);
+    const reading = reader.call("notes.read-device", { ...row, wait: true });
+    await Bun.sleep(1500);
+    done(await writer.call("notes.save-device", { ...row, text: "from b" }));
+    const reply = await reading;
+    expect(reply).toMatchObject(REFUSED);
+    expect(JSON.stringify(reply)).not.toContain("from b");
+  });
+});
+
 test("a damaged or newer note refuses instead of handing the records over", async () => {
   await sandbox(async ({ open, deviceRoot }) => {
     const project = open("one", ONE);
