@@ -1,3 +1,4 @@
+import { boardText } from "./board-text.ts";
 import {
   deviceRootOverride,
   privateLocation,
@@ -2420,7 +2421,13 @@ async function assemble(
   ): ForgeError {
     return {
       code,
-      message: problems.join("\n"),
+      message: problems
+        .map((problem) =>
+          problem.startsWith(".forge/config.yaml")
+            ? `Project ${root}: ${problem}`
+            : problem,
+        )
+        .join("\n"),
       retry: code === "INPUT_INVALID" ? "never" : "reconcile_first",
       repair:
         "Run forge config show and fix the reported configuration problems.",
@@ -2542,6 +2549,7 @@ async function assemble(
         return undefined;
       }
     },
+    textLines: boardText,
     upgradeHint(op) {
       try {
         const parsed = parseOperationName(op);
@@ -2921,7 +2929,12 @@ async function assemble(
         ) {
           // git answers in its own process. Read the enabled blocks while it runs, which the
           // call does next anyway (a failed read is cached and reported there), not after it.
-          const pending = prefix();
+          const pending = loaded.values.some(
+            ({ pointer, layer }) =>
+              pointer === prefixPath && layer === "project",
+          )
+            ? []
+            : prefix();
           for (const instance of loaded.instances) {
             if (!instance.enabled) continue;
             try {
@@ -3210,7 +3223,10 @@ async function assemble(
               input,
               request.dryRun,
             );
-            if (result.steps.some((step) => step.status === "needs_action"))
+            if (
+              result.steps.some((step) => step.status === "needs_action") ||
+              (input.check === true && !result.ready)
+            )
               return {
                 ok: false,
                 op: request.op,

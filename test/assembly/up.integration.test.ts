@@ -498,6 +498,49 @@ test("forge up installs delivery skills from the template config", () => {
   }
 }, 30_000);
 
+test("forge up --check exits incomplete until setup is done, and writes nothing", () => {
+  const repo = tempRepo();
+  try {
+    const step = (envelope: { result: UpResult }, id: string) =>
+      envelope.result.steps.find((item) => item.id === id)?.status;
+    const fresh = invokeUp(repo.root, "--check");
+    expect(fresh.code).toBe(2);
+    expect(fresh.envelope).toMatchObject({
+      ok: false,
+      status: "INCOMPLETE",
+      result: { ready: false },
+    });
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
+    expect(invokeUp(repo.root, "--dry-run").code).toBe(0);
+
+    initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, "package.json"),
+      JSON.stringify({
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node --test" },
+      }),
+    );
+    invokeUp(repo.root);
+    const skill = join(repo.root, ".agents/skills/forge-loop/SKILL.md");
+    const synced = readFileSync(skill, "utf8");
+    const ready = invokeUp(repo.root, "--check");
+    expect(step(ready.envelope, "skills")).toBe("done");
+    expect(ready.code).toBe(0);
+
+    rmSync(skill);
+    const stale = invokeUp(repo.root, "--check");
+    expect(stale.code).toBe(2);
+    expect(step(stale.envelope, "skills")).toBe("needs_action");
+    expect(stale.envelope.result.next).toContain("forge skills sync");
+    expect(existsSync(skill)).toBe(false);
+    invokeUp(repo.root);
+    expect(readFileSync(skill, "utf8")).toBe(synced);
+  } finally {
+    repo.close();
+  }
+}, 60_000);
+
 test("forge up keeps the admission receipt and exits incomplete", () => {
   const repo = tempRepo();
   try {
