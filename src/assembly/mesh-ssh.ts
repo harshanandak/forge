@@ -130,6 +130,7 @@ export function meshSsh(
         cwd,
         env,
         signal,
+        tunnel: true,
         timeoutMs: tunnelLimitMs,
         maxOutputBytes: 65536,
       });
