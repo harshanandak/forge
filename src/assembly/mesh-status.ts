@@ -69,6 +69,11 @@ function failed(
 ) {
   return new ForgeFailure({ code, message, repair, retry });
 }
+function helperNote(stops: readonly string[]) {
+  return stops.length
+    ? ` ${stops.join(". ")}: a helper program may still be running.`
+    : "";
+}
 function explain(
   error: unknown,
   peer: string,
@@ -77,9 +82,7 @@ function explain(
   stops: readonly string[],
 ): unknown {
   const reason = error instanceof ForgeFailure ? error.error : undefined;
-  const also = stops.length
-    ? ` ${stops.join(". ")}: a helper program may still be running.`
-    : "";
+  const also = helperNote(stops);
   if (reason?.code === "TRANSPORT_UNREACHABLE")
     return failed(
       reason.code,
@@ -150,16 +153,17 @@ export async function askMeshStatus(
     throw explain(error, nodeId, tried, connected, stops);
   }
   const answer = decodeStatus(reply);
+  const also = helperNote(stops);
   if (answer === undefined)
     throw failed(
       "OUTPUT_INVALID",
-      `${nodeId} sent an answer this Forge cannot read.`,
+      `${nodeId} sent an answer this Forge cannot read.${also}`,
       "Use the same Forge version on both devices.",
     );
   if (typeof answer === "string")
     throw failed(
       answer === "load_unavailable" ? "UNAVAILABLE" : "UNSUPPORTED",
-      `${nodeId} ${refusalText[answer]}.`,
+      `${nodeId} ${refusalText[answer]}.${also}`,
       answer === "load_unavailable"
         ? `Run forge doctor on ${nodeId}.`
         : "Use the same Forge version on both devices.",

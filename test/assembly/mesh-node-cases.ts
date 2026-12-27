@@ -626,6 +626,26 @@ for (const [name, code] of [
     await refusedStatus(work, code, /SSH teardown unconfirmed/);
     await listener.close();
   });
+for (const [name, reply, code] of [
+  ["a refusal", '{"refused":"unknown_version"}', "UNSUPPORTED"],
+  ["a malformed reply", "{}", "OUTPUT_INVALID"],
+] as const)
+  check(`${name} also tells of a helper that did not stop`, async () => {
+    const listener = await listening(deskSettings(), {
+      handle: () => bytes(reply),
+    });
+    const { deps } = standIns(listener.port);
+    const stuck = () => new Promise<never>(() => undefined);
+    const work = askMeshStatus(
+      laptopSettings({ ssh: listener.port }),
+      "desk",
+      self,
+      { ...deps, teardownMs: 50, process: { ...deps.process, run: stuck } },
+      signal,
+    );
+    await refusedStatus(work, code, /helper program may still be running/);
+    await listener.close();
+  });
 check("each request goes to the answerer named at its start", async () => {
   const answer = answerByStart({
     "forge-artifact/1": (request) => request,
