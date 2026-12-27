@@ -270,8 +270,9 @@ test("sharing is approved by name, and only the block that stored the bytes can 
   const wanted = { key: input.key, digest };
   expect(await f.invoke("first.share", wanted)).toMatchObject({ ok: false });
   const block = await f.invoke("block.check", { path: "./first" });
+  const code = (block as { result: { digest: string } }).result.digest;
   const asked = await f.invoke("config.grant", {
-    digest: (block as { result: { digest: string } }).result.digest,
+    digest: code,
     effects: [sharing],
   });
   expect(asked).toMatchObject({
@@ -296,6 +297,15 @@ test("sharing is approved by name, and only the block that stored the bytes can 
     result: { offers: [] },
   });
   expect(await f.invoke("second.share", wanted)).toMatchObject({ ok: false });
+  const revoked = { digest: code, effects: [sharing] };
+  expect(await relay(f.invoke, "block.revoke", revoked)).toMatchObject({
+    ok: true,
+  });
+  await grant([sharing]);
+  expect(await f.invoke("first.share", {})).toMatchObject({
+    ok: true,
+    result: { offers: [] },
+  });
 }, 30_000);
 
 test("an installed block fetches through the host's device connection, and is refused without one", async () => {
