@@ -46,6 +46,7 @@ import {
 } from "../core/catalog/index.ts";
 import {
   DEVICE_FOLDER,
+  DEVICE_FOLDER_EFFECT,
   requireDeviceFolderRules,
 } from "../core/catalog/device-folder.ts";
 import {
@@ -191,6 +192,7 @@ import {
 } from "./declarations.ts";
 import type * as CloudAuthority from "./cloud-authority.ts";
 import type * as CloudBinding from "./cloud-binding.ts";
+import type { FolderSession } from "./device-folder.ts";
 import { LocalState, StateUnavailable, storeSecurity } from "./state.ts";
 import {
   ApprovalRequired,
@@ -402,6 +404,7 @@ function privateInput(entry: McpCandidate, input: unknown): boolean {
     (entry.builtin === true &&
       entry.blockId === "forge/report" &&
       entry.declaredOp === "report.configure") ||
+    entry.declaration.effects.includes(DEVICE_FOLDER_EFFECT) ||
     Object.hasOwn(
       record((entry.argumentSchema ?? entry.inputSchema).properties) ?? {},
       "approval",
@@ -4922,13 +4925,36 @@ async function assemble(
             },
           ],
           ["forge.environment@1.0.0", (scope) => providers.environment(scope)],
-          [DEVICE_FOLDER, createDeviceFolderService],
+          [DEVICE_FOLDER, (scope) => createDeviceFolderService(scope, folder)],
           ["forge.crypto@1.0.0", (scope) => providers.crypto(scope)],
           [
             "forge.runner-output@1.0.0",
             (scope) => providers.runnerOutput(scope),
           ],
         ];
+        let folder: FolderSession | undefined;
+        if (
+          attendance &&
+          target?.declaration.effects.includes(DEVICE_FOLDER_EFFECT)
+        ) {
+          const local = await import("./device-folder.ts");
+          const { block, operation } = current.catalog.resolve(request.op);
+          const { requestId } = request;
+          const call = {
+            root,
+            deviceRoot,
+            block: operation.instance,
+            blockDigest: block.digest,
+          };
+          const host = local.localFolderHost(
+            call,
+            async (question, signal) =>
+              (await codeConfirmation(question, (ask, code, deadline) =>
+                readAttendedCode(ask, code, deadline, signal),
+              )) === "confirmed",
+          );
+          folder = local.folderSession({ requestId, ...call }, host);
+        }
         const instanceCommands = (instance?: string) => (declaredOp: string) =>
           commandsFor(
             current.candidates,
@@ -4973,6 +4999,7 @@ async function assemble(
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
+            if (folder) leases.push(folder.open());
             try {
               for (const binding of current.catalog.bindings(instance)) {
                 if (
@@ -5806,6 +5833,7 @@ async function assemble(
               );
           }
         } else result = await invokeTarget();
+        if (folder) result = folder.seal(result);
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
             request,

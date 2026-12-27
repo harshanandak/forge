@@ -170,7 +170,7 @@ test("a suitable block is checked, admitted and granted for its exact bytes only
     });
   }));
 
-test("the service refuses without the effect and is unavailable with it", async () => {
+test("the service refuses without the effect and without a typed command", async () => {
   expect(assemblyProvides(FOLDER)).toBe(true);
   const scope = (effects: string[]) =>
     ({
@@ -189,7 +189,7 @@ test("the service refuses without the effect and is unavailable with it", async 
       expect(error).toHaveProperty("error.code", code);
       expect(String(error)).not.toContain("private-name");
       if (code === "UNAVAILABLE")
-        expect(String(error)).toContain("not available in this version");
+        expect(String(error)).toContain("needs a command you typed");
     }
   }
 });
@@ -251,10 +251,33 @@ const refusals: [Shape, string][] = [
     "must not declare enforces",
   ],
 ];
+const manifestRefusals: Readonly<Record<string, string>> = {
+  'folder.help must set callers: ["human"]':
+    'operations.folder.help.callers must be ["human"], because only a person can run a foregroundOnly operation',
+  "folder.help must not set retryKey":
+    "operations.folder.help.retryKey must be left out, because a foregroundOnly operation cannot be retried",
+};
 for (const [shape, message] of refusals)
   test(`check, admission and assembly refuse a folder block that breaks only: ${message}`, () =>
     withBlock(shape, async (f) => {
       const expected = `Block ${ID} cannot use ${FOLDER}: ${message.startsWith("must") ? "it " : ""}${message}.`;
+      const earlier = manifestRefusals[message];
+      if (earlier) {
+        expect(await f.check()).toMatchObject({
+          ok: false,
+          error: {
+            code: "INPUT_INVALID",
+            message: `Invalid input for block manifest of ${ID}:\n${earlier}`,
+          },
+        });
+        expect(
+          await f.call("block.admit", { digest: f.digest() }),
+        ).toMatchObject({ ok: false });
+        expect(f.assembly.catalog.unavailable()).toMatchObject([
+          { name: "folder" },
+        ]);
+        return;
+      }
       const refusal = {
         ok: false,
         error: { code: "INPUT_INVALID", message: expected },

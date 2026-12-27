@@ -46,9 +46,17 @@ It sends no bearer token and follows no redirect. It also supplies `logout(input
 
 ## Device folder
 
-`forge.device-folder@1.0.0` is reserved for listing and reading files in one folder a person chose.
-Only core supplies it. Folder access is not available yet: `list()` and `read(name)` refuse with
-`UNAVAILABLE` and touch no file. They return no file names or text to the block.
+`forge.device-folder@1.0.0` lets a block ask Forge to show files of one folder a person chose. Only
+core supplies it, only on Linux, and no command to choose a folder exists yet. A command can make one
+request, `list()` or `read(name)`. After a typed code, Forge reads the folder in that same process and
+prints the names or text in the terminal, with control and hidden characters escaped. The block only
+learns that it finished or was refused, whatever the reason, and its own result or error is replaced.
+An audit in Forge's private folder holds the request id, operation, time and outcome.
+
+Input, output and errors must all be terminals, with no agent, CI or SSH session detected. This checks
+that the command was typed in a terminal. It can't prove that a person is there. Another program in
+the same account can already open these files without Forge. Requests from another device or from
+Forge cloud are not covered.
 
 `block check`, `block admit` and assembly refuse a block that requires it unless all of these hold:
 

@@ -464,7 +464,7 @@ export function createDeviceFiles(
     },
     appendAudit(line) {
       if (
-        strict ||
+        folder === "cloud" ||
         /[\r\n]/.test(line) ||
         Buffer.byteLength(line, "utf8") + 1 > DEVICE_FILE_LIMIT
       )

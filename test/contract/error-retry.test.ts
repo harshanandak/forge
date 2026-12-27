@@ -33,6 +33,7 @@ const revisionMismatchOrRetryableIdentityRace = [
   "reconcile_first",
 ];
 const allowed: Readonly<Record<string, readonly string[]>> = {
+  ACCESS_DENIED: ["never"],
   ACCOUNT_BOUND: ["never"],
   ACCOUNT_COMMIT_IDENTITY: ["never"],
   ACCOUNT_GRAFTED_HISTORY: ["never"],

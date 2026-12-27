@@ -41,6 +41,7 @@ import {
   DEVICE_FOLDER,
   DEVICE_FOLDER_EFFECT,
 } from "../core/catalog/device-folder.ts";
+import type { FolderSession } from "./device-folder.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
@@ -343,8 +344,9 @@ export interface DeviceFolderService {
 
 export function createDeviceFolderService(
   scope: ServiceScope,
+  session?: Pick<FolderSession, "request">,
 ): DeviceFolderService {
-  const unavailable = () =>
+  const run = (operation: "list" | "read", name?: string) =>
     Promise.resolve().then(() => {
       active(scope);
       if (!scope.effects.includes(DEVICE_FOLDER_EFFECT))
@@ -352,12 +354,11 @@ export function createDeviceFolderService(
           "EFFECT_UNDECLARED",
           `Folder access requires ${DEVICE_FOLDER_EFFECT} on this operation`,
         );
-      refuse(
-        "UNAVAILABLE",
-        "Folder access is not available in this version of Forge.",
-      );
+      if (session === undefined)
+        refuse("UNAVAILABLE", "Folder access needs a command you typed.");
+      return session.request(scope.signal, operation, name);
     });
-  return { list: unavailable, read: unavailable };
+  return { list: () => run("list"), read: (name) => run("read", name) };
 }
 
 /** The runtime also wraps this capability, drains pending calls and revokes cached methods. */
