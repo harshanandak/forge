@@ -2665,18 +2665,15 @@ function append(
       throw unavailable();
     }
     if (
-      image.entries.control.has("global") &&
-      readV3GlobalControl(db, image).stopAll !== null &&
-      batch.some(
-        (frame) => !isObject(frame) || frame.operation !== "lease.release",
-      )
-    )
-      throw fail("INPUT_CONFLICT", "The project is stopped");
-    if (
       batch.some(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
       )
     ) {
+      if (
+        image.entries.control.has("global") &&
+        readV3GlobalControl(db, image).stopAll !== null
+      )
+        throw fail("INPUT_CONFLICT", "The project is stopped");
       if (isV3Held(db, seal))
         throw fail("INPUT_CONFLICT", "The project is held for migration");
       checkLocalSourceWrite();
