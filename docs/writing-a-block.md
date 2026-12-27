@@ -209,6 +209,11 @@ Run `npx forge block withdraw <block id>` to remove that approval without a prom
 State, admission, grants, other devices and any hosted approval are unaffected.
 Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
 
+## Describing an outside tool
+
+In a Forge source checkout, a reviewed `forge.adapter/1` JSON file describes an MCP server or CLI: its exact version and integrity, and for each endpoint the operation name, schemas, upstream digest, reviewed effects, callers, timeout and approved fingerprint. The approval covers that exact version. The reviewer states the effects; hints from the tool can only quarantine an endpoint.
+`bun tools/adapter/check.ts <adapter.json> <inventory.json>` compares it with a `forge.adapter-inventory/1` file of what the tool offers now. It exits 1 when an endpoint is quarantined or removed, and 2 when a file is refused. To approve a changed endpoint, review it, copy the new source, schemas and upstream digest, state its effects, and copy the fingerprint that the next check prints. It generates no block yet.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
