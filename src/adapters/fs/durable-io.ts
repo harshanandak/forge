@@ -87,9 +87,22 @@ export function replaceDurable(from: string, to: string): void {
   if (dirname(from) !== dirname(to)) syncParentDirectory(from);
 }
 
-export function publishExclusive(from: string, to: string): void {
+export function publishExclusive(
+  from: string,
+  to: string,
+  onSyncFailure?: () => void,
+): void {
   linkSync(from, to);
-  syncParentDirectory(to);
+  try {
+    syncParentDirectory(to);
+  } catch (error) {
+    if (!onSyncFailure) throw error;
+    onSyncFailure();
+  }
+}
+
+export function publishExclusiveVisible(from: string, to: string): void {
+  publishExclusive(from, to, () => undefined);
 }
 
 export function removePrivateDirectory(path: string): void {
