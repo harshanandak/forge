@@ -675,6 +675,8 @@ export const nodeFallbackFiles = {
 export type FallbackFiles = typeof nodeFallbackFiles;
 
 const privateFileRefused = (): Error => new Error("Private file refused");
+const staleFileRefused = (): Error =>
+  Object.assign(privateFileRefused(), { code: "ESTALE" });
 const privateReadFlags =
   constants.O_RDONLY |
   (constants.O_NOFOLLOW ?? 0) |
@@ -713,7 +715,7 @@ export function readPrivateText(
           (opened.mode & 0o7777n) !== 0o600n)) ||
       (held !== undefined && !sameEntry(opened, held))
     )
-      throw privateFileRefused();
+      throw opened.nlink === 0n ? staleFileRefused() : privateFileRefused();
     onOpened?.(opened);
     const buffer = Buffer.alloc(Number(opened.size));
     let filled = 0;
