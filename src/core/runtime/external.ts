@@ -166,6 +166,8 @@ function conversation(
       if (partial.length > 0) invalid("sent an extra message after its answer");
       if (supervision?.leftBehind === true)
         failed("left other processes running, so they were stopped");
+      if (exitCode !== 0)
+        failed(`answered, then ended with exit code ${exitCode}`);
       return answer.value;
     },
   };

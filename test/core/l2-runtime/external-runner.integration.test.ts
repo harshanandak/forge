@@ -42,6 +42,7 @@ interface Setup {
   readonly names?: readonly string[];
   readonly variables?: Readonly<Record<string, string>>;
   readonly granted?: boolean;
+  readonly strict?: boolean;
   readonly input?: unknown;
   readonly host?: (host: ExternalProgramHost) => ExternalProgramHost;
 }
@@ -65,6 +66,7 @@ async function run(mode: string, setup: Setup = {}) {
           ...externalOperation,
           timeoutMs: setup.timeoutMs ?? 20_000,
           effects,
+          ...(setup.strict ? { processContainment: "strict" as const } : {}),
         },
       },
     },
@@ -159,6 +161,7 @@ test.each([
   ["bad-output", "OUTPUT_INVALID", "does not match operation schema"],
   ["tool-error", "BLOCK_EXECUTION_FAILED", "reported: [{"],
   ["early-exit", "BLOCK_EXECUTION_FAILED", "exit code 3"],
+  ["fails-after-answer", "BLOCK_EXECUTION_FAILED", "exit code 4"],
   ["ignores-end", "BLOCK_EXECUTION_FAILED", "kept running"],
   ["leaves-child", "BLOCK_EXECUTION_FAILED", "left other processes running"],
   ["silent", "INVOCATION_TIMEOUT", ""],
@@ -176,6 +179,44 @@ test.each([
     expect(reply).toMatchObject({ ok: false, error: { code } });
     expect(reply.ok ? "" : reply.error.message).toContain(message);
     expect(started().length).toBeGreaterThan(0);
+    expectNothingLeft();
+  },
+  30_000,
+);
+
+test.each([true, false])(
+  "a strict operation asks its own process provider for containment (available: %p)",
+  async (available) => {
+    const modes: unknown[] = [];
+    const reply = await run("ok", {
+      strict: true,
+      host: (host) => ({
+        ...host,
+        process: {
+          ...host.process,
+          containment: () =>
+            Promise.resolve(
+              available
+                ? { available, backend: "linux-cgroup" }
+                : { available, reason: "no cgroup here" },
+            ),
+          run(executable, args, options) {
+            modes.push(options.containment);
+            return host.process.run(executable, args, {
+              ...options,
+              containment: "supervised",
+            });
+          },
+        },
+      }),
+    });
+    expect(reply).toMatchObject(
+      available
+        ? { ok: true, result: { message: "Hello, Ada" } }
+        : { ok: false, error: { code: "CONTAINMENT_UNAVAILABLE" } },
+    );
+    expect(modes).toEqual(available ? ["strict"] : []);
+    expect(started()).toHaveLength(available ? 1 : 0);
     expectNothingLeft();
   },
   30_000,

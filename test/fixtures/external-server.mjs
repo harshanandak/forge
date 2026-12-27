@@ -76,6 +76,7 @@ else if (mode === "early-exit") {
     appendFileSync(pids, `${child.pid}\n`);
     child.unref();
   }
+  if (mode === "fails-after-answer") process.exitCode = 4;
   createInterface({ input: process.stdin }).on("line", (line) => {
     const { id, method, params } = JSON.parse(line);
     if (id === undefined) return;
