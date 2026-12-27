@@ -243,8 +243,8 @@ test("a saved Board write keeps its result when device registration fails", asyn
       true,
       actor,
       new AbortController().signal,
-      async (state) => {
-        const message = await state!.put("message", {}, { expectRevision: 0 });
+      (state) => {
+        const message = state!.put("message", {}, { expectRevision: 0 });
         device.value!.put(
           "forge/core-projects",
           `project/${id}`,
