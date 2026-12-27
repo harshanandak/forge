@@ -30,6 +30,8 @@ import {
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import {
+  inspect as inspectPolicy,
+  readPrivateText,
   untrustedFileReason,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
@@ -1010,7 +1012,7 @@ async function assemble(
         if (confirmed)
           return directApproval({ ...direct, ask, method: "attended" });
       } else if (!agentSession(process.env) && POLICY_OPS.has(request.op)) {
-        const policy = ownerPolicy(deviceRoot);
+        const policy = await ownerPolicy(deviceRoot);
         if (policy.ops.has(request.op))
           return directApproval({ ...direct, ask, method: "scripts-policy" });
         warning = policy.problem;
@@ -6340,10 +6342,39 @@ export function localContext(
 export function localSession(fallback: string): string {
   return sessionIdentity(process.env, fallback);
 }
+async function verifyWindowsPolicy(root: string, path: string) {
+  const { windowsPrivateFiles } =
+    await import("../adapters/process/windows-acl.ts");
+  const { privateFileGuard } =
+    await import("../adapters/store-sqlite/private-files.ts");
+  const guard = privateFileGuard(windowsPrivateFiles(), {
+    requireOwner: "device",
+    verifyOnly: true,
+  });
+  guard.directory(root);
+  guard.file(path);
+}
 /** owner.json grants authority, so a file anyone else could have written is ignored whole. */
-function ownerPolicy(deviceRoot: string): ReturnType<typeof unattendedOps> {
+export async function ownerPolicy(
+  deviceRoot: string,
+  verify:
+    | ((root: string, path: string) => void | Promise<void>)
+    | undefined = process.platform === "win32"
+    ? verifyWindowsPolicy
+    : undefined,
+): Promise<ReturnType<typeof unattendedOps>> {
   const path = join(deviceRoot, "owner.json");
-  const reason = untrustedFileReason(path);
+  let reason = untrustedFileReason(path);
+  if (verify) {
+    try {
+      const held = inspectPolicy(path);
+      if (!held) return unattendedOps(undefined);
+      await verify(deviceRoot, path);
+      return unattendedOps(readPrivateText(deviceRoot, path, 65536, held));
+    } catch {
+      reason = "could not verify private file access";
+    }
+  }
   if (reason !== undefined)
     return {
       ops: new Set(),

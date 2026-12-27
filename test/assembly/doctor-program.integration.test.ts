@@ -165,6 +165,93 @@ test("on Windows the npm launcher runs by name and its path comes from where.exe
   ]);
 });
 
+test("an old Windows launcher hides distinct copies farther along PATH without probing them", async () => {
+  const { commands, run } = scripted({
+    [WINDOWS_SEARCH]: [
+      "C:\\Users\\Ann Lee\\Forge.CMD",
+      "c:\\users\\ann lee\\forge.cmd",
+      "D:\\other\\FORGE.cmd",
+      "C:\\bin\\forge.cmd",
+    ].join("\r\n"),
+    "forge.cmd --version --json": "3.1.0",
+  });
+  expect(await findForge(run)).toEqual({
+    kind: "missing",
+    detail:
+      "No program there could be used: Forge.CMD is not @southbrick/forge or is too old to say so (it hides another launcher with the same name later on PATH). Install @southbrick/forge on that machine.",
+  });
+  expect(commands).toEqual([
+    "uname -s",
+    WINDOWS_SEARCH,
+    "forge.cmd --version --json",
+  ]);
+});
+
+test("a single Windows launcher and repeated spellings of its path have the same diagnosis", async () => {
+  const path = "C:\\bin\\forge.cmd";
+  for (const listing of [
+    path,
+    [path, path, path.toUpperCase(), "C:\\bin\\.\\forge.cmd"].join("\r\n"),
+  ]) {
+    const { run } = scripted({
+      [WINDOWS_SEARCH]: listing,
+      "forge.cmd --version --json": "3.1.0",
+    });
+    expect(await findForge(run)).toEqual({
+      kind: "missing",
+      detail:
+        "No program there could be used: forge.cmd is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.",
+    });
+  }
+});
+
+test("a failed Windows probe does not imply an old launcher or affect a different name", async () => {
+  const { commands, run } = scripted({
+    [WINDOWS_SEARCH]: [
+      "C:\\bin\\forge-next.cmd",
+      "D:\\other\\forge-next.cmd",
+      "C:\\bin\\forge.cmd",
+    ].join("\r\n"),
+    "forge.cmd --version --json": "3.1.0",
+  });
+  expect(await findForge(run)).toEqual({
+    kind: "missing",
+    detail:
+      "No program there could be used: forge-next.cmd failed when asked for its version, forge.cmd is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.",
+  });
+  expect(commands).toEqual([
+    "uname -s",
+    WINDOWS_SEARCH,
+    "forge-next.cmd --version --json",
+    "forge.cmd --version --json",
+  ]);
+});
+
+test("an old Windows forge-next with a hidden copy still allows a current forge", async () => {
+  const path = "C:\\bin\\forge.cmd";
+  const { commands, run } = scripted({
+    [WINDOWS_SEARCH]: [
+      path,
+      "C:\\old\\forge-next.cmd",
+      "D:\\other\\Forge-Next.CMD",
+    ].join("\r\n"),
+    "forge-next.cmd --version --json": "3.1.0",
+    "forge.cmd --version --json": identity,
+  });
+  expect(await findForge(run)).toEqual({
+    kind: "found",
+    path,
+    version: "0.0.18",
+    doctor: "forge.cmd doctor --json",
+  });
+  expect(commands).toEqual([
+    "uname -s",
+    WINDOWS_SEARCH,
+    "forge-next.cmd --version --json",
+    "forge.cmd --version --json",
+  ]);
+});
+
 test("each unusable program is named with what was wrong, once and without its folder", async () => {
   const folders = [
     "/home/annlee/bin",

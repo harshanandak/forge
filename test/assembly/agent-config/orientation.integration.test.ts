@@ -18,6 +18,7 @@ import {
   readIssueForMatch,
   readPreflight,
   recheckStop,
+  startWithOrientation,
   settleClaims,
 } from "../../../src/assembly/agent-config/orientation.ts";
 import { writePrivateTextAtomic } from "../../../src/adapters/fs/durable-io.ts";
@@ -1370,4 +1371,65 @@ test(
       expect((await c.stop()).message).not.toContain("changed after");
     }, false),
   60_000,
+);
+
+async function duringDecisionRead(hook: "start" | "stop" | "stable") {
+  await withSession("one", async () => {
+    using f = fixture({ FORGE_SESSION: "one" });
+    const input = { session_id: "one", cwd: f.root };
+    const connect = (project: string) =>
+      writeFileSync(
+        join(f.root, ".forge", "cloud.json"),
+        JSON.stringify(cloud.bindingFor({ project })),
+      );
+    f.bindProject(f.root, cloud.PROJECT, cloud.PROJECT_ID);
+    connect(cloud.PROJECT);
+    await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+    const started = await startWithOrientation(f.root, f.device, input, () => {
+      if (hook === "start") connect("other");
+      return Promise.resolve({
+        body: "Ready",
+        preflight: {
+          text: "Shared rule",
+          snapshotRev: "a".repeat(64),
+          baseline: new Map([["ADR-001", { revision: 1, pendingCount: 0 }]]),
+        },
+      });
+    });
+    const snapshot = f.preflightFile("one");
+    if (hook === "start") {
+      expect((started as { message: string }).message).toContain("unavailable");
+      expect(existsSync(snapshot)).toBe(false);
+      expect(existsSync(snapshot.replace(/\.preflight$/, ".decisions"))).toBe(
+        false,
+      );
+      return;
+    }
+    const stopped = await recheckStop(f.root, f.device, input, () => {
+      if (hook === "stop") connect("other");
+      return Promise.resolve([{ id: "ADR-001", revision: 2 }]);
+    });
+    const result = stopped as { decision: string; message: string };
+    expect(result.decision).toBe(hook === "stable" ? "block" : "allow");
+    expect(result.message).toContain(
+      hook === "stable" ? CHANGED : "Obligation recheck unavailable",
+    );
+    if (hook === "stop") expect(result.message).not.toContain(CHANGED);
+  });
+}
+
+test(
+  "reconnecting during start discards the shared snapshot and baseline",
+  () => duringDecisionRead("start"),
+  5_000,
+);
+test(
+  "reconnecting during stop skips the shared decision comparison",
+  () => duringDecisionRead("stop"),
+  5_000,
+);
+test(
+  "a stable connection reports a genuine shared revision change",
+  () => duringDecisionRead("stable"),
+  5_000,
 );
