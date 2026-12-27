@@ -1,0 +1,14 @@
+{
+  "operations": {
+    "mesh.key": {
+      "title": "Show this device's mesh key",
+      "summary": "Show this device's name, role and public key. The first run needs --name and makes the key.",
+      "examples": [{ "input": { "name": "desk", "role": "hub" } }]
+    },
+    "mesh.listen": {
+      "title": "Answer your trusted devices",
+      "summary": "Answer trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",
+      "examples": [{ "input": { "port": 4820 } }]
+    }
+  }
+}

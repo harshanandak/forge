@@ -20,6 +20,7 @@ import {
 // locked only to merge one verified entry, and the project binding is written last, after the
 // credential has read back. Nothing here sends a bearer token, and nothing routes any other command
 // to the cloud. The forge/cloud block declares the operation; this is the service it calls.
+import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import {
   nodeDeviceIdentity,
@@ -46,6 +47,7 @@ import {
   createRemote,
   keepAddressPrivate,
   readSecretFile,
+  reportSharedBinding,
   type ProcessIdentity,
 } from "./remote-connect.ts";
 import type {
@@ -64,7 +66,9 @@ import {
   resolveTarget,
   writeBinding,
   type CloudBinding,
+  type CredentialStore,
 } from "./cloud-profile.ts";
+import { recordCheckout } from "./connected-checkouts.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -463,7 +467,10 @@ async function login(
         ...credential,
         ...(enrollment ? { enrollment } : {}),
       },
-      () => writeLoginBinding(deps.root, targetBinding),
+      () => {
+        recordCheckout(files, deps.root);
+        return writeLoginBinding(deps.root, targetBinding);
+      },
       () =>
         authority.enter(() => {
           if (signal.aborted) throw cancelled();
@@ -569,10 +576,25 @@ async function logout(
   };
   checkActive();
   const snapshot = readRemovableBinding(deps.root);
-  if (snapshot === undefined)
-    return { status: "not-bound", tokenRevoked: false };
-  const { binding, bytes } = snapshot;
   const manifest = readProjectManifest(deps.root);
+  const home = privateLocation(deps.env, deps.home);
+  if (snapshot === undefined) {
+    const tokenId =
+      manifest === undefined || !home
+        ? undefined
+        : await forgetSavedLogins(
+            deps,
+            cloudCredentialStoreFor(openCloudFiles(home, deps.security), deps),
+            manifest.id,
+            checkActive,
+          );
+    return {
+      status: "not-bound",
+      ...(tokenId === undefined ? {} : { tokenId }),
+      tokenRevoked: false,
+    };
+  }
+  const { binding, bytes } = snapshot;
   if (manifest === undefined)
     throw new ForgeFailure({
       code: "CONTEXT_MISSING",
@@ -587,16 +609,19 @@ async function logout(
       "INPUT_CONFLICT",
     );
   const store = cloudCredentialStoreFor(
-    openCloudFiles(privateLocation(deps.env, deps.home), deps.security),
+    openCloudFiles(home, deps.security),
     deps,
   );
   const tokenId = await store.remove(binding, {
+    everyLogin: true,
     checkActive,
     checkBinding: (id) =>
       logoutBindingStep(id, () => checkBindingBytes(deps.root, bytes)),
     removeBinding: (id) =>
       logoutBindingStep(id, () => removeBinding(deps.root, bytes)),
   });
+  reportSharedBinding(deps);
+  await warnOfHeldLanes(deps, binding);
   return {
     status: "logged-out",
     origin: binding.origin,
@@ -604,6 +629,58 @@ async function logout(
     ...(tokenId === undefined ? {} : { tokenId }),
     tokenRevoked: false,
   };
+}
+
+async function forgetSavedLogins(
+  deps: CloudLoginDeps,
+  store: CredentialStore,
+  identity: string,
+  checkActive: () => void,
+): Promise<string | undefined> {
+  if (store.associations(identity).length === 0) return undefined;
+  return store.removeByIdentity(
+    identity,
+    () => readRemovableBinding(deps.root) !== undefined,
+    checkActive,
+  );
+}
+
+async function warnOfHeldLanes(
+  deps: CloudLoginDeps,
+  binding: CloudBinding,
+): Promise<void> {
+  const progress =
+    deps.progress ?? ((line: string) => void process.stderr.write(`${line}\n`));
+  try {
+    if (!nodeConfigFiles(deps.deviceRoot).list(".").includes("records.sqlite"))
+      return;
+    const [{ LocalState }, { boundLaneKey, readBoundLane }] = await Promise.all(
+      [import("./state.ts"), import("../blocks/work/bound-lane-state.ts")],
+    );
+    const device = LocalState.deviceRecords(deps.deviceRoot);
+    try {
+      const prefix = boundLaneKey(binding);
+      const held = (
+        (await device.open(false))?.list("forge/work", prefix) ?? []
+      )
+        .map(({ key, value }) => readBoundLane(value, key.slice(prefix.length)))
+        .filter((lane) => lane.active || lane.releaseNeeded === true)
+        .map(
+          ({ cloudId, grant }) =>
+            `${cloudId} (recorded until ${grant.expiresAt})`,
+        );
+      if (held.length > 0)
+        progress(
+          `Warning: this device may still hold leases on ${binding.origin}: ${held.join(", ")}. Logout did not release them. They end when they expire, or log in there again and run forge lane release.`,
+        );
+    } finally {
+      await device.close();
+    }
+  } catch {
+    progress(
+      `Warning: logout could not read this device's lane records, so it cannot say which leases are still held on ${binding.origin}.`,
+    );
+  }
 }
 
 function logoutBindingStep(tokenId: string | undefined, run: () => void): void {

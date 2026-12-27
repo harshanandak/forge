@@ -693,6 +693,10 @@ export function openWindowsJob(options: WindowsJobOptions): WindowsJob {
           terminateJob(api, handle);
           throw cause;
         }
+        const targets = stopped.flatMap((pid) => {
+          const started = windowsProcessStartTime(pid);
+          return started === undefined ? [] : [{ pid, started }];
+        });
         terminated += 1;
         terminateJob(api, handle);
         const deadline = performance.now() + options.cleanupTimeoutMs;
@@ -710,6 +714,13 @@ export function openWindowsJob(options: WindowsJobOptions): WindowsJob {
           polls += 1;
           await delay(Math.min(wait, options.pollIntervalMs, remaining));
         }
+        await waitForExit(
+          targets,
+          {
+            deadlineMs: Math.max(0, Math.round(deadline - performance.now())),
+          },
+          api,
+        );
         return stopped;
       })();
       return stopping;
