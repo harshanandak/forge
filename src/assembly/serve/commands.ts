@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
 import {
   ensurePrivateDirectory,
   pathExists,
@@ -523,6 +524,10 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       requireInitialized(meta);
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
+      const deviceProject =
+        typeof args.deviceRequests === "string"
+          ? requireProjectName(args.deviceRequests)
+          : undefined;
       const bind = typeof args.bind === "string" ? args.bind : "127.0.0.1";
       let host: V3Host;
       let server: ReturnType<typeof createServeServer>;
@@ -532,6 +537,15 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           registry: meta.registry,
           projects: stores,
           handler: host.handler,
+          ...(deviceProject !== undefined
+            ? {
+                deviceRequests: {
+                  project: deviceProject,
+                  isPrivateOriginHost,
+                  handle: (await serveBridge()).handleDeviceRequest,
+                },
+              }
+            : {}),
           tokens: host.tokens,
           sync: host.sync,
           sockets: createWsServerPort({ maxPayload: SYNC_WS_MAX_PAYLOAD }),

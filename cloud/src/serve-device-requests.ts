@@ -63,7 +63,7 @@ export function requestDevice(
   project: string,
   input: unknown,
   now: number,
-): { id: string; expiresAt: number } {
+): { id: string; expiresAt: number; fingerprint: string } {
   if (
     !record(input) ||
     Object.keys(input).some((key) => !REQUEST_FIELDS.has(key))
@@ -93,7 +93,11 @@ export function requestDevice(
   } as unknown as ApprovalRequest;
   admitV3TokenInput(request);
   addPending(db, seal, request, now);
-  return { id: request.id, expiresAt: request.expiresAt };
+  return {
+    id: request.id,
+    expiresAt: request.expiresAt,
+    fingerprint: request.fingerprint,
+  };
 }
 
 function proven(project: string, input: unknown) {
