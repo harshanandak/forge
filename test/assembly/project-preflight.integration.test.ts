@@ -674,6 +674,109 @@ test("top priority p0 beyond position 100 is still selected", async () => {
   }
 });
 
+const openIssue = (i: number, labels: string[]) => ({
+  id: `pf-${i}`,
+  title: `Issue ${i}`,
+  status: "open",
+  labels,
+  updatedAt: "2026-12-21T00:00:00Z",
+});
+
+function issuePager(reply: (start: number, read: number) => unknown) {
+  const cursors: (number | undefined)[] = [];
+  const invoke = (opName: string, payload: unknown) => {
+    if (opName === "decision.list")
+      return Promise.resolve({ truncated: false, decisions: [] });
+    if (opName === "memory.list")
+      return Promise.resolve({ truncated: false, notes: [] });
+    const after = (payload as { after?: number }).after;
+    cursors.push(after);
+    return Promise.resolve(reply(after ?? 0, cursors.length));
+  };
+  return { invoke, cursors };
+}
+
+test("1,001 open issues over two pages rank a p0 on page two first and count the omitted rest", async () => {
+  const ws = makeWorkspace({ name: "issues-past-1000" });
+  try {
+    const issues = Array.from({ length: 1001 }, (_, i) =>
+      openIssue(i + 1, i === 1000 ? ["p0"] : ["p2"]),
+    );
+    const pager = issuePager((start) => {
+      const end = Math.min(start + 1000, issues.length);
+      const more = end < issues.length;
+      return {
+        truncated: more,
+        ...(more ? { next: end } : {}),
+        items: issues.slice(start, end),
+      };
+    });
+    const packet = await runProjectPreflight({
+      root: ws.root,
+      manifestRoot: ws.root,
+      decisionListOp: "decision.list",
+      memoryListOp: "memory.list",
+      issueListOp: "issue.list",
+      invoke: pager.invoke,
+    });
+    expect(pager.cursors).toEqual([undefined, 1000]);
+    expect(packet.priorities[0]).toMatchObject({ id: "pf-1001", priority: 0 });
+    expect(packet.priorities).toHaveLength(3);
+    expect(
+      packet.omissions.find((o) => o.section === "priorities"),
+    ).toMatchObject({ section: "priorities", reason: "count_cap", count: 998 });
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
+test("truncated issue page with no continuation cursor is refused", async () => {
+  const ws = makeWorkspace({ name: "issues-no-cursor" });
+  try {
+    const pager = issuePager(() => ({
+      truncated: true,
+      items: [openIssue(1, ["p1"])],
+    }));
+    await expect(
+      runProjectPreflight({
+        root: ws.root,
+        manifestRoot: ws.root,
+        decisionListOp: "decision.list",
+        memoryListOp: "memory.list",
+        issueListOp: "issue.list",
+        invoke: pager.invoke,
+      }),
+    ).rejects.toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
+    expect(pager.cursors).toEqual([undefined]);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
+test("issue page that repeats its continuation cursor is refused", async () => {
+  const ws = makeWorkspace({ name: "issues-repeat-cursor" });
+  try {
+    const pager = issuePager(() => ({
+      truncated: true,
+      next: 1000,
+      items: [openIssue(1, ["p1"])],
+    }));
+    await expect(
+      runProjectPreflight({
+        root: ws.root,
+        manifestRoot: ws.root,
+        decisionListOp: "decision.list",
+        memoryListOp: "memory.list",
+        issueListOp: "issue.list",
+        invoke: pager.invoke,
+      }),
+    ).rejects.toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
+    expect(pager.cursors).toEqual([undefined, 1000]);
+  } finally {
+    ws.cleanup();
+  }
+}, 10_000);
+
 test("old note edited after three newer notes appears in top three notes", async () => {
   const ws = makeWorkspace({ name: "notes-order" });
   try {
