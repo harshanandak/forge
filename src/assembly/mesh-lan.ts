@@ -1,7 +1,11 @@
 import { isIP, SocketAddress } from "node:net";
-import type { MeshTarget, TransportAdapter } from "../ports/node-mesh.ts";
+import type {
+  MeshChannel,
+  MeshTarget,
+  TransportAdapter,
+} from "../ports/node-mesh.ts";
 import { clampMs } from "./mesh-session.ts";
-import { probeTcp, connectMeshTcp } from "./mesh-tcp.ts";
+import { probeTcp, connectMeshTcp, type OpenChannel } from "./mesh-tcp.ts";
 
 type Endpoint = { host: string; port: number };
 export interface LanDiscoveryPort {
@@ -20,6 +24,7 @@ export function literal(host: string): string | undefined {
 }
 export function tcpRoute(
   kind: TransportAdapter["kind"],
+  open: OpenChannel | undefined,
   resolve: LanDiscoveryPort["discover"],
 ): TransportAdapter {
   async function attempt<T>(
@@ -64,18 +69,29 @@ export function tcpRoute(
       return (await attempt(target, ms, signal, probeTcp)) === true;
     },
     connect(target, signal) {
-      return attempt(target, 1500, signal, connectMeshTcp);
+      return attempt(target, 1500, signal, (host, port, s, ms) =>
+        connectMeshTcp(host, port, s, ms, open),
+      );
     },
   };
 }
-export function meshLan(options: {
+export interface LanOptions {
   enabled?: boolean;
   endpoint?: Endpoint;
   discovery?: LanDiscoveryPort;
   lookup?: (host: string, signal: AbortSignal) => Promise<string>;
-}): TransportAdapter | undefined {
+}
+export function meshLan(options: LanOptions): TransportAdapter | undefined;
+export function meshLan<C extends MeshChannel>(
+  options: LanOptions,
+  open: OpenChannel<C>,
+): TransportAdapter<C> | undefined;
+export function meshLan(
+  options: LanOptions,
+  open?: OpenChannel,
+): TransportAdapter | undefined {
   if (options.enabled !== true) return;
-  return tcpRoute("lan-mdns", async (target, ms, signal) => {
+  return tcpRoute("lan-mdns", open, async (target, ms, signal) => {
     const endpoint =
       options.endpoint ??
       (await options.discovery?.discover(target, ms, signal));

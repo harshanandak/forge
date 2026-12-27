@@ -13,6 +13,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/mesh-exchange.integration.test.ts":
     "Checks verified data exchange and stream cleanup in a Node process.",
+  "test/assembly/mesh-node.integration.test.ts":
+    "Checks configured device routes and the loopback listener in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":
