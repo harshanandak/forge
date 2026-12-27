@@ -5,7 +5,7 @@ const root = resolve(import.meta.dirname, "../..");
 const packedTest = /^test\/.*packed\.integration\.test\.ts$/;
 
 const publishedInput =
-  /^(?:bin|schemas|templates|examples\/hello-block)\/|^(?:docs\/writing-a-block\.md|LICENSE|CREDITS|README\.md)$/;
+  /^(?:bin|schemas|templates|examples\/(?:external-hello|hello-block))\/|^(?:docs\/writing-a-block\.md|LICENSE|CREDITS|README\.md)$/;
 const loginCloudAndStart =
   /^src\/(?:adapters\/(?:http|mcp-transport)|blocks\/cloud|surface)\/|^src\/assembly\/(?:(?:cloud|daemon|login|mcp|remote)(?:-[\w-]+)?|command|early-exit|index|(?:async-)?state-client)\.ts$|^src\/(?:version|contract\/failure|ports\/identity-mint)\.ts$/;
 const neverPublished = /^(?:bin|src)\/.*\.(?:test\.ts|md)$/;

@@ -355,7 +355,7 @@ export function externalNotice(
 ): string {
   if (manifest.external === undefined) return "";
   const { program, env = [] } = manifest.external;
-  return ` It runs ${format(program)} as a separate program with your own user rights, not in a sandbox. Environment variables it receives: ${env.map(format).join(", ") || "none"}.`;
+  return ` It runs ${format(program)} as a separate program with your own user rights, not in a sandbox. Environment variables it receives: ${env.map(format).join(", ") || "none"}. On Windows it also receives SystemRoot.`;
 }
 
 function missingField({ keyword, pointer }: SchemaProblem): number {

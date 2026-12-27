@@ -252,9 +252,11 @@ files. `examples/external-hello` is a complete example; run it with
 Every operation declares `external:process`, plus `environment:read` when it asks
 for variables, so nothing starts before a person admits the block and grants
 those effects. Each call starts the approved bytes in a new process, makes one
-tool call and ends everything the program started. The program runs with your own
-user rights; Forge does not sandbox it. It gets only the variables the manifest
-names, never Forge's own or ones that look like credentials.
+tool call, then ends the program and the processes it started. On Linux and
+macOS, a process that starts its own session is not stopped. The program runs
+with your own user rights; Forge does not sandbox it. It gets only the variables
+the manifest names, plus `SystemRoot` on Windows, never Forge's own or ones that
+look like credentials.
 
 ## Second machine or resumed VM
 

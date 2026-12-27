@@ -6,7 +6,9 @@ test("the list of built-in blocks stays as it is", () => {
     new URL("../../src/assembly/first-party.ts", import.meta.url),
     "utf8",
   );
-  const listed = [...source.matchAll(/"(forge\/[a-z-]+)": new URL\(/g)];
+  const from = source.indexOf("export const firstPartyBlocks");
+  const declared = source.slice(from, source.indexOf("\n};", from));
+  const listed = [...declared.matchAll(/"([^"]+)":/g)];
   expect(
     listed.map(([, id]) => id).sort(),
     "Forge ships no further built-in blocks. Make a new ability an optional block that a person adds and admits; see docs/writing-a-block.md and examples/external-hello.",

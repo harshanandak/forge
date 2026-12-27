@@ -232,6 +232,29 @@ test("what a program writes to stderr is short, escaped and only in the error", 
   expect(stderr.length).toBeLessThan(500);
 }, 30_000);
 
+test.each(["leaks-in-stderr", "leaks-in-answer"])(
+  "a credential a program prints is masked in the error: %s",
+  async (mode) => {
+    const reply = await run(mode);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { code: "BLOCK_EXECUTION_FAILED" },
+    });
+    expect(JSON.stringify(reply)).not.toContain("ghp_");
+  },
+  30_000,
+);
+
+test("a variable with a built-in property's name is passed on or refused, never dropped", async () => {
+  const names = ["__proto__"];
+  const variables = { ["__proto__"]: "eu" };
+  const reply = await run("environment", { names, variables });
+  const { message } = (reply.ok ? reply.result : {}) as { message: string };
+  expect(message).toContain('"__proto__":"eu"');
+  const missing = await run("environment", { names });
+  expect(missing.ok ? "" : missing.error.message).toContain("is not set");
+}, 30_000);
+
 test("a program receives only the variables it asked for and the system minimum", async () => {
   const reply = await run("environment", {
     names: ["REGION"],
