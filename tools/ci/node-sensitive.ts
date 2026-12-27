@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/laws-check-contention.integration.test.ts":
+    "Runs the CLI in a separate process while the device trust store is locked.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
