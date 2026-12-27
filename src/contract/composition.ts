@@ -8,7 +8,13 @@ import type {
   InterfaceDocument,
   OperationDeclaration,
 } from "../generated/types.ts";
-import { nounCollisions, parseOperationName } from "./naming.ts";
+import { cliOperation, renamedOperation } from "./mcp.ts";
+import {
+  CORE_NOUNS,
+  SURFACE_NOUNS,
+  nounCollisions,
+  parseOperationName,
+} from "./naming.ts";
 import { operationTimeoutProblems } from "./operation-timeouts.ts";
 import { closestNames, escapePointer } from "./schema.ts";
 import { formatConfigProblem } from "./input-error.ts";
@@ -100,6 +106,7 @@ export function resolveComposition(
   config: ConfigDocument,
   manifests: ReadonlyMap<string, BlockManifest>,
   coreProvides: readonly string[] = CORE_PROVIDES,
+  reservedOperations: readonly string[] = [],
 ): CompositionResult {
   const errors = operationTimeoutProblems(config, manifests);
   errors.push(...bindingProblems(config, manifests));
@@ -162,6 +169,33 @@ export function resolveComposition(
         blockId: manifest.id,
         declaration,
       });
+    }
+  }
+  const names = new Set([
+    ...operations.keys(),
+    ...reservedOperations,
+    ...CORE_NOUNS,
+    ...SURFACE_NOUNS,
+  ]);
+  for (const operation of operations.values())
+    names.add(cliOperation(operation));
+  for (const { instance, declaration } of operations.values()) {
+    for (const former of declaration.formerly ?? []) {
+      const alias = renamedOperation(former, config.blocks[instance]?.rename);
+      const clash = [...names].find(
+        (name) =>
+          name === alias ||
+          name.startsWith(alias + ".") ||
+          alias.startsWith(name + "."),
+      );
+      if (clash !== undefined) {
+        errors.push({
+          code: "NOUN_COLLISION",
+          message: `Former name collision: ${alias} conflicts with ${clash}`,
+          retry: "never",
+        });
+      }
+      names.add(alias);
     }
   }
   for (const [first, second] of nounCollisions([...nounOwners.keys()])) {
@@ -421,7 +455,7 @@ export function checkProvidedInterface(
   doc: InterfaceDocument,
 ): readonly string[] {
   const provision = parseInterfaceVersionRef(provided);
-  if (provision === undefined || provision.id !== doc.id) {
+  if (provision === undefined || provided !== `${doc.id}@${doc.version}`) {
     return [`${provided} does not name the interface ${doc.id}`];
   }
   const problems: string[] = [];

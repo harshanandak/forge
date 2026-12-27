@@ -15,7 +15,7 @@ import {
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type { McpExposure } from "../generated/types.ts";
 import type { McpHandlers } from "../ports/mcp-transport.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import {
   dispatch,
   type CallOptions,
@@ -367,7 +367,9 @@ export function createMcpHandlers(
   const restricted: SurfaceCatalog = {
     list: () => exposed,
     isForegroundOnly(op) {
-      const entry = catalogCandidates.find((candidate) => candidate.op === op);
+      const entry =
+        catalogCandidates.find((candidate) => candidate.op === op) ??
+        formerTarget(catalogCandidates, op);
       return entry
         ? entry.declaration.foregroundOnly === true
         : catalog.isForegroundOnly?.(op) === true;
@@ -440,8 +442,12 @@ export function createMcpHandlers(
           ...(catalogCallPolicy === undefined ? {} : { catalogCallPolicy }),
         });
       }
-      const candidate = byName.get(name);
       const op = operationFromMcpToolName(name, exposure.toolPrefix);
+      const former = formerTarget(catalogCandidates, op);
+      const candidate = byName.get(
+        former ? (mcpToolName(former.op, exposure.toolPrefix) ?? "") : name,
+      );
+      if (!candidate && former) return undefined;
       if (!candidate && op !== undefined) {
         const error = diagnose(op);
         if (error)
@@ -455,14 +461,17 @@ export function createMcpHandlers(
       }
       return candidate === undefined
         ? undefined
-        : dispatch(catalog, candidate.op, args, {
-            ...call,
-            caller: "agent",
-            cacheReplies: true,
-            ...(exposure.readOnly === undefined
-              ? {}
-              : { readOnly: exposure.readOnly }),
-          });
+        : warnFormer(
+            await dispatch(catalog, candidate.op, args, {
+              ...call,
+              caller: "agent",
+              cacheReplies: true,
+              ...(exposure.readOnly === undefined
+                ? {}
+                : { readOnly: exposure.readOnly }),
+            }),
+            former,
+          );
     },
   };
 }

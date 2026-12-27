@@ -1,3 +1,5 @@
+import { runCli } from "../../src/surface/cli.ts";
+import { candidate, fakeCatalog } from "../surface/fixtures/catalog.ts";
 import { expect, test } from "bun:test";
 import { readOnlyCatalog } from "../../src/assembly/engine.ts";
 import type { OperationDeclaration } from "../../src/generated/types.ts";
@@ -64,3 +66,17 @@ test("a listed write is declined and never invoked", async () => {
   expect(runs).toEqual([]);
   expect(declined).toEqual(["writes:issue.create"]);
 }, 5_000);
+
+test("warm engine declines former names before execution so the client can warn", async () => {
+  const catalog = fakeCatalog([
+    {
+      ...candidate("sample.echo", { formerly: ["sample.old"] }),
+      outputSchema: { "x-cli-output": "value" },
+    },
+  ]);
+  const declined: string[] = [];
+  const warm = readOnlyCatalog(catalog, (reason) => declined.push(reason));
+  await runCli(warm, ["sample", "old", "hello"]);
+  expect(declined).toEqual(["former:sample.old"]);
+  expect(catalog.calls).toHaveLength(0);
+}, 5000);

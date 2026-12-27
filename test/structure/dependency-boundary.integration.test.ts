@@ -588,3 +588,9 @@ test("the toolchain exemption covers only detector modules of the project block,
   ];
   expect(findToolchainNames(allowed)).toEqual([]);
 }, 30_000);
+
+test("contract modules load before core discovery is generated", () => {
+  for (const { path, text } of code)
+    if (path.startsWith("src/contract/"))
+      expect(text).not.toContain("generated/core-discovery");
+}, 5000);
