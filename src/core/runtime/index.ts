@@ -610,10 +610,8 @@ export class Runtime {
         },
         this.#options.drainServicePreparation,
       );
-      await scope.prepare(
-        [handle?.value, program?.process],
-        handle?.strictFilesVerified,
-      );
+      const guarded = [handle?.value, program?.process];
+      await scope.prepare(guarded, handle?.strictFilesVerified);
       scope.check();
       // Opening clients may yield; trust must still hold immediately before execution.
       this.#checkTrust(block, declaration.effects);
