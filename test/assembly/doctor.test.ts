@@ -29,6 +29,9 @@ const reply = JSON.stringify({
 });
 async function probe(
   options: {
+    hosts?: string[];
+    remote?: { stdout: string; code: number };
+    launches?: (readonly string[])[];
     kills?: string;
     stopped?: boolean;
     used?: number | "-";
@@ -47,6 +50,8 @@ async function probe(
     capability: "forge.process/v1",
     resolve: (path) => ({ kind: "resolved", path }),
     run({ path }, args, opts) {
+      options.launches?.push(args);
+      const remote = args.includes("--") ? options.remote : undefined;
       calls.push(opts);
       time += options.elapsed ?? 0;
       const stdout =
@@ -64,9 +69,9 @@ async function probe(
                   "123 1 00:42 node /app/bin/forge.js check --secret private")
                 : (options.reply ?? reply);
       return Promise.resolve({
-        stdout,
+        stdout: remote?.stdout ?? stdout,
         stderr: "",
-        exitCode: 0,
+        exitCode: remote?.code ?? 0,
         timedOut: path.endsWith(options.hang ?? "never"),
         durationMs: 1,
         signal: null,
@@ -88,6 +93,8 @@ async function probe(
     "/device",
     options.platform ?? "linux",
     () => time,
+    undefined,
+    options.hosts,
   );
   return {
     value,
@@ -245,16 +252,29 @@ for (const [status, code] of [
           "labuser",
           "/home/privateplace",
           "192.0.2.44",
+          "workunit.example",
+          "workunit",
+          "aliceuser",
           "ghp_" + "x".repeat(36),
         ];
         const checks = Object.fromEntries(
           planted.map((detail, i) => ["check" + i, { status, detail }]),
         );
-        const saved = shareDoctor(outcome(checks), root, "report.json", {
-          HOSTNAME: planted[0],
-          USER: planted[1],
-          HOME: planted[2],
-        });
+        checks["aliceuser@workunit.example/disk"] = {
+          status,
+          detail: "workunit",
+        };
+        const saved = shareDoctor(
+          outcome(checks),
+          root,
+          "report.json",
+          {
+            HOSTNAME: planted[0],
+            USER: planted[1],
+            HOME: planted[2],
+          },
+          ["aliceuser@workunit.example"],
+        );
         expect(exitCode(saved)).toBe(code);
         expect(JSON.stringify(saved.result)).toContain("Nothing was uploaded");
         const text = readFileSync(file, "utf8");
@@ -314,3 +334,91 @@ test(
     }),
   10000,
 );
+
+test("doctor refuses unsafe or excessive destinations before local work", async () => {
+  for (const hosts of [
+    ["-oProxyCommand=x"],
+    ["a b"],
+    ["a;b"],
+    ["same", "same"],
+    Array.from({ length: 17 }, (_, i) => "lab" + i),
+  ]) {
+    const launches: (readonly string[])[] = [];
+    await expect(probe({ hosts, launches })).rejects.toThrow();
+    expect(launches).toHaveLength(0);
+  }
+}, 5000);
+test("doctor reads only named hosts after local checks and discards remote prose", async () => {
+  const local = await probe();
+  expect(local.value.result).not.toHaveProperty("hosts");
+  expect((await probe({ hosts: [] })).text).toBe(local.text);
+  for (const options of [{}, { used: 95 }, { hang: "ps" }]) {
+    const remote = await probe({
+      ...options,
+      ps: "123 1 00:42 forge planted-remote-text",
+    });
+    const launches: (readonly string[])[] = [];
+    const r = await probe({
+      hosts: ["aliceuser@workunit.example"],
+      remote: {
+        stdout: JSON.stringify(remote.value).replace(
+          "Parent 1",
+          "planted-remote-text",
+        ),
+        code: remote.code,
+      },
+      launches,
+    });
+    expect(launches).toHaveLength(6);
+    expect(launches[5]).toEqual([
+      "-F",
+      "none",
+      ...[
+        "StrictHostKeyChecking=yes",
+        "ForwardAgent=no",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "PermitLocalCommand=no",
+        "RequestTTY=no",
+        "Tunnel=no",
+        "IdentitiesOnly=yes",
+        "UpdateHostKeys=no",
+        "BatchMode=yes",
+        "ForwardX11=no",
+        "ClearAllForwardings=yes",
+        "ConnectTimeout=5",
+      ].flatMap((flag) => ["-o", flag]),
+      "--",
+      "aliceuser@workunit.example",
+      "forge doctor --json",
+    ]);
+    expect(r.calls[5]?.timeoutMs).toBe(8000);
+    expect(r.code).toBe(remote.code);
+    expect(r.value.result).toMatchObject({
+      checks: { "aliceuser@workunit.example/mcp": { status: "pass" } },
+    });
+    expect(r.text).not.toContain("planted-remote-text");
+  }
+}, 5000);
+test("doctor never passes missing, oversized or malformed remote reports", async () => {
+  const text = JSON.stringify((await probe()).value);
+  for (const stdout of [
+    "planted-remote-text",
+    "{}",
+    text.replace('"mcp"', '"unknown"'),
+    text.replace('"pass"', '"planted-remote-text"'),
+    text + " ".repeat(70000),
+  ]) {
+    const r = await probe({ hosts: ["lab"], remote: { stdout, code: 0 } });
+    expect(r.code).toBe(2);
+    expect(r.text).not.toContain("planted-remote-text");
+  }
+  const r = await probe({
+    hosts: ["one", "two", "three"],
+    elapsed: 3000,
+    remote: { stdout: text, code: 0 },
+  });
+  expect(r.calls.map((c) => c.timeoutMs).slice(5)).toEqual([5000, 2000]);
+  expect(r.text).toContain("three");
+  expect(r.code).toBe(2);
+}, 5000);
