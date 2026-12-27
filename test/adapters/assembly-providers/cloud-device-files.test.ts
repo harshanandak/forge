@@ -51,7 +51,9 @@ function host() {
 /** A security hook that lets a test decide which private-file checks fail. */
 function hook(fails: (path: string) => boolean) {
   return {
-    directory() {},
+    directory(path: string, created?: boolean) {
+      host()?.directory(path, created);
+    },
     file(path: string) {
       if (fails(path)) throw new Error(`Private ACL refused: ${path}`);
     },

@@ -397,7 +397,7 @@ export function syncSkills(
         const current =
           skillKind !== "file"
             ? undefined
-            : copies.length
+            : copies.some((copy) => !copy.template)
               ? nodeProjectFiles(localRoot).read(
                   "SKILL.md",
                   SKILL_MAX_BYTES + 1,
@@ -494,7 +494,9 @@ export function syncSkills(
           const bytes = skillBytes(copy, adopted);
           const target = `${folder}/${relative}`;
           const existing =
-            relative === "SKILL.md" ? current : readFile(local, relative);
+            relative === "SKILL.md" && !copy.template
+              ? current
+              : readFile(local, relative);
           if (existing !== undefined && equal(existing, bytes))
             unchanged.push(target);
           else {
