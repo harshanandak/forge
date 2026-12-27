@@ -94,7 +94,7 @@ function openLink(
   function receive(chunk: Buffer) {
     if (idle) arm(false);
     replying = false;
-    if (!pending) return fail();
+    if (!pending || performance.now() >= deadline) return fail();
     let used = 0;
     if (headSize < head.length) {
       used = chunk.copy(head, headSize);

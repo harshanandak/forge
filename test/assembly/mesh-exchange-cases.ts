@@ -603,12 +603,39 @@ check("an unused calling side closes itself", async () => {
 check(
   "a caller that never reads its reply is closed at the exchange limit",
   async () => {
-    const session = pair(() => Buffer.alloc(1024 * 1024), { exchangeMs: 100 });
-    const caller = await rawCaller(session.a);
+    const [a, b] = linkedPair();
+    const held = gated(b);
+    const reply = () => {
+      held.stall();
+      return Buffer.alloc(1024 * 1024);
+    };
+    const limits = { exchangeMs: 100, idleMs: 60_000 };
+    const session = {
+      a,
+      b: held.gate,
+      ...answering(held.gate, reply, limits),
+    };
+    const caller = await rawCaller(a);
     await caller.enter();
-    caller.socket.pause();
     caller.socket.write(frame(bytes("x")));
     await refused(session, ["laptop:worker:1"]);
+  },
+);
+check(
+  "a request that ends after its limit never reaches the handler",
+  async () => {
+    const session = pair(undefined, { exchangeMs: 150, idleMs: 60_000 });
+    const caller = await rawCaller(session.a);
+    await caller.enter();
+    const request = frame(bytes("xy"));
+    caller.socket.write(request.subarray(0, 5));
+    await delay(50);
+    const end = performance.now() + 250;
+    session.b.prependOnceListener("data", () => {
+      while (performance.now() < end) continue;
+    });
+    caller.socket.write(request.subarray(5));
+    await refused(session);
   },
 );
 check("a silent answering side ends the exchange at its limit", async () => {
