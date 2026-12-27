@@ -355,6 +355,51 @@ export function captureBlock(
     .block;
 }
 
+export function captureInstalledBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits?: CaptureLimits,
+): CapturedBlock {
+  const block = captureBlock(rootPath, capture, limits);
+  requirePersonOnly(block.manifest);
+  return block;
+}
+
+function requirePersonOnly(manifest: BlockManifest): void {
+  const problems = Object.entries(manifest.operations).flatMap(
+    ([op, { foregroundOnly, callers, retryKey }]) => {
+      if (foregroundOnly !== true) return [];
+      const pointer = `/operations/${op}`;
+      return [
+        ...(callers.some((caller) => caller !== "human")
+          ? [
+              {
+                pointer: `${pointer}/callers`,
+                keyword: "const",
+                message:
+                  'must be ["human"], because only a person can run a foregroundOnly operation',
+              },
+            ]
+          : []),
+        ...(retryKey === true
+          ? [
+              {
+                pointer: `${pointer}/retryKey`,
+                keyword: "const",
+                message:
+                  "must be left out, because a foregroundOnly operation cannot be retried",
+              },
+            ]
+          : []),
+      ];
+    },
+  );
+  if (problems.length > 0)
+    throw new ForgeFailure(
+      inputError(`block manifest of ${manifest.id}`, problems),
+    );
+}
+
 export interface PackedBlock {
   readonly digest: string;
   readonly files: Readonly<Record<string, string>>;
@@ -791,7 +836,7 @@ export function addBlock(
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
 ): { readonly block: CapturedBlock; readonly admitted: boolean } {
-  const block = captureBlock(root, capture, limits);
+  const block = captureInstalledBlock(root, capture, limits);
   try {
     trust.check(block.digest, []);
     return { block, admitted: true };
