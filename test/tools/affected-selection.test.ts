@@ -88,4 +88,4 @@ test("editing either orientation timing sibling selects both", () => {
       path,
     ).toEqual(siblings);
   }
-});
+}, 1_000);
