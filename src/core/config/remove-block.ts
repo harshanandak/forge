@@ -2,6 +2,7 @@ import { ForgeFailure } from "../../contract/failure.ts";
 import { cliOperation, renamedOperation } from "../../contract/mcp.ts";
 import type { BlockInstance, BlockSource } from "../../generated/types.ts";
 import type { BlockLookup } from "./document.ts";
+import { textCallsForge, wordsCallForge } from "./forge-calls.ts";
 import {
   formatPointer,
   getIn,
@@ -37,7 +38,15 @@ function commandsOf(
     }));
     return {
       operations: named.map(({ op }) => op),
-      spellings: named.map(cliOperation),
+      spellings: named.flatMap((entry) => {
+        const spelling = cliOperation(entry);
+        const { formerly = [], shorthand } = entry.declaration;
+        return [
+          spelling,
+          ...(shorthand ? [spelling.split(".")[0]!] : []),
+          ...formerly.map((former) => renamedOperation(former, rename)),
+        ];
+      }),
     };
   } catch {
     return undefined;
@@ -47,41 +56,29 @@ function commandsOf(
 const pointsInto = (path: string, name: string): boolean =>
   isPrefix(["blocks", name], toPointer(path) ?? []);
 
-function runsForge(words: readonly string[], commands: ReadonlySet<string>) {
-  return words.some(
-    (word, i) =>
-      /(?:^|\/)forge$/.test(word) &&
-      [...commands].some((command) =>
-        command.split(".").every((part, j) => words[i + 1 + j] === part),
-      ),
-  );
-}
-
 function referencesTo(
   document: JsonObject,
   name: string,
   known: BlockCommands | undefined,
 ): string[] {
   const operations = known?.operations;
-  const commands = new Set([
-    name,
-    ...(operations ?? []).map((op) => op.split(".")[0]!),
-    ...(known?.spellings ?? []),
-  ]);
+  const commands = [
+    ...new Set([
+      name,
+      ...(operations ?? []).map((op) => op.split(".")[0]!),
+      ...(known?.spellings ?? []),
+    ]),
+  ];
   const namesPart = (text: string): boolean =>
     (text.startsWith("/") && pointsInto(text, name)) ||
     (operations?.includes(text) ?? text.startsWith(`${name}.`));
   const found = new Set<string>();
   const walk = (value: unknown, path: readonly string[]): void => {
     if (typeof value === "string") {
-      if (
-        value === name ||
-        namesPart(value) ||
-        runsForge(value.split(/\s+/), commands)
-      )
+      if (value === name || namesPart(value) || textCallsForge(value, commands))
         found.add(formatPointer(path));
     } else if (Array.isArray(value)) {
-      if (runsForge(value.map(String), commands))
+      if (wordsCallForge(value.map(String), commands))
         found.add(formatPointer(path));
       else value.forEach((item, i) => walk(item, [...path, String(i)]));
     } else if (isObject(value))

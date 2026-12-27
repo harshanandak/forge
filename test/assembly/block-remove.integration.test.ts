@@ -144,12 +144,12 @@ for (const [what, config, pointer] of references)
     expect(p.read()).toBe(config);
   });
 
-const setCli = (root: string, cli: string) => {
+const declare = (root: string, fields: object) => {
   const file = join(root, "notes/forge.block.json");
   const manifest = JSON.parse(readFileSync(file, "utf8")) as {
     operations: Record<string, object>;
   };
-  Object.assign(manifest.operations["notes.save"]!, { cli });
+  Object.assign(manifest.operations["notes.save"]!, fields);
   writeFileSync(file, JSON.stringify(manifest));
 };
 const rename = (config: string) =>
@@ -183,7 +183,7 @@ for (const [what, cli, command, project] of [
     const config = project.replace("git --version", command);
     await using p = await blockProject(config);
     writeBlock(join(p.root, "notes"), NOTES);
-    setCli(p.root, cli);
+    declare(p.root, { cli });
     expect(await p.call("block.remove", { name: "notes" })).toMatchObject({
       ok: false,
       error: {
@@ -213,10 +213,33 @@ for (const [what, cli, command, project] of [
       project.replace("git --version", command),
     );
     writeBlock(join(p.root, "notes"), NOTES);
-    setCli(p.root, cli);
+    declare(p.root, { cli });
     expect(
       p.ok(await p.call("block.remove", { name: "notes" })).operationsKnown,
     ).toBe(true);
+  }, 30_000);
+
+for (const [what, command, fields] of [
+  ["quoted words", `npx forge "notes" 'save'`, {}],
+  ["a former name", "npx forge memo save", { formerly: ["memo.save"] }],
+  ["a global flag first", "npx forge --json notes save", {}],
+] as const)
+  test(`a check command that calls the block with ${what} refuses the removal`, async () => {
+    const config = document.replace(
+      "{ probe: git --version }",
+      JSON.stringify({ probe: command }),
+    );
+    await using p = await blockProject(config);
+    writeBlock(join(p.root, "notes"), NOTES);
+    declare(p.root, fields);
+    expect(await p.call("block.remove", { name: "notes" })).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        observed: ["/blocks/check/config/commands/probe"],
+      },
+    });
+    expect(p.read()).toBe(config);
   }, 30_000);
 
 test("text that only resembles the block's name does not refuse the removal", async () => {
