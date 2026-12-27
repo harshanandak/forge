@@ -1,7 +1,6 @@
-import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ResultEnvelope } from "../../src/generated/types.ts";
+import { commandReply } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 export const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -49,19 +48,9 @@ export function profile(dir: string, name: string, blocks: string[]) {
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
-      timeout: 6000,
       ...(input === undefined ? {} : { input }),
     });
-    let reply: ResultEnvelope;
-    try {
-      reply = JSON.parse(out.stdout) as ResultEnvelope;
-    } catch {
-      throw new Error(
-        args.slice(0, 2).join(" ") + " returned no valid envelope",
-      );
-    }
-    expect(out.status === 0).toBe(reply.ok);
-    return reply;
+    return commandReply(args, out);
   }
   async function call(args: string[], input?: string) {
     const reply = await run(args, input);
