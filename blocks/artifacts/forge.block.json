@@ -1,15 +1,24 @@
 {
   "schemaVersion": "forge.block/1",
   "id": "southbrick/artifacts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "authorAbi": "forge.author/v2",
   "profile": "trusted-action/v2",
   "entry": "index.cjs",
   "docs": "docs.json",
   "requires": [
-    { "slot": "state", "interface": "forge.device-project-state@1" },
-    { "slot": "store", "interface": "forge.artifact-store@1" },
-    { "slot": "crypto", "interface": "forge.crypto@1" }
+    {
+      "slot": "state",
+      "interface": "forge.device-project-state@1"
+    },
+    {
+      "slot": "store",
+      "interface": "forge.artifact-store@1"
+    },
+    {
+      "slot": "crypto",
+      "interface": "forge.crypto@1"
+    }
   ],
   "operations": {
     "artifact.put": {
@@ -60,6 +69,54 @@
       "stability": "experimental",
       "args": ["id"],
       "destructive": true
+    },
+    "artifact.offer": {
+      "input": "offer.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 60000,
+      "effects": ["external:share-artifacts-with-devices"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["id"]
+    },
+    "artifact.offers": {
+      "input": "offers.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["external:share-artifacts-with-devices"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "artifact.withdraw": {
+      "input": "withdraw.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["external:share-artifacts-with-devices"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["id"]
+    },
+    "artifact.fetch": {
+      "input": "fetch.schema.json",
+      "output": "output.schema.json",
+      "context": "project",
+      "timeoutMs": 180000,
+      "effects": [
+        "artifact:write",
+        "artifact-store:read",
+        "artifact-store:write",
+        "external:fetch-artifacts-from-devices"
+      ],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["digest", "device", "name"]
     }
   }
 }
