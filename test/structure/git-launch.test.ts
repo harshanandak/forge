@@ -2,13 +2,15 @@ import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import type { SourceFile } from "./lib/repo.ts";
-// Lexical guard: literal Git programs in launch calls, arrays and Bun cmd arrays. Follow named
-// function declarations and relative imports to resolver/forwarder shapes, with no caller list.
-// Computed aliases are outside this matcher. Blank comment-only lines preserve file:line.
+import { maskSource } from "./lib/platform.ts";
+const LAUNCH_NAME =
+  /spawn(?:Sync)?|exec(?:File)?(?:Sync)?|run(?:Command)?|launch(?:er)?|command/;
 const LAUNCH = new RegExp(
-  String.raw`\b(spawn(?:Sync)?|exec(?:File)?(?:Sync)?|run(?:Command)?|launch(?:er)?|command)\s*\(\s*(?:\[\s*|\{[^{}]*?\bcmd\s*:\s*\[\s*)?(["'\`])git(?:\.(?:exe|com|cmd|bat))?(?:\2(?=\s*[,)\]])|[ \t]+[^"'\`\r\n]*\2)`,
+  String.raw`\b(${LAUNCH_NAME.source})\s*\(\s*(?:\[\s*|\{[^{}]*?\bcmd\s*:\s*\[\s*)?(["'\`])git(?:\.(?:exe|com|cmd|bat))?(?:\2(?=\s*[,)\]])|[ \t]+[^"'\`\r\n]*\2)`,
   "gi",
 );
+const launchName = new RegExp(`^(${LAUNCH_NAME.source})$`, "i");
+const aliasLaunch = new RegExp(LAUNCH.source, "iy");
 const root = join(import.meta.dirname, "../..");
 const DIRECT = String.raw`(?:\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\(|\.run\()\s*(?:\[\s*|\{[^{}]*?\bcmd\s*:\s*\[\s*)?`;
 const GIT_RETURN = String.raw`if\s*\(\s*PARAM\s*===\s*["']git["']\)\s*return\s+spawnSync\(gitExecutable\(`;
@@ -46,13 +48,55 @@ function resolves(name: string, file: SourceFile, seen: Set<string>): boolean {
     ),
   ].some((call) => resolves(call[1]!, file, seen));
 }
+function indirectLaunches(source: SourceFile): string[] {
+  const code = maskSource(source.text, false);
+  const masked = maskSource(source.text, true);
+  const aliases = new Set<string>();
+  const programs = new Set<string>();
+  for (const entry of code.matchAll(
+    /\bimport\s*\{([^{}]+)\}\s*from\s*["'](?:node:)?child_process["']/g,
+  )) {
+    if (!masked.startsWith("import", entry.index)) continue;
+    for (const alias of entry[1]!.matchAll(
+      /\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s+as\s+(\w+)/g,
+    ))
+      aliases.add(alias[1]!);
+  }
+  for (const binding of code.matchAll(
+    /\bconst\s+(\w+)\s*=\s*(["'`])git(?:\.(?:exe|com|cmd|bat))?\2(?=\s*[,;]|[ \t]*(?:\n|$))/gi,
+  )) {
+    if (masked.startsWith("const", binding.index)) programs.add(binding[1]!);
+  }
+  const found: string[] = [];
+  for (const call of masked.matchAll(/\b(\w+)\s*\(\s*/g)) {
+    const name = call[1]!;
+    const alias = aliases.has(name);
+    if (!alias && !launchName.test(name)) continue;
+    const args = code.slice(call.index + call[0].length);
+    const program = /^(\w+)\s*[,)]/.exec(args)?.[1];
+    const bare = program && programs.has(program);
+    aliasLaunch.lastIndex = 0;
+    const renamed = alias && aliasLaunch.test("spawn(" + args);
+    const shell =
+      /^gitExecutable\s*\(\s*\)\s*,\s*(?:\[[^\]]*\]|\w+)\s*,\s*\{[^{}]*\bshell\s*:\s*true\b/.test(
+        masked.slice(call.index + call[0].length),
+      );
+    if (shell || renamed || (bare && !resolves(name, source, new Set())))
+      found.push(
+        `${source.path}:${code.slice(0, call.index).split("\n").length}: Git`,
+      );
+  }
+  return found;
+}
+
 function violations(file: string, text: string): string[] {
   if (file === "src/adapters/process/resolve.ts") return [];
   const code = text.replace(/^[ \t]*(?:\/\/|\/\*|\*)[^\n]*/gm, "");
   const source = { path: file, text: code };
-  return [...code.matchAll(LAUNCH)]
+  const direct = [...code.matchAll(LAUNCH)]
     .filter((match) => !resolves(match[1]!, source, new Set()))
     .map((m) => `${file}:${code.slice(0, m.index).split("\n").length}: Git`);
+  return [...direct, ...indirectLaunches(source)];
 }
 function scan(directory: string, relative: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -101,4 +145,23 @@ test("Git launch guard catches direct APIs and program-taking helpers with file:
     ),
   ).toEqual([]);
   expect(violations("tools/a.ts", '// run("git", [])')).toEqual([]);
+}, 30_000);
+
+for (const call of [
+  'const program = "git"; spawnSync(program, args)',
+  'import { spawnSync as start } from "node:child_process"; start("git", args)',
+  "spawnSync(gitExecutable(), args, { shell: true })",
+]) {
+  test(`Git launch refuses ${call}`, () => {
+    expect(violations("tools/a.ts", call)).toEqual(["tools/a.ts:1: Git"]);
+  }, 30_000);
+}
+
+test("resolved Git runs directly with shell disabled or omitted", () => {
+  for (const program of ["gitExecutable()", '"/usr/bin/git"']) {
+    for (const options of ["", ", { shell: false }"])
+      expect(
+        violations("tools/a.ts", `spawnSync(${program}, args${options})`),
+      ).toEqual([]);
+  }
 }, 30_000);

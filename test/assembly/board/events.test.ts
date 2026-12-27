@@ -389,3 +389,37 @@ test(
   },
   timeout,
 );
+
+test(
+  "last reads edited text while after retains the posted snapshot",
+  async () => {
+    const { state, store, caller, post, read } = await setup();
+    try {
+      await post({ channel: "ops", text: "before" });
+      const path = "/messages/1/edit";
+      const edited = await messageRoutes(store)
+        .find((route) => route.method === "POST" && route.path.test(path))!
+        .handle(
+          {
+            path,
+            query: new URLSearchParams(),
+            body: new TextEncoder().encode(JSON.stringify({ text: "now" })),
+            signal: new AbortController().signal,
+          },
+          caller,
+        );
+      expect(edited.status).toBe(200);
+      for (const [query, text] of [
+        ["after=0", "before"],
+        ["last=1", "now"],
+      ] as const) {
+        expect(pageOf(await read(query)).events).toMatchObject([
+          { message: { text }, payload: { text } },
+        ]);
+      }
+    } finally {
+      await state.close();
+    }
+  },
+  timeout,
+);

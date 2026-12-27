@@ -44,7 +44,7 @@ export interface UpDeps {
   localStoreExists(): boolean;
   checkLocalStore(): Promise<string | undefined>;
   hasSkillsTargets(): boolean;
-  syncSkills(): Promise<{ ok: boolean; detail: string }>;
+  syncSkills(check: boolean): Promise<{ ok: boolean; detail: string }>;
   reconcile(): Promise<{
     ready: boolean;
     error?: string;
@@ -117,9 +117,10 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
     }
   }
   if (!deps.hasSkillsTargets()) add("skills", "skipped", "no skills targets");
-  else if (dry) add("skills", "planned", "would sync skills");
+  else if (dry && input.check !== true)
+    add("skills", "planned", "would sync skills");
   else {
-    const s = await deps.syncSkills();
+    const s = await deps.syncSkills(input.check === true);
     add("skills", s.ok ? "done" : "needs_action", s.detail);
     if (!s.ok) addUnique(next, ["forge skills sync"]);
   }
@@ -200,15 +201,15 @@ export function buildUpDeps(host: UpHost): UpDeps {
       }
     },
     hasSkillsTargets: host.hasSkillsTargets,
-    syncSkills: async () => {
-      const res = await host.runOp("skills.sync", {});
+    syncSkills: async (check) => {
+      const res = await host.runOp("skills.sync", check ? { check } : {});
       if (!res.ok) return { ok: false, detail: hide(res.error.message) };
       const problems = res.warnings
         .filter(({ code }) => code.startsWith("SKILLS_"))
         .map(({ message }) => message);
       return problems.length
         ? { ok: false, detail: hide(problems.join("\n")) }
-        : { ok: true, detail: "synced" };
+        : { ok: true, detail: check ? "in sync" : "synced" };
     },
     reconcile: async () => {
       const res = await host.runOp("block.reconcile", {});

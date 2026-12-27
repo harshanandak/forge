@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -38,7 +39,12 @@ function builtLauncher(box: ReturnType<typeof fixture>, before = "") {
   );
 }
 
-function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
+function seal(
+  box: ReturnType<typeof fixture>,
+  env = {},
+  setup = "",
+  killed = false,
+) {
   const boot =
     shim +
     `const roots = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/gitconfig", "/usr/local/etc/gitconfig",
@@ -61,11 +67,16 @@ function seal(box: ReturnType<typeof fixture>, env = {}, setup = "") {
     env,
   );
   expect(result.stderr).toBe("");
+  if (killed) {
+    expect(result.signal).toBe("SIGKILL");
+    return { status: result.status, output: { ok: false } };
+  }
   expect(result.stdout).not.toContain(marker);
   expect(result.stdout).not.toContain(box.dir);
   const output = JSON.parse(result.stdout) as {
     ok: boolean;
     code?: string;
+    message?: string;
     sealed?: boolean;
     findings?: { kind: string; path: string; count: number }[];
   };
@@ -968,4 +979,109 @@ linux("seal runs the built Node shebang launcher directly", () => {
     status: 0,
     output: { ok: true, sealed: true },
   });
+});
+
+linux("seal explains a separate store named .git", () => {
+  const box = cloneFixture();
+  const store = join(box.dir, "store");
+  mkdirSync(store);
+  box.git(box.repo, "init", "--separate-git-dir", join(store, ".git"));
+  refusal(box, "git:SEPARATE_DOT_GIT_UNSUPPORTED", "[checkout]");
+});
+
+linux("seal reports the minimum version for old Git", () => {
+  const box = cloneFixture();
+  writeFileSync(
+    join(box.bin, "git"),
+    '#!/bin/sh\necho "git version 2.41.9"\n',
+    { mode: 0o755 },
+  );
+  const setup =
+    shim +
+    `import child from "node:child_process";
+    const spawn = child.spawnSync;
+    child.spawnSync = (name,args,options) => {
+      if (name === "git") options.env = {...options.env, PATH: process.env.PATH};
+      return spawn(name,args,options);
+    };
+    syncBuiltinESMExports();`;
+  expect(seal(box, { PATH: box.bin + ":" + process.env.PATH }, setup)).toEqual({
+    status: 30,
+    output: {
+      ok: false,
+      code: "SANDBOX_PREREQUISITE_MISSING",
+      message: "Git 2.42 or newer is required",
+    },
+  });
+});
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "seal explains interrupted scratch creation without deleting the folder",
+  () => {
+    const box = cloneFixture();
+    builtLauncher(box);
+    const setup =
+      shim +
+      `const create = fs.mkdtempSync;
+      fs.mkdtempSync = (prefix, ...args) => {
+        const path = create(prefix, ...args);
+        if (prefix.includes("forge-sandbox-seal-")) process.kill(process.pid, "SIGKILL");
+        return path;
+      };
+      syncBuiltinESMExports();`;
+    expect(seal(box, {}, setup, true).status).toBeNull();
+    const [name] = readdirSync(box.home);
+    if (!name) throw new Error("Missing interrupted scratch directory");
+    refusal(
+      box,
+      "sandbox:state",
+      `[home]/${name} (remove by hand once no seal is running)`,
+    );
+    expect(existsSync(join(box.home, name))).toBe(true);
+  },
+);
+
+linux("seal reclaims killed scratch while preserving a live seal", () => {
+  const box = cloneFixture();
+  builtLauncher(box);
+  const stamp = join(box.dir, "live");
+  const setup =
+    shim +
+    `import child from "node:child_process";
+    const spawn = child.spawnSync;
+    child.spawnSync = (name,args,options) => {
+      if (name === "/proc/self/fd/3") {
+        const path = options.env.TMPDIR;
+        const nested = spawn(process.execPath, [...process.execArgv.slice(0,2), ...process.argv.slice(1)], {timeout: 3000});
+        fs.writeFileSync(${JSON.stringify(stamp)}, JSON.stringify([nested.status,path,fs.existsSync(path)]));
+        process.kill(process.pid, "SIGKILL");
+      }
+      return spawn(name,args,options);
+    };
+    syncBuiltinESMExports();`;
+  const killed = seal(box, {}, setup, true);
+  expect(killed.status).toBeNull();
+  const [status, path, live] = JSON.parse(readFileSync(stamp, "utf8")) as [
+    number,
+    string,
+    boolean,
+  ];
+  expect([status, live]).toEqual([process.getuid?.() === 0 ? 0 : 20, true]);
+  expect(existsSync(path)).toBe(true);
+  symlinkSync(box.repo, join(path, "link"));
+  const moved = path + "-original";
+  renameSync(path, moved);
+  symlinkSync(moved, path);
+  const blocked = process.getuid?.() === 0 ? 0 : 20;
+  expect(seal(box).status).toBe(blocked);
+  expect(existsSync(join(moved, ".seal-owner"))).toBe(true);
+  rmSync(path);
+  cpSync(moved, path, { recursive: true });
+  expect(seal(box).status).toBe(blocked);
+  expect(existsSync(join(path, ".seal-owner"))).toBe(true);
+  rmSync(path, { recursive: true });
+  renameSync(moved, path);
+  expect(seal(box).status).toBe(0);
+  expect(existsSync(path)).toBe(false);
+  expect(existsSync(box.common)).toBe(true);
 });

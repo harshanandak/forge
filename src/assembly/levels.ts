@@ -216,10 +216,11 @@ function canonicalRoot(root: string): string {
 }
 
 /** Saved roots are canonical observations, never paths to resolve again. */
-function wasRegisteredAt(
+function registrationsAt(
   device: StateOwner | undefined,
   root: string,
-): boolean {
+): Set<string> {
+  const ids = new Set<string>();
   root = canonicalRoot(root);
   let from = REGISTRY_PREFIX;
   while (device) {
@@ -230,12 +231,48 @@ function wasRegisteredAt(
     });
     for (const record of page) {
       const entry = registered(record.value);
-      if (entry && relative(entry.root, root) === "") return true;
+      if (entry && relative(entry.root, root) === "")
+        ids.add(record.key.slice(REGISTRY_PREFIX.length));
     }
     if (page.length < REGISTRY_PAGE) break;
     from = `${page.at(-1)!.key}\0`;
   }
-  return false;
+  return ids;
+}
+
+export async function registeredStoreCheck(
+  device: LocalState,
+  root: string,
+  signal?: AbortSignal,
+): Promise<(owner: StateOwner) => void> {
+  const lease = await device.acquire(true, signal);
+  try {
+    const ids = new Set<string>();
+    const where = canonicalRoot(root);
+    lease.value?.scanReadableValues(
+      REGISTRY_NAMESPACE,
+      REGISTRY_PREFIX,
+      REGISTRY_END,
+      (key, value) => {
+        const entry = registered(value);
+        if (entry && relative(entry.root, where) === "")
+          ids.add(key.slice(REGISTRY_PREFIX.length));
+      },
+    );
+    return (owner) => {
+      if (ids.size && !ids.has(identityOf(owner) ?? ""))
+        throw new ForgeFailure({
+          code: "PROJECT_ID_CONFLICT",
+          message:
+            "The project store has moved or been replaced. Its identity differs from the store registered here.",
+          retry: "never",
+          repair:
+            "Restore the registered store from backup. For an intentional replacement, move the project to an unregistered folder and run forge issue list there.",
+        });
+    };
+  } finally {
+    await lease.close();
+  }
 }
 
 export async function requireRegisteredStore(
@@ -246,7 +283,7 @@ export async function requireRegisteredStore(
 ): Promise<void> {
   const lease = await deviceState.acquire(false, signal);
   try {
-    if (wasRegisteredAt(lease.value, root))
+    if (registrationsAt(lease.value, root).size)
       refuse(
         "UNAVAILABLE",
         remedy?.(join(root, ".forge", "state.sqlite")) ??
@@ -285,6 +322,7 @@ export function openLevels(options: {
   readonly warnings?: readonly Warning[];
   /** Only the explicit recovery invocation replaces registrations for this root. */
   readonly replaceRegistration?: boolean;
+  readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
@@ -370,16 +408,24 @@ export function openLevels(options: {
     if (known?.name === name && relative(known.root, where) === "") return;
     signal?.throwIfAborted();
     options.beforeRegistration?.();
-    try {
-      device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
-        expectRevision: current?.revision ?? 0,
+    const publish = () => {
+      try {
+        device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
+          expectRevision: current?.revision ?? 0,
+        });
+      } catch (error) {
+        if (!conflict(error)) throw error;
+        const winner = registered(device.get(REGISTRY_NAMESPACE, key)?.value);
+        if (winner?.name !== name || relative(winner.root, where) !== "")
+          throw error;
+      }
+    };
+    if (options.deferRegistration)
+      return options.deferRegistration(() => {
+        options.beforeRegistration?.();
+        publish();
       });
-    } catch (error) {
-      if (!conflict(error)) throw error;
-      const winner = registered(device.get(REGISTRY_NAMESPACE, key)?.value);
-      if (winner?.name !== name || relative(winner.root, where) !== "")
-        throw error;
-    }
+    publish();
     if (options.replaceRegistration) {
       let from = REGISTRY_PREFIX;
       for (;;) {
