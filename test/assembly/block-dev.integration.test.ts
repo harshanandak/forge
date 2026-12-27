@@ -18,6 +18,7 @@ import {
 import { createBlockScaffold } from "../../src/assembly/block-new.ts";
 import { daemonCliCall } from "../../src/assembly/daemon-client.ts";
 import { createAssembly } from "../../src/assembly/index.ts";
+import { foregroundRequired } from "../../src/contract/failure.ts";
 import { refuse } from "../../src/core/trust/index.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { discoveryOperations } from "../../src/surface/discovery.ts";
@@ -298,6 +299,33 @@ test("block.dev refuses declared effects and reports handler crash errors", asyn
       code: "BLOCK_EXECUTION_FAILED",
       message: "Block execution failed",
     });
+  });
+}, 30_000);
+
+test("block.dev refuses an operation that runs only in a terminal", async () => {
+  await withTempProject(async (root) => {
+    createBlockScaffold(root, { path: "./attended" });
+    const manifestPath = join(root, "attended", "forge.block.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      operations: Record<string, Record<string, unknown>>;
+    };
+    Object.assign(manifest.operations["attended.run"]!, {
+      foregroundOnly: true,
+      callers: ["human"],
+    });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const result = await runBlockDev(
+      root,
+      {
+        path: "./attended",
+        op: "attended.run",
+        input: { name: "Ada" },
+        watch: false,
+      },
+      { approve: allowApproval },
+    );
+    expect(result.events[0]?.result).toBeUndefined();
+    expect(result.events[0]?.error).toEqual(foregroundRequired);
   });
 }, 30_000);
 

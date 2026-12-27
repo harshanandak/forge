@@ -89,6 +89,12 @@ import {
   type NoteValue,
 } from "./v3-memory.ts";
 import {
+  checkSharedNote,
+  NOTE_CHECK_INVALID,
+  refuseUnrecorded,
+  splitNoteCheck,
+} from "./v3-memory-check.ts";
+import {
   listV3Decisions,
   listV3Notes,
   searchV3Notes,
@@ -358,9 +364,13 @@ const commands: Readonly<Record<string, Command>> = {
       const { input } = state.call;
       if (isObject(input) && input.level === "device")
         throw store.fail("INPUT_INVALID", MEMORY_DEVICE_LEVEL);
-      const fields = validateNoteInput(input, state.now);
+      const { note, requested, check } = splitNoteCheck(input);
+      const fields = validateNoteInput(note, state.now);
+      if (requested && (fields === undefined || check === undefined))
+        throw refuseUnrecorded(NOTE_CHECK_INVALID);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
+      checkSharedNote(state.db, state.image, fields, check);
       const effect = noteEffect({
         ...fields,
         number: memoryFloor(state, "notes") + 1,
@@ -1286,6 +1296,10 @@ export function commandV3(
         ? error
         : new CommandRefusal(error.error, { stage: "input" });
     effect = { events: [], result: error.error };
+  }
+  if (call.dryRun) {
+    if (refusal) throw replyFailure(refusal.error);
+    return respond(effect.result);
   }
   const { result, inbound, ...changes } = effect;
   if (inbound !== undefined) return respond(result);

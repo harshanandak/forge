@@ -237,6 +237,19 @@ Record check results against a commit. The merge gate requires the newest verifi
 - `forge/check` / `pr.merge` · CLI `forge pr merge` · MCP conditional `pr_merge`
 - `forge/check` / `pr.state` · CLI `forge pr state` · MCP conditional `pr_state`
 
+### Direct device commands
+
+Name and trust your own devices, listen, and ask one for its status, with no cloud.
+
+- ID `forge.mesh`
+- Support limitation: The commands require a human caller and are outside the supported release.
+- Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
+- Docs `docs/mesh.md`
+- `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
+- `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
+- `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
+- `forge/mesh` / `mesh.trust` · CLI `forge mesh trust` · MCP human-only
+
 ### Block admission and approvals
 
 Check and add blocks, manage admission and grants, and set the owner approval policy.
@@ -299,7 +312,10 @@ Run the foreground Forge serve commands when the serve block is enabled.
 - Main witness `2ff4bda11da3e301ef53d16358b14b3ea0a3f103` · source `src/blocks/serve/forge.block.json` · tests `test/serve/server.test.ts`
 - Docs `src/blocks/serve/README.md`
 - `forge/serve` / `serve.backup` · CLI `forge serve backup` · MCP human-only
+- `forge/serve` / `serve.device-approve` · CLI `forge serve device approve` · MCP human-only
+- `forge/serve` / `serve.device-deny` · CLI `forge serve device deny` · MCP human-only
 - `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
+- `forge/serve` / `serve.device-requests` · CLI `forge serve device requests` · MCP human-only
 - `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only

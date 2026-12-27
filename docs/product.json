@@ -1372,6 +1372,24 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.device-requests",
+          "cli": "forge serve device requests",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-approve",
+          "cli": "forge serve device approve",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-deny",
+          "cli": "forge serve device deny",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.start",
           "cli": "forge serve start",
           "mcp": { "exposure": "human-only" }
@@ -1394,6 +1412,45 @@
         "sourcePaths": ["src/blocks/serve/forge.block.json"],
         "testPaths": ["test/serve/server.test.ts"],
         "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
+      }
+    },
+    {
+      "id": "forge.mesh",
+      "title": "Direct device commands",
+      "summary": "Name and trust your own devices, listen, and ask one for its status, with no cloud.",
+      "status": "beta",
+      "docs": ["docs/mesh.md"],
+      "operations": [
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.key",
+          "cli": "forge mesh key",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.listen",
+          "cli": "forge mesh listen",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.trust",
+          "cli": "forge mesh trust",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.status",
+          "cli": "forge mesh status",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "6c7a7bdbac7f5c4f32bd074bb87172ac184f69be",
+        "sourcePaths": ["src/assembly/mesh-node.ts"],
+        "testPaths": ["test/assembly/mesh-node.integration.test.ts"],
+        "supportLimitation": "The commands require a human caller and are outside the supported release."
       }
     }
   ],

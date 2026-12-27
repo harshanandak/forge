@@ -41,7 +41,7 @@ import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
-  captureBlock,
+  captureInstalledBlock,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
@@ -66,6 +66,10 @@ import {
   quoteDisplayText,
 } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import {
+  proveAttendance,
+  type Attendance,
+} from "../core/runtime/attendance.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
 import { decideLease } from "../contract/lease.ts";
@@ -1323,7 +1327,7 @@ async function assemble(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   )
-                : captureBlock(
+                : captureInstalledBlock(
                     resolveConfiguredBlock(root, source),
                     blockCapture,
                   );
@@ -2432,15 +2436,19 @@ async function assemble(
     "cloud.remote-revoke",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
-  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
-    const source = { builtin: "forge/cloud" };
+  const isMesh = (op: string | undefined) => op?.startsWith("mesh.") === true;
+  function deviceBlock(call: CallScope, show: ShowResult, name: string) {
+    const source = { builtin: `forge/${name}` };
     const isolated = {
       ...show,
       configured: true,
-      instances: [{ name: "cloud", source, enabled: true }],
-      effective: { blocks: { cloud: { source } } },
+      instances: [{ name, source, enabled: true }],
+      effective: { blocks: { [name]: { source } } },
     };
-    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    return buildSnapshot(call, false, false, isolated, "configured");
+  }
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
+    const cloud = deviceBlock(call, show, "cloud");
     if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
@@ -2789,6 +2797,10 @@ async function assemble(
             ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
           );
         }
+        if (isMesh(requestedOp) && !candidates.some(({ op }) => isMesh(op)))
+          candidates.push(
+            ...deviceBlock(call, current.show, "mesh").candidates,
+          );
       }
       if (
         call.warnings.some(
@@ -3770,7 +3782,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureBlock(folder, blockCapture);
+                : captureInstalledBlock(folder, blockCapture);
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
@@ -4123,12 +4135,20 @@ async function assemble(
         ) {
           current = deviceRemotes(call, current.show, true);
         }
+        if (
+          !mcp &&
+          isMesh(request.op) &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => isMesh(op))
+        )
+          current = deviceBlock(call, current.show, "mesh");
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
         if (target !== undefined && target.declaration.effects.length > 0)
           clearSetupCache();
         beforeExecution = undefined;
+        let attendance: Attendance | undefined;
         if (target?.declaration.foregroundOnly) {
           if (
             !foreground ||
@@ -4229,10 +4249,24 @@ async function assemble(
               },
             );
           }
-          refuse(
-            "UNAVAILABLE",
-            "Foreground implementation is unavailable in this build.",
-          );
+          if (target.builtin)
+            refuse(
+              "UNAVAILABLE",
+              "Foreground implementation is unavailable in this build.",
+            );
+          if (
+            !process.stdout.isTTY ||
+            !attendedTerminal(
+              process.env,
+              process.stdin.isTTY,
+              process.stderr.isTTY,
+            )
+          )
+            throw new ForgeFailure({
+              ...foregroundRequired,
+              message: `${foregroundRequired.message} Type it yourself in a terminal, outside an agent session, without redirecting input, output or errors.`,
+            });
+          attendance = proveAttendance(request);
         }
         if (
           !call.inProject &&
@@ -4813,6 +4847,7 @@ async function assemble(
         const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
           new Runtime(catalog, trust, {
             ...options,
+            attendance,
             redactInput: redactInput || options?.redactInput === true,
           });
         if (routed && !tracker) {

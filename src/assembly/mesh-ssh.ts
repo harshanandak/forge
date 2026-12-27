@@ -1,13 +1,14 @@
 import { sshOptions } from "./ssh-options.ts";
 import { isIPv6 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import type { MeshChannel, TransportAdapter } from "../ports/node-mesh.ts";
+import type { MeshChannel } from "../ports/node-mesh.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import { sshTunnelArgs, tunnelEnvironment } from "./remote-connect.ts";
-import { probeTcp, connectMeshTcp } from "./mesh-tcp.ts";
+import { probeTcp, connectMeshTcp, type OpenChannel } from "./mesh-tcp.ts";
 import { clampMs } from "./mesh-session.ts";
+import { helperRuns, type MeshRoute, type StopOptions } from "./node-mesh.ts";
 
-type Options = {
+export type SshOptions = StopOptions & {
   enabled?: boolean;
   destination: string;
   sshPort: number;
@@ -18,9 +19,7 @@ type Options = {
   cwd: string;
   env: Record<string, string>;
   probeTcp?: typeof probeTcp;
-  teardownMs?: number;
   onStartupError?: (error: Error) => void;
-  onCloseError?: (error: Error) => void;
 };
 function destinationParts(destination: string) {
   const parts =
@@ -32,7 +31,7 @@ function destinationParts(destination: string) {
   if ((parts[2].startsWith("[") || host.includes(":")) && !isIPv6(host)) return;
   return { host, destination: parts[1] ? parts[1] + "@" + host : host };
 }
-function argumentsFor(options: Options, destination: string) {
+function argumentsFor(options: SshOptions, destination: string) {
   const { sshPort, localPort, servePort, knownHostsFile } = options;
   return [
     ...sshOptions(
@@ -69,7 +68,15 @@ async function boundedProbe(
     signal.removeEventListener("abort", stop);
   }
 }
-export function meshSsh(options: Options): TransportAdapter | undefined {
+export function meshSsh(options: SshOptions): MeshRoute | undefined;
+export function meshSsh<C extends MeshChannel>(
+  options: SshOptions,
+  open: OpenChannel<C>,
+): MeshRoute<C> | undefined;
+export function meshSsh(
+  options: SshOptions,
+  open?: OpenChannel,
+): MeshRoute | undefined {
   if (options.enabled !== true) return;
   const {
     sshPort,
@@ -95,12 +102,14 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
     options.env,
   );
   const args = argumentsFor(options, peer.destination);
+  const helpers = helperRuns(process, "SSH", options);
   function resolve() {
     if (env.PATH) return process.resolve("ssh", env);
     return undefined;
   }
   return {
     kind: "ssh-opentunnel",
+    stop: helpers.stop,
     async probe(_, ms, signal) {
       if (signal.aborted || resolve()?.kind !== "resolved") return false;
       return await boundedProbe(probe, peer.host, sshPort, signal, ms);
@@ -112,14 +121,14 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
       const tunnel = new AbortController();
       const signal = AbortSignal.any([parent, tunnel.signal]);
       let failure = "SSH readiness timeout";
-      const child = process
-        .run(binary, args, {
-          cwd,
-          env,
-          signal,
-          timeoutMs: 60000,
-          maxOutputBytes: 65536,
-        })
+      const child = helpers.run(binary, args, {
+        cwd,
+        env,
+        signal,
+        timeoutMs: 60000,
+        maxOutputBytes: 65536,
+      });
+      void child.result
         .then(
           (result) => {
             if (!signal.aborted)
@@ -128,11 +137,9 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
                 : result.exitCode === null
                   ? "SSH stopped before readiness"
                   : `SSH exited before readiness (exit ${result.exitCode})`;
-            return result.supervision?.confirmed !== false;
           },
           () => {
             if (!signal.aborted) failure = "SSH process failed to start";
-            return false;
           },
         )
         .finally(() => tunnel.abort());
@@ -146,19 +153,7 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
       }
       async function stopTunnel() {
         tunnel.abort();
-        const timer = new AbortController();
-        const confirmed = await Promise.race([
-          child,
-          delay(clampMs(options.teardownMs ?? 1000), false, {
-            signal: timer.signal,
-          }),
-        ]);
-        timer.abort();
-        if (!confirmed) {
-          const error = new Error("SSH teardown unconfirmed");
-          options.onCloseError?.(error);
-          throw error;
-        }
+        if (!(await child.stop())) throw new Error("SSH teardown unconfirmed");
       }
       const deadline = performance.now() + 1500;
       const remaining = () => deadline - performance.now();
@@ -181,6 +176,7 @@ export function meshSsh(options: Options): TransportAdapter | undefined {
               localPort,
               signal,
               remaining(),
+              open,
             );
             signal.throwIfAborted();
             return { ...session, close };

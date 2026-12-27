@@ -251,7 +251,7 @@ for (const [name, args, error] of [
       ..."board token create --name worker --kind agent --out".split(" "),
       "taken.txt",
     ],
-    "ACCOUNT_INTEGRITY",
+    process.platform === "darwin" ? "UNAVAILABLE" : "ACCOUNT_INTEGRITY",
   ],
 ] as const)
   test(`${name} that upgrades the store and then fails still names the backup once`, async () => {
@@ -416,9 +416,11 @@ test("the README rollback steps restore the backup despite a leftover journal", 
   const journal = `${f.records}-journal`;
   const probe = join(f.work, "probe.sqlite");
   const interrupted = join(f.work, "interrupted.sqlite");
+  let settled = 0;
 
   query(f.records, (db) => {
     db.run("PRAGMA journal_mode=DELETE");
+    settled = readFileSync(f.records).length;
     db.run("PRAGMA cache_size=1");
     db.run("BEGIN IMMEDIATE");
     db.run("CREATE TABLE interrupted (value BLOB)");
@@ -434,7 +436,9 @@ test("the README rollback steps restore the backup despite a leftover journal", 
   copyFileSync(interrupted, f.records);
   copyFileSync(`${interrupted}-journal`, journal);
 
-  const size = readFileSync(probe).length;
+  const appleKeepsPagesInMemory = process.platform === "darwin";
+  if (!appleKeepsPagesInMemory)
+    expect(readFileSync(probe).length).toBeGreaterThan(settled);
   expect(ledger(probe).at(-1)).toBe(newest);
   const probeJournal = `${probe}-journal`;
   if (existsSync(probeJournal)) {
@@ -446,7 +450,7 @@ test("the README rollback steps restore the backup despite a leftover journal", 
       db.query("SELECT name FROM sqlite_schema WHERE name='interrupted'").all(),
     ),
   ).toEqual([]);
-  expect(readFileSync(probe).length).toBeLessThan(size);
+  expect(readFileSync(probe).length).toBe(settled);
 
   const aside = join(f.work, "aside");
   mkdirSync(aside);
