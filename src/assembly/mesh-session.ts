@@ -143,6 +143,7 @@ export function session(
       clearTimeout(timer);
       setImmediate(() => {
         req?.removeEventListener("abort", cancelProof);
+        if (req?.aborted) fail();
         proof.resolve(bytes.subarray(0, 64));
       });
       handOver(bytes);

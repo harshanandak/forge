@@ -6,9 +6,9 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { once } from "node:events";
-import { createServer as listen, connect as dial } from "node:net";
-import { duplexPair, type Duplex } from "node:stream";
+import { getEventListeners, once } from "node:events";
+import { createServer as listen, connect as dial, Socket } from "node:net";
+import { Duplex, duplexPair } from "node:stream";
 import {
   setImmediate as tick,
   setTimeout as delay,
@@ -343,7 +343,7 @@ check("a handler reply over the limit is never sent", async () => {
   assert.equal(caller.total().length, 101);
 });
 check("a message limit that is not a whole number is refused", async () => {
-  for (const messageBytes of [Number.NaN, -1, 1.5]) {
+  for (const messageBytes of [Number.NaN, -1, 1.5, 2 ** 32]) {
     const [a, b] = linkedPair();
     await assert.rejects(createMeshExchange(a, signal, 50, { messageBytes }), {
       message: "Invalid mesh message limit",
@@ -601,9 +601,9 @@ check("an unused calling side closes itself", async () => {
   fake.b.destroy();
 });
 check(
-  "a caller that never reads its reply is closed at the idle limit",
+  "a caller that never reads its reply is closed at the exchange limit",
   async () => {
-    const session = pair(() => Buffer.alloc(1024 * 1024), { idleMs: 100 });
+    const session = pair(() => Buffer.alloc(1024 * 1024), { exchangeMs: 100 });
     const caller = await rawCaller(session.a);
     await caller.enter();
     caller.socket.pause();
@@ -759,6 +759,275 @@ check(
     fake.b.destroy();
   },
 );
+
+function gated(duplex: Duplex) {
+  const waiting: (() => void)[] = [];
+  let held = false;
+  let stalled = false;
+  let broken: Error | undefined;
+  const gate = new Duplex({
+    read: () => duplex.resume(),
+    write(chunk, _encoding, done) {
+      if (!stalled) duplex.write(chunk);
+      if (held) waiting.push(done);
+      else done(broken);
+    },
+    final(done) {
+      if (!stalled) duplex.end();
+      if (held) waiting.push(done);
+      else done();
+    },
+    destroy(reason, done) {
+      duplex.destroy();
+      done(reason);
+    },
+  });
+  duplex.on("data", (chunk) => gate.push(chunk) || duplex.pause());
+  duplex.on("end", () => gate.push(null)).on("close", () => gate.destroy());
+  function hold() {
+    held = true;
+  }
+  function stall() {
+    held = true;
+    stalled = true;
+  }
+  function fail() {
+    stalled = true;
+    broken = new Error("broken");
+  }
+  function open() {
+    held = false;
+    for (const done of waiting.splice(0)) done();
+  }
+  return { fail, gate, hold, open, stall };
+}
+async function overTcp(limits: MeshLimits = {}, handle?: MeshAnswer["handle"]) {
+  const accepted = Promise.withResolvers<Socket>();
+  const server = listen(accepted.resolve);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address === "object");
+  const a = dial(address.port, "127.0.0.1");
+  a.on("error", () => undefined);
+  const b = await accepted.promise;
+  server.close();
+  return { a, b, ...answering(b, handle, limits) };
+}
+for (const kind of ["reset", "corrupted record", "vanished stream"])
+  check(`a ${kind} between requests is not a normal end`, async () => {
+    const corrupted = kind === "corrupted record";
+    const session = corrupted ? pair() : await overTcp();
+    const caller = await rawCaller(session.a);
+    await caller.enter();
+    await delay(20);
+    if (kind === "vanished stream") session.b.destroy();
+    else if (session.a instanceof Socket) session.a.resetAndDestroy();
+    else session.a.write(Buffer.from([23, 3, 3, 0, 20, ...randomBytes(20)]));
+    await refused(session);
+  });
+check("a reset between requests closes the calling side", async () => {
+  const [a, b] = linkedPair();
+  const fake = rawAnswer();
+  fake.b.destroy();
+  const reset = answering(b);
+  let ended: PromiseSettledResult<void> | undefined;
+  await verified(a, async (channel) => {
+    await channel.exchange(bytes("x"), signal);
+    a.destroy(new Error("reset"));
+    await delay(20);
+    [ended] = await Promise.allSettled([channel.close()]);
+  });
+  assert.equal(ended?.status, "rejected");
+  await reset.done.catch(() => undefined);
+});
+async function heldReply(limits: MeshLimits = {}) {
+  const [a, b] = linkedPair();
+  const held = gated(b);
+  const session = {
+    a,
+    b: held.gate,
+    ...answering(
+      held.gate,
+      (request) => {
+        if (session.calls.length === 1) held.hold();
+        return request;
+      },
+      limits,
+    ),
+  };
+  const caller = await rawCaller(a);
+  await caller.enter();
+  await delay(20);
+  caller.socket.write(frame(bytes("x")));
+  await caller.until(106);
+  return { session, caller, held };
+}
+check("an unwritten reply is bound by the exchange limit", async () => {
+  const { session } = await heldReply({ exchangeMs: 100, idleMs: 60_000 });
+  await refused(session, ["laptop:worker:1"]);
+});
+check("a request sent before the reply is marked written works", async () => {
+  const { session, caller, held } = await heldReply({
+    exchangeMs: 400,
+    idleMs: 60_000,
+  });
+  caller.socket.write(frame(bytes("yz")));
+  await delay(20);
+  assert.equal(session.calls.length, 1);
+  held.open();
+  await caller.until(112);
+  assert.deepEqual(caller.total().subarray(106), frame(bytes("yz")));
+  await delay(500);
+  caller.socket.end();
+  await session.done;
+});
+check(
+  "a request begun before the reply is written gets its own limit",
+  async () => {
+    const { session, caller, held } = await heldReply({ exchangeMs: 600 });
+    const next = frame(bytes("yz"));
+    caller.socket.write(next.subarray(0, 5));
+    await delay(400);
+    held.open();
+    await delay(400);
+    caller.socket.write(next.subarray(5));
+    await caller.until(112);
+    caller.socket.end();
+    await session.done;
+  },
+);
+check("a request begun before the reply is written is limited", async () => {
+  const { session, caller, held } = await heldReply({
+    exchangeMs: 200,
+    idleMs: 60_000,
+  });
+  caller.socket.write(frame(bytes("yz")).subarray(0, 5));
+  await delay(20);
+  held.open();
+  await refused(session, ["laptop:worker:1"]);
+});
+check("a caller leaving with its reply ends normally", async () => {
+  const { session, caller, held } = await heldReply();
+  caller.socket.end();
+  await delay(20);
+  held.open();
+  await session.done;
+  assert(session.b.destroyed);
+});
+check("a caller leaving before the reply is written fails", async () => {
+  const { session, caller } = await heldReply({ exchangeMs: 200 });
+  caller.socket.end();
+  await refused(session, ["laptop:worker:1"]);
+});
+check("a caller leaving without reading a long reply fails", async () => {
+  const session = await overTcp({}, () => Buffer.alloc(1024 * 1024));
+  const caller = await rawCaller(session.a);
+  await caller.enter();
+  caller.socket.pause();
+  session.a.pause();
+  caller.socket.write(frame(bytes("x")));
+  while (!session.calls.length) await tick();
+  session.a.resetAndDestroy();
+  await refused(session, ["laptop:worker:1"]);
+});
+for (const kind of ["cancelled", "destroyed", "failed"])
+  check(`a session ${kind} while its proof is sent never opens`, async () => {
+    const control = new AbortController();
+    const session = pair(undefined, {}, control.signal);
+    const write = Object.getOwnPropertyDescriptor(Duplex.prototype, "write");
+    assert(write);
+    const send = write.value as Duplex["write"];
+    Duplex.prototype.write = function (this: Duplex, ...args: unknown[]) {
+      const [chunk] = args;
+      const sent = Reflect.apply(send, this, args) as boolean;
+      if (Buffer.isBuffer(chunk) && chunk.length === 97) {
+        if (kind === "cancelled") control.abort();
+        else if (kind === "destroyed") session.b.destroy();
+        else this.destroy();
+      }
+      return sent;
+    } as typeof send;
+    const { setTimeout: start } = globalThis;
+    const limits: number[] = [];
+    globalThis.setTimeout = ((run: () => void, ms: number) => {
+      limits.push(ms);
+      return start(run, ms);
+    }) as typeof setTimeout;
+    try {
+      const socket = connect({ socket: session.a, rejectUnauthorized: false });
+      socket.on("error", () => undefined);
+      await once(socket, "secureConnect");
+      socket.write(Buffer.concat([Buffer.from([1]), randomBytes(32)]));
+      await refused(session);
+      assert(!limits.includes(30_000));
+      assert.equal(getEventListeners(control.signal, "abort").length, 0);
+    } finally {
+      globalThis.setTimeout = start;
+      Object.defineProperty(Duplex.prototype, "write", write);
+    }
+  });
+check("cancelling a proof that has just arrived rejects it", async () => {
+  const fake = rawAnswer();
+  const channel = await createMeshExchange(fake.a, signal, 1000);
+  const control = new AbortController();
+  const { setImmediate: later } = globalThis;
+  globalThis.setImmediate = ((run: () => void) => {
+    queueMicrotask(() => control.abort());
+    return later(run);
+  }) as typeof setImmediate;
+  try {
+    const proof = Promise.resolve(
+      channel.prove(randomBytes(32), control.signal),
+    );
+    await assert.rejects(proof, failure);
+  } finally {
+    globalThis.setImmediate = later;
+  }
+  assert(fake.a.destroyed);
+  fake.b.destroy();
+});
+async function closable(timeoutMs: number) {
+  const session = pair();
+  const held = gated(session.a);
+  const channel = await createMeshExchange(held.gate, signal, timeoutMs);
+  await channel.prove(randomBytes(32), signal);
+  await channel.authenticate(self, target, signal);
+  return { session, held, channel };
+}
+check("closing an idle link whose last write fails rejects", async () => {
+  const { session, held, channel } = await closable(1000);
+  held.fail();
+  await assert.rejects(Promise.resolve(channel.close()), failure);
+  assert(held.gate.destroyed);
+  await session.done.catch(() => undefined);
+});
+check("a reply read after the loop was blocked is refused", async () => {
+  const late = frame(Buffer.alloc(4321));
+  const fake = rawAnswer((socket) => {
+    setTimeout(() => socket.write(late), 20);
+  });
+  const block = (size: number) => {
+    const end = performance.now() + (size === 4321 ? 250 : 0);
+    while (performance.now() < end) continue;
+  };
+  const use = (channel: MeshExchangeChannel) =>
+    reservations(
+      () => assert.rejects(channel.exchange(bytes("x"), signal), failure),
+      block,
+    );
+  await verified(fake.a, use, { exchangeMs: 150 });
+  fake.b.destroy();
+});
+check("closing an idle link with a stalled write side is bounded", async () => {
+  const { session, held, channel } = await closable(100);
+  held.stall();
+  const started = performance.now();
+  await assert.rejects(Promise.resolve(channel.close()), failure);
+  assert(performance.now() - started < 1500);
+  assert(held.gate.destroyed);
+  await session.done.catch(() => undefined);
+});
 
 let current = "";
 function failed(reason: unknown) {

@@ -35,12 +35,13 @@ export interface MeshAnswer extends Identity {
   ): Uint8Array | Promise<Uint8Array>;
 }
 
-function checkedLimits(limits: MeshLimits) {
+function checkedLimits(limits: MeshLimits, timeoutMs: number) {
   const messageBytes = limits.messageBytes ?? 1024 * 1024;
-  if (!Number.isInteger(messageBytes) || messageBytes < 0)
+  if (messageBytes !== messageBytes >>> 0)
     throw new Error("Invalid mesh message limit");
   return {
     messageBytes,
+    closeMs: clampMs(timeoutMs),
     idleMs: clampMs(limits.idleMs ?? 30_000),
     exchangeMs: clampMs(limits.exchangeMs ?? 30_000),
   };
@@ -61,6 +62,7 @@ function openLink(
   let bodySize = 0;
   let pending: (PromiseWithResolvers<Buffer> & { limit: number }) | undefined;
   let idle = false;
+  let replying = false;
   let deadline = Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -68,8 +70,9 @@ function openLink(
     if (over.signal.aborted) return;
     clearTimeout(timer);
     signal.removeEventListener("abort", fail);
-    socket.off("data", receive).off("end", left).off("close", left);
-    raw.off("close", left);
+    socket.off("data", receive).off("end", left);
+    for (const stream of [socket, raw])
+      stream.off("error", fail).off("close", fail);
     socket.destroy();
     raw.destroy();
     pending?.reject(error);
@@ -79,18 +82,18 @@ function openLink(
     over.abort(error);
   }
   const fail = () => stop(false);
-  const left = () => stop(idle);
-  function arm(resting: boolean) {
+  const left = () => (replying ? undefined : stop(idle));
+  function arm(rest: boolean, ms = limits[rest ? "idleMs" : "exchangeMs"]) {
     if (performance.now() >= deadline) fail();
     if (over.signal.aborted) return;
-    idle = resting;
-    const ms = resting ? limits.idleMs : limits.exchangeMs;
+    idle = rest;
     deadline = performance.now() + ms;
     clearTimeout(timer);
     timer = setTimeout(fail, ms);
   }
   function receive(chunk: Buffer) {
     if (idle) arm(false);
+    replying = false;
     if (!pending) return fail();
     let used = 0;
     if (headSize < head.length) {
@@ -117,7 +120,7 @@ function openLink(
   }
   async function send(bytes: Uint8Array, limit: number) {
     over.signal.throwIfAborted();
-    if (bytes.length > limit) throw error;
+    if (bytes.length > limit || performance.now() >= deadline) throw error;
     const size = Buffer.alloc(4);
     size.writeUInt32BE(bytes.length);
     const sent = Promise.withResolvers<void>();
@@ -126,16 +129,26 @@ function openLink(
     );
     return sent.promise;
   }
+  async function reply(bytes: Uint8Array, limit: number) {
+    replying = true;
+    await send(bytes, limit);
+    arm(replying);
+    replying = false;
+    if (socket.readableEnded) left();
+  }
   function close() {
-    if (idle) socket.end(() => stop(true));
-    else fail();
+    if (!idle) fail();
+    arm(true, limits.closeMs);
+    socket.end(() => stop(true));
     return done.promise;
   }
   signal.addEventListener("abort", fail, { once: true });
-  socket.on("data", receive).once("end", left).once("close", left);
-  raw.once("close", left);
+  socket.on("data", receive).once("end", left);
+  for (const stream of [socket, raw])
+    stream.on("error", fail).on("close", fail);
+  if (raw.destroyed) fail();
   const ended = { done: done.promise, over: over.signal };
-  return { ...ended, arm, close, fail, read, send };
+  return { ...ended, arm, close, fail, read, reply, send };
 }
 type Link = ReturnType<typeof openLink>;
 
@@ -145,7 +158,7 @@ export async function createMeshExchange(
   timeoutMs: number,
   options: MeshLimits = {},
 ): Promise<MeshExchangeChannel> {
-  const limits = checkedLimits(options);
+  const limits = checkedLimits(options, timeoutMs);
   const { messageBytes } = limits;
   let link: Link | undefined;
   let state: "proved" | "busy" | "ready" = "proved";
@@ -249,17 +262,16 @@ export async function acceptMeshExchange(
   timeoutMs: number,
   options: MeshLimits = {},
 ): Promise<void> {
-  const limits = checkedLimits(options);
+  const limits = checkedLimits(options, timeoutMs);
   async function serve(link: Link, binding: string, nonce: Buffer) {
     link.arm(false);
     const message = await link.read(callerBytes);
     const peer = verifyCaller(message, answer, binding, nonce);
     let reply: Uint8Array = empty;
     for (;;) {
-      link.arm(true);
       const [request] = await Promise.all([
         link.read(limits.messageBytes),
-        link.send(reply, limits.messageBytes),
+        link.reply(reply, limits.messageBytes),
       ]);
       link.over.throwIfAborted();
       reply = await answer.handle(request, peer, link.over);
