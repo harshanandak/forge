@@ -2394,7 +2394,13 @@ async function assemble(
   ): ForgeError {
     return {
       code,
-      message: problems.join("\n"),
+      message: problems
+        .map((problem) =>
+          problem.startsWith(".forge/config.yaml")
+            ? `Project ${root}: ${problem}`
+            : problem,
+        )
+        .join("\n"),
       retry: code === "INPUT_INVALID" ? "never" : "reconcile_first",
       repair:
         "Run forge config show and fix the reported configuration problems.",
