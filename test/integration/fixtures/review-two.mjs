@@ -677,7 +677,16 @@ try {
         `${name}: config show must retain readable invalid configuration`,
       );
       assert.equal(show.result.valid, false);
-      assert.equal(show.error.message, show.result.problems.join("\n"));
+      assert.equal(
+        show.error.message,
+        show.result.problems
+          .map((problem) =>
+            problem.startsWith(".forge/config.yaml")
+              ? `Project ${name}: ${problem}`
+              : problem,
+          )
+          .join("\n"),
+      );
       assert.equal(
         show.result.instances.find((entry) => entry.name === "bad").enabled,
         false,
