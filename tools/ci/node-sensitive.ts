@@ -5,6 +5,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Packs every optional block with Node and npm.",
   "test/tools/check-block-package.integration.test.ts":
     "Packs changed copies of the example block with Node and npm.",
+  "test/blocks/artifacts/artifacts.integration.test.ts":
+    "Launches selected Node to kill or race a put in another process.",
   "test/assembly/artifact-store/block.integration.test.ts":
     "Launches selected Node to kill a put before it publishes.",
   "test/assembly/artifact-transfer/mesh.integration.test.ts":
