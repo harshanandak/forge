@@ -15,6 +15,11 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import {
+  issueToken,
+  TOKEN_APPROVER_MIGRATION,
+  TOKEN_MIGRATION,
+} from "../../cloud/src/tokens.ts";
 import { SYNC_HISTORY_CAP } from "../../cloud/src/v3-push.ts";
 import { leaseV3, readV3Root } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
@@ -234,13 +239,70 @@ test("sync refuses a query string, a non-GET method and a missing upgrade header
   expect(f.socketHub.open()).toEqual([]);
 });
 
+test("sync gives unauthenticated callers the same refusal across project states", async () => {
+  const { f } = await ready();
+  const empty = guardFixture(env);
+  for (const token of [
+    undefined,
+    "invalid",
+    `fct_${"0".repeat(16)}.${"A".repeat(43)}`,
+  ]) {
+    f.restart(true);
+    const selected = await connect(f, token);
+    const code = await failureCode(selected);
+    f.restart(false);
+    for (const target of [f, empty]) {
+      const refusal = await connect(target, token);
+      expect(refusal.status).toBe(selected.status);
+      expect(await failureCode(refusal)).toBe(code);
+    }
+  }
+});
+
+test("sync maintenance closes idle sockets at expiry", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  await f.alarm();
+  expect(socket.closes).toEqual([]);
+  setSystemTime(time + ttlMs);
+  await f.alarm();
+  expect(socket.closes.at(-1)?.code).toBe(4403);
+});
+
+test("sync rejects an empty hello from an earlier attachment epoch after restart", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  socket.serializeAttachment({ ...attachment(socket), epoch: "previous" });
+  f.restart();
+  sayHello(f, socket, "", 0);
+  expect(socket.closes.at(-1)?.code).toBe(4410);
+  expect(socket.sent).toEqual([]);
+});
+
 test("sync refuses an unselected project or a project without a v3 root", async () => {
   const { f, issued } = await ready();
   f.restart(false);
   expect((await connect(f, issued.token)).status).toBe(409);
   f.restart(true);
   const empty = guardFixture(env);
-  expect((await connect(empty, issued.token)).status).toBe(409);
+  empty.values.set("provisioned", true);
+  const db = writableStore(empty.storage);
+  for (const migration of [TOKEN_MIGRATION, TOKEN_APPROVER_MIGRATION])
+    for (const statement of migration.statements) db.exec(statement);
+  const device = await issueToken(
+    db,
+    {
+      device: "laptop",
+      session: "fixture",
+      agent: "agent",
+      harness: "cli",
+      ttlMs,
+    },
+    time,
+  );
+  const refusal = await connect(empty, String(device.token));
+  expect(refusal.status).toBe(409);
+  expect(await failureCode(refusal)).toBe("INPUT_CONFLICT");
   expect(f.socketHub.open()).toEqual([]);
   expect(empty.socketHub.open()).toEqual([]);
 });
@@ -1083,11 +1145,16 @@ async function minterRelease(failPush: boolean) {
   expect((await approveLogin(f, challenge.user_code, memberSubject)).ok).toBe(
     true,
   );
+  if (failPush) {
+    f.alarms.length = 0;
+    f.restart(true);
+  }
   const polled = await f.send("loginpoll", {
     device_code: challenge.device_code,
   });
   expect(polled.status).toBe(500);
   if (failPush) {
+    expect(f.alarms.at(-1)).toBe(time + 60_000);
     expect(failed).toBe(true);
     return;
   }

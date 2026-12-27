@@ -417,6 +417,12 @@ test("a stopped root refuses a mixed release batch after checking image freshnes
   const before = commitRows(f);
   expect(write).toThrow("The project is stopped");
   expect(commitRows(f)).toEqual(before);
+  const releaseImage = recovered(db, f.seal());
+  releaseImage.head--;
+  expect(() => append(db, f.seal(), releaseImage, batch.slice(0, 1))).toThrow(
+    "Cloud v3 root is unavailable",
+  );
+  expect(releaseImage.stale).toBe(true);
   image.head--;
   expect(write).toThrow("Cloud v3 root is unavailable");
   expect(image.stale).toBe(true);
