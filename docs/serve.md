@@ -33,8 +33,8 @@ restarts.
 and writes nothing. Before approving one, compare its fingerprint with the
 one shown on the new device: the requester picks every other label.
 `serve device approve` refuses a fingerprint that doesn't match. These
-commands work while the server runs and are not available to agents over
-MCP. No network route files requests yet, so the list stays empty.
+commands work while the server runs. Agents can't use them over MCP, and
+approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
 
 ## Backup and restore
 

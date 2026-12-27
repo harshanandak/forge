@@ -14,6 +14,7 @@ import { bindContext } from "../../contract/context.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
+import { agentSession } from "../identity.ts";
 import { ProjectStore, type ProjectHandle } from "../../serve/project-store.ts";
 import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
@@ -171,7 +172,7 @@ function serveDataDir(args: Record<string, unknown>): string {
   return resolve(dataDir);
 }
 
-async function openMeta(dataDir: string): Promise<OpenMeta> {
+async function openMeta(dataDir: string, readOnly: boolean): Promise<OpenMeta> {
   ensurePrivateDirectory(dataDir);
   const metaPath = join(dataDir, "serve-meta.sqlite");
   try {
@@ -185,7 +186,12 @@ async function openMeta(dataDir: string): Promise<OpenMeta> {
   const db = wrapBinding(binding);
   try {
     requireCompatibleReader(db);
-    await switchToWal(db);
+    if (!readOnly) await switchToWal(db);
+    else {
+      db.exec("PRAGMA query_only=ON");
+      if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_seals'"))
+        refuseUninitialized();
+    }
     return { registry: new Registry(db), dataDir, close: () => db.close() };
   } catch (error) {
     db.close();
@@ -212,9 +218,12 @@ function projectStores(meta: OpenMeta): Promise<ProjectStore> {
   });
 }
 
+function refuseUninitialized(): never {
+  refuse("INPUT_INVALID", "Run forge serve init first");
+}
+
 function requireInitialized(meta: OpenMeta): void {
-  if (!meta.registry.initialized)
-    refuse("INPUT_INVALID", "Run forge serve init first");
+  if (!meta.registry.initialized) refuseUninitialized();
 }
 
 function requireProjectName(project: string): string {
@@ -292,6 +301,20 @@ const projectHandler = (
     return result!;
   });
 
+const ownerHandler = (
+  execute: Parameters<typeof projectHandler>[0],
+): ForegroundHandler => {
+  const run = projectHandler(execute);
+  return async (...call) => {
+    if (agentSession(process.env))
+      refuse(
+        "HUMAN_REQUIRED",
+        "Only the owner can decide a device request. Run this command yourself, outside an agent session.",
+      );
+    return run(...call);
+  };
+};
+
 export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return;
   let stop: (() => void) | undefined;
@@ -324,17 +347,19 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    const readOnly = target.declaration.effects.length === 0;
+    const registryExists = () => pathExists(join(dataDir, "serve-meta.sqlite"));
     if (
-      !target.declaration.effects.length &&
-      !["serve-meta.sqlite", "serve.lock.sqlite"].some((name) =>
-        pathExists(join(dataDir, name)),
-      )
+      readOnly &&
+      !registryExists() &&
+      !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
-      refuse("INPUT_INVALID", "Run forge serve init first");
+      refuseUninitialized();
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
-      meta = await openMeta(dataDir);
+      if (readOnly && !registryExists()) refuseUninitialized();
+      meta = await openMeta(dataDir, readOnly);
     } catch (error) {
       lock.release();
       throw error;
@@ -461,7 +486,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.device-approve",
-    projectHandler(async ({ db, seal }, args) => {
+    ownerHandler(async ({ db, seal }, args) => {
       const { approveDevice } = await serveBridge();
       const id = stringArg(args, "id");
       const fingerprint = stringArg(args, "fingerprint");
@@ -470,7 +495,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   [
     "serve.device-deny",
-    projectHandler(async ({ db, seal }, args) => {
+    ownerHandler(async ({ db, seal }, args) => {
       const { denyDevice } = await serveBridge();
       return denyDevice(db, seal, stringArg(args, "id"), Date.now());
     }),

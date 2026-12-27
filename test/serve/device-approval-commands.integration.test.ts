@@ -27,6 +27,7 @@ import type {
 } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { spawnCapture } from "../spawn-capture.ts";
+import { withoutAgentEnv } from "../support/agent-env.ts";
 import { freePort } from "./support.ts";
 
 const built = (path: string) =>
@@ -216,31 +217,32 @@ const check = (
 ) =>
   test(
     title,
-    async () => {
-      const forge = server();
-      try {
-        expect(
-          await invoke("serve.init", { dataDir: forge.dataDir }),
-        ).toMatchObject({ ok: true });
-        for (const name of [project, "other"])
+    () =>
+      withoutAgentEnv(async () => {
+        const forge = server();
+        try {
           expect(
-            await invoke("serve.register", {
-              dataDir: forge.dataDir,
-              project: name,
+            await invoke("serve.init", { dataDir: forge.dataDir }),
+          ).toMatchObject({ ok: true });
+          for (const name of [project, "other"])
+            expect(
+              await invoke("serve.register", {
+                dataDir: forge.dataDir,
+                project: name,
+              }),
+            ).toMatchObject({ ok: true });
+          expect(
+            await forge.device("mint", {
+              device: "first",
+              session: "first",
+              ttlMs: minute,
             }),
           ).toMatchObject({ ok: true });
-        expect(
-          await forge.device("mint", {
-            device: "first",
-            session: "first",
-            ttlMs: minute,
-          }),
-        ).toMatchObject({ ok: true });
-        await body(forge);
-      } finally {
-        rmSync(forge.root, { recursive: true, force: true });
-      }
-    },
+          await body(forge);
+        } finally {
+          rmSync(forge.root, { recursive: true, force: true });
+        }
+      }),
     30_000,
   );
 
@@ -476,6 +478,32 @@ check(
 );
 
 check(
+  "listing right after a restore leaves the registry unchanged",
+  async (forge) => {
+    await forge.ask();
+    const out = join(forge.root, "backup");
+    const dataDir = join(forge.root, "restored");
+    for (const [op, input] of [
+      ["serve.backup", { dataDir: forge.dataDir, out }],
+      ["serve.restore", { from: out, dataDir }],
+    ] as const)
+      expect(await invoke(op, input)).toMatchObject({ ok: true });
+    const list = () => invoke("serve.device-requests", { dataDir, project });
+    const registry = join(dataDir, "serve-meta.sqlite");
+    const restored = readFileSync(registry);
+    expect(await list()).toMatchObject({ ok: true });
+    expect(readFileSync(registry).equals(restored)).toBeTrue();
+    writeFileSync(registry, "");
+    const init = { error: { message: "Run forge serve init first" } };
+    expect(await list()).toMatchObject(init);
+    expect(readFileSync(registry)).toHaveLength(0);
+    rmSync(registry);
+    expect(await list()).toMatchObject(init);
+    expect(existsSync(registry)).toBeFalse();
+  },
+);
+
+check(
   "a damaged approval table is refused clearly and left alone",
   async (forge) => {
     const { id } = await forge.ask();
@@ -500,6 +528,23 @@ check(
     expect(await forge.saved()).toEqual(before);
   },
 );
+
+check("an agent session can't decide requests", async (forge) => {
+  const { id } = await forge.ask();
+  const { fingerprint } = (await forge.list())[0]!;
+  const before = await forge.saved();
+  process.env.CLAUDECODE = "1";
+  for (const [verb, args] of [
+    ["approve", { id, fingerprint }],
+    ["deny", { id }],
+  ] as const)
+    expect(await forge.device(verb, args)).toMatchObject({
+      ok: false,
+      error: { code: "HUMAN_REQUIRED" },
+    });
+  expect(await forge.saved()).toEqual(before);
+  expect(await forge.list()).toHaveLength(1);
+});
 
 check("agents and MCP clients can't list or decide requests", async (forge) => {
   const { id } = await forge.ask();
