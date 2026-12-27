@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { transactionalKv } from "../../cloud/conformance/storage.ts";
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +98,8 @@ await mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
 afterEach(() => mock.restore());
 const { createConfiguredWorker } =
   await import("../../cloud/src/adapters/workers-oauth/compose.ts");
+
+afterAll(() => mock.restore());
 
 const start = 1_800_000_000_000,
   day = 86_400_000,
@@ -2978,6 +2981,23 @@ test("the cloud issue.show agrees with the local handler on aliases, case, histo
   }
 }, 30_000);
 
+function pageWithoutLocalCursor(
+  handler: Handler,
+  input: unknown,
+  config: object,
+  state: ReturnType<typeof createStateClient>,
+) {
+  const crypto = {
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const { next: _next, ...page } = handler({
+    input,
+    config,
+    services: { state, crypto },
+  }) as { next?: string };
+  return page;
+}
+
 test("the cloud issue.list agrees with the local handler on order, limit, truncation and live leases", async () => {
   const hadFail = "fail" in globals,
     previous = globals.fail;
@@ -3006,11 +3026,12 @@ test("the cloud issue.list agrees with the local handler on order, limit, trunca
       );
       const local = (() => {
         try {
-          return handlers["issue.list"]!({
+          return pageWithoutLocalCursor(
+            handlers["issue.list"]!,
             input,
             config,
-            services: { state },
-          });
+            state,
+          );
         } catch (error) {
           return { code: String(error).split(":")[1]!.trim() };
         }
@@ -3850,7 +3871,7 @@ async function withLocal(
         requestId: "oracle",
       });
       try {
-        return handlers[op]!({ input, config, services: { state } });
+        return pageWithoutLocalCursor(handlers[op]!, input, config, state);
       } catch (error) {
         return { code: String(error).split(":")[1]!.trim() };
       } finally {
@@ -3998,6 +4019,7 @@ test("ready refuses bad input before any work table is probed", async () => {
     { limit: 1.5 },
     { limit: 0 },
     { limit: 1001 },
+    { after: "1:cursor" },
   ]) {
     const got = await f.send({ ...readyCall, input }, { token });
     const name = JSON.stringify(input);

@@ -1,5 +1,7 @@
 // Naming grammar, version grammar, lease semantics, effect retry and composition rules.
 import { expect, test } from "bun:test";
+import { cliWords } from "../../src/contract/naming.ts";
+import { explicitlySelected } from "../../src/contract/mcp.ts";
 import {
   type BlockManifest,
   type ConfigDocument,
@@ -684,3 +686,13 @@ test("composition errors report incompatible binds, disabled targets and other m
     expect(wrongMajor.errors[0]?.message).toContain("forge.tracker@2.0.0");
   }
 }, 30_000);
+
+test("multiword CLI paths keep valid verb segments", () => {
+  expect(cliWords("demo.read.back")).toEqual(["demo", "read", "back"]);
+}, 5000);
+
+test("unmatched exposure selectors leave valid selections intact", () => {
+  const selectors = ["missing", "unknown.read", "demo.read"];
+  expect(explicitlySelected("demo.read", selectors)).toBe(true);
+  expect(explicitlySelected("demo.write", selectors)).toBe(false);
+}, 5000);

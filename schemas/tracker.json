@@ -192,6 +192,7 @@
     "ListItemsInput": {
       "type": "object",
       "properties": {
+        "after": { "type": "string", "minLength": 1, "maxLength": 256 },
         "parent": { "type": "string", "minLength": 1, "maxLength": 200 },
         "kind": { "$ref": "common.json#/$defs/Segment" },
         "label": {
@@ -226,12 +227,18 @@
       "type": "object",
       "required": ["items"],
       "properties": {
+        "next": { "type": "string", "minLength": 1, "maxLength": 256 },
         "items": {
           "type": "array",
           "items": { "$ref": "#/$defs/TrackerItem" }
         },
+        "skipped": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "IDs too large to list."
+        },
         "truncated": {
-          "description": "More items matched than were returned; narrow the filters to read a complete list.",
+          "description": "More items matched; pass next as after with the same filters.",
           "type": "boolean"
         }
       },
