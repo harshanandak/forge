@@ -753,6 +753,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-restore",
+          "cli": "forge remote restore",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-dump",
           "cli": "forge remote dump",
           "mcp": { "exposure": "human-only" }

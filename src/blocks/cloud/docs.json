@@ -71,6 +71,15 @@
         }
       ]
     },
+    "cloud.remote-restore": {
+      "title": "Restore a v2 project",
+      "summary": "Restore a complete dump into an empty project. Retries restart at page 0.",
+      "examples": [
+        {
+          "command": "forge remote restore https://host.example --project my-project --admin-token-file admin.txt --from backup"
+        }
+      ]
+    },
     "cloud.remote-provision": {
       "title": "Provision a device token",
       "summary": "Save a private device token. Use a new file. TTL is in milliseconds.",

@@ -34,8 +34,15 @@ SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel)
 `tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
 connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
+
+Restore allows 12 days overall. An interruption leaves local pages unchanged. Check server status before restarting at page 0 because the last page may have committed. Adjust `operationTimeouts["cloud.remote-restore"]` in milliseconds within `runtime.timeoutMs` if needed.
+
 Run `forge remote dump <origin> --project <project> --admin-token-file <private-file> --out <new-folder>`
 to save v2 restore pages in filename order. A folder containing `.incomplete` is unusable.
+
+Run `forge remote restore <origin> --project <project> --admin-token-file <private-file> --from <folder>`
+on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
 
 Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
 outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
@@ -64,5 +71,3 @@ The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, 
 credential file and the binding file. It also opens the code link through the process adapter
 (`open` on macOS, `xdg-open` on Linux, `rundll32.exe` on Windows); `FORGE_NO_BROWSER=1` disables it. The device id sent to the server is the local id when the server accepts it,
 otherwise `device-` plus the SHA-256 of the local id.
-
-Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
