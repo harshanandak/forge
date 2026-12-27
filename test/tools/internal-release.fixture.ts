@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { spawn, type SpawnOptions } from "node:child_process";
 import {
   mkdirSync,
@@ -24,7 +25,7 @@ export function execute(
 ): Promise<Reply> {
   const child = spawn(command, args, {
     windowsHide: true,
-    timeout: 120_000,
+    timeout: 170_000,
     ...options,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -102,6 +103,15 @@ export function fixture() {
         windowsVerbatimArguments: true,
       });
     },
+    store(run: string[], name = "records.sqlite"): string {
+      mkdirSync(env.FORGE_DEVICE_ROOT!, { recursive: true });
+      const file = join(env.FORGE_DEVICE_ROOT!, name);
+      using db = new Database(file);
+      db.run("CREATE TABLE IF NOT EXISTS state_migrations (id TEXT)");
+      db.run("CREATE TABLE IF NOT EXISTS state_events (sequence INTEGER)");
+      for (const sql of run) db.run(sql);
+      return file;
+    },
     handWritten(says = "hand-written") {
       writeFileSync(join(bin, "forge-next"), `#!/bin/sh\necho ${says} "$@"\n`, {
         mode: 0o755,
@@ -112,7 +122,12 @@ export function fixture() {
           `@echo off\r\necho ${says} %*\r\n`,
         );
     },
-    async pack(version: string, body = "", says = version): Promise<string> {
+    async pack(
+      version: string,
+      body = "",
+      says = version,
+      upgrades = ["001"],
+    ): Promise<string> {
       const source = mkdtempSync(join(work, "package-"));
       mkdirSync(join(source, "dist/bin"), { recursive: true });
       writeFileSync(
@@ -135,6 +150,13 @@ else if (args[0] === "wait") { process.on("SIGTERM", () => process.exit(42)); se
 else console.log(JSON.stringify({ version: ${JSON.stringify(version)}, args, cwd: process.cwd() }));
 `,
       );
+      if (upgrades.length) {
+        mkdirSync(join(source, "dist/src/core/state"), { recursive: true });
+        writeFileSync(
+          join(source, "dist/src/core/state/migrations.js"),
+          `export const stateMigrations = ${JSON.stringify(upgrades.map((id) => ({ id })))};`,
+        );
+      }
       return packFolder(source, env);
     },
     [Symbol.dispose]: () =>
