@@ -1,0 +1,22 @@
+{
+  "operations": {
+    "artifact.put": {
+      "title": "Keep a file",
+      "summary": "Store a copy of a project file on this device.",
+      "description": "The path is relative to the project. A file can be up to 16 MiB. Text is checked for secrets first. Storing the same content again returns the existing artifact unchanged."
+    },
+    "artifact.list": {
+      "title": "List kept files",
+      "summary": "List the files kept for this project, newest first (100 by default).",
+      "examples": [{ "input": {}, "output": { "artifacts": [], "total": 0 } }]
+    },
+    "artifact.get": {
+      "title": "Copy a file out",
+      "summary": "Copy a kept file to a new file in the project. An existing file is never replaced."
+    },
+    "artifact.delete": {
+      "title": "Delete a kept file",
+      "summary": "Delete a kept file from this device."
+    }
+  }
+}
