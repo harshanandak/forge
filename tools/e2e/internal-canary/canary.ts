@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { hash } from "node:crypto";
+import { createHash, hash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 
 type Status = "PASS" | "FAIL" | "NOT_EXECUTED";
@@ -10,9 +11,10 @@ type Result = { id: string; status: Status; sentence: string; ms: number };
 export type Report = {
   schemaVersion: "forge.canary-check/1";
   machine: string;
+  peer?: string;
   commit: string;
-  tarballSha256: string;
-  installedSha256: string | null;
+  tarballSha256?: string;
+  installedSha256?: string | null;
   proofs: Result[];
 };
 type Proof<C> = readonly [string, string, (context: C) => Promise<string>];
@@ -43,7 +45,14 @@ function parse(text: string): unknown {
   }
 }
 const REPLACED = /^(?:GIT_|FORGE_(?!AGENT$|HARNESS$|SESSION$))/i;
-async function start(cwd: string, name: string, args: string[], who = "") {
+function killTree(pid?: number) {
+  const args = ["-c", `kill -9 ${pid} $(pgrep -P ${pid})`];
+  if (process.platform !== "win32") execFile("sh", args, () => undefined);
+  else execFile("taskkill", ["/pid", `${pid}`, "/t", "/f"], () => undefined);
+}
+type Own = { env: NodeJS.ProcessEnv; input?: string; killAfter?: number };
+type Start = [cwd: string, name: string, args: string[], who?: string | Own];
+async function start(...[cwd, name, args, who = ""]: Start) {
   const script = /\.[cm]?js$/i.test(name);
   const shim = process.platform === "win32" && !script && name !== "git";
   must(!shim || !/[&|<>^%"!]/.test(name), "cmd.exe can't take that path.");
@@ -57,13 +66,20 @@ async function start(cwd: string, name: string, args: string[], who = "") {
   const env = { ...Object.fromEntries(kept), ...own, npm_config_cache };
   Object.assign(env, { FORGE_DEVICE_ROOT }, who && { FORGE_SESSION: who });
   const options = { cwd, env, windowsHide: true, timeout: 300_000 };
-  return promisify(execFile)(file, [...before, ...args], options).then(
+  const real = typeof who === "string" ? undefined : who;
+  if (real) options.env = real.env as typeof env;
+  const running = promisify(execFile)(file, [...before, ...args], options);
+  const { child } = running;
+  child.stdin?.on("error", () => undefined).end(real?.input);
+  const kill = () => child.exitCode === null && killTree(child.pid);
+  if (real?.killAfter) setTimeout(kill, real.killAfter);
+  return running.then(
     ({ stdout }) => ({ ok: true, reply: parse(stdout) }),
     (error) => ({ ok: false, reply: parse(String(field(error, "stdout"))) }),
   );
 }
-async function builtFrom(cwd: string, launcher: string) {
-  const { reply } = await start(cwd, launcher, ["--version", "--json"]);
+async function builtFrom(cwd: string, launcher: string, own?: Own) {
+  const { reply } = await start(cwd, launcher, ["--version", "--json"], own);
   const commit = field(reply, "commit");
   if (typeof commit !== "string") return undefined;
   return field(reply, "dirty") === false ? commit : `${commit} with changes`;
@@ -227,17 +243,215 @@ async function rollback(context: Context) {
   return `The previous build read every record from the backup. Without the backup it ${direct} read the store.`;
 }
 
-const later = (): Promise<string> => skip("Not in this build yet.");
 export const proofs: readonly Proof<Context>[] = [
   ["approved-digest", "The approved tarball installs.", approvedDigest],
   ["update-identity", "The live Forge is the approved build.", updateIdentity],
   ["lease-contention", "Only one session can hold a claim.", leaseContention],
   ["external-block", "Outside blocks need a person's approval.", externalBlock],
   ["rollback", "Going back a build loses no records.", rollback],
-  ["device-status", "A device reports its status.", later],
-  ["artifact-round-trip", "A file survives a trip between devices.", later],
-  ["revocation", "A removed device loses access.", later],
 ];
+const TURN_MS = 10_000;
+const LABEL = /^[\w. -]{1,40}$/;
+const SIZES = { "binary.bin": 100_000, "large.bin": 2 ** 24 };
+const FILES = ["small.txt", "binary.bin", "large.bin"];
+const turn = (signal: AbortSignal) =>
+  delay(TURN_MS, undefined, { signal }).catch(() => undefined);
+function content(code: string, file: string) {
+  const outputLength = field(SIZES, file) as number | undefined;
+  const text = `Forge canary test ${file} ${code}\n`;
+  if (!outputLength) return Buffer.from(text);
+  return createHash("shake256", { outputLength }).update(text).digest();
+}
+async function openDevice(options: Options, code: string) {
+  const { commit = "", project = ".", machine = "", forge = "" } = options;
+  must(LABEL.test(machine), "Give a short --machine label.");
+  must(!!forge && fs.existsSync(project), "Give --forge and --project.");
+  const name = /[\\/]/.test(forge) ? resolve(forge) : forge;
+  const cwd = fs.realpathSync.native(project);
+  const env = { ...process.env, FORGE_DAEMON: "0", FORGE_CWD: "" };
+  const stop = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+    process.on(signal, () => stop.abort());
+  const label = (file: string) => `forge-canary-${code}-${file}`;
+  const ask = async (op: string, input: object, want = "OK") => {
+    const go = !stop.signal.aborted || /list|delete/.test(op);
+    must(go, "Stopped before it finished.");
+    const args = [...op.split(" "), "--input", "-"];
+    const own = { env, input: JSON.stringify(input) };
+    const { ok, reply } = await start(cwd, name, args, own);
+    const error = field(reply, "error");
+    const [known] = /^[A-Z_]{1,60}$/.exec(String(field(error, "code"))) ?? [];
+    const closed = /does not offer this/.test(String(field(error, "message")));
+    const refusal = closed ? "NOT_OFFERED" : (known ?? "NO_CLEAR_ANSWER");
+    const code = ok ? "OK" : refusal;
+    const wanted = want === "ANY" || code === want;
+    must(wanted, `forge ${op} answered ${code}, not ${want}.`);
+    return { code, result: field(reply, "result") };
+  };
+  const kept = async () => {
+    const { result } = await ask("artifact list", { limit: 1000 });
+    const all = field(result, "artifacts") as { id: string; name: string }[];
+    return all.filter((artifact) => artifact.name.startsWith(label("")));
+  };
+  const clear = async () => {
+    for (const file of fs.readdirSync(cwd))
+      if (file.startsWith(label(""))) fs.rmSync(join(cwd, file));
+    for (const { id } of await kept()) await ask("artifact delete", { id });
+  };
+  const built = await builtFrom(cwd, name, { env });
+  must(built === commit, "The Forge given is not the approved --commit.");
+  const { result: status } = await ask("project status", {});
+  const { result: found } = await ask("block reconcile", {}, "ANY");
+  const { code: named, result: key } = await ask("mesh key", {}, "ANY");
+  const blocks = (field(found, "blocks") ?? []) as Record<string, unknown>[];
+  const block = blocks.find((each) => each.blockId === "southbrick/artifacts");
+  const { digest, missingEffects: effects, status: state } = block ?? {};
+  const trust = String(field(key, "trustCommand")).replace(/^forge/, forge);
+  const grant = `echo '${JSON.stringify({ digest, effects })}' | ${forge} config grant --input -`;
+  const steps: Record<string, string> = {
+    setup: `Something is missing here. Both devices need the same project, the artifacts block and a name. Copy blocks/artifacts of the approved commit into the project, then type what you have not done yet:\n  ${forge} project init\n  ${forge} block add ./artifacts\n  ${forge} mesh key --name NAME\nRun project init on one device only and copy its .forge/project.json to the other.`,
+    admission_required: `A person must approve the artifacts block here. Type:\n  ${forge} block admit ${String(digest)}\n  ${grant}`,
+    grants_required: `A person must allow what the artifacts block does here. Type:\n  ${grant}`,
+    INPUT_INVALID: `This device does not trust the other one. On the other device, type:\n  ${forge} mesh key\n  ${trust}\nThen type here the trustCommand it prints. The device that asks adds the way to reach the other, such as:\n  --ssh USER@HOST --port 4820`,
+    AUTH_FORBIDDEN: `The other device does not trust this one. On the other device, type:\n  ${trust}\nThen stop its mesh listen and start it again.`,
+    TRANSPORT_UNREACHABLE: `The other device can't be reached. On the other device, type, with the port saved here:\n  ${forge} mesh listen --port 4820\nIf it already listens, see why here:\n  ${forge} mesh status ${options.peer}`,
+  };
+  const manifest = field(field(status, "initialized"), "manifest");
+  const ready = !!block && manifest === true && named === "OK";
+  must(ready, steps.setup!);
+  must(state === "ready", steps[String(state)] ?? "The block is not ready.");
+  const self = String(field(key, "name"));
+  const own = { code, commit, cwd, env, forge, name, machine, self, stop };
+  return { ...own, label, ask, kept, clear, steps };
+}
+type Device = Awaited<ReturnType<typeof openDevice>>;
+async function cloudOff({ ask }: Device) {
+  const storage = field((await ask("project status", {})).result, "storage");
+  const local = field(storage, "mode") !== "cloud" && !field(storage, "remote");
+  must(local, "This project is connected to a Forge server.");
+  return "This project has no Forge server and no saved login. Network traffic and other projects were not looked at.";
+}
+async function offer(options: Options) {
+  must(!!options.to, "Give --to, the other device's name.");
+  const device = await openDevice(options, randomBytes(6).toString("hex"));
+  const { ask, clear, code, cwd, forge, label, self, steps, stop } = device;
+  const { signal } = stop;
+  await cloudOff(device);
+  const share = async (id: unknown) => {
+    const input = { id, to: [options.to], from: self };
+    const { code: got } = await ask("artifact offer", input, "ANY");
+    must(got === "OK", steps[got] ?? `forge artifact offer answered ${got}.`);
+  };
+  try {
+    let id: unknown;
+    for (const file of ["never-offered.txt", ...FILES, "withdrawn.txt"]) {
+      fs.writeFileSync(join(cwd, label(file)), content(code, file));
+      const { result } = await ask("artifact put", { path: label(file) });
+      fs.rmSync(join(cwd, label(file)));
+      id = field(field(result, "artifact"), "id");
+      if (file !== "never-offered.txt") await share(id);
+    }
+    const text = `Keep this running here in another terminal:\n  ${forge} mesh listen --port 4820\nOn the other device, in its project folder, type this with your own LABEL and RESULT.json:\n  node canary.ts pair --forge ${forge} --project . --peer ${self} --peer-machine "${device.machine}" --commit ${device.commit} --code ${code} --machine LABEL --out RESULT.json\nWhen it is done, press Enter here to remove the test files.`;
+    console.log(text);
+    process.stdin.once("data", () => stop.abort());
+    setTimeout(() => stop.abort(), 360 * TURN_MS).unref();
+    for (let on = false; await turn(signal), !signal.aborted; on = !on)
+      await (on ? share(id) : ask("artifact withdraw", { id }));
+  } finally {
+    process.stdin.destroy();
+    await clear();
+  }
+  console.log("The test files and offers are gone.");
+}
+type Asking = Device & { peer: string; times: Record<string, number> };
+const wish = ({ code, label, peer }: Asking, file: string) => ({
+  digest: `sha256:${sha256(content(code, file))}`,
+  device: encodeURIComponent(peer),
+  name: label(file),
+});
+function stored(bytes: Buffer) {
+  const root = process.env.FORGE_DEVICE_ROOT || join(homedir(), ".forge");
+  return fs
+    .globSync("artifact-store-*/{*,.*}", { cwd: root })
+    .map((path) => fs.readFileSync(join(root, path)).subarray(0, 64))
+    .filter((first) => first.equals(bytes.subarray(0, 64))).length;
+}
+async function copy(asking: Asking, file: string) {
+  const { ask, code, cwd, label, times } = asking;
+  const bytes = content(code, file);
+  const started = performance.now();
+  const { result } = await ask("artifact fetch", wish(asking, file));
+  times[file] = performance.now() - started;
+  must(field(result, "created") === true, "The file was here already.");
+  const id = field(field(result, "artifact"), "id");
+  await ask("artifact get", { id, output: label("copy") });
+  const same = fs.readFileSync(join(cwd, label("copy"))).equals(bytes);
+  fs.rmSync(join(cwd, label("copy")));
+  must(same && stored(bytes) === 1, `${file} arrived changed or twice.`);
+  await ask("artifact delete", { id });
+  must(stored(bytes) === 0, `Bytes of ${file} were left behind.`);
+}
+async function deviceStatus({ ask, commit, peer }: Asking) {
+  const { result } = await ask("mesh status", { name: peer });
+  const forge = field(result, "forge");
+  const same = field(forge, "commit") === commit;
+  const clean = field(forge, "modified") === false;
+  must(same && clean, "The other device runs a different build.");
+  return "The other device answered directly and runs the approved commit.";
+}
+async function roundTrip(asking: Asking) {
+  for (const file of FILES) await copy(asking, file);
+  return "A small text file, a binary file and one of exactly 16777216 bytes arrived unchanged.";
+}
+async function revocation(asking: Asking) {
+  const { ask, clear, cwd, env, kept, name, times } = asking;
+  const { "small.txt": least, "large.bin": most } = times;
+  if (!least || !most) skip("The 16 MiB file did not arrive before.");
+  const fetch = (file: string, want: string) =>
+    ask("artifact fetch", wish(asking, file), want);
+  await fetch("never-offered.txt", "NOT_OFFERED");
+  for (const want of ["OK", "NOT_OFFERED"])
+    for (let tries = 1, got = ""; got !== want; tries++) {
+      must(tries < 100, "The withdrawn file was not first sent, then refused.");
+      got = (await fetch("withdrawn.txt", "ANY")).code;
+      const known = got === "OK" || got === "NOT_OFFERED";
+      must(known, `forge artifact fetch answered ${got}.`);
+      await clear();
+    }
+  await copy(asking, "small.txt");
+  const input = JSON.stringify(wish(asking, "large.bin"));
+  const own = { env, input, killAfter: (least + most) / 2 };
+  const args = ["artifact", "fetch", "--input", "-"];
+  const { reply } = await start(cwd, name, args, own);
+  if (reply) skip("Refusals work, but the copy was too quick to stop.");
+  must(!(await kept()).length, "A stopped copy is in the list.");
+  await copy(asking, "large.bin");
+  return "A file never offered and a withdrawn one were refused. A 16 MiB copy killed halfway left nothing after the next copy.";
+}
+const REMOVAL =
+  "Needs a person: on the other device, delete this device from mesh-node.json and restart forge mesh listen. Then forge mesh status PEER must answer AUTH_FORBIDDEN here.";
+export const pairProofs: readonly Proof<Asking>[] = [
+  ["no-cloud", "The project uses no Forge server.", cloudOff],
+  ["device-status", "The other device runs the approved build.", deviceStatus],
+  ["artifact-round-trip", "Files arrive unchanged.", roundTrip],
+  ["revocation", "Only what is on offer can be copied.", revocation],
+  ["trust-removal", "Removed devices are refused.", () => skip(REMOVAL)],
+];
+async function pair(options: Options) {
+  const { code = "", peer = "", "peer-machine": other = "", out } = options;
+  const labels = LABEL.test(other) && other !== options.machine;
+  const given = /^[0-9a-f]{12}$/.test(code) && peer && out && labels;
+  must(!!given, "Give --out, and the rest as offer printed it.");
+  const device = await openDevice(options, code);
+  const { ask, clear, commit, machine, steps } = device;
+  const { code: state } = await ask("mesh status", { name: peer }, "ANY");
+  must(state === "OK", steps[state] ?? `forge mesh status answered ${state}.`);
+  const asking = { ...device, peer, times: {} };
+  const results = await runProofs(pairProofs, asking).finally(clear);
+  must(!device.stop.signal.aborted, "Stopped. No result was saved.");
+  const report = { machine, peer: other, commit, proofs: results };
+  return save(out, { schemaVersion, ...report });
+}
 export async function runProofs<C>(list: readonly Proof<C>[], context: C) {
   const results: Result[] = [];
   for (const [id, , check] of list) {
@@ -260,9 +474,15 @@ function verdict(all: readonly Status[]): keyof typeof EXIT {
   if (all.includes("FAIL")) return "FAIL";
   return all.every((status) => status === "PASS") ? "PASS" : "INCOMPLETE";
 }
-export function compareReports(reports: readonly Report[]) {
-  const machines = new Set(reports.map(({ machine }) => machine));
-  must(machines.size === reports.length, "Two results have the same label.");
+const nameOf = ({ machine, peer }: Pick<Report, "machine" | "peer">) =>
+  peer === undefined ? machine : `${machine} asks ${peer}`;
+export function compareReports(all: readonly Report[]) {
+  const reports = all.filter(({ peer }) => peer === undefined);
+  must(reports.length > 0, "Add the result of run on each machine.");
+  const names = new Set(all.map(nameOf));
+  must(names.size === all.length, "Two results have the same label.");
+  const both = all.flatMap(({ machine, peer = machine }) => [machine, peer]);
+  const machines = [...new Set(both)];
   const known = proofs.map(([id]) => id);
   const found = reports.flatMap((report) => report.proofs.map(({ id }) => id));
   const statuses: Status[] = [];
@@ -275,13 +495,36 @@ export function compareReports(reports: readonly Report[]) {
     }
     return row;
   });
+  const pairs = [];
+  for (const machine of machines)
+    for (const peer of machines.filter((each) => each !== machine)) {
+      const direction = nameOf({ machine, peer });
+      const row: Record<string, string> = { direction };
+      const report = all.find((each) => nameOf(each) === direction);
+      for (const [proof] of pairProofs) {
+        const result = report?.proofs.find(({ id }) => id === proof);
+        statuses.push(result?.status ?? "NOT_EXECUTED");
+        row[proof] = statuses.at(-1)!;
+      }
+      pairs.push(row);
+    }
   const builds = reports.map((r) =>
     [r.commit, r.tarballSha256, r.installedSha256 ?? "unknown"].join(),
   );
-  const same = new Set(builds).size === 1 && !builds[0]!.includes("unknown");
-  const enough = reports.length > 1 ? "PASS" : "NOT_EXECUTED";
+  const same =
+    new Set(builds).size === 1 &&
+    !builds[0]!.includes("unknown") &&
+    all.every(({ commit }) => commit === all[0]!.commit);
+  const every = machines.length > 1 && machines.length === reports.length;
+  const enough = every ? "PASS" : "NOT_EXECUTED";
   const status = verdict([same ? "PASS" : "FAIL", enough, ...statuses]);
-  return { status, same, rows };
+  return { status, same, rows, pairs };
+}
+function save(out: string, report: Report) {
+  fs.writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
+  for (const { id, status, sentence, ms } of report.proofs)
+    console.log(`${status} ${id} (${ms} ms): ${sentence}`);
+  return verdict(report.proofs.map(({ status }) => status));
 }
 const schemaVersion = "forge.canary-check/1";
 async function run(options: Options) {
@@ -310,12 +553,8 @@ async function run(options: Options) {
     const context: Context = { root, digest, options };
     const results = await runProofs(proofs, context);
     const installedSha256 = context.current?.digest ?? null;
-    const build = { commit, tarballSha256: digest, installedSha256 };
-    const report = { schemaVersion, machine, ...build, proofs: results };
-    fs.writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
-    for (const { id, status, sentence, ms } of results)
-      console.log(`${status} ${id} (${ms} ms): ${sentence}`);
-    return verdict(results.map(({ status }) => status));
+    const build = { commit: commit!, tarballSha256: digest, installedSha256 };
+    return save(out, { schemaVersion, machine, ...build, proofs: results });
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -324,23 +563,27 @@ function compare(files: string[]) {
   const reports = files.map((file) => parse(fs.readFileSync(file, "utf8")));
   for (const report of [files[0] && reports[0], ...reports])
     must(field(report, "schemaVersion") === schemaVersion, "Not a result.");
-  const { status, same, rows } = compareReports(reports as Report[]);
+  const { status, same, rows, pairs } = compareReports(reports as Report[]);
   console.table(rows);
+  console.table(pairs);
   console.log(same ? "Same build everywhere." : "The builds differ.");
   return status;
 }
 const NAMES = ["forge", "tarball", "expect-sha256", "commit", "machine"];
-NAMES.push("previous-tarball", "work-dir", "out");
+NAMES.push("previous-tarball", "work-dir", "out", "project", "to");
+NAMES.push("peer", "peer-machine", "code");
 if (import.meta.main)
   try {
     const text = { type: "string" } as const;
     const options = Object.fromEntries(NAMES.map((name) => [name, text]));
     const args = parseArgs({ allowPositionals: true, options });
     const [command = "", ...files] = args.positionals;
-    must(/^(?:run|compare)$/.test(command), "Use run or compare.");
-    const status = command === "run" ? await run(args.values) : compare(files);
-    console.log(status);
-    process.exitCode = EXIT[status];
+    const actions = { run, offer, pair, compare: () => compare(files) };
+    const known = Object.hasOwn(actions, command);
+    must(known, "Use run, offer, pair or compare.");
+    const status = await actions[command as keyof typeof actions](args.values);
+    if (status) console.log(status);
+    process.exitCode = status ? EXIT[status] : 0;
   } catch (error) {
     const { cause, message } = Object(error) as Error;
     const code = field(error, "code");
