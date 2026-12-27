@@ -103,6 +103,7 @@ async function project() {
     extra: Record<string, unknown> = {},
     requestId = "request-" + ++request,
     leaseGeneration?: number,
+    caller = holder,
   ): T {
     const state = createStateClient({
       owner,
@@ -111,7 +112,7 @@ async function project() {
       requestId,
       context: {
         variant: "leased",
-        ...holder,
+        ...caller,
         project: { id: "test" },
         ...(leaseGeneration === undefined
           ? { leaseMode: "acquire" }
@@ -333,3 +334,26 @@ test.each([undefined, reason])(
   },
   10000,
 );
+
+test("blocked reopen retains the live grant and records R2", () => {
+  const first = p.call<Grant>("claim", 2, { reason: "R1" });
+  const lease = p.held(2);
+  expect(failure(() => p.call("claim", 2, { reason: "R2" })).code).toBe(
+    "LEASE_HELD",
+  );
+  p.call("close", 2, { withoutReceipt: "done" }, "close", first.generation);
+  const before = p.snapshot();
+  const input = { reopen: "mistake", reason: "R2" };
+  expect(
+    failure(() => p.call("claim", 2, input, "other", undefined, otherHolder))
+      .code,
+  ).toBe("LEASE_HELD");
+  expect(p.snapshot()).toEqual(before);
+  const next = p.call<Grant>("claim", 2, input);
+  expect(next.warnings?.[0]?.code).toBe("CLAIMED_BLOCKED");
+  expect(p.held(2)).toEqual(lease);
+  expect(p.owner.get(namespace, "reopen:work-2:1")?.value).toMatchObject({
+    claimReason: "R2",
+    holder,
+  });
+}, 10000);

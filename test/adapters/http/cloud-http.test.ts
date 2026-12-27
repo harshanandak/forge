@@ -4,12 +4,14 @@ import {
   createCloudHttp,
   validateOrigin,
   validateProject,
-  type CloudFetch,
-  type CloudHttp,
-  type CommandWire,
-  type LeaseRoute,
-  type LeaseWriteBody,
 } from "../../../src/adapters/http/index.ts";
+import type {
+  CloudFetch,
+  CloudHttp,
+  LeaseRoute,
+  LeaseWriteBody,
+} from "../../../src/ports/cloud-http.ts";
+import type { CommandWire } from "../../../src/blocks/work/cloud-refusal.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 
 setDefaultTimeout(30_000);

@@ -18,6 +18,7 @@ import {
   MAX_SHOW_RESPONSE_BYTES,
   schemas,
   shownItem,
+  gone,
   storedId,
 } from "./issue-read.ts";
 import {
@@ -76,12 +77,12 @@ function showV3IssueWithLease(
   configured(prefix);
   if (schemas().validate(ItemRef.$ref, input).length > 0)
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
-  const id = storedId((input as { id: string }).id, prefix, minted(image));
+  const { id: given } = input as { id: string };
+  const id = storedId(given, prefix, minted(image));
   const key = `r${id.slice(5)}`;
   const revision = image.entries.record.get(key)?.revision;
   const value = store.readV3Value(db, image, "record", key);
-  if (revision === undefined || value === undefined)
-    throw fail("NOT_FOUND", "Issue was not found");
+  if (revision === undefined || value === undefined) throw gone(given);
   if (!isObject(value)) throw invalid();
   const subject = `issue:${id}`;
   const rawLease = store.readV3Value(db, image, "lease", subject);

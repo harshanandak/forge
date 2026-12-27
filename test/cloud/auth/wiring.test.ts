@@ -1109,5 +1109,16 @@ test("configured metadata uses the configured issuer despite a mismatched Host",
         ? { authorization_servers: [issuer] }
         : { issuer },
     );
+    const mismatch = await f.worker.fetch(
+      new Request(`https://lookalike.example${path}`),
+      f.env,
+    );
+    expect(mismatch.status).toBe(503);
+    expect(await mismatch.json()).toMatchObject({
+      error: {
+        code: "AUTH_CONFIG_UNAVAILABLE",
+        variable: "CLERK_REDIRECT_URI",
+      },
+    });
   }
 }, 30_000);

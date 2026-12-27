@@ -1,7 +1,8 @@
 import { privateLocation } from "../adapters/fs/private-location.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { createCloudHttp, type CloudFetch } from "../adapters/http/index.ts";
+import { createCloudHttp } from "../adapters/http/index.ts";
+import type { CloudFetch } from "../ports/cloud-http.ts";
 import {
   validateProject,
   validateStoredOrigin,

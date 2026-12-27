@@ -1627,7 +1627,7 @@ test.each(modes)(
       "missing",
       { ...update.input, id: "forge-9" },
       404,
-      never("NOT_FOUND", "Issue was not found"),
+      never("NOT_FOUND", "Issue forge-9 was not found"),
     );
     await refuse(
       "no-lease",

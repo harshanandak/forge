@@ -1,14 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { parseStateInput } from "../../cloud/src/state-input.ts";
-import {
-  createCloudHttp,
-  type CloudFetch,
-  type CommandResult,
-  type LeaseRefusalCode,
-  type LeaseResult,
-  type LeaseWriteBody,
-} from "../../src/adapters/http/index.ts";
+import { createCloudHttp } from "../../src/adapters/http/index.ts";
+import type {
+  CloudFetch,
+  CommandResult,
+  LeaseRefusalCode,
+  LeaseResult,
+  LeaseWriteBody,
+} from "../../src/ports/cloud-http.ts";
 import {
   createCloudLeaseClient,
   createCloudRecordClient,

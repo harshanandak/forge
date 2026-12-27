@@ -1,3 +1,4 @@
+import { CLOUD_REPLY_FRESH_MS } from "../../src/assembly/cloud-reply-reads.ts";
 import { timingSafeEqual } from "node:crypto";
 import {
   cpSync,
@@ -20,7 +21,7 @@ import {
   test,
 } from "bun:test";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
-import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import { combinedSearch } from "../../src/assembly/cloud-memory.ts";
 import {
   INTENT_CONFLICT_MESSAGE,
@@ -1534,27 +1535,39 @@ for (const [code, message, repair] of [
   }, 30000);
 }
 
-test(
-  "a silent shared host releases device results within the cloud read window",
-  () =>
-    lone(
-      () => new Promise<never>(() => undefined),
-      async (m) => {
-        await added(m, { text: "private tern", level: "device" });
-        const start = performance.now();
-        const result = await m.call("memory.search", {
-          query: "tern",
-          source: "all",
-        });
-        expect(performance.now() - start).toBeLessThan(2500);
-        expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
-        expect(result.warnings.map((w) => w.message).join(" ")).toContain(
-          "Retry memory search when connected.",
-        );
-      },
-    ),
-  10000,
-);
+function controlledDeadline(ms: number) {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  const deadline = new AbortController();
+  const timer = spyOn(AbortSignal, "timeout").mockImplementation((delay) =>
+    delay === ms ? deadline.signal : original(delay),
+  );
+  return {
+    expire: () => {
+      deadline.abort();
+      return new Promise<never>(() => undefined);
+    },
+    [Symbol.dispose]() {
+      const requested = timer.mock.calls.some(([delay]) => delay === ms);
+      timer.mockRestore();
+      expect(requested && deadline.signal.aborted).toBe(true);
+    },
+  };
+}
+
+test("a silent shared host releases device results within the cloud read window", async () => {
+  using window = controlledDeadline(CLOUD_REPLY_FRESH_MS);
+  await lone(window.expire, async (m) => {
+    await added(m, { text: "private tern", level: "device" });
+    const result = await m.call("memory.search", {
+      query: "tern",
+      source: "all",
+    });
+    expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
+    expect(result.warnings.map((w) => w.message).join(" ")).toContain(
+      "Retry memory search when connected.",
+    );
+  });
+}, 10000);
 
 const answered = (result: object) =>
   ({
@@ -2094,26 +2107,17 @@ for (const [name, open] of [
   });
   test(`pending write recovery after timeout on ${name}`, async () => {
     const host = await open();
-    let slow = true;
+    let loseReply: (() => Promise<never>) | undefined;
     const m = await machine(
       "laptop",
       {
         project: host.project,
         fetch: async (url, init) => {
           const reply = await host.fetch(url, init);
-          if (slow)
-            return new Promise<never>((_, reject) =>
-              init.signal?.addEventListener("abort", () =>
-                reject(new Error("timeout")),
-              ),
-            );
-          return reply;
+          return loseReply ? loseReply() : reply;
         },
       },
       await host.issue("laptop"),
-      undefined,
-      undefined,
-      500,
     );
     try {
       await m.bind();
@@ -2121,8 +2125,12 @@ for (const [name, open] of [
         ["memory.add", note],
         ["decision.propose", { ...proposal, ...projectLevel }],
       ] as const) {
-        slow = true;
-        const timeout = await m.call(op, input);
+        let timeout: ResultEnvelope;
+        {
+          using deadline = controlledDeadline(15_000);
+          loseReply = deadline.expire;
+          timeout = await m.call(op, input);
+        }
         expect(!timeout.ok && timeout.error.repair).toContain(
           "may have been saved",
         );
@@ -2133,7 +2141,7 @@ for (const [name, open] of [
             retry: "reconcile_first",
           },
         });
-        slow = false;
+        loseReply = undefined;
         const reply = await m.call(op, input);
         done(reply);
         expect(reply.warnings.some((w) => w.code === "WRITE_RECOVERED")).toBe(
