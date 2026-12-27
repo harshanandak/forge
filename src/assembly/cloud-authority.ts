@@ -61,6 +61,7 @@ export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
 const loadHttp = lazy(() => import("../adapters/http/index.ts"));
 const loadLeaseClient = lazy(() => import("./cloud-state-client.ts"));
+const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
 const loadReplyCache = lazy(() => import("./cloud-replica.ts"));
 
 const CACHED_READS: ReadonlySet<string> = new Set(CLOUD_REPLY_CACHED_READS);
@@ -157,6 +158,7 @@ const CLOUD_SERVED: ReadonlySet<string> = new Set([
   "issue.comments",
   "issue.links",
   "issue.list",
+  "issue.preflight",
   "issue.ready",
   "issue.blocked",
   "issue.stale",
@@ -393,6 +395,13 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  const isPreflight = declared === "issue.preflight";
+  if (isPreflight)
+    (await loadProjectPreflight()).requirePreflightProject(
+      (request.input as { project?: string }).project,
+      bound.project,
+      bound.identity,
+    );
   const isMemory = block.manifest.id === MEMORY_BLOCK;
   if (isMemory && !block.shipped) throw notServed(declared);
   const memory = isMemory
@@ -663,7 +672,7 @@ export async function selectCloud(
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
             ...(ranked ? { labelOrder } : {}),
-            input: memory ? memory.input : request.input,
+            input: memory ? memory.input : isPreflight ? {} : request.input,
             ...(request.dryRun === true ? { dryRun: true } : {}),
             context: {
               ...(isMemory || isDispatch(blockId, declared)

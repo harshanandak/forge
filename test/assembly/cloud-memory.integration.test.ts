@@ -103,6 +103,10 @@ beforeAll(() => {
   const staged = new Map([
     [shippedPath("forge/memory"), stageBlock("memory", staging)],
     [shippedPath("forge/cloud"), stageCloudBlock(staging)],
+    [
+      shippedPath("forge/work"),
+      fileURLToPath(new URL("../../dist/src/blocks/work", import.meta.url)),
+    ],
   ]);
   const open = blockCapture.open.bind(blockCapture);
   capture = spyOn(blockCapture, "open").mockImplementation((path, ...rest) =>
@@ -2332,3 +2336,71 @@ test(
     }),
   30000,
 );
+
+test("project preflight on a connected checkout is the server's own packet from Forge Cloud and forge serve alike", async () => {
+  const seen: object[] = [];
+  for (const open of [cloudHost, serveHost]) {
+    const replies: string[] = [];
+    await pair(
+      open,
+      async (m) => {
+        writeFileSync(
+          join(m.root, ".forge", "config.yaml"),
+          JSON.stringify({
+            schemaVersion: "forge.config/1",
+            blocks: {
+              work: { source: { builtin: "forge/work" } },
+              memory: { source: { builtin: "forge/memory" } },
+            },
+          }),
+        );
+        await m.restart();
+        done(
+          await m.call("memory.add", {
+            text: "Shared preflight note",
+            level: "project",
+          }),
+        );
+        done(
+          await m.call("issue.create", {
+            title: "Shared priority",
+            labels: ["p0"],
+          }),
+        );
+        m.calls.length = 0;
+        const packet = done(await m.call("issue.preflight", {}));
+        expect(m.calls.map(({ op }) => op)).toEqual(["issue.preflight"]);
+        expect(packet).toEqual(
+          (JSON.parse(replies.at(-1)!) as { result: object }).result,
+        );
+        const { visibility, decisions, notes, priorities } = packet as {
+          visibility: string;
+          decisions: unknown[];
+          notes: { id: string; text: { text: string } }[];
+          priorities: { priority: number; title: { text: string } }[];
+        };
+        seen.push({
+          visibility,
+          decisions,
+          notes: notes.map(({ id, text }) => [id, text.text]),
+          priorities: priorities.map(({ priority, title }) => [
+            priority,
+            title.text,
+          ]),
+        });
+      },
+      (fetch) => async (url, init) => {
+        const reply = await fetch(url, init);
+        replies.push(await reply.clone().text());
+        return reply;
+      },
+    );
+  }
+  expect(seen[0]).toEqual({
+    visibility: "cloud",
+    decisions: [],
+    notes: [["note-1", "Shared preflight note"]],
+    priorities: [[0, "Shared priority"]],
+  });
+  expect(seen[1]).toEqual(seen[0]);
+});
