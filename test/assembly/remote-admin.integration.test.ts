@@ -315,15 +315,18 @@ blocks:
     source: { builtin: forge/cloud }
     enabled: true
     operationTimeouts:
-      cloud.remote-dump: 300
-      cloud.remote-restore: 300
+      cloud.remote-dump: 2000
+      cloud.remote-restore: 2000
 `,
     );
+    const asked = calls.length;
     const interrupted = await dump("partial");
+    expect(calls.slice(asked)).toEqual(["/p/a/dump"]);
     expect(readdirSync(join(cwd, "partial"))).toContain(".incomplete");
     expect(interrupted.error.message).toContain("new folder");
     expect(interrupted.error.message).toContain("only read");
     const stopped = await restore();
+    expect(calls.slice(asked)).toEqual(["/p/a/dump", "/p/a/status"]);
     expect(stopped.error.message).toContain("page 0");
     expect(stopped.error.message).toContain(
       'operationTimeouts["cloud.remote-restore"]',
