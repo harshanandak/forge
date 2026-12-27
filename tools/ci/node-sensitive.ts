@@ -7,6 +7,12 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the canary acceptance script with Node.",
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
+  "test/blocks/artifacts/artifacts.integration.test.ts":
+    "Launches selected Node to kill or race a put in another process.",
+  "test/blocks/artifacts/share.integration.test.ts":
+    "Shares an artifact between two installed blocks in a Node process.",
+  "test/blocks/artifacts/share-mesh.integration.test.ts":
+    "Copies artifacts between the built CLI and a listener in separate Node processes.",
   "test/assembly/artifact-store/block.integration.test.ts":
     "Launches selected Node to kill a put before it publishes.",
   "test/assembly/artifact-transfer/mesh.integration.test.ts":

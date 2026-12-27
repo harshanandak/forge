@@ -16,7 +16,12 @@ import type {
 } from "../ports/mcp-transport.ts";
 import type { Assembly } from "./index.ts";
 import { randomUUID } from "node:crypto";
-import { createAssembly, localContext, localSession } from "./index.ts";
+import {
+  createAssembly,
+  localContext,
+  localDevices,
+  localSession,
+} from "./index.ts";
 import { StateUnavailable } from "./state.ts";
 import { localIdentityResolver } from "./identity.ts";
 import { belongsToReport, isReportFiling, REPORT_OP } from "./reports.ts";
@@ -344,6 +349,7 @@ export function assemblyMcp(
         selected = await createAssembly({
           root,
           deviceRoot: assembly.deviceRoot,
+          connectDevice: localDevices(assembly.deviceRoot),
           singleFlight: false,
         });
         const result = await providers(selected, options).prepare();
