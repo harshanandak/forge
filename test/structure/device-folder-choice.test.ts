@@ -14,11 +14,7 @@ test("no command, route or provider reaches the folder choice yet", () => {
       text.test(readFileSync(resolve(repoRoot, file), "utf8")),
     );
   expect(sources).toContain("src/blocks/device/folder.ts");
-  expect(sources).toContain("src/adapters/fs/device-session.ts");
-  expect(users(/device\/folder\.[jt]s/)).toEqual([
-    "src/adapters/fs/device-session.ts",
-  ]);
-  expect(users(/device-session\.[jt]s/)).toEqual([]);
+  expect(users(/device\/folder\.[jt]s/)).toEqual([]);
   expect(users(/device-read-files\.[jt]s/)).toEqual([]);
   expect(users(/\bprotectedFolders\b|["']device-access["']/)).toEqual([
     "src/adapters/fs/device-identity.ts",

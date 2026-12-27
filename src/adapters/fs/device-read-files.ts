@@ -129,6 +129,7 @@ export function createLinuxDeviceFiles(
           !linuxLocalFilesystems.has(linuxDeviceFs.statfsType(fdPath)) ||
           linuxDeviceFs.fstat(dirFd).nlink === 0n ||
           folderMountId === undefined ||
+          birthtimeNs === 0n ||
           eligibleAfterOpen({
             resolvedPath,
             filesystem: "local",

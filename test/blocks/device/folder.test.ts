@@ -3,7 +3,6 @@ import {
   choose,
   chosen,
   forget,
-  localLogin,
   type FolderDevice,
 } from "../../../src/blocks/device/folder.ts";
 
@@ -82,33 +81,6 @@ function setup() {
   };
   return { state, device, current };
 }
-
-test("login checks refuse remote ancestry and allow local desktop terminals", () => {
-  const parent = (pid: number) => ({ name: "terminal", parent: pid - 1 });
-  expect(localLogin({}, 3, parent)).toBe(true);
-  for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"])
-    expect(localLogin({ [key]: "" }, 3, parent)).toBe(false);
-  for (const name of [
-    "sshd",
-    "sshd-session",
-    "dropbear",
-    "mosh-server",
-    "telnetd",
-    "tmux: server",
-    "SCREEN",
-    "xrdp",
-    "Xvnc",
-    "code-server",
-    "wetty",
-  ])
-    expect(
-      localLogin({}, 3, (pid) =>
-        pid === 2 ? { name, parent: 1 } : parent(pid),
-      ),
-    ).toBe(false);
-  expect(localLogin({}, 3, () => undefined)).toBe(false);
-  expect(localLogin({}, 3, () => ({ name: "loop", parent: 3 }))).toBe(false);
-}, 5000);
 
 test("a choice belongs to one person, device, project, block name and digest", async () => {
   const { state, device, current } = setup();
