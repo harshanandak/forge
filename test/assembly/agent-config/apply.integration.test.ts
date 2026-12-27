@@ -1083,6 +1083,7 @@ test("setup route verifies committed ownership and returns only trusted placemen
     fallbacks: [{ ...second, options: {} }],
     quota: {
       size: "normal",
+      chosenWithoutUsage: true,
       candidates: [
         {
           provider: "codex",

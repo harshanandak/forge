@@ -1,5 +1,3 @@
-// Detectors over real repositories on disk: nine fixture folders, each with the files a project
-// really has (repo/) and the observations its detectors must return, with their sources (expected.json).
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -45,6 +43,7 @@ test("there are fixtures for every project shape and a bare one", () => {
     "bare",
     "bun-app",
     "go-module",
+    "hook-comments",
     "node-conflict",
     "npm-vitest",
     "pnpm-jest-workspace",
@@ -106,6 +105,7 @@ test("the package manager, test runner and commands come from the project, never
     undefined, // bare
     "bun",
     undefined, // go-module
+    undefined,
     undefined, // node-conflict: two lockfiles disagree and nothing declares a choice
     "npm",
     "pnpm",

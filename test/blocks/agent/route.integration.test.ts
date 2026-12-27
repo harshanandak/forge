@@ -149,7 +149,14 @@ function expectedPayload(size?: "small") {
 }
 
 test("route.get passes the fixture catalog JSON through with byte-compatible key order", async () => {
-  const expected = expectedPayload("small");
+  const expected = {
+    ...expectedPayload("small"),
+    chosenWithoutUsage: true,
+    unknownCandidates: [
+      { providerInstanceId: "fixture-provider", model: "fixture-model" },
+      { providerInstanceId: "fallback-provider", model: "fallback-model" },
+    ],
+  };
   const result = await route("alpha", fixture, "small");
   expect(result).toEqual(expected);
   expect(Object.keys(result)).toEqual(Object.keys(expected));
@@ -287,7 +294,11 @@ test("route.get forwards each explicit id and relays the catalog quota block", a
   const quota = {
     snapshotAt: "2030-01-01T00:00:00Z",
     size: "normal",
-    candidates: [{ model: "fable-2", state: "surplus", action: "promoted" }],
+    candidates: [
+      { model: "fable-2", state: "surplus", action: "promoted" },
+      { model: "fallback-model", state: "unknown", action: "kept" },
+      { model: "fixture-model", state: "normal", action: "kept" },
+    ],
   };
   const result = await operations["route.get"]!({
     ...request,
@@ -322,8 +333,53 @@ test("route.get forwards each explicit id and relays the catalog quota block", a
       "--json",
     ],
   ]);
-  expect(result).toEqual({ ...expectedPayload(), quota });
+  expect(result).toEqual({
+    ...expectedPayload(),
+    quota,
+    chosenWithoutUsage: false,
+    unknownCandidates: [
+      { providerInstanceId: "fallback-provider", model: "fallback-model" },
+    ],
+  });
 });
+
+for (const [name, provider, second, unknown] of [
+  ["two accounts share one usage row", "claude", "claude", 2],
+  ["the providers differ", "claude", "codex", 1],
+] as const) {
+  test(`route.get reports unknown usage when ${name}`, async () => {
+    const request = call("alpha");
+    const targets = [
+      { providerInstanceId: "one", provider, model: "shared" },
+      { providerInstanceId: "two", provider: second, model: "shared" },
+    ];
+    const result = (await operations["route.get"]!({
+      ...request,
+      services: {
+        environment: request.services.environment,
+        process: {
+          run: () => ({
+            signal: null,
+            exitCode: 0,
+            timedOut: false,
+            truncated: false,
+            stdout: JSON.stringify({
+              ...expectedPayload(),
+              ...targets[0],
+              fallbacks: [targets[1]],
+              quota: {
+                candidates: [{ provider, model: "shared", state: "normal" }],
+              },
+            }),
+            stderr: "",
+          }),
+        },
+      },
+    })) as { chosenWithoutUsage: boolean; unknownCandidates: unknown[] };
+    expect(result.unknownCandidates).toHaveLength(unknown);
+    expect(result.chosenWithoutUsage).toBe(unknown === 2);
+  });
+}
 
 test("route.get uses the host executable even when PATH offers a shim", async () => {
   const request = call("alpha");
