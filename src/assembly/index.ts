@@ -3241,6 +3241,18 @@ async function assemble(
             const watching = input.watch === true;
             if (watching && (!foreground || request.caller !== "human"))
               throw new ForgeFailure(foregroundRequired);
+            if (
+              watching &&
+              (process.stdin.isTTY !== true ||
+                process.stdin.destroyed ||
+                process.stdin.readableEnded ||
+                agentSession(process.env))
+            )
+              throw new ForgeFailure({
+                ...foregroundRequired,
+                message:
+                  "project status --watch requires a human at an interactive terminal. Omit --watch for a single snapshot.",
+              });
             const { readStatusSnapshot, watchStatus } = await loadStatus();
             const binding = cloudBindingMod ?? (await loadCloudBinding());
             const read = (s: AbortSignal) =>

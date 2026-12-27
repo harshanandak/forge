@@ -7,7 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { join, resolve } from "node:path";
 import {
   dispatchLocalCommand,
   suppressStreamedEnvelope,
@@ -118,9 +119,14 @@ test("forge project status reports config, local and bound cloud storage mode, a
       makeHost(fixture.root, {
         reconcile: () =>
           Promise.resolve({
-            ok: true,
+            ok: false,
             op: "block.reconcile",
-            status: "OK",
+            status: "INCOMPLETE",
+            error: {
+              code: "BLOCKS_NOT_READY",
+              message: "Some blocks are not ready.",
+              retry: "never",
+            },
             result: {
               ready: false,
               blocks: [{ instance: "custom", status: "admission_required" }],
@@ -234,7 +240,7 @@ test("forge project status surfaces real errors when manifest, cloud binding, bl
           Promise.reject(
             new ForgeFailure({
               code: "STORE_BUSY",
-              message: "SQLITE_BUSY: database is locked",
+              message: `SQLITE_BUSY: database is locked at ${fixture.root}/private folder/state.sqlite`,
               retry: "safe",
             }),
           ),
@@ -243,7 +249,7 @@ test("forge project status surfaces real errors when manifest, cloud binding, bl
     );
     expect(badStore.storage).toEqual({
       mode: "local",
-      error: "SQLITE_BUSY: database is locked",
+      error: "SQLITE_BUSY: database is locked at [redacted]",
     });
   } finally {
     fixture.close();
@@ -440,3 +446,48 @@ test("status stays in the foreground with global options", async () => {
   expect(isStatusCommand(["project.status", "--watch"])).toBe(true);
   expect(isStatusCommand(["--input", "status", "other"])).toBe(false);
 }, 5000);
+
+for (const harness of ["local-cli", "codex"]) {
+  test(`project status --watch refuses ${harness === "codex" ? "terminal" : "piped"} CLI input for ${harness}`, () => {
+    const fixture = tempRepo();
+    try {
+      const reply = spawnSync(
+        "node",
+        [
+          ...(harness === "codex"
+            ? ["--import", "data:text/javascript,process.stdin.isTTY=true"]
+            : []),
+          resolve("bin/forge.ts"),
+          "project",
+          "status",
+          "--watch",
+          "--max-ticks",
+          "1",
+        ],
+        {
+          cwd: fixture.root,
+          windowsHide: true,
+          timeout: 15000,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            FORGE_DEVICE_ROOT: join(fixture.root, "device"),
+            FORGE_HARNESS: harness,
+          },
+        },
+      );
+      expect(JSON.parse(reply.stdout)).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "project status --watch requires a human at an interactive terminal. Omit --watch for a single snapshot.",
+        },
+      });
+      expect(reply.status).toBe(1);
+    } finally {
+      fixture.close();
+    }
+  }, 30000);
+}

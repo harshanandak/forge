@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { entryKind } from "../adapters/fs/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import {
   projectManifestExists,
@@ -61,11 +62,13 @@ const asObj = (v: unknown) =>
     ? (v as Record<string, unknown>)
     : undefined;
 const errorMessage = (err: unknown): string =>
-  err instanceof ForgeFailure
-    ? err.error.message
-    : err instanceof Error
-      ? err.message
-      : String(err);
+  redactDiagnosticPaths(
+    err instanceof ForgeFailure
+      ? err.error.message
+      : err instanceof Error
+        ? err.message
+        : String(err),
+  );
 
 export async function readStatusSnapshot(
   host: StatusHost,
@@ -113,30 +116,30 @@ export async function readStatusSnapshot(
   if (show.configured && show.valid) {
     try {
       const res = await host.reconcile(signal);
-      if (!res.ok)
-        blocks = {
-          ready: false,
-          pendingCount: 0,
-          pending: [],
-          error: res.error.message,
-        };
-      else {
-        const v = asObj(res.result);
-        const rows = Array.isArray(v?.blocks) ? v.blocks : [];
-        const pending = rows.flatMap((x) => {
-          const r = asObj(x);
-          return typeof r?.instance === "string" &&
-            typeof r?.status === "string" &&
-            r.status !== "ready"
-            ? [{ name: r.instance, status: r.status }]
-            : [];
-        });
-        blocks = {
-          ready: v?.ready === true,
-          pendingCount: pending.length,
-          pending,
-        };
-      }
+      const v = asObj(res.result);
+      const rows = Array.isArray(v?.blocks) ? v.blocks : [];
+      const pending = rows.flatMap((x) => {
+        const r = asObj(x);
+        return typeof r?.instance === "string" &&
+          typeof r?.status === "string" &&
+          r.status !== "ready"
+          ? [{ name: r.instance, status: r.status }]
+          : [];
+      });
+      blocks =
+        !res.ok &&
+        (res.error.code !== "BLOCKS_NOT_READY" || pending.length === 0)
+          ? {
+              ready: false,
+              pendingCount: 0,
+              pending: [],
+              error: redactDiagnosticPaths(res.error.message),
+            }
+          : {
+              ready: res.ok && v?.ready === true,
+              pendingCount: pending.length,
+              pending,
+            };
     } catch (err) {
       blocks = {
         ready: false,
