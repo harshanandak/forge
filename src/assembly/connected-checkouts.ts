@@ -24,18 +24,22 @@ function recorded(files: DeviceFiles): readonly string[] | undefined {
   }
 }
 
-function boundTo(checkout: string): CloudBinding | undefined {
+function mayBeBound(
+  checkout: string,
+  matches: (binding: CloudBinding) => boolean,
+): boolean {
   try {
-    return readRemovableBinding(checkout)?.binding;
+    const snapshot = readRemovableBinding(checkout);
+    return snapshot !== undefined && matches(snapshot.binding);
   } catch {
-    return undefined;
+    return true;
   }
 }
 
 export function recordCheckout(files: DeviceFiles, root: string): void {
   const own = realpath(root);
   const others = (recorded(files) ?? []).filter(
-    (path) => path !== own && boundTo(path) !== undefined,
+    (path) => path !== own && mayBeBound(path, () => true),
   );
   const checkouts = [...others, own];
   files.write(
@@ -53,11 +57,14 @@ export function usedByOtherCheckout(
   const checkouts = recorded(files);
   return (
     checkouts === undefined ||
-    checkouts.some((path) => {
-      const binding = path === own ? undefined : boundTo(path);
-      return (
-        binding?.origin === login.origin && binding.identity === login.identity
-      );
-    })
+    checkouts.some(
+      (path) =>
+        path !== own &&
+        mayBeBound(
+          path,
+          ({ origin, identity }) =>
+            origin === login.origin && identity === login.identity,
+        ),
+    )
   );
 }

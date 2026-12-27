@@ -617,6 +617,33 @@ test("a deleted clone and a clone moved to another server do not keep a login al
   }
 }, 10_000);
 
+test("a clone whose connection file cannot be read for a while keeps its login", async () => {
+  const w = world();
+  try {
+    const [one, two] = ["one", "two"].map((name) =>
+      w.checkout(name, PROJECT_ID, {
+        readStdin: () => Promise.resolve(ONE_TOKEN),
+      }),
+    );
+    await one!.connect(direct);
+    await two!.connect(direct);
+    const file = join(two!.root, ".forge", "cloud.json");
+    const saved = readFileSync(file);
+    rmSync(file);
+    mkdirSync(file);
+    await one!.service.remoteDisconnect({});
+    await one!.connect(direct);
+    await one!.service.remoteDisconnect({});
+    rmSync(file, { recursive: true });
+    writeFileSync(file, saved);
+    expect(await two!.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+    await two!.service.remoteDisconnect({});
+    expect(w.savedOrigins()).toEqual([]);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
 test("a clone that logged in through the browser keeps its login when another clone disconnects", async () => {
   const w = world();
   try {
