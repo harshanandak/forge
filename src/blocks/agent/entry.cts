@@ -205,10 +205,16 @@ async function routeGet({ input, services, signal }: RouteCall) {
         row.model === target.model &&
         (row.providerInstanceId !== undefined
           ? row.providerInstanceId === target.providerInstanceId
-          : row.provider !== undefined && target.provider !== undefined
-            ? row.provider === target.provider
-            : targets.filter((item) => item?.model === target.model).length ===
-              1),
+          : (row.provider === undefined ||
+              target.provider === undefined ||
+              row.provider === target.provider) &&
+            targets.filter(
+              (item) =>
+                item.model === target.model &&
+                (row.provider === undefined ||
+                  item.provider === undefined ||
+                  item.provider === row.provider),
+            ).length === 1),
     );
     return (
       matches.length !== 1 ||

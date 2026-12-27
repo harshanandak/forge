@@ -343,6 +343,44 @@ test("route.get forwards each explicit id and relays the catalog quota block", a
   });
 });
 
+for (const [name, provider, second, unknown] of [
+  ["two accounts share one usage row", "claude", "claude", 2],
+  ["the providers differ", "claude", "codex", 1],
+] as const) {
+  test(`route.get reports unknown usage when ${name}`, async () => {
+    const request = call("alpha");
+    const targets = [
+      { providerInstanceId: "one", provider, model: "shared" },
+      { providerInstanceId: "two", provider: second, model: "shared" },
+    ];
+    const result = (await operations["route.get"]!({
+      ...request,
+      services: {
+        environment: request.services.environment,
+        process: {
+          run: () => ({
+            signal: null,
+            exitCode: 0,
+            timedOut: false,
+            truncated: false,
+            stdout: JSON.stringify({
+              ...expectedPayload(),
+              ...targets[0],
+              fallbacks: [targets[1]],
+              quota: {
+                candidates: [{ provider, model: "shared", state: "normal" }],
+              },
+            }),
+            stderr: "",
+          }),
+        },
+      },
+    })) as { chosenWithoutUsage: boolean; unknownCandidates: unknown[] };
+    expect(result.unknownCandidates).toHaveLength(unknown);
+    expect(result.chosenWithoutUsage).toBe(unknown === 2);
+  });
+}
+
 test("route.get uses the host executable even when PATH offers a shim", async () => {
   const request = call("alpha");
   const nodeExecutable = "C:/trusted/node.exe";
