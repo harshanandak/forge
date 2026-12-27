@@ -343,6 +343,7 @@ test("a credential file over the read limit is refused, not truncated", async ()
 
 function failing(fails: (path: string) => boolean) {
   return {
+    parent: () => undefined,
     directory() {},
     file(path: string) {
       if (fails(path)) throw new Error(`Private ACL refused: ${path}`);

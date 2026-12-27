@@ -645,6 +645,7 @@ test("the binding is written only after the credential is saved: a failed save w
       [() => json(startBody()), goodPoll(r)],
       {
         security: {
+          parent: () => undefined,
           directory() {},
           file(path) {
             if (basename(path) !== "credentials.json") throw new Error("acl");
@@ -676,6 +677,7 @@ test("a readback that fails once restores the prior credential and leaves the bi
       ],
       {
         security: {
+          parent: () => undefined,
           directory() {},
           file(path) {
             if (!failed && basename(path) === "credentials.json") {
@@ -715,6 +717,7 @@ test("an unsafe credential file is not overwritten by the restore and the bindin
       ],
       {
         security: {
+          parent: () => undefined,
           directory() {},
           file(path) {
             if (basename(path) === "credentials.json") {
@@ -2525,6 +2528,7 @@ test("pins are kept when first-login read-back fails", async () => {
       ],
       {
         security: {
+          parent: (path, childExists) => guard?.parent(path, childExists),
           directory(path, created) {
             guard?.directory(path, created);
           },
@@ -2947,6 +2951,7 @@ test("a host key change whose credential save fails tells the caller the new hos
     const failed = await signedLogin(r, second, {
       acceptHostChange: code,
       security: {
+        parent: (path, childExists) => guard?.parent(path, childExists),
         directory(path, created) {
           guard?.directory(path, created);
         },
