@@ -69,6 +69,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-provision": {
+      "cli": "remote.provision",
+      "args": ["url"],
+      "input": "schemas/remote-provision-input.json",
+      "output": "schemas/remote-provision-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "cloud.remote-revoke": {
+      "cli": "remote.revoke",
+      "args": ["url"],
+      "input": "schemas/remote-revoke-input.json",
+      "output": "schemas/remote-revoke-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-hold": {
       "cli": "remote.hold",
       "args": ["url"],

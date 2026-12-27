@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "url": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "adminTokenFile": { "type": "string", "minLength": 1 },
+    "device": { "type": "string", "minLength": 1 },
+    "ttlMs": { "type": "integer", "minimum": 1, "maximum": 604800000 },
+    "out": { "type": "string", "minLength": 1 },
+    "session": { "type": "string", "minLength": 1 },
+    "agent": { "type": "string", "minLength": 1 },
+    "harness": { "type": "string", "minLength": 1 }
+  },
+  "required": [
+    "url",
+    "project",
+    "adminTokenFile",
+    "device",
+    "session",
+    "ttlMs",
+    "out"
+  ]
+}

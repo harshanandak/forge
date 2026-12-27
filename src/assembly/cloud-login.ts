@@ -1,3 +1,4 @@
+import { remoteAdmin } from "./remote-admin.ts";
 import { privateLocation } from "../adapters/fs/private-location.ts";
 import {
   attendedSession,
@@ -618,6 +619,7 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
     remoteConnect: (input) => remote.connect(input),
     remoteStatus: (input) => remote.status(input),
     remoteDisconnect: (input) => remote.disconnect(input),
+    remoteAdmin: (route, input) => remoteAdmin(route, input, deps),
     remoteHold: (input) =>
       remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
