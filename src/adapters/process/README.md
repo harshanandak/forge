@@ -2,6 +2,8 @@
 
 `run` starts one command from an argument array, with a timeout, an output cap and tree cleanup. It optionally accepts `capture: {headBytes, tailBytes}`. Both are non-negative integers and their sum must fit `maxOutputBytes`; invalid combinations refuse before spawning. Capture retains non-overlapping raw head/tail bytes, hashes every arriving byte incrementally, and returns `outputEvidence` with lossless base64 previews, byte counts and SHA-256 digests. `complete` is false when pipes did not finish draining within the cleanup deadline. Retention stays bounded regardless of the emitted stream length.
 
+`converse` keeps stdin open and hands the caller `write` and `end`, so a command can be answered while it runs; it cannot be combined with `stdin`. The report then also says in `leftBehind` whether the command exited while processes it started were still running. They are ended either way.
+
 `createProcessPort({supervision, strictContainment?})` takes host-declared policy. Resolution can be used without supervision config; execution refuses `INVALID_OPTIONS` until every supervision key is declared and validated. Both keys are validated on every run, before any process starts.
 
 | Host key                       | Meaning                                                                         | Validated bounds                                    |
