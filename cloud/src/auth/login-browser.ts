@@ -5,7 +5,7 @@ import { writeAgentAudit } from "../agent-audit.ts";
 import { approverOf, same, sha256, type OwnedDevice } from "../tokens.ts";
 import { escapeHtml, page } from "../web/shell.ts";
 import type { DeviceBrowserOptions } from "./device-browser.ts";
-import { memberAllowed, type DirectoryIdentity } from "./directory.ts";
+import type { DirectoryIdentity } from "./directory.ts";
 import {
   cookieOf,
   inviteHeaders,
@@ -32,19 +32,24 @@ export interface PortalRevokeOutcome {
 }
 export interface WebLoginDevices {
   readonly ownProject: string;
+  allowedProjects(
+    approver: string,
+    identity: DirectoryIdentity,
+  ): Promise<readonly string[]>;
   listProjects(
     approver: string,
     now: number,
-    identity: DirectoryIdentity,
+    allowed: readonly string[],
   ): Promise<readonly PortalProject[]>;
   revokeIn(
     project: string,
     id: string,
     approver: string,
+    allowed: readonly string[],
   ): Promise<PortalRevokeStatus>;
   revokeAll(
     approver: string,
-    identity: DirectoryIdentity,
+    allowed: readonly string[],
   ): Promise<readonly PortalRevokeOutcome[]>;
 }
 
@@ -359,17 +364,13 @@ export async function webLoginRoute(
     const owner =
       session.issuer === String(env.CLERK_ISSUER) &&
       session.subject === String(env.FORGE_OWNER_SUBJECT);
-    const project =
-      typeof env.FORGE_CLOUD_PROJECT === "string"
-        ? env.FORGE_CLOUD_PROJECT
-        : "";
-    if (!owner && !(await memberAllowed(options.directory, project, session)))
-      return noAccess(request.method);
     const approver = await approverOf(session);
+    const allowed = await devices.allowedProjects(approver, session);
+    if (!owner && allowed.length === 0) return noAccess(request.method);
     if (url.pathname === "/portal/revoke-all") {
       const form = new URLSearchParams(body);
       if (form.get("confirm") !== "yes") return refusal(400, "invalid_request");
-      const outcomes = await devices.revokeAll(approver, session);
+      const outcomes = await devices.revokeAll(approver, allowed);
       const status =
         outcomes.length === 0 ||
         outcomes.some((outcome) => outcome.status === "revoked")
@@ -383,7 +384,7 @@ export async function webLoginRoute(
       if (form.get("confirm") !== "yes" || !TOKEN_ID.test(id))
         return refusal(400, "invalid_request");
       const project = form.get("project") || devices.ownProject;
-      const status = await devices.revokeIn(project, id, approver);
+      const status = await devices.revokeIn(project, id, approver, allowed);
       if (status === "revoked") return redirect(303, "/portal");
       if (status === "refused") return deviceRefused(request.method);
       return refusal(503, "project_unavailable");
@@ -393,7 +394,7 @@ export async function webLoginRoute(
       200,
       portalHome(
         session.subject,
-        await devices.listProjects(approver, Date.now(), session),
+        await devices.listProjects(approver, Date.now(), allowed),
       ),
     );
   }

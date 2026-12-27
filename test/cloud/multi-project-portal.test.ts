@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   importLoginKey,
@@ -13,6 +13,9 @@ import {
   bindOrgProject,
   createOrg,
   durableDirectory,
+  MEMBERS,
+  revokeMember,
+  revokeOrgMember,
 } from "../../cloud/src/auth/directory.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { DurableState } from "../../cloud/src/store.ts";
@@ -573,3 +576,288 @@ test("a portal member sees only their own organization's projects", async () => 
     raw.close();
   }
 }, 30_000);
+
+const REFUSED_PATHS = [
+  ["/portal", undefined],
+  ["/portal/revoke", { id: "0123456789abcdef", confirm: "yes" }],
+  [
+    "/portal/revoke",
+    { id: "0123456789abcdef", project: "beta", confirm: "yes" },
+  ],
+  ["/portal/revoke-all", { confirm: "yes" }],
+] as const;
+
+async function memberFixture(
+  joined: readonly string[],
+  extra: Record<string, string> = {},
+) {
+  const raw = new Database(":memory:");
+  const { storage } = browserStorage(raw);
+  const db = writableStore(storage);
+  storage.transactionSync(() => {
+    for (const statement of DIRECTORY_SCHEMA) db.run(statement);
+  });
+  const object = new Directory({ storage });
+  const lookups: string[] = [];
+  const outage = { reply: undefined as (() => Promise<Response>) | undefined };
+  const directory = durableDirectory({
+    idFromName: (name) => name,
+    get: () => ({
+      fetch: (request) => {
+        lookups.push(new URL(request.url).pathname);
+        return outage.reply?.() ?? object.fetch(request);
+      },
+    }),
+  });
+  const approver = await approverOf({ issuer: ISSUER, subject: OWNER });
+  const join = (project: string) =>
+    db.run(
+      `INSERT INTO ${MEMBERS} (project, issuer, subject, approver, role, invite_hash, added_at, revoked_at) VALUES (?, ?, ?, ?, 'member', 'seed', ?, NULL)`,
+      [project, ISSUER, OWNER, approver, Date.now()],
+    );
+  for (const project of joined) join(project);
+  const f = fixture(
+    { FORGE_OWNER_SUBJECT: "user_Configured", ...extra },
+    directory,
+  );
+  await f.provision("alpha");
+  await f.provision("beta");
+  const cookie = await f.signIn();
+  const visit = async (
+    path: string,
+    form: Record<string, string> | undefined,
+    jar = cookie,
+  ) => {
+    setSystemTime(Date.now() + 1);
+    const response = await f.projects.alpha!.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method: form === undefined ? "GET" : "POST",
+        headers: { origin: ORIGIN, cookie: jar },
+        ...(form === undefined
+          ? {}
+          : { body: new URLSearchParams(form).toString() }),
+      }),
+    );
+    return {
+      status: response.status,
+      location: response.headers.get("location"),
+      text: await response.text(),
+    };
+  };
+  const expectRefusedEverywhere = async () => {
+    f.fetched.length = 0;
+    for (const [path, form] of REFUSED_PATHS) {
+      const reply = await visit(path, form);
+      expect([path, reply.status]).toEqual([path, 403]);
+      expect(reply.text).toContain('<h1 class="h-lg">No access</h1>');
+      expect(reply.text).not.toContain("alpha");
+      expect(reply.text).not.toContain("beta");
+    }
+    expect(f.fetched).toEqual([]);
+  };
+  return {
+    ...f,
+    db,
+    approver,
+    lookups,
+    outage,
+    cookie,
+    visit,
+    portal: (jar: string) => visit("/portal", undefined, jar),
+    revokeIn: (jar: string, project: string, id: string) =>
+      visit("/portal/revoke", { id, project, confirm: "yes" }, jar),
+    revokeAll: (jar: string) =>
+      visit("/portal/revoke-all", { confirm: "yes" }, jar),
+    expectRefusedEverywhere,
+    close: () => {
+      setSystemTime();
+      raw.close();
+    },
+  };
+}
+
+test("a member of only a non-default project sees and revokes devices there and nothing of the default project", async () => {
+  const f = await memberFixture(["beta"]);
+  try {
+    const hidden = await f.mint("alpha", "hidden-laptop", f.approver);
+    const one = await f.mint("beta", "beta-laptop", f.approver);
+    const two = await f.mint("beta", "beta-phone", f.approver);
+    const page = await f.portal(f.cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("<h2>beta</h2>");
+    expect(page.text).toContain(one.id);
+    for (const secret of ["alpha", "hidden-laptop", hidden.id])
+      expect(page.text).not.toContain(secret);
+    const revoked = await f.revokeIn(f.cookie, "beta", one.id);
+    expect([revoked.status, revoked.location]).toEqual([303, "/portal"]);
+    expect(typeof f.revokedAt("beta", one.id)).toBe("number");
+    const all = await f.revokeAll(f.cookie);
+    expect(all.status).toBe(200);
+    expect(all.text).toContain("<code>beta</code> revoked (1)");
+    expect(all.text).not.toContain("alpha");
+    expect(typeof f.revokedAt("beta", two.id)).toBe("number");
+    expect(f.revokedAt("alpha", hidden.id)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+test("a person in no project is refused on every portal route and no project is called", async () => {
+  const f = await memberFixture([]);
+  try {
+    const own = await f.mint("beta", "beta-laptop", f.approver);
+    await f.expectRefusedEverywhere();
+    expect((await f.revokeIn(f.cookie, "beta", own.id)).status).toBe(403);
+    expect(f.revokedAt("beta", own.id)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+for (const [mine, other] of [
+  ["alpha", "beta"],
+  ["beta", "alpha"],
+] as const)
+  test(`a member of ${mine} gets one answer for ${other} and for a project that does not exist`, async () => {
+    const f = await memberFixture([mine]);
+    try {
+      const hidden = await f.mint(other, "hidden-laptop", f.approver);
+      f.fetched.length = 0;
+      const missing = await f.revokeIn(f.cookie, "gamma", hidden.id);
+      expect(missing.status).toBe(400);
+      expect(missing.text).toContain("Device not revoked");
+      expect(await f.revokeIn(f.cookie, other, hidden.id)).toEqual(missing);
+      f.faults.dark.add(other);
+      expect(await f.revokeIn(f.cookie, other, hidden.id)).toEqual(missing);
+      expect(f.revokedAt(other, hidden.id)).toBeNull();
+      expect(f.fetched).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+test("a changed project in the URL, form or cookie gives no access to another project", async () => {
+  const f = await memberFixture(["beta"]);
+  try {
+    const hidden = await f.mint("alpha", "hidden-laptop", f.approver);
+    const plain = await f.portal(f.cookie);
+    for (const [path, jar] of [
+      ["/portal?project=alpha", f.cookie],
+      ["/portal", `${f.cookie}; project=alpha; forge_project=alpha`],
+    ] as const) {
+      const page = await f.visit(path, undefined, jar);
+      expect([page.status, page.text]).toEqual([200, plain.text]);
+    }
+    for (const [path, form] of [
+      ["/portal/revoke?project=alpha", { id: hidden.id, confirm: "yes" }],
+      [
+        "/portal/revoke?project=beta",
+        { id: hidden.id, project: "alpha", confirm: "yes" },
+      ],
+      ["/portal/revoke", { id: hidden.id, project: "ALPHA", confirm: "yes" }],
+    ] as const)
+      expect((await f.visit(path, form)).status).toBe(400);
+    const all = await f.visit("/portal/revoke-all?project=alpha", {
+      project: "alpha",
+      confirm: "yes",
+    });
+    expect(all.text).not.toContain("alpha");
+    expect(f.revokedAt("alpha", hidden.id)).toBeNull();
+    const forged = await f.visit(
+      "/portal",
+      undefined,
+      `${f.cookie.slice(0, -4)}AAAA`,
+    );
+    expect([forged.status, forged.location]).toEqual([303, "/login"]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a removed member is refused on the next request, directly or through an organisation", async () => {
+  const f = await memberFixture(["beta"]);
+  try {
+    expect((await f.portal(f.cookie)).status).toBe(200);
+    revokeMember(f.db, "beta", ISSUER, OWNER, Date.now());
+    await f.expectRefusedEverywhere();
+    const org = createOrg(f.db, "acme", Date.now());
+    const identity = { issuer: ISSUER, subject: OWNER };
+    await addOrgMember(f.db, org.orgId, identity, "member", Date.now());
+    bindOrgProject(f.db, org.orgId, "beta", Date.now());
+    await f.expectRefusedEverywhere();
+    bindOrgProject(f.db, org.orgId, "alpha", Date.now());
+    const page = await f.portal(f.cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain("beta");
+    revokeOrgMember(f.db, org.orgId, ISSUER, OWNER, Date.now());
+    await f.expectRefusedEverywhere();
+  } finally {
+    f.close();
+  }
+});
+
+test("a member removed from one of two projects loses that project on the next request", async () => {
+  const f = await memberFixture(["alpha", "beta"]);
+  try {
+    const own = await f.mint("beta", "beta-laptop", f.approver);
+    expect((await f.portal(f.cookie)).text).toContain(own.id);
+    revokeMember(f.db, "beta", ISSUER, OWNER, Date.now());
+    const page = await f.portal(f.cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("<h2>alpha</h2>");
+    expect(page.text).not.toContain("beta");
+    expect((await f.revokeIn(f.cookie, "beta", own.id)).status).toBe(400);
+    expect(f.revokedAt("beta", own.id)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+for (const [how, reply] of [
+  ["throws", () => Promise.reject(new Error("injected failure"))],
+  [
+    "answers with an error",
+    () =>
+      Promise.resolve(
+        Response.json(
+          { ok: false, error: { code: "UNAVAILABLE" } },
+          { status: 503 },
+        ),
+      ),
+  ],
+  [
+    "answers with a malformed body",
+    () => Promise.resolve(new Response("{", { status: 200 })),
+  ],
+] as const)
+  test(`a member is refused while the membership lookup ${how}`, async () => {
+    const f = await memberFixture(["alpha", "beta"]);
+    try {
+      f.outage.reply = reply;
+      await f.expectRefusedEverywhere();
+      f.outage.reply = undefined;
+      expect((await f.portal(f.cookie)).status).toBe(200);
+    } finally {
+      f.close();
+    }
+  });
+
+test("every portal request asks the directory once, even with more projects than one batch holds", async () => {
+  const names = Array.from({ length: 300 }, (_, at) => `project-${at}`);
+  const f = await memberFixture(["alpha", "beta"], {
+    FORGE_V3_PROJECTS: ["beta", ...names, "alpha"].join(","),
+  });
+  try {
+    for (const [path, form] of REFUSED_PATHS) {
+      f.lookups.length = 0;
+      const reply = await f.visit(path, form);
+      expect(reply.status).not.toBe(403);
+      expect(f.lookups).toEqual(["/member-roles"]);
+    }
+    const page = await f.portal(f.cookie);
+    expect(page.text).toContain("<h2>alpha</h2>");
+    expect(page.text).toContain("<h2>beta</h2>");
+  } finally {
+    f.close();
+  }
+});
