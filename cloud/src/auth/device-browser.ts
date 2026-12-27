@@ -115,10 +115,10 @@ export const hasUnsupportedCallbackState = (url: URL): boolean =>
   url.searchParams
     .getAll("state")
     .some(
-      (state) =>
+      (state, _, states) =>
         state.includes(".") &&
         !state.startsWith(DEVICE_STATE_PREFIX) &&
-        !state.startsWith("forge-promote.") &&
+        !(states.length === 1 && state.startsWith("forge-promote.")) &&
         !state.startsWith("forge-invite.") &&
         !state.startsWith("forge-login."),
     );

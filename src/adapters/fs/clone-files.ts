@@ -36,7 +36,7 @@ import {
   createPrivateFile,
   errorCode,
   removeDurable,
-  publishExclusive,
+  publishExclusiveVisible,
   removePrivateDirectory,
   replaceDurable,
   sameFile,
@@ -80,6 +80,7 @@ export interface CloneFileWriteOptions extends CloneFileCondition {
 }
 export type CloneLaneState = "missing" | "worktree" | "empty" | "leftover";
 export interface CloneFilesService {
+  canonicalDirectory(path: string): string;
   readonly root: string;
   readonly roots: Readonly<Record<CloneFileArea, string>>;
   read(
@@ -329,7 +330,10 @@ export function checkLockHost(
     );
   }
 }
-export function lockDirectory(target: string): CloneFileLock {
+export function lockDirectory(
+  target: string,
+  startTime?: (pid: number) => string | undefined,
+): CloneFileLock {
   const pending =
     markerCleanupHosts.get(hostMarkerScheduler) ??
     new MarkerCleanup(hostMarkerScheduler);
@@ -341,7 +345,7 @@ export function lockDirectory(target: string): CloneFileLock {
       target,
       pending,
       free,
-      undefined,
+      startTime,
       undefined,
       lockHostIdentity(),
     );
@@ -887,7 +891,7 @@ function createCloneFilesAccess(
     function restoreClaim(): void {
       if (claimed === undefined || stat(claimed) === null) return;
       try {
-        publishExclusive(claimed, target);
+        publishExclusiveVisible(claimed, target);
       } catch {
         failure(
           "INPUT_CONFLICT",
@@ -984,7 +988,7 @@ function createCloneFilesAccess(
         checkActive();
         if (text !== undefined) {
           try {
-            publishExclusive(lock, target);
+            publishExclusiveVisible(lock, target);
           } catch (error) {
             if (errorCode(error) === "EEXIST")
               failure(
@@ -1261,6 +1265,15 @@ function createCloneFilesAccess(
     }
   }
   const service: CloneFilesService = Object.freeze({
+    canonicalDirectory(path: string): string {
+      checkActive();
+      if (!options.read)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Directory resolution requires files:read",
+        );
+      return dirname(canonicalLockPath(join(path, ".forge-probe")));
+    },
     get root(): string {
       checkActive();
       return roots.project;

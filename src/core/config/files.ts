@@ -30,7 +30,11 @@ export interface ConfigFiles {
   /** Bytes of a project-relative file, or undefined when it does not exist. */
   read(path: string, maxBytes?: number): Uint8Array | undefined;
   /** Replace a file atomically: write a sibling temporary file, then rename it over. */
-  write(path: string, bytes: Uint8Array): void;
+  write(
+    path: string,
+    bytes: Uint8Array,
+    ...expected: [] | [Uint8Array | undefined]
+  ): void;
   /** Remove a file; absent is fine. */
   remove(path: string, expected: Uint8Array): void;
   /** File names in a directory; empty when it does not exist. */

@@ -15,6 +15,11 @@ import {
 import { createWorker } from "../../cloud/src/worker.ts";
 import { Project, syncCommitIssues } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import {
+  issueToken,
+  TOKEN_APPROVER_MIGRATION,
+  TOKEN_MIGRATION,
+} from "../../cloud/src/tokens.ts";
 import { SYNC_HISTORY_CAP } from "../../cloud/src/v3-push.ts";
 import { leaseV3, readV3Root } from "../../cloud/src/v3-store.ts";
 import { type ApprovalFields, signApproval } from "../../cloud/src/v3-seal.ts";
@@ -234,13 +239,70 @@ test("sync refuses a query string, a non-GET method and a missing upgrade header
   expect(f.socketHub.open()).toEqual([]);
 });
 
+test("sync gives unauthenticated callers the same refusal across project states", async () => {
+  const { f } = await ready();
+  const empty = guardFixture(env);
+  for (const token of [
+    undefined,
+    "invalid",
+    `fct_${"0".repeat(16)}.${"A".repeat(43)}`,
+  ]) {
+    f.restart(true);
+    const selected = await connect(f, token);
+    const code = await failureCode(selected);
+    f.restart(false);
+    for (const target of [f, empty]) {
+      const refusal = await connect(target, token);
+      expect(refusal.status).toBe(selected.status);
+      expect(await failureCode(refusal)).toBe(code);
+    }
+  }
+});
+
+test("sync maintenance closes idle sockets at expiry", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  await f.alarm();
+  expect(socket.closes).toEqual([]);
+  setSystemTime(time + ttlMs);
+  await f.alarm();
+  expect(socket.closes.at(-1)?.code).toBe(4403);
+});
+
+test("sync rejects an empty hello from an earlier attachment epoch after restart", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  socket.serializeAttachment({ ...attachment(socket), epoch: "previous" });
+  f.restart();
+  sayHello(f, socket, "", 0);
+  expect(socket.closes.at(-1)?.code).toBe(4410);
+  expect(socket.sent).toEqual([]);
+});
+
 test("sync refuses an unselected project or a project without a v3 root", async () => {
   const { f, issued } = await ready();
   f.restart(false);
   expect((await connect(f, issued.token)).status).toBe(409);
   f.restart(true);
   const empty = guardFixture(env);
-  expect((await connect(empty, issued.token)).status).toBe(409);
+  empty.values.set("provisioned", true);
+  const db = writableStore(empty.storage);
+  for (const migration of [TOKEN_MIGRATION, TOKEN_APPROVER_MIGRATION])
+    for (const statement of migration.statements) db.exec(statement);
+  const device = await issueToken(
+    db,
+    {
+      device: "laptop",
+      session: "fixture",
+      agent: "agent",
+      harness: "cli",
+      ttlMs,
+    },
+    time,
+  );
+  const refusal = await connect(empty, String(device.token));
+  expect(refusal.status).toBe(409);
+  expect(await failureCode(refusal)).toBe("INPUT_CONFLICT");
   expect(f.socketHub.open()).toEqual([]);
   expect(empty.socketHub.open()).toEqual([]);
 });
@@ -341,7 +403,7 @@ test("sync closes revoked token sockets on the approver revoke path", async () =
   expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
-test("sync closes a token socket when releasing its leases throws during revoke", async () => {
+test("sync keeps a valid socket when lease release rolls back the revoke", async () => {
   const { f, issued } = await ready();
   const socket = await acceptedSocket(f, issued);
   expect(
@@ -383,8 +445,23 @@ test("sync closes a token socket when releasing its leases throws during revoke"
   const reply = await f.send("revoke", { id: issued.id });
   expect(reply.status).toBe(503);
   expect(valuePages.some((page) => page.startsWith("snapshot:"))).toBe(true);
-  expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+  expect(socket.closes).toEqual([]);
+  f.project().webSocketMessage(socket, "ping");
+  expect(socket.closes).toEqual([]);
 });
+
+for (const by of ["id", "approver"])
+  test(`sync fails closed when the ${by} revoke fallback cannot read tokens`, async () => {
+    const { f, issued } = await ready();
+    const socket = await acceptedSocket(f, issued);
+    f.db.run("UPDATE cloud_v3_tokens SET mac='broken'");
+    const reply = await f.send(
+      "revoke",
+      by === "id" ? { id: issued.id } : { approver: "a".repeat(64) },
+    );
+    expect(reply.status).toBe(503);
+    expect(socket.closes.at(-1)).toMatchObject({ code: 4401 });
+  });
 
 test("sync closes an expired token at the next push", async () => {
   const { f, issued } = await ready();
@@ -412,28 +489,32 @@ test("sync closes the older socket when a token connects again", async () => {
 
 test("sync counts only open sockets toward the 64 socket cap", async () => {
   const { f, issued } = await ready();
-  await acceptedSocket(f, issued);
-  for (let index = 0; index < 63; index++)
-    f.socketHub.accept(fakeSyncSocket(), [`token:fake-${index}`]);
-  expect(
-    f.socketHub.open().filter((socket) => socket.readyState === 1),
-  ).toHaveLength(64);
-  for (const socket of f.socketHub.open().slice(1, 11)) socket.readyState = 2;
-  expect(f.socketHub.open()).toHaveLength(64);
-  expect((await connect(f, issued.token)).status).toBe(101);
-  for (let index = 0; index < 10; index++)
-    f.socketHub.accept(fakeSyncSocket(), [`token:extra-${index}`]);
-  expect(
-    f.socketHub.open().filter((socket) => socket.readyState === 1),
-  ).toHaveLength(64);
-  const distinctReply = await f.send("devices", {
-    device: "distinct",
-    session: "fixture",
-    ttlMs,
-  });
-  expect(distinctReply.status).toBe(200);
-  const distinct = (distinctReply.body as { value: Issued }).value;
-  expect((await connect(f, distinct.token)).status).toBe(429);
+  try {
+    for (let index = 0; index < 63; index++)
+      f.socketHub.accept(fakeSyncSocket(), [`token:fake-${index}`]);
+    await acceptedSocket(f, issued);
+    expect(
+      f.socketHub.open().filter((socket) => socket.readyState === 1),
+    ).toHaveLength(64);
+    for (const socket of f.socketHub.open().slice(1, 11)) socket.readyState = 2;
+    expect(f.socketHub.open()).toHaveLength(64);
+    expect((await connect(f, issued.token)).status).toBe(101);
+    for (let index = 0; index < 10; index++)
+      f.socketHub.accept(fakeSyncSocket(), [`token:extra-${index}`]);
+    expect(
+      f.socketHub.open().filter((socket) => socket.readyState === 1),
+    ).toHaveLength(64);
+    const distinctReply = await f.send("devices", {
+      device: "distinct",
+      session: "fixture",
+      ttlMs,
+    });
+    expect(distinctReply.status).toBe(200);
+    const distinct = (distinctReply.body as { value: Issued }).value;
+    expect((await connect(f, distinct.token)).status).toBe(429);
+  } finally {
+    for (const socket of f.socketHub.open()) socket.close();
+  }
 });
 
 test("sync lets a token reconnect at the cap by replacing its own socket", async () => {
@@ -479,6 +560,35 @@ const parsedFrames = (socket: FakeSyncSocket) =>
         head?: number;
       },
   );
+
+for (const kind of ["binary", "text"]) {
+  test(`sync accepts a 4096-byte ${kind} hello and refuses 4097 bytes`, async () => {
+    const { f, issued } = await ready();
+    for (const size of [4096, 4097]) {
+      const socket = await acceptedSocket(f, issued);
+      try {
+        const hello = JSON.stringify({
+          type: "hello",
+          epoch: attachment(socket).epoch,
+          head: 0,
+        }).padEnd(size);
+        f.project().webSocketMessage(
+          socket,
+          kind === "binary" ? new TextEncoder().encode(hello).buffer : hello,
+        );
+        if (size === 4096) {
+          expect(socket.closes).toEqual([]);
+          expect(parsedFrames(socket)).toMatchObject([{ type: "ok" }]);
+        } else {
+          expect(socket.closes.at(-1)?.code).toBe(4400);
+          expect(socket.sent).toEqual([]);
+        }
+      } finally {
+        socket.close();
+      }
+    }
+  });
+}
 
 test("sync closes bad oversize malformed-shape and double hello frames with 4400 while ping stays open", async () => {
   const { f, issued } = await ready();
@@ -753,8 +863,31 @@ test("sync closes sockets with 4410 when restore activation finishes", async () 
   expect(reply.status).toBe(200);
   const issued = (reply.body as { value: Issued }).value;
   const socket = await acceptedSocket(target, issued);
-  for (const page of [0, 1, 2]) expect((await upload(page)).status).toBe(200);
-  expect(socket.closes.at(-1)).toMatchObject({ code: 4410 });
+  try {
+    for (const page of [0, 1, 2]) {
+      const reply = await upload(page);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({ value: { verified: page === 2 } });
+      expect(socket.closes.map(({ code }) => code)).toEqual(
+        page === 2 ? [4410] : [],
+      );
+    }
+  } finally {
+    socket.close();
+  }
+});
+
+test("sync closes sockets with 4410 on the first alarm after deselection", async () => {
+  const { f, issued } = await ready();
+  const socket = await acceptedSocket(f, issued);
+  try {
+    f.restart(false);
+    expect(socket.closes).toEqual([]);
+    await f.project().alarm();
+    expect(socket.closes.at(-1)?.code).toBe(4410);
+  } finally {
+    socket.close();
+  }
 });
 
 test("sync closes sockets with 4410 on the next request after deselection", async () => {
@@ -997,7 +1130,7 @@ test("sync closes a login-minted token socket when the minter revoke callback ru
   expect(socket?.closes.at(-1)).toMatchObject({ code: 4401 });
 });
 
-test("sync pushes a lease release when the minter revoke callback runs", async () => {
+async function minterRelease(failPush: boolean) {
   let memberChecks = 0;
   const directory = {
     idFromName: (name: string) => name,
@@ -1049,6 +1182,15 @@ test("sync pushes a lease release when the minter revoke callback runs", async (
   );
   f.restart(true);
   const socket = await acceptedSocket(f, observer);
+  const open = f.socketHub.open.bind(f.socketHub);
+  let failed = false;
+  f.socketHub.open = (tag) => {
+    if (failPush && tag === undefined) {
+      failed = true;
+      throw new Error("push unavailable");
+    }
+    return open(tag);
+  };
   const started = await f.send(
     "loginstart",
     { device: "laptop", session: "run-1" },
@@ -1059,13 +1201,27 @@ test("sync pushes a lease release when the minter revoke callback runs", async (
   expect((await approveLogin(f, challenge.user_code, memberSubject)).ok).toBe(
     true,
   );
+  if (failPush) {
+    f.alarms.length = 0;
+    f.restart(true);
+  }
   const polled = await f.send("loginpoll", {
     device_code: challenge.device_code,
   });
   expect(polled.status).toBe(500);
+  if (failPush) {
+    expect(f.alarms.at(-1)).toBe(time + 60_000);
+    expect(failed).toBe(true);
+    return;
+  }
   expect(changed(socket)).toHaveLength(1);
   expect(changed(socket)[0]?.issues).toEqual(["forge-1"]);
-});
+}
+
+test("sync pushes a lease release when the minter revoke callback runs", () =>
+  minterRelease(false));
+test("sync handles a rejected push after the minter releases a lease", () =>
+  minterRelease(true));
 
 test("sync pushes the issue id for raw lease claim renew and release commits", async () => {
   const { f, issued } = await ready();

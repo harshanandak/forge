@@ -612,7 +612,10 @@ export class StoreRestoringError extends Error {
 }
 
 export function applyDurability(raw: Binding, name: string): void {
-  raw.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
+  const memory = name === ":memory:";
+  raw.exec(
+    `PRAGMA journal_mode=DELETE; PRAGMA synchronous=${memory ? "FULL" : "EXTRA"};`,
+  );
   if (process.platform === "darwin") raw.exec("PRAGMA fullfsync=ON;");
   const values = ["journal_mode", "synchronous", "fullfsync"].map((pragma) => {
     const statement = raw.prepare(`PRAGMA ${pragma}`);
@@ -624,8 +627,8 @@ export function applyDurability(raw: Binding, name: string): void {
   });
   const journal = String(values[0]).toLowerCase();
   if (
-    journal !== (name === ":memory:" ? "memory" : "delete") ||
-    Number(values[1]) !== 2 ||
+    journal !== (memory ? "memory" : "delete") ||
+    Number(values[1]) !== (memory ? 2 : 3) ||
     (process.platform === "darwin" && Number(values[2]) !== 1)
   )
     throw new StoreRestoringError(
