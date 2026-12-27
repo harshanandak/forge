@@ -193,6 +193,10 @@ function powershellLiteral(value: string): string {
   return `'${value.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
 }
 
+interface DeviceFolderGuard extends PrivateFileGuard {
+  parent(path: string, childExists: boolean): string | undefined;
+}
+
 /** Windows can change a DACL without changing stat times; always read it natively. */
 export function privateFileGuard(
   native: PrivateFiles,
@@ -201,7 +205,7 @@ export function privateFileGuard(
     readonly requireOwner?: boolean | "device";
     readonly verifyOnly?: boolean;
   } = {},
-): PrivateFileGuard {
+): DeviceFolderGuard {
   const fail = (path: string): never => {
     throw new Error(
       `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
@@ -322,6 +326,22 @@ export function privateFileGuard(
         };
       },
     }),
+    parent(path, childExists) {
+      const before = lstatSync(path, { bigint: true });
+      let reason: keyof typeof accessReasons = "unknown";
+      const safe = safeDeviceAncestor(
+        native,
+        path,
+        false,
+        childExists,
+        (found) => {
+          reason = found;
+        },
+      );
+      const after = lstatSync(path, { bigint: true });
+      const same = after.dev === before.dev && after.ino === before.ino;
+      return safe && same ? undefined : accessReasons[reason];
+    },
     directory: (path, created) => verify(path, true, created),
     file: (path) => verify(path, false),
     ...(native.holdDirectory && {

@@ -176,12 +176,14 @@ function isPlainObjectJson(text: string): boolean {
 }
 export type DeviceFilesDirectory =
   "accounts" | "cloud" | "device-access" | "mesh";
+export interface DeviceFileChecks {
+  parent(path: string, childExists: boolean): string | undefined;
+  directory(path: string, created?: boolean): void;
+  file(path: string): void;
+}
 export function createDeviceFiles(
   home: PrivateLocation,
-  security?: {
-    directory(path: string, created?: boolean): void;
-    file(path: string): void;
-  },
+  security?: DeviceFileChecks,
   folder: DeviceFilesDirectory = "accounts",
   processStartTime?: (pid: number) => string | undefined,
 ): DeviceFiles {
@@ -194,6 +196,22 @@ export function createDeviceFiles(
       message: `Files in the ${folder} folder inside Forge's private folder belong to the wrong user or are open to others.`,
       repair:
         "On Linux and macOS, set the current user as owner and use 0700 for folders and 0600 for files. On Windows, allow access for the current user only.",
+      retry: "never",
+    });
+  };
+  const checkParent = (checks: DeviceFileChecks) => {
+    let reason: string | undefined;
+    try {
+      reason = checks.parent(parent, present(root));
+    } catch {
+      reason = "Forge cannot verify the folder permissions";
+    }
+    if (reason === undefined) return;
+    throw new ForgeFailure({
+      code: "ACCOUNT_INTEGRITY",
+      message: `Forge's device folder, which holds its private ${folder} folder, is not safe to use. ${reason}.`,
+      repair:
+        "Forge did not change the device folder. Check it with icacls <folder>, let only you, Administrators and SYSTEM own or change it, then retry. Other accounts may keep read-only access.",
       retry: "never",
     });
   };
@@ -243,6 +261,7 @@ export function createDeviceFiles(
     if (
       folder === "device-access" &&
       !owned &&
+      !security &&
       (foreign(st) || (st.mode & 0o022) !== 0)
     )
       refuse();
@@ -253,11 +272,12 @@ export function createDeviceFiles(
       (foreign(st) || (st.mode & 0o022) !== 0)
     )
       permissions();
-    if (owned || (created && folder === "mesh")) {
+    if (owned || (created && (security || folder === "mesh"))) {
       if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
       else if ((st.mode & 0o077) !== 0) permissions();
     }
+    if (security && path === parent) checkParent(security);
     return true;
   }
   function ready(create: boolean) {
