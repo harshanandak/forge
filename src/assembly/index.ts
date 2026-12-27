@@ -2810,6 +2810,18 @@ async function assemble(
       const call = callScope(derived);
       try {
         checkCancellation(signal);
+        if (request.op === "doctor.run")
+          return await direct.invoke(
+            call,
+            request,
+            mcp,
+            false,
+            advisoryDeadline,
+            signal,
+            undefined,
+            foreground,
+            invoked,
+          );
         const preview =
           request.op === "config.show"
             ? configCandidates().find((entry) => entry.op === request.op)
@@ -3103,6 +3115,18 @@ async function assemble(
           )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
+          if (request.op === "doctor.run") {
+            if (mcp) refuse("UNKNOWN_COMMAND", "Use the foreground CLI.");
+            const { doctor } = await import("./doctor.ts");
+            return await doctor(
+              providers.processPort,
+              root,
+              deviceRoot,
+              process.platform,
+              () => performance.now(),
+              signal,
+            );
+          }
           if (request.op === "store.reinit") {
             if (bound.context.variant !== "project")
               refuse("CONTEXT_MISSING", "Store recovery requires a project");
@@ -6326,8 +6350,9 @@ export async function withLocalCommandAssembly<T>(
 
 export function localCall(
   assembly: Assembly,
+  capture = true,
 ): import("../surface/dispatch.ts").CallOptions {
-  void assembly.reportCapture.ingest();
+  if (capture) void assembly.reportCapture.ingest();
   return {
     // "human" identifies the local CLI process; owner operations require separate evidence.
     caller: "human",
@@ -6342,7 +6367,7 @@ export function localCall(
       return typedConfirmation(op);
     },
     onReportFailure: (failure) => {
-      if (!belongsToReport(assembly.catalog, failure.op))
+      if (capture && !belongsToReport(assembly.catalog, failure.op))
         assembly.reportCapture.capture(failure, "cli");
     },
     captureSilentNouns: [REPORT_OP.split(".")[0]!],

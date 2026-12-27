@@ -16,7 +16,7 @@ const limit = 1048576;
 const ipv4 = /(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/;
 const ipv6 = /::|(?:[a-f\d]{1,4}:){7}[a-f\d]{1,4}/i;
 const domain = /[\p{L}\p{M}\p{N}_-]\.\p{L}/u;
-const forgeNames = new Set(["doctor.check", "check.runtime.version"]);
+const forgeNames = new Set(["doctor.run", "check.runtime.version"]);
 
 function normalize(text: string) {
   return normalizeReportText(text).replace(/\\+/g, "/").toLowerCase();

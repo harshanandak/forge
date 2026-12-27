@@ -46,6 +46,7 @@ test("every operation is a valid declaration under a core noun, and read-only on
     "config.explain",
     "config.preview",
     "config.show",
+    "doctor.run",
     "laws.check",
     "project.status",
     "project.up",
@@ -69,7 +70,7 @@ test("each handler's real input and output match its declared schemas", () => {
   const p = makeProject({ detections: npmDetections });
   open.push(p);
   const handlers = createConfigOperations(p.env);
-  const assemblyOperations = ["project.status", "project.up"];
+  const assemblyOperations = ["doctor.run", "project.status", "project.up"];
   expect([...Object.keys(handlers), ...assemblyOperations].sort()).toEqual(
     Object.keys(fragment.operations).sort(),
   );

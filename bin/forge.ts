@@ -45,6 +45,10 @@ async function main(): Promise<void> {
   if (
     daemonMode !== "0" &&
     !(
+      (argv.includes("doctor") || argv.includes("doctor.run")) &&
+      (await import("../src/assembly/doctor-command.ts")).isDoctorCommand(argv)
+    ) &&
+    !(
       (argv.includes("status") || argv.includes("project.status")) &&
       (await import("../src/assembly/up-command.ts")).isStatusCommand(argv)
     ) &&
