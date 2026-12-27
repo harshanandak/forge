@@ -3,7 +3,7 @@ import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
 import { runCommand } from "../surface/command.ts";
 import { inputStdinIndex } from "../surface/stdin-input.ts";
-import type { SurfaceCatalog } from "../surface/catalog.ts";
+import { formerTarget, type SurfaceCatalog } from "../surface/catalog.ts";
 import { localCommandOptions } from "./command.ts";
 import { daemonDeviceRoot } from "./daemon-protocol.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -93,6 +93,14 @@ export function readOnlyCatalog(
     ...catalog,
     list(requestedOp) {
       const entries = catalog.list(requestedOp);
+      if (requestedOp && formerTarget(entries, requestedOp)) {
+        declined(`former:${requestedOp}`);
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message: DECLINED_MESSAGE,
+          retry: "never",
+        });
+      }
       for (const entry of entries) listed.set(entry.op, entry.declaration);
       return entries;
     },

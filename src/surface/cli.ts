@@ -3,7 +3,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { propertyFromFlag } from "../contract/naming.ts";
 import { pointerFragment } from "../contract/schema.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import {
   dispatch,
   notifyReportFailure,
@@ -262,6 +262,8 @@ export async function runCli(
     const entries = catalog.list(
       typeof describedOp === "string" ? describedOp : op,
     );
+    const former = formerTarget(entries, op);
+    if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),
@@ -467,12 +469,13 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const envelope = await dispatch(catalog, target ?? op, input, {
+    const dispatched = await dispatch(catalog, target ?? op, input, {
       ...options,
       foreground: true,
       cacheReplies: true,
       ...(dryRun === undefined ? {} : { dryRun }),
     });
+    const envelope = warnFormer(dispatched, former);
     const response = respond(envelope, text);
     if (text && entry && envelope.ok && !dryRun && !envelope.warnings.length) {
       const lines = textLines?.(entry, input, envelope.result);
@@ -493,6 +496,7 @@ export async function runCli(
     const result = envelope.result;
     return {
       ...response,
+      ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
       stdout:
         result === null
           ? ""

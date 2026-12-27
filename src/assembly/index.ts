@@ -2057,9 +2057,14 @@ async function assemble(
       operations: BlockManifest["operations"],
       rename: BlockInstance["rename"],
     ) =>
-      Object.entries(operations).map(([declaredOp, declaration]) => {
+      Object.entries(operations).flatMap(([declaredOp, declaration]) => {
         const op = renamedOperation(declaredOp, rename);
-        return cliOperation({ op, declaredOp, declaration });
+        return [
+          cliOperation({ op, declaredOp, declaration }),
+          ...(declaration.formerly ?? []).map((old) =>
+            renamedOperation(old, rename),
+          ),
+        ];
       });
     const registerPaths = (paths: readonly string[], owner: string) => {
       for (const path of paths) {
@@ -2190,8 +2195,13 @@ async function assemble(
             });
             if (error) throw new ForgeFailure(error);
           }
-          const owners = cliOwners.get(path) ?? [];
-          if (owners.length > 1)
+          const owners = projectPaths(
+            { [declaredOp]: declaration },
+            instance.rename,
+          )
+            .map((key) => cliOwners.get(key) ?? [])
+            .find((group) => group.length > 1);
+          if (owners)
             refuse(
               "INPUT_INVALID",
               `CLI path "${path}" collides between blocks ${JSON.stringify([...new Set(owners)].sort())}`,
@@ -2258,6 +2268,9 @@ async function assemble(
             const { block: captured, operation } = checked.resolve(op);
             return {
               ...described,
+              ...(instance.rename && operation.declaration.formerly
+                ? { rename: instance.rename }
+                : {}),
               builtin: block.shipped,
               pinned: isReportFiling({
                 builtin: block.shipped,
