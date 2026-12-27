@@ -712,8 +712,13 @@ function normalizeTargetPath(
 function safeResolve(realRoot: string, relativePath: string): string {
   try {
     return resolveIn(realRoot, relativePath, "refuse-all");
-  } catch {
-    refuse("INPUT_INVALID", "Cannot resolve target " + relativePath);
+  } catch (error) {
+    refuse(
+      "INPUT_INVALID",
+      error instanceof Error && !errorCode(error)
+        ? error.message
+        : "Cannot resolve target " + relativePath,
+    );
   }
 }
 

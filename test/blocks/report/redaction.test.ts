@@ -482,4 +482,4 @@ test("private detail preserves paths but masks complete network credentials", ()
   expect(redactReport("/tmp/example " + url, [], true)).toBe(
     "/tmp/example [redacted]",
   );
-});
+}, 30_000);

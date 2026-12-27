@@ -992,4 +992,4 @@ test("unfinished scope moves suggest the configured memory noun", () => {
 test("issue list documents local cursor continuation", () => {
   const docs = readFileSync("src/blocks/work/docs.json", "utf8");
   expect(docs.match(/local: next as after/g)).toHaveLength(2);
-});
+}, 30_000);

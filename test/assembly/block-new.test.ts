@@ -263,7 +263,8 @@ test("unresolvable scaffold targets never expose the checkout root", () => {
       expect((error as ForgeFailure).error.message).not.toContain(root);
     }
   });
-});
+}, 3000);
+
 test("scaffold titles obey the generated docs limit", () => {
   const schema: unknown = JSON.parse(
     readFileSync(
@@ -275,4 +276,4 @@ test("scaffold titles obey the generated docs limit", () => {
     ),
   );
   expect(schema).toMatchObject({ properties: { title: { maxLength: 80 } } });
-});
+}, 3000);

@@ -672,4 +672,4 @@ test("decoded delimiters cannot erase direct or wrapped URL credentials", () => 
       expect(result.rendered).toBe("[redacted]");
     }
   }
-});
+}, 5000);
