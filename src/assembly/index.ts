@@ -3798,6 +3798,7 @@ async function assemble(
                 requestId: request.requestId,
               },
               { projectState: readProject, deviceState: readDevice },
+              note,
             );
             const schema = target.inputSchema;
             return serveBoard(

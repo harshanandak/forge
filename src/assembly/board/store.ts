@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
 import type { RemovingStateClient } from "../state-client.ts";
-import type { Actor } from "../../generated/types.ts";
+import type { Actor, Warning } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
 import type { LocalState } from "../state.ts";
@@ -30,6 +30,8 @@ type BoardReaders = Pick<BoardLevels, "projectState" | "deviceState">;
 export function boardStore(
   writers: BoardLevels,
   readers?: BoardReaders,
+  note: (warning: Warning) => void = (warning) =>
+    process.emitWarning(warning.message, { code: warning.code }),
 ): BoardStore {
   return async (write, actor, signal, run) => {
     signal.throwIfAborted();
@@ -56,10 +58,10 @@ export function boardStore(
       try {
         register?.();
       } catch {
-        throw new ForgeFailure({
+        note({
           code: "UNAVAILABLE",
-          message: "Board operation completed but device registration failed",
-          retry: "never",
+          message:
+            "The Board operation was saved, but this project could not be registered on this device. The next Board write tries again.",
         });
       }
       const candidates: readonly LocalState[] = [

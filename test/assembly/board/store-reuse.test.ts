@@ -213,3 +213,57 @@ for (const existing of [false, true]) {
     }
   }, 30_000);
 }
+
+test("a saved Board write keeps its result when device registration fails", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-board-registration-"));
+  const base = createSqliteStore(tmpdir());
+  const deviceState = new LocalState(":memory:", base);
+  const projectState = new LocalState(":memory:", base);
+  const device = await deviceState.acquire(true);
+  const project = await projectState.acquire(true);
+  try {
+    const actor = { kind: "agent", id: "board" } as const;
+    const id = "0123456789abcdef";
+    project.value!.put("forge/core-project", "identity", { id }, actor, {
+      expectRevision: 0,
+    });
+    const notes: string[] = [];
+    const store = boardStore(
+      {
+        root,
+        stateRoot: root,
+        deviceState,
+        projectState,
+        requestId: "registration",
+      },
+      undefined,
+      (warning) => notes.push(warning.message),
+    );
+    const saved = await store(
+      true,
+      actor,
+      new AbortController().signal,
+      async (state) => {
+        const message = await state!.put("message", {}, { expectRevision: 0 });
+        device.value!.put(
+          "forge/core-projects",
+          `project/${id}`,
+          { name: "other", root: join(root, "elsewhere") },
+          actor,
+          { expectRevision: 0 },
+        );
+        return message;
+      },
+    );
+    expect(saved.revision).toBe(1);
+    expect(notes).toEqual([
+      "The Board operation was saved, but this project could not be registered on this device. The next Board write tries again.",
+    ]);
+  } finally {
+    await device.close();
+    await project.close();
+    await deviceState.close();
+    await projectState.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
