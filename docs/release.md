@@ -41,8 +41,12 @@ The six published names are `@southbrick/forge` plus the five `@southbrick/forge
 
 `tools/internal-release/forge-next.mjs` is one file. Copy it to a device with Node 24.15+ and npm; it needs no checkout and no Bun, and it never touches `forge`.
 
-1. Run `node forge-next.mjs install <file.tgz> --sha256 <digest>`. Builds go below `~/.forge-next` (`--root`). The launcher replaces the `forge-next` that PATH finds, or goes to `~/.forge-next/bin` (`--bin`); a hand-written one stays beside it as `forge-next.before-installer`.
-2. Run `node forge-next.mjs status --json` to compare devices. It exits 1 if installed files changed.
+1. In a checkout where `gh` is signed in, run `node tools/internal-release/package.ts <full commit>`. It prints the download command and SHA-256 of a successful `main` run that packed that commit. Pushes to `main` build no package; a package run or full run does.
+2. Run `node forge-next.mjs install <file.tgz> --sha256 <digest>`. Builds go below `~/.forge-next` (`--root`). The launcher replaces the `forge-next` that PATH finds, or goes to `~/.forge-next/bin` (`--bin`); a hand-written one stays beside it as `forge-next.before-installer`.
+3. Run `node forge-next.mjs status --json` to compare devices. It exits 1 if installed files changed.
+4. Run `node forge-next.mjs rollback` to go back to the previous version or the hand-written launcher.
+
+If the package would upgrade the device store, install first saves a verified backup in `~/.forge-next/backups`. If the store is newer than the package, or the check fails, it does not switch. After an upgrade, rollback prints the backup and what restoring it would lose, and switches only with `--despite-upgrade`. It never restores a backup. Project stores are not checked; Forge backs each one up in `.forge/state-backups` when it upgrades it.
 
 npm fetches the dependencies from the registry, without install scripts. The launcher ignores `FORGE_CWD` and always uses the caller's folder. When PowerShell or `cmd /c` starts it, cmd replaces `%NAME%` in arguments if that variable exists; use `--input -` for such text.
 
