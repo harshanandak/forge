@@ -517,42 +517,88 @@ export function readPortableObject(
   check(OBJECT_KEY.test(r2Key));
   check(bytes.length <= maxBytes);
   check(digestBytes(bytes) === `sha256:${r2Key.slice(-64)}`);
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    check(false);
+  const bom =
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  const raw = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset + bom,
+    bytes.byteLength - bom,
+  );
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  function decodeRange(start: number, end: number): string {
+    try {
+      return decoder.decode(raw.subarray(start, end));
+    } catch {
+      check(false);
+    }
   }
-  const input = parse(text!);
-  check(isObject(input) && Object.keys(input).length === 3);
-  const { manifest: manifestValue, pin, pages: pageValues } = input;
-  check(typeof pin === "string" && Array.isArray(pageValues));
+  const prefix = '{"manifest":';
+  const middle = ',"pages":[';
+  const suffix = '],"pin":';
+  const split = raw.lastIndexOf(middle);
+  const end = raw.lastIndexOf(suffix);
+  check(split > prefix.length && end > split);
+  const manifestValue = parse(decodeRange(prefix.length, split));
+  const pin = parse(decodeRange(end + suffix.length, raw.length - 1));
+  check(typeof pin === "string");
   const manifest = manifestOf(seal, manifestValue, pin);
   check(
     isObject(manifestValue) &&
       r2Key === objectKeyOf(seal, manifestValue.format, bytes),
   );
-  check(pageValues.length === manifest.members.length);
+  let offset = split + middle.length;
+  check(
+    decodeRange(0, offset) === prefix + canonicalJson(manifestValue) + middle,
+  );
+  check(decodeRange(end, raw.length) === suffix + JSON.stringify(pin) + "}");
   const pages = new Map<string, string>();
-  const entries: PortablePage[] = [];
-  for (const [index, value] of pageValues.entries()) {
-    check(
-      isObject(value) &&
-        Object.keys(value).length === 2 &&
-        typeof value.id === "string" &&
-        typeof value.body === "string",
-    );
-    const member = manifest.members[index]!;
-    check(value.id === member.id && matches(value.body, member));
-    entries.push({ id: value.id, body: value.body });
-    pages.set(value.id, value.body);
+  const quote = 0x22;
+  const backslash = 0x5c;
+  const scratch = new Uint8Array(
+    manifest.members.reduce((max, member) => Math.max(max, member.bytes), 0),
+  );
+  for (const member of manifest.members) {
+    const opening = pages.size === 0 ? '{"body":"' : ',{"body":"';
+    const start = offset + opening.length;
+    check(decodeRange(offset, start) === opening);
+    const marker = raw.indexOf('","id":', start);
+    check(marker >= start && marker < end);
+    const closing = '","id":' + JSON.stringify(member.id) + "}";
+    offset = marker + closing.length;
+    check(offset <= end && decodeRange(marker, offset) === closing);
+    let count = 0;
+    let escaped = false;
+    for (let at = start; at < marker; at++) {
+      let byte = raw[at]!;
+      check(byte >= 0x20 && byte !== quote);
+      if (byte === backslash) {
+        at++;
+        check(at < marker);
+        byte = raw[at]!;
+        if (byte !== quote && byte !== backslash) {
+          escaped = true;
+          break;
+        }
+      }
+      scratch[count++] = byte;
+    }
+    let body: unknown;
+    if (escaped) {
+      const token = decodeRange(start - 1, marker + 1);
+      body = parse(token);
+      check(JSON.stringify(body) === token);
+    } else {
+      check(count === member.bytes);
+      try {
+        body = decoder.decode(scratch.subarray(0, count));
+      } catch {
+        check(false);
+      }
+    }
+    check(matches(body, member));
+    pages.set(member.id, body);
   }
-  let offset = 0;
-  for (const piece of portablePieces(manifestValue, entries, pin)) {
-    check(text!.startsWith(piece, offset));
-    offset += piece.length;
-  }
-  check(offset === text!.length);
+  check(offset === end);
   check(pages.size === manifest.members.length);
   return {
     r2Key,

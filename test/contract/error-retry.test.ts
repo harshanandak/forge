@@ -366,6 +366,38 @@ test("every declared operation checks refused input, missing context and uncerta
     }
 }, 10000);
 
+test("only a refusal that is safe to repeat says to run the command again", () => {
+  const repair = (retry: "safe" | "reconcile_first" | "never") => {
+    const result = displayEnvelope(
+      failureEnvelope(
+        undefined,
+        new ForgeFailure({ code: "UNAVAILABLE", message: "refused", retry }),
+        false,
+      ),
+    );
+    if (result.ok) throw Error("expected refusal");
+    return result.error.repair;
+  };
+  expect(repair("safe")).toBe("Run the same forge command again.");
+  expect(repair("reconcile_first")).toBeUndefined();
+  expect(repair("never")).toBeUndefined();
+}, 5000);
+
+test("a command in the message needs no competing repair", () => {
+  const result = displayEnvelope({
+    ok: false,
+    status: "FAIL",
+    error: {
+      code: "UNKNOWN_COMMAND",
+      message: "Run forge template import delivery.",
+      retry: "safe",
+    },
+    warnings: [],
+  });
+  if (result.ok) throw Error("expected refusal");
+  expect(result.error.repair).toBeUndefined();
+}, 1000);
+
 test("missing generation must be supplied before a held operation", () => {
   const result = decideLease(undefined, {
     subject: "issue:work-1",

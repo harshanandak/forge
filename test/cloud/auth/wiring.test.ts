@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../../cloud/conformance/storage.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import {
   entries,
@@ -328,12 +329,8 @@ async function ownerFixture(
           return { toArray: () => rows };
         },
       },
-      transactionSync: (body) => db.transaction(body)(),
+      ...transactionalKv(values, (body) => db.transaction(body)()),
       get: (key) => Promise.resolve(values.get(key)),
-      put: (key, value) => {
-        values.set(key, value);
-        return Promise.resolve();
-      },
       delete: (key) => Promise.resolve(values.delete(key)),
     },
   });

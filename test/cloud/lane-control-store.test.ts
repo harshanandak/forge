@@ -60,6 +60,7 @@ function fixture() {
     },
     transactionSync: (body) => db.transaction(body)(),
     get: () => Promise.resolve(undefined),
+    kv: { put() {} },
     put: () => Promise.resolve(),
     delete: () => Promise.resolve(false),
   };

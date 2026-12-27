@@ -311,6 +311,7 @@ for (const [index, row] of cases.entries()) {
                 },
                 transactionSync: (body) => local.transaction(body),
                 get: () => Promise.resolve(undefined),
+                kv: { put() {} },
                 put: () => Promise.resolve(),
                 delete: () => Promise.resolve(undefined),
               })

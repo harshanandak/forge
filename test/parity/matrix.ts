@@ -546,6 +546,7 @@ export const ONLY: Readonly<
         "memory_attach",
         "memory_blame",
         "memory_diff",
+        "memory_projects",
         "memory_export",
         "memory_forget",
         "memory_move",

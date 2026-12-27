@@ -1192,7 +1192,7 @@ test("foreign PR since token returns INPUT_INVALID and a valid cursor still work
   expect(await f.read(valid.next)).toBeNull();
 });
 
-test("pr.state without a remote gives a URL command", async () => {
+test("pr.state without a remote gives setup and URL commands", async () => {
   const had = Object.hasOwn(globalThis, "fail");
   const previous: unknown = Reflect.get(globalThis, "fail");
   Reflect.set(globalThis, "fail", refuse);
@@ -1209,8 +1209,9 @@ test("pr.state without a remote gives a URL command", async () => {
     expect(checked.ok, JSON.stringify(checked)).toBe(true);
     expect(error).toEqual({
       code: "INPUT_INVALID",
-      message:
-        "No Git remote. Run forge pr state --url https://github.com/OWNER/REPO/pull/7",
+      message: "This project has no Git remote.",
+      repair:
+        "Run git remote add origin <repository-url> or use forge pr state --url https://github.com/OWNER/REPO/pull/7",
       retry: "never",
     });
   } finally {
