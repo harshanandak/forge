@@ -11,7 +11,6 @@ export interface ArtifactLimits {
   readonly expectedDigest: string;
   readonly maxBytes: number;
 }
-/** Bytes cross the captured VM boundary as base64 text. */
 export interface ArtifactStoreService {
   put(
     key: string,
