@@ -118,6 +118,11 @@ async function withBoard(
 ) {
   const setup = reuse ?? fixture();
   const { root, token, env, argv } = setup;
+  if (process.platform === "win32" && checkFiles !== expectOnlyConfig) {
+    const device = LocalState.deviceRecords(env.FORGE_DEVICE_ROOT);
+    const lease = await device.acquire(true);
+    await lease.close();
+  }
   const timingPreload = new URL("./store-timing.fixture.mjs", import.meta.url);
   const server = spawn(
     "node",
