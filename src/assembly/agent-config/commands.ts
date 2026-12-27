@@ -88,6 +88,7 @@ import {
   unstagePaths,
   worktreeMatchesIndex,
   type Expected,
+  type GitRunner,
   type Settle,
 } from "./git-sync.ts";
 import type { OpenBlockTrust } from "./listed-blocks.ts";
@@ -183,6 +184,9 @@ function loadAndRender(root: string) {
     );
   return { files, bundle, instructions, mcp };
 }
+
+export const folderProfile = (root: string): string =>
+  loadAndRender(root).bundle.manifest.profile.name;
 
 async function requireApproval(
   approve: AttendedApproval,
@@ -1014,7 +1018,7 @@ async function backupDelete(
   });
 }
 
-function requireBoundProfile(profile: string, deviceRoot: string): void {
+export function requireBoundProfile(profile: string, deviceRoot: string): void {
   const trust = readDeviceTrust(deviceRoot);
   if (!trust)
     refuse(
@@ -1089,6 +1093,24 @@ async function pull(
     "pulling",
     target,
   );
+  return fastForward(
+    git,
+    probe,
+    before,
+    target,
+    signal,
+    "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
+  );
+}
+
+export async function fastForward(
+  git: GitRunner,
+  probe: GitRunner,
+  before: string | null,
+  target: string,
+  signal: AbortSignal | undefined,
+  refusal: string,
+): Promise<object> {
   const settle: Settle = {
     step: "merge --ff-only",
     before,
@@ -1100,11 +1122,7 @@ async function pull(
     args: ["merge", "--ff-only", target],
     signal,
   });
-  if (merge.exitCode !== 0)
-    refuse(
-      "INPUT_CONFLICT",
-      "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
-    );
+  if (merge.exitCode !== 0) refuse("INPUT_CONFLICT", refusal);
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
   return { before, after, changed: before !== after };

@@ -16,6 +16,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   opendirSync,
   readdirSync,
@@ -31,6 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -69,6 +71,18 @@ function escape(path: string, why: string): Error {
 }
 
 export const realpath = (path: string): string => realpathSync.native(path);
+
+export async function withTemporaryFolder<T>(
+  prefix: string,
+  use: (folder: string) => Promise<T>,
+): Promise<T> {
+  const folder = mkdtempSync(join(realpath(tmpdir()), prefix));
+  try {
+    return await use(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
 
 function within(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);

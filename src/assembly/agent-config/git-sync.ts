@@ -37,8 +37,9 @@ export function gitRunner(
   root: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  env: Readonly<Record<string, string>> = userEnvironment(),
+  maxOutputBytes: number = MAX_OUTPUT_BYTES,
 ): GitRunner {
-  const env = userEnvironment();
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
   if (git.kind !== "resolved")
@@ -53,7 +54,7 @@ export function gitRunner(
           cwd: root,
           env,
           timeoutMs,
-          maxOutputBytes: MAX_OUTPUT_BYTES,
+          maxOutputBytes,
           ...(stdin === undefined ? {} : { stdin }),
           sensitive: true,
           ...(signal ? { signal } : {}),
@@ -66,6 +67,42 @@ export function gitRunner(
         });
       }
     },
+  };
+}
+
+const ISOLATED_CONFIG = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "core.alternateRefsCommand=true",
+  "credential.helper=",
+  "diff.external=",
+  "merge.verifySignatures=false",
+  "submodule.recurse=false",
+  "fetch.fsckObjects=true",
+  "maintenance.auto=false",
+].flatMap((setting) => ["-c", setting]);
+
+export function isolatedGit(
+  root: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  location: Readonly<Record<string, string>> = {},
+): GitRunner {
+  const env = userEnvironment();
+  for (const name of Object.keys(env))
+    if (/^(?:GIT_|SSH_ASKPASS)/i.test(name)) Reflect.deleteProperty(env, name);
+  Object.assign(env, location, {
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  });
+  const git = gitRunner(root, timeoutMs, signal, env, 4_194_304);
+  return {
+    run: (step, args, stdin) =>
+      git.run(step, [...ISOLATED_CONFIG, ...args], stdin),
   };
 }
 
