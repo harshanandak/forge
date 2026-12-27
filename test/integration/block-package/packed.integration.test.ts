@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PROJECT_ID_PATTERN } from "../../../src/assembly/project-manifest.ts";
 import { runBlockPackage } from "../../../tools/check-block-package.ts";
 import { packedConsumer } from "../packed-consumer.ts";
 
@@ -22,6 +33,37 @@ test("the packed example block installs and runs, and a changed file needs a new
     expect(refused.error?.code).toBe("ADMISSION_REQUIRED");
   });
   expect(ran).toBe(true);
+}, 90_000);
+
+test("a block that needs the project id gets one in the test project", () => {
+  const block = mkdtempSync(join(tmpdir(), "forge-block-identity-"));
+  try {
+    cpSync(join(root, "examples/hello-block"), block, { recursive: true });
+    const path = join(block, "forge.block.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8")) as {
+      requires?: object[];
+      operations: { "hello.say": { context: string; effects: string[] } };
+    };
+    manifest.requires = [{ slot: "state", interface: "forge.project-state@1" }];
+    Object.assign(manifest.operations["hello.say"], {
+      context: "project",
+      effects: ["hello:write"],
+    });
+    writeFileSync(path, JSON.stringify(manifest));
+    writeFileSync(
+      join(block, "index.cjs"),
+      'module.exports = { "hello.say": async ({ services }) => ({ message: (await services.state.project()).projectId }) };',
+    );
+    let result: unknown;
+    runBlockPackage(block, forgeBin(), (installed) => {
+      result = installed.result;
+    });
+    expect(result).toEqual({
+      message: expect.stringMatching(PROJECT_ID_PATTERN) as string,
+    });
+  } finally {
+    rmSync(block, { recursive: true, force: true });
+  }
 }, 90_000);
 
 const blocks = join(root, "blocks");

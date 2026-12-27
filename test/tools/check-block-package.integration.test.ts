@@ -146,6 +146,21 @@ test("a block that is not private is refused", () => {
   ]);
 }, 30_000);
 
+test("a package name in the npm scope of another company is refused", () => {
+  const forge = { id: "forge/hello" };
+  const refused = fixture((block) => {
+    edit(block, "forge.block.json", forge);
+    edit(block, "package.json", { name: "@forge/hello" });
+  });
+  expect(refused).toHaveLength(1);
+  expect(refused[0]).toContain("use @southbrick/forge-block-hello");
+  const missing = fixture((block) => {
+    edit(block, "forge.block.json", forge);
+    rmSync(join(block, "package.json"));
+  });
+  expect(missing.join()).toContain('"name":"@southbrick/forge-block-hello"');
+}, 30_000);
+
 test("a block without a package.json is refused with one to add", () => {
   const [problem, ...more] = fixture((block) =>
     rmSync(join(block, "package.json")),
