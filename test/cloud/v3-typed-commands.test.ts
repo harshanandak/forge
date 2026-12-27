@@ -19,6 +19,7 @@ import { readV3Value, recoverV3, viewV3 } from "../../cloud/src/v3-store.ts";
 import {
   changedCommandReply,
   expectTypedReply,
+  checkpointArmed,
   guardFixture,
   fakeSyncSocket,
   portableOf,
@@ -108,8 +109,19 @@ const tokenRows = (f: Fixture) =>
         f.db.query("SELECT * FROM cloud_v3_tokens ORDER BY id").all(),
       )
     : "";
-const checkpointArmed = (f: Fixture) =>
-  f.alarms.some((at) => at < time + 24 * 3_600_000);
+test(
+  "only the latest alarm counts against the current idle deadline",
+  () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    f.alarms.push(time + 1, time + 120_000);
+    expect(checkpointArmed(f)).toBe(false);
+    setSystemTime(time + 60_000);
+    expect(checkpointArmed(f)).toBe(true);
+  },
+  timeout,
+);
+
 const send = (
   f: Fixture,
   body: object,
