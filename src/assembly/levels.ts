@@ -368,7 +368,11 @@ export function openLevels(options: {
           throw error;
       }
     };
-    if (options.deferRegistration) return options.deferRegistration(publish);
+    if (options.deferRegistration)
+      return options.deferRegistration(() => {
+        options.beforeRegistration?.();
+        publish();
+      });
     publish();
     if (options.replaceRegistration) {
       let from = REGISTRY_PREFIX;

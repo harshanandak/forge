@@ -215,7 +215,7 @@ for (const existing of [false, true]) {
   }, 30_000);
 }
 
-test("a saved Board write keeps its result when device registration fails", async () => {
+test.each(["another registration", "a new cloud binding"])("a saved Board write keeps its result when %s stops device registration", async (cause) => {
   const root = mkdtempSync(join(tmpdir(), "forge-board-registration-"));
   const base = createSqliteStore(tmpdir());
   const deviceState = new LocalState(":memory:", base);
@@ -229,6 +229,7 @@ test("a saved Board write keeps its result when device registration fails", asyn
       expectRevision: 0,
     });
     const notes: string[] = [];
+    let bound = false;
     const store = boardStore(
       {
         root,
@@ -236,6 +237,9 @@ test("a saved Board write keeps its result when device registration fails", asyn
         deviceState,
         projectState,
         requestId: "registration",
+        beforeRegistration() {
+          if (bound) throw new Error("cloud binding published");
+        },
       },
       undefined,
       (warning) => notes.push(warning.message),
@@ -246,17 +250,23 @@ test("a saved Board write keeps its result when device registration fails", asyn
       new AbortController().signal,
       (state) => {
         const message = state!.put("message", {}, { expectRevision: 0 });
-        device.value!.put(
-          "forge/core-projects",
-          `project/${id}`,
-          { name: "other", root: join(root, "elsewhere") },
-          actor,
-          { expectRevision: 0 },
-        );
+        if (cause === "a new cloud binding") bound = true;
+        else
+          device.value!.put(
+            "forge/core-projects",
+            `project/${id}`,
+            { name: "other", root: join(root, "elsewhere") },
+            actor,
+            { expectRevision: 0 },
+          );
         return message;
       },
     );
     expect(saved.revision).toBe(1);
+    if (bound)
+      expect(
+        device.value!.get("forge/core-projects", `project/${id}`),
+      ).toBeUndefined();
     expect(notes).toEqual([
       "The Board operation was saved, but this project could not be registered on this device. The next Board write tries again.",
     ]);
