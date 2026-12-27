@@ -144,6 +144,81 @@ for (const [what, config, pointer] of references)
     expect(p.read()).toBe(config);
   });
 
+const setCli = (root: string, cli: string) => {
+  const file = join(root, "notes/forge.block.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8")) as {
+    operations: Record<string, object>;
+  };
+  Object.assign(manifest.operations["notes.save"]!, { cli });
+  writeFileSync(file, JSON.stringify(manifest));
+};
+const rename = (config: string) =>
+  config.replace(
+    "{ path: ./notes }",
+    "{ path: ./notes }\n    rename: { notes: jot }",
+  );
+
+for (const [what, cli, command, project] of [
+  ["its own CLI spelling", "memo.save", "npx forge memo save", document],
+  [
+    "a CLI spelling under another block's noun",
+    "work.note.save",
+    "npx forge work note save --key a",
+    document,
+  ],
+  [
+    "a renamed instance's name in place of a two-word CLI spelling",
+    "memo.save",
+    "npx forge jot save",
+    rename(document),
+  ],
+  [
+    "a renamed instance's longer CLI spelling",
+    "memo.note.save",
+    "npx forge jot note save",
+    rename(document),
+  ],
+] as const)
+  test(`a check command that uses ${what} refuses the removal`, async () => {
+    const config = project.replace("git --version", command);
+    await using p = await blockProject(config);
+    writeBlock(join(p.root, "notes"), NOTES);
+    setCli(p.root, cli);
+    expect(await p.call("block.remove", { name: "notes" })).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        observed: ["/blocks/check/config/commands/probe"],
+      },
+    });
+    expect(p.read()).toBe(config);
+  }, 30_000);
+
+for (const [what, cli, command, project] of [
+  [
+    "another command under the same noun",
+    "work.note.save",
+    "npx forge work list",
+    document,
+  ],
+  [
+    "a CLI spelling that the instance's rename replaced",
+    "memo.save",
+    "npx forge memo save",
+    rename(document),
+  ],
+] as const)
+  test(`a check command that uses ${what} does not refuse the removal`, async () => {
+    await using p = await blockProject(
+      project.replace("git --version", command),
+    );
+    writeBlock(join(p.root, "notes"), NOTES);
+    setCli(p.root, cli);
+    expect(
+      p.ok(await p.call("block.remove", { name: "notes" })).operationsKnown,
+    ).toBe(true);
+  }, 30_000);
+
 test("text that only resembles the block's name does not refuse the removal", async () => {
   await using p = await blockProject(
     `${document}values: { file: notes.md, title: Release notes, link: /values/notes }\nlaws: { short: { says: Short notes., at: save, requires: { /values/notes: { atMost: 9 } } } }\n`,

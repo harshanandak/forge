@@ -1,5 +1,5 @@
 import { ForgeFailure } from "../../contract/failure.ts";
-import { renamedOperation } from "../../contract/mcp.ts";
+import { cliOperation, renamedOperation } from "../../contract/mcp.ts";
 import type { BlockInstance, BlockSource } from "../../generated/types.ts";
 import type { BlockLookup } from "./document.ts";
 import {
@@ -16,15 +16,29 @@ export interface TakenBlock {
   readonly operationsKnown: boolean;
 }
 
-function operationNames(
+interface BlockCommands {
+  readonly operations: readonly string[];
+  readonly spellings: readonly string[];
+}
+
+function commandsOf(
   name: string,
   instance: unknown,
   lookup: BlockLookup,
-): readonly string[] | undefined {
+): BlockCommands | undefined {
   try {
     const { source, rename } = instance as BlockInstance;
     const ops = lookup.blockManifest?.(name, source)?.operations;
-    return ops && Object.keys(ops).map((op) => renamedOperation(op, rename));
+    if (!ops) return undefined;
+    const named = Object.entries(ops).map(([declaredOp, declaration]) => ({
+      op: renamedOperation(declaredOp, rename),
+      declaredOp,
+      declaration,
+    }));
+    return {
+      operations: named.map(({ op }) => op),
+      spellings: named.map(cliOperation),
+    };
   } catch {
     return undefined;
   }
@@ -33,20 +47,26 @@ function operationNames(
 const pointsInto = (path: string, name: string): boolean =>
   isPrefix(["blocks", name], toPointer(path) ?? []);
 
-function runsForge(words: readonly string[], nouns: ReadonlySet<string>) {
+function runsForge(words: readonly string[], commands: ReadonlySet<string>) {
   return words.some(
-    (word, i) => /(?:^|\/)forge$/.test(word) && nouns.has(words[i + 1] ?? ""),
+    (word, i) =>
+      /(?:^|\/)forge$/.test(word) &&
+      [...commands].some((command) =>
+        command.split(".").every((part, j) => words[i + 1 + j] === part),
+      ),
   );
 }
 
 function referencesTo(
   document: JsonObject,
   name: string,
-  operations: readonly string[] | undefined,
+  known: BlockCommands | undefined,
 ): string[] {
-  const nouns = new Set([
+  const operations = known?.operations;
+  const commands = new Set([
     name,
     ...(operations ?? []).map((op) => op.split(".")[0]!),
+    ...(known?.spellings ?? []),
   ]);
   const namesPart = (text: string): boolean =>
     (text.startsWith("/") && pointsInto(text, name)) ||
@@ -57,11 +77,12 @@ function referencesTo(
       if (
         value === name ||
         namesPart(value) ||
-        runsForge(value.split(/\s+/), nouns)
+        runsForge(value.split(/\s+/), commands)
       )
         found.add(formatPointer(path));
     } else if (Array.isArray(value)) {
-      if (runsForge(value.map(String), nouns)) found.add(formatPointer(path));
+      if (runsForge(value.map(String), commands))
+        found.add(formatPointer(path));
       else value.forEach((item, i) => walk(item, [...path, String(i)]));
     } else if (isObject(value))
       for (const [key, child] of Object.entries(value)) {
@@ -111,8 +132,8 @@ export function takeOutBlock(
       observed,
     });
   }
-  const operations = operationNames(name, instance, lookup);
-  const references = referencesTo(document, name, operations);
+  const known = commandsOf(name, instance, lookup);
+  const references = referencesTo(document, name, known);
   if (references.length > 0)
     throw new ForgeFailure({
       code: "INPUT_CONFLICT",
@@ -128,6 +149,6 @@ export function takeOutBlock(
   }
   return {
     source: source as BlockSource,
-    operationsKnown: operations !== undefined,
+    operationsKnown: known !== undefined,
   };
 }
