@@ -24,7 +24,7 @@ A zero exit without verified MERGED readback at the pin, or an interrupted write
 Reconcile with `gh pr view <n> --json state,mergeCommit,headRefOid`: require MERGED, headRefOid equal to the printed gate head (`result.head`) and a valid `mergeCommit.oid`;
 otherwise the merge is not verified: stop. No automatic retry, admin override, merge queue or branch deletion is requested.
 This destructive, non-idempotent operation declares external process, network and write effects.
-Path or package copies need a human grant for those bytes and effects.
+Path or package copies need their own block id and a human grant for those bytes and effects.
 
 `forge pr state <n> [--since <token>]` reads GitHub through `gh`: PR metadata,
 all and required checks, paged threads, projected remarks, then a final head/state check.
@@ -164,7 +164,7 @@ engine is available to native embeddings through `createCheck`; it is not a seco
 The shared process service enforces `external:process`. The run declaration also names
 `external:write`, `process:write`, `files:read`, `environment:read`, and `check:write`.
 Loaded from its built-in source, the block needs no admission or grants (installing Forge
-is the trust step); a path or package copy needs human admission and grants. The runtime scopes and revokes
+is the trust step); a path or package copy needs its own block id, human admission and grants. The runtime scopes and revokes
 services, owns cancellation, and drains the process tree before returning. The block
 starts no timer, supervisor, cache or persistent process.
 

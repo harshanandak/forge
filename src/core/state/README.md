@@ -60,6 +60,11 @@ checks are tracked separately in forge-1981.
 and `sourceKey` turns that into a stable string without a file path. No namespace, trust record or
 store uses it yet.
 
+Block IDs whose publisher is reserved for Forge (`forge/…`, `forge.tools/…`, `dev.forge/…`) load only
+from the built-in source they name. A folder or package block using one is refused with
+`NAME_RESERVED` at check, add, approval and use, even with an approval stored earlier. It stays listed
+with that reason until removed from settings, and records under its ID are left alone.
+
 | Configured source | Identity                                                              |
 | ----------------- | --------------------------------------------------------------------- |
 | Built-in          | The registered block ID                                               |
