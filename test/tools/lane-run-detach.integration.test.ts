@@ -10,14 +10,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { waitForExit } from "../../src/adapters/process/windows-job.ts";
 import { spawnBudget } from "../spawn-budget.ts";
 import { cliTopologyFixture } from "./cli-topology-fixture.ts";
 import {
   DEFAULT_TIMEOUT_MS,
+  EXIT_CONFIRM_STEP_MS,
   laneRunFixtures,
   OWNED_PROCESS,
   script,
+  UNOWNED_PID_EXIT_TIMEOUT_MS,
 } from "./lane-run-fixture.ts";
+import { ownedRecord } from "./owned-process.ts";
 
 setDefaultTimeout(60_000);
 const {
@@ -179,10 +183,32 @@ test("detach reclaims after parent death even when its polled PID stays alive", 
     expect(readFileSync(inherited, "utf8")).toStartWith(
       `owner-${process.pid}-`,
     );
-    confirmProcessExit(
-      "orphan reclaim despite a live recycled parent PID",
-      probe.pid(),
-    );
+    const pid = probe.pid();
+    if (process.platform === "win32") {
+      const recorded = readFileSync(ownedRecord(f.root, pid), "utf8");
+      const started = /^win32-filetime-v1:([1-9]\d*)$/.exec(recorded)?.[1];
+      if (!started) throw new Error("Missing detached child creation time");
+      const reusedPid = process.pid;
+      const [child, recycled] = await waitForExit(
+        [
+          { pid, started },
+          { pid: reusedPid, started },
+        ],
+        {
+          deadlineMs: UNOWNED_PID_EXIT_TIMEOUT_MS,
+          pollIntervalMs: EXIT_CONFIRM_STEP_MS,
+        },
+      );
+      expect(child?.pid).toBe(pid);
+      expect(child?.state).toMatch(/^(signaled|gone)$/);
+      expect(recycled).toEqual({ pid: reusedPid, state: "gone" });
+      expect(alive(reusedPid)).toBe(true);
+    } else {
+      confirmProcessExit(
+        "orphan reclaim despite a live recycled parent PID",
+        pid,
+      );
+    }
     const log = readdirSync(f.runs).find((name) => name.endsWith(".log"))!;
     expect(readFileSync(join(f.runs, log), "utf8")).toContain(
       '"outcome":"ready"',
