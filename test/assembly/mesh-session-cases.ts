@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { Socket } from "node:net";
-import { duplexPair } from "node:stream";
+import { duplexPair as streamPair } from "node:stream";
 import {
   setImmediate as tick,
   setTimeout as delay,
@@ -67,6 +67,12 @@ for (const tcp of [true, false])
       );
     }
 released = 0;
+function duplexPair() {
+  const [a, b] = streamPair();
+  a.once("close", () => b.push(null));
+  b.once("close", () => a.push(null));
+  return [a, b] as const;
+}
 function raw() {
   const [a, b] = duplexPair();
   return { a, b };

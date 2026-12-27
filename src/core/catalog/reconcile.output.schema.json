@@ -14,6 +14,7 @@
         "properties": {
           "instance": { "type": "string" },
           "blockId": { "type": "string" },
+          "version": { "type": "string" },
           "source": {
             "oneOf": [
               {
@@ -45,6 +46,36 @@
           "missingEffects": {
             "type": "array",
             "items": { "type": "string" }
+          },
+          "admittedBefore": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "digest",
+                "newEffects",
+                "droppedEffects",
+                "keptEffects",
+                "unknown"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "digest": { "type": "string" },
+                "newEffects": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "droppedEffects": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "keptEffects": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "unknown": { "type": "array", "items": { "type": "string" } }
+              }
+            }
           },
           "next": {
             "type": "array",

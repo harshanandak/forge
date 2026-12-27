@@ -307,23 +307,39 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     fault = "deadline";
     const config = join(cwd, ".forge");
     mkdirSync(config, { recursive: true });
-    writeFileSync(
-      join(config, "config.yaml"),
-      `schemaVersion: forge.config/1
+    const cutOffAfterAsking = async (
+      path: string,
+      start: (deadlineMs: number) => ReturnType<typeof run>,
+    ) => {
+      for (let deadlineMs = 300; ; deadlineMs *= 2) {
+        const asked = calls.length;
+        writeFileSync(
+          join(config, "config.yaml"),
+          `schemaVersion: forge.config/1
 blocks:
   cloud:
     source: { builtin: forge/cloud }
     enabled: true
     operationTimeouts:
-      cloud.remote-dump: 300
-      cloud.remote-restore: 300
+      cloud.remote-dump: ${deadlineMs}
+      cloud.remote-restore: ${deadlineMs}
 `,
+        );
+        const result = await start(deadlineMs);
+        expect(result.code).not.toBe(0);
+        if (calls.length === asked) continue;
+        expect(calls.slice(asked)).toEqual([path]);
+        return result;
+      }
+    };
+    let partial = "";
+    const interrupted = await cutOffAfterAsking("/p/a/dump", (deadlineMs) =>
+      dump((partial = `partial-${deadlineMs}`)),
     );
-    const interrupted = await dump("partial");
-    expect(readdirSync(join(cwd, "partial"))).toContain(".incomplete");
+    expect(readdirSync(join(cwd, partial))).toContain(".incomplete");
     expect(interrupted.error.message).toContain("new folder");
     expect(interrupted.error.message).toContain("only read");
-    const stopped = await restore();
+    const stopped = await cutOffAfterAsking("/p/a/status", restore);
     expect(stopped.error.message).toContain("page 0");
     expect(stopped.error.message).toContain(
       'operationTimeouts["cloud.remote-restore"]',

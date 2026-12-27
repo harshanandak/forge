@@ -235,6 +235,7 @@ export async function runCloudReplyRefresherProcess(
     readonly fetch?: CloudFetch;
     readonly socketFactory?: SyncSocketFactoryPort;
     readonly syncTimers?: SyncSocketTimers;
+    readonly onSyncRetry?: (delayMs: number) => void;
     readonly process?: ProcessPort;
     readonly handles?: ForgeHandleStore | Unavailable;
   } = {},
@@ -401,7 +402,10 @@ export async function runCloudReplyRefresherProcess(
           }
         },
         selected: () => true,
-        onLive: (live) => refresher.live(live),
+        onLive: (live, retry) => {
+          if (retry) options.onSyncRetry?.(retry.delayMs);
+          else refresher.live(live);
+        },
         onChanged: (change) => {
           refresher.changed(change.issues);
           const targets = cloudReplyChangedTargets(

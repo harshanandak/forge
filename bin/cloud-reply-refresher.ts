@@ -13,9 +13,13 @@ const CAUSES: Partial<Record<CloudReplyRefresherProcessResult, string>> = {
 };
 
 async function main(): Promise<void> {
-  const result = await runCloudReplyRefresherProcess(process.env).catch(
-    () => "failed" as const,
-  );
+  const result = await runCloudReplyRefresherProcess(process.env, {
+    onSyncRetry: (delayMs) => {
+      process.stderr.write(
+        `cloud-reply-refresher: sync refused, retrying in ${delayMs} ms.\n`,
+      );
+    },
+  }).catch(() => "failed" as const);
   const cause = CAUSES[result];
   if (cause === undefined) return;
   process.stderr.write(`cloud-reply-refresher: stopped because ${cause}.\n`);

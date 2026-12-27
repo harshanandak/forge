@@ -206,6 +206,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     cloud: "${{ steps.diff.outputs.cloud }}",
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
+    packed: "${{ steps.diff.outputs.packed }}",
     main_jobs:
       "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -480,6 +481,7 @@ test("packed CI builds and tests share the event commit", () => {
     "verify-main",
     "verify-macos",
     "verify-packed",
+    "verify-packed-pr",
     "verify-node26",
   ]) {
     const step = checkout(id);
@@ -547,6 +549,7 @@ test("Changes selects Windows coverage for PRs and merge groups", () => {
     cloud: "CLOUD_CHANGED",
     team: "TEAM_CHANGED",
     native: "NATIVE_CHANGED",
+    packed: "PACKED_CHANGED",
   })) {
     assert.equal(
       jobs.changes?.outputs?.[output],
@@ -621,6 +624,8 @@ test("Quick runs structure, lint, format and typecheck", () => {
   }
 }, 1_000);
 
+const packedPrSelected = `github.event_name == 'pull_request' && ${fullScope} && needs.changes.outputs.packed == 'true' && ${outsideQuick}`;
+
 test("Heavy jobs wait for Changes and skip Quick", () => {
   for (const [id, predicate] of Object.entries({
     "pr-title": "github.event_name == 'pull_request'",
@@ -636,7 +641,8 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     assert.equal(jobs[id]?.if, `${predicate} && ${outsideQuick}`, id);
   }
   for (const [id, predicate, needs] of [
-    ["pack", packagesSelected, "changes"],
+    ["pack", `${packagesSelected} || ${packedPrSelected}`, "changes"],
+    ["verify-packed-pr", packedPrSelected, ["changes", "pack"]],
     ["serve-conformance", packagesSelected, ["changes", "pack"]],
     ["verify-packed", packagesSelected, ["changes", "pack"]],
     ["native-packages", packagesSelected, "changes"],
@@ -880,6 +886,14 @@ test("additive PR verification transfers one manifest to both Linux shards witho
   assert.equal(download?.with?.path, "${{ runner.temp }}/pr-source-selection");
 }, 1_000);
 
+test("the pull request packed job runs only the pack smoke on Linux Node 24 against the Pack artifact", () => {
+  const job = jobs["verify-packed-pr"]!;
+  assert.deepEqual(job.strategy?.matrix, {
+    include: [{ os: "ubuntu-latest", node: "24", suite: "pack" }],
+  });
+  assert.deepEqual(job.steps, jobs["verify-packed"]!.steps);
+}, 1_000);
+
 test("CI pins the exact verification matrices and their event policy", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
   assert.deepEqual(jobs.verify?.strategy?.matrix, {
@@ -945,7 +959,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_MACOS VERIFY_PACKED VERIFY_NODE26 NATIVE NATIVE_MACOS NATIVE_PACKAGES COMMENT_GUARD";
+  "CHANGES PR_TITLE STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_MACOS VERIFY_PACKED VERIFY_PACKED_PR VERIFY_NODE26 NATIVE NATIVE_MACOS NATIVE_PACKAGES COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -962,6 +976,7 @@ const fixture = {
   CLOUD_CHANGED: "true",
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
+  PACKED_CHANGED: "false",
   STARTED: "",
 };
 const docs = "CHANGES PR_TITLE STRUCTURE STATIC";
@@ -977,6 +992,7 @@ const full = {
   TIER: "full",
   MAIN_JOBS: "true",
   NATIVE_CHANGED: "true",
+  PACKED_CHANGED: "true",
 };
 const push = { ...full, EVENT: "push", TIER: "main" };
 const nightly = { EVENT: "schedule", DRAFT: "", TIER: "mac", SCOPE: "none" };
@@ -1042,6 +1058,26 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { MAIN_JOBS: "true" },
   ],
   ["native-change PR", `${ready} NATIVE`, { NATIVE_CHANGED: "true" }],
+  [
+    "installed-package PR",
+    `${ready} PACK VERIFY_PACKED_PR`,
+    { PACKED_CHANGED: "true" },
+  ],
+  [
+    "installed-package PR with main jobs",
+    `${ready} PACK VERIFY_PACKED_PR ${mainJobs}`,
+    { PACKED_CHANGED: "true", MAIN_JOBS: "true" },
+  ],
+  [
+    "draft installed-package PR",
+    "CHANGES STRUCTURE",
+    { ...draft, PACKED_CHANGED: "true" },
+  ],
+  [
+    "installed-package merge group",
+    mergeJobs,
+    { ...mergeGroup, PACKED_CHANGED: "true" },
+  ],
   ["Windows-risk PR", `${ready} VERIFY_WINDOWS`, windows],
   ["comment-risk PR", `${ready} VERIFY_WINDOWS COMMENT_GUARD`, comment],
   ["merge group", mergeJobs, mergeGroup],
@@ -1076,6 +1112,7 @@ const conditionInputs: Record<string, string> = {
   "needs.changes.outputs.windows": "WINDOWS_CHANGED",
   "needs.changes.outputs.comment_guard": "GUARD_CHANGED",
   "needs.changes.outputs.native": "NATIVE_CHANGED",
+  "needs.changes.outputs.packed": "PACKED_CHANGED",
 };
 function selects(condition: string, env: Record<string, string>) {
   return condition.split(" || ").some((option) =>
@@ -1217,7 +1254,12 @@ test("CI Gate accepts only skipped native packaging for native PRs and rejects n
   }
 }, 10_000);
 
-for (const flag of ["WINDOWS_CHANGED", "GUARD_CHANGED", "NATIVE_CHANGED"]) {
+for (const flag of [
+  "WINDOWS_CHANGED",
+  "GUARD_CHANGED",
+  "NATIVE_CHANGED",
+  "PACKED_CHANGED",
+]) {
   test(`CI Gate rejects a malformed ${flag}`, () => {
     for (const [, passed, env] of expectedJobs) {
       for (const value of ["", "False", "0"]) {
