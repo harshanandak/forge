@@ -3,6 +3,7 @@ import { spyOn } from "bun:test";
 import {
   admitSource,
   currentState,
+  projectSource,
   imageDigests,
   importDispositions,
   pagesOf,
@@ -556,5 +557,30 @@ test("all declared work families have an explicit import or acknowledged local d
         "local runtime state; retained in the pre-cutover snapshot; never imported as live approvals",
     };
     expect(rows).toContainEqual(expected);
+  }
+});
+
+test("projection scans admitted work records once and keeps verified numbering floors", () => {
+  const source = f.source(4, true);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const reads = spyOn(source.db, "all");
+  try {
+    const projected = projectSource(
+      source.db,
+      scratch,
+      source.manifest,
+      limits,
+    );
+    expect(
+      reads.mock.calls.filter(([sql]) =>
+        sql.startsWith("SELECT namespace,key,body FROM state_records"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      new Map(projected.numberFloors).get("allocation:issue:work-"),
+    ).toEqual({ prefix: "issue:work-", number: 12000 });
+  } finally {
+    reads.mockRestore();
   }
 });

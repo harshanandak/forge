@@ -42,9 +42,8 @@ import {
   type V3ImportBundle,
 } from "../cloud/src/v3-import.ts";
 import {
-  currentState,
+  projectSource,
   digest,
-  importFloorBaseline,
   isolatedBackup,
   migrateVerifiedCopy,
   migrationPrefix,
@@ -535,7 +534,11 @@ export async function loadProjection(options: {
     }
     source.exec("BEGIN");
     new StateOwner(scratch, clock).initialize();
-    const projected = currentState(source, scratch, manifest, limits);
+    const {
+      summary: projected,
+      retained,
+      numberFloors,
+    } = projectSource(source, scratch, manifest, limits);
     const liveLeases = (projected.leftBehind.report as { liveLeases: number })
       .liveLeases;
     if (liveLeases > 0 && !measureOnly)
@@ -554,7 +557,7 @@ export async function loadProjection(options: {
     let linkPayload = 0;
     let closedReceipts = 0;
     const explicitPrefixes = new Set<string>();
-    for (const record of workRecords(source)) {
+    for (const record of retained ?? workRecords(source)) {
       const family = record.key.split(":")[0]!;
       if (family === "issue") {
         const match = /^issue:work-([1-9][0-9]*)$/.exec(record.key);
@@ -637,13 +640,10 @@ export async function loadProjection(options: {
     }
     if (explicitPrefixes.size > 1)
       invalid("mixed issue prefixes cannot be imported");
-    const floors = [
-      ...importFloorBaseline(source, manifest.eventHighWaterMark),
-    ];
     let issueFloor = 0;
     const commentFloors = new Map<number, number>();
     const linkFloors = new Map<number, number>();
-    for (const [key, entry] of floors) {
+    for (const [key, entry] of numberFloors) {
       if (key === "allocation:issue:work-") {
         issueFloor = floorNumber(entry.number);
       } else {

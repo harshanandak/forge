@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { canonicalJson } from "../../src/core/config/pointer.ts";
+import { sourceManifest } from "../../tools/import-source.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import { limitsFrom } from "../../cloud/src/dump.ts";
@@ -214,8 +216,14 @@ async function converted(source: { backup: string; manifest: string }) {
   return convertV3({ ...source, acknowledgeLeftBehind });
 }
 
-async function imported(source: { backup: string; manifest: string }) {
-  const { bundle } = await converted(source);
+async function imported(
+  source: { backup: string; manifest: string },
+  acknowledgment?: string,
+) {
+  const { bundle } =
+    acknowledgment === undefined
+      ? await converted(source)
+      : await convertV3({ ...source, acknowledgeLeftBehind: acknowledgment });
   const host = guardFixture(
     { FORGE_CLOUD_PROJECT: "a", FORGE_CLOUD_ID_PREFIX: "forge" },
     { key: newKey() },
@@ -470,7 +478,17 @@ test("a synthetic project of 12,507 work records gives its full report", async (
   }
   for (const name of ["transcriptBytes", "snapshotBytes", "directoryBytes"])
     expect(limitOf(report.limits, name).measured).not.toBe("unknown");
-  const { result } = await imported(source);
+  const acknowledgment = createHash("sha256")
+    .update(
+      canonicalJson({
+        format: "forge-current-left-behind/1",
+        source: sourceManifest(source.manifest),
+        records: report.leftBehind,
+        liveLeases: report.liveLeases,
+      }),
+    )
+    .digest("hex");
+  const { result } = await imported(source, acknowledgment);
   expect(limitOf(report.limits, "portableObjectBytes").measured).toBe(
     result.portable.byteLength,
   );
