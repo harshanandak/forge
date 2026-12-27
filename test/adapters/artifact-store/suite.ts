@@ -50,6 +50,16 @@ export function conformance(factory: () => Fixture) {
     },
   );
   scenario(
+    "a reader cannot mutate the stored bytes",
+    async ({ store }, key) => {
+      const opts = options();
+      await store.put(key, data, opts);
+      const { body } = await store.get(key, opts);
+      body.fill(0);
+      expect((await store.get(key, opts)).body).toEqual(data);
+    },
+  );
+  scenario(
     "Windows and Linux paths and bad keys touch nothing",
     async ({ store, names }, key) => {
       for (const invalid of [

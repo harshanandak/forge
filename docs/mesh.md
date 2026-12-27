@@ -1,0 +1,42 @@
+# Ask another device for its status
+
+One of your devices can ask another whether it is up, which Forge build it
+runs and how loaded it is. They talk directly, with no cloud. The commands
+work in any folder.
+
+## Name this device
+
+`forge mesh key --name desk --role hub` makes the key the first time and shows
+the name, role, public key and a `trustCommand` for your other devices. Later,
+`forge mesh key` shows them again. The role is `worker` unless you give one.
+
+## Listen
+
+`forge mesh listen --port 4820` answers the devices you trust until you press
+Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only. After
+you trust another device, stop it and start it again.
+
+## Two devices over SSH
+
+The laptop asks; the desk answers. The laptop must already reach the desk with
+this check, which prints nothing and asks nothing:
+`ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes me@desk.example true`.
+Forge ignores `~/.ssh/config`, so use a real host name or address.
+
+1. Desk: `forge mesh key --name desk --role hub`
+2. Laptop: `forge mesh key --name laptop --role worker`
+3. Desk: run the laptop's `trustCommand` in a terminal, then type the
+   confirmation it shows. An agent cannot do this.
+4. Laptop: run the desk's `trustCommand` with the route added:
+   `forge mesh trust desk --role hub --key <key> --ssh me@desk.example --port 4820`
+5. Desk: `forge mesh listen --port 4820`
+6. Laptop: `forge mesh status desk --json`
+
+`--ssh-port` and `--known-hosts` change the SSH port and the known hosts file.
+`--lan` and `--tailscale` only work if something on the other device forwards
+that port to 127.0.0.1. Forge keeps an existing entry unless you add
+`--replace`.
+
+If the other device cannot be reached, the error lists the routes tried.
+`PEER_IDENTITY_MISMATCH` means another key answered: compare both keys.
+`AUTH_FORBIDDEN` means the other device does not trust this one.

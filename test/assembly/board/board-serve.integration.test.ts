@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -80,7 +81,40 @@ function fixture() {
   return { root, token, env, argv };
 }
 
+function authorityDiagnostic(root: string, lines: string[]): string[] {
+  const phase = lines.findLast((line) =>
+    line.includes(" project authority BEGIN "),
+  );
+  const start = phase?.match(/ BEGIN start (\d+)$/);
+  if (!start) return [];
+  const elapsed = Date.now() - Number(start[1]);
+  const label = `project authority BEGIN pending for ${elapsed} ms`;
+  try {
+    const probe = new Database(join(root, ".forge/authority.lock"), {
+      readwrite: true,
+      create: false,
+    });
+    try {
+      probe.run("PRAGMA busy_timeout=0");
+      probe.run("BEGIN IMMEDIATE");
+      return [label + " - free at probe"];
+    } finally {
+      probe.close();
+    }
+  } catch (error) {
+    return [
+      label +
+        (error instanceof Error &&
+        "code" in error &&
+        error.code === "SQLITE_BUSY"
+          ? " - busy at probe"
+          : " - probe unavailable"),
+    ];
+  }
+}
+
 interface BoardTraceContext {
+  readonly root: string;
   serverOutput(): string;
   readonly clientEvents: string[];
 }
@@ -159,7 +193,7 @@ async function withBoard(
     ).toMatch(/^http:\/\//);
     try {
       await boardTrace.run(
-        { serverOutput: () => output, clientEvents: [] },
+        { root, serverOutput: () => output, clientEvents: [] },
         () => run(ready!.result!.origin, setup),
       );
     } catch (cause) {
@@ -214,6 +248,7 @@ async function wire(
       const details = ctx
         ? [
             ...ctx.clientEvents,
+            ...authorityDiagnostic(ctx.root, afterLines),
             ...(afterLines.length > 0
               ? afterLines
               : ["No Board timing markers"]),
@@ -1745,5 +1780,34 @@ test(
       preload,
     );
   },
+  timeout,
+);
+
+test(
+  "a held project authority reports a pending BEGIN and contention at timeout",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const holder = new Database(join(root, ".forge/authority.lock"));
+        try {
+          holder.run("BEGIN IMMEDIATE");
+          await expect(
+            postMessage(origin, token, { channel: "ops", text: "posted" }),
+          ).rejects.toThrow(
+            /project authority BEGIN pending for \d+ ms - busy at probe/,
+          );
+        } finally {
+          holder.close();
+        }
+        expect(
+          authorityDiagnostic(root, [
+            "BOARD_TIMING 1 project authority BEGIN start 1",
+          ])[0],
+        ).toContain("free at probe");
+      },
+      [],
+      "SIGTERM",
+      () => {},
+    ),
   timeout,
 );

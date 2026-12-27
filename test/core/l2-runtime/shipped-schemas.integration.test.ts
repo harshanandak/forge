@@ -210,12 +210,12 @@ test.each(names)(
       packedBuilt,
       recorded,
     );
-    expect(reads).toEqual(["block.json", checked.manifest.entry]);
+    expect(reads).toEqual(["block.json", checked.manifest.entry!]);
     expect(loaded.shipped).toBe(true);
     expect(loaded.digest).toBe(checked.digest);
     expect(loaded.manifest).toEqual(checked.manifest);
-    expect(loaded.text(checked.manifest.entry)).toBe(
-      checked.text(checked.manifest.entry),
+    expect(loaded.text(checked.manifest.entry!)).toBe(
+      checked.text(checked.manifest.entry!),
     );
     const { operations, configSchema } = checked.manifest;
     const paths = Object.values(operations).flatMap((op) => [
@@ -240,7 +240,7 @@ test("a missing entry file is still refused when packed metadata exists", () => 
   const packedPath = join(blocks, "packed.json");
   writeFileSync(packedPath, JSON.stringify(packed));
   const map = readPackedBlocks(pathToFileURL(packedPath));
-  rmSync(join(folder, manifest.entry));
+  rmSync(join(folder, manifest.entry!));
   expect(() =>
     captureShippedBlock(folder, blockCapture, undefined, map, new Set(digests)),
   ).toThrow();
@@ -256,7 +256,7 @@ test("a modified entry file falls back to full capture from disk", () => {
   writeFileSync(packedPath, JSON.stringify(packed));
   const map = readPackedBlocks(pathToFileURL(packedPath));
   const entry = map.get(folder)!;
-  const entryPath = join(folder, manifest.entry);
+  const entryPath = join(folder, manifest.entry!);
   writeFileSync(entryPath, readFileSync(entryPath, "utf8") + "\n");
   expect(
     capturePackedBlock(folder, entry, blockCapture, undefined, checked),
@@ -363,7 +363,7 @@ test("packed metadata that exhausts the byte budget falls back to the intact dis
   const manifestBytes = readFileSync(
     join(folder, "forge.block.json"),
   ).byteLength;
-  const entryBytes = readFileSync(join(folder, manifest.entry)).byteLength;
+  const entryBytes = readFileSync(join(folder, manifest.entry!)).byteLength;
   const packedBytes = Object.values(valid.files).reduce(
     (sum, text) => sum + Buffer.byteLength(text),
     0,

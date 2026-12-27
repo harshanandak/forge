@@ -35,8 +35,11 @@ export interface FetchedArtifact extends Inspected {
   readonly size: number;
 }
 
-const fail = (code: string, what: string): never =>
-  refuse(code, `${what} Nothing was stored.`);
+const fail = (
+  code: string,
+  what: string,
+  left = "Nothing was stored.",
+): never => refuse(code, `${what} ${left}`);
 
 async function download(asked: ArtifactFetch, signal: AbortSignal) {
   const { maxBytes = ARTIFACT_BYTES } = asked;
@@ -96,6 +99,7 @@ export async function fetchArtifact(
   const { store, digest, timeoutMs = DOWNLOAD_MS } = asked;
   const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const key = randomUUID();
+  let left: string | undefined;
   try {
     const body = await download(asked, limit);
     const inspected = await asked.refuseSecrets(body, () =>
@@ -109,17 +113,19 @@ export async function fetchArtifact(
     const { size } = await store
       .put(key, body, options)
       .catch(async (error) => {
-        await store.delete(key).catch(() => false);
+        await store.delete(key).catch(() => {
+          left = `An unused copy may remain on this device under the key ${key}.`;
+        });
         throw error;
       });
     return { key, digest, size, ...inspected };
   } catch (error) {
     if (signal.aborted)
-      fail("INVOCATION_CANCELLED", "The download was cancelled.");
+      fail("INVOCATION_CANCELLED", "The download was cancelled.", left);
     if (limit.aborted)
-      fail("INVOCATION_TIMEOUT", "The download took too long.");
+      fail("INVOCATION_TIMEOUT", "The download took too long.", left);
     if (error instanceof BlobError)
-      fail("UNAVAILABLE", "This device could not store the artifact.");
+      fail("UNAVAILABLE", "This device could not store the artifact.", left);
     throw error;
   }
 }
