@@ -30,7 +30,7 @@ export interface MeshAnswer extends Identity {
   lookup(nodeId: string): Peer | undefined;
   handle(
     request: Uint8Array,
-    peer: Readonly<{ nodeId: string; role: Peer["role"] }>,
+    peer: Readonly<Peer & { nodeId: string }>,
     signal: AbortSignal,
   ): Uint8Array | Promise<Uint8Array>;
 }
@@ -252,7 +252,8 @@ function verifyCaller(
   );
   const signature = message.subarray(0, signatureBytes);
   if (!verify(null, claim, pinned.publicKey, signature)) throw error;
-  return Object.freeze({ nodeId, role: pinned.role });
+  const { role, publicKey } = pinned;
+  return Object.freeze({ nodeId, role, publicKey });
 }
 
 export async function acceptMeshExchange(
