@@ -11,11 +11,11 @@
     "skipped": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "IDs too large to list on this page."
+      "description": "IDs too large to list."
     },
     "truncated": {
       "type": "boolean",
-      "description": "More items matched than were returned; pass next as after with the same filters to continue."
+      "description": "More items matched; pass next as after with the same filters."
     }
   },
   "required": ["items", "truncated"],
