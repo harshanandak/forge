@@ -113,6 +113,19 @@ test("a block file that leaves its folder, is too large or sits under a file is 
     expect(JSON.stringify(refusals)).not.toContain(SECRET);
   }));
 
+test("a block at the project root or outside the project never shows a full path", () =>
+  project((root, block) => {
+    writeFileSync(join(block, "entry"), SECRET);
+    for (const [from, shown] of [
+      [block, "./entry"],
+      [join(root, ".forge"), "mine/entry"],
+    ] as const) {
+      const files = projectCapture(from).open(block).value;
+      const { message } = refusalOf(() => files.read("entry", 3));
+      expect(message).toStartWith(`Block file "${shown}" is too large`);
+    }
+  }));
+
 test("a block file that changes while it is read is named with what to check", () =>
   project((_root, block) => {
     writeFileSync(join(block, "entry"), "one");

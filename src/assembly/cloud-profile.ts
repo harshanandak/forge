@@ -123,6 +123,7 @@ export interface CredentialStore {
   removeByIdentity(
     identity: string,
     usedElsewhere?: OriginTest,
+    checkActive?: () => void,
   ): Promise<string | undefined>;
 }
 
@@ -1089,41 +1090,54 @@ export function credentialStore(
         removal.checkActive,
       );
     },
-    async removeByIdentity(identity, usedElsewhere = () => false) {
-      return underLock("removed", async () => {
-        const previous = files.read(CREDENTIAL_FILE);
-        if (previous === undefined) return undefined;
-        const { entries: saved, aside } = splitAside(parseFile(previous));
-        const names = Object.keys(saved).filter(
-          (name) =>
-            saved[name]?.identity === identity &&
-            !usedElsewhere(saved[name].origin),
-        );
-        if (names.length === 0) return undefined;
-        const tokenId = saved[names[0]!]!.id;
-        const origins = new Set(names.map((name) => saved[name]!.origin));
-        const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
-        const removedHandles = [
-          ...names.map((name) =>
-            credentialTokenHandle(saved[name]!.token, saved[name]!.id),
-          ),
-          ...(projectsText === undefined
-            ? []
-            : Object.values(splitAside(parseProjectFile(projectsText)).entries)
-                .filter((entry) => origins.has(entry.origin))
-                .map((entry) => credentialTokenHandle(entry.token, entry.id))),
-        ].filter((handle): handle is string => handle !== undefined);
-        for (const name of names) delete saved[name];
-        const dropped = dropProjects(origins);
-        try {
-          persist(previous, saved, aside);
-        } catch (error) {
-          restoreProjects(dropped);
-          throw error;
-        }
-        await bestEffortCleanup(removedHandles, names);
-        return tokenId;
-      });
+    async removeByIdentity(
+      identity,
+      usedElsewhere = () => false,
+      checkActive?: () => void,
+    ) {
+      return underLock(
+        "removed",
+        async () => {
+          const previous = files.read(CREDENTIAL_FILE);
+          if (previous === undefined) return undefined;
+          const { entries: saved, aside } = splitAside(parseFile(previous));
+          const names = Object.keys(saved).filter(
+            (name) =>
+              saved[name]?.identity === identity &&
+              !usedElsewhere(saved[name].origin),
+          );
+          if (names.length === 0) return undefined;
+          const tokenId = saved[names[0]!]!.id;
+          const origins = new Set(names.map((name) => saved[name]!.origin));
+          const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+          const removedHandles = [
+            ...names.map((name) =>
+              credentialTokenHandle(saved[name]!.token, saved[name]!.id),
+            ),
+            ...(projectsText === undefined
+              ? []
+              : Object.values(
+                  splitAside(parseProjectFile(projectsText)).entries,
+                )
+                  .filter((entry) => origins.has(entry.origin))
+                  .map((entry) =>
+                    credentialTokenHandle(entry.token, entry.id),
+                  )),
+          ].filter((handle): handle is string => handle !== undefined);
+          for (const name of names) delete saved[name];
+          checkActive?.();
+          const dropped = dropProjects(origins);
+          try {
+            persist(previous, saved, aside);
+          } catch (error) {
+            restoreProjects(dropped);
+            throw error;
+          }
+          await bestEffortCleanup(removedHandles, names);
+          return tokenId;
+        },
+        checkActive,
+      );
     },
   };
 

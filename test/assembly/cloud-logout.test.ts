@@ -381,27 +381,30 @@ test.each(["login", "logout"] as const)(
   },
 );
 
-test("logout cancelled while waiting for the credential lock changes neither file", async () => {
-  const sb = sandbox();
-  try {
-    await store(sb).save(entry(now));
-    bind(sb);
-    const credentials = read(sb.credentials);
-    const binding = read(sb.binding);
-    const abort = new AbortController();
-    const held = openCloudFiles(sb.home).lock();
-    const result = serviceFor(sb, { signal: abort.signal }).logout({});
-    abort.abort();
-    held.release();
-    await expect(result).rejects.toMatchObject({
-      error: { code: "INVOCATION_CANCELLED" },
-    });
-    expect(read(sb.credentials)).toBe(credentials);
-    expect(read(sb.binding)).toBe(binding);
-  } finally {
-    sb.close();
-  }
-});
+test.each(["bound", "unbound"])(
+  "logout cancelled while waiting for the credential lock changes neither file: %s",
+  async (state) => {
+    const sb = sandbox();
+    try {
+      await store(sb).save(entry(now));
+      if (state === "bound") bind(sb);
+      const credentials = read(sb.credentials);
+      const binding = read(sb.binding);
+      const abort = new AbortController();
+      const held = openCloudFiles(sb.home).lock();
+      const result = serviceFor(sb, { signal: abort.signal }).logout({});
+      abort.abort();
+      held.release();
+      await expect(result).rejects.toMatchObject({
+        error: { code: "INVOCATION_CANCELLED" },
+      });
+      expect(read(sb.credentials)).toBe(credentials);
+      expect(read(sb.binding)).toBe(binding);
+    } finally {
+      sb.close();
+    }
+  },
+);
 
 test.each(["binding change", "cancellation"] as const)(
   "logout restores its credential when %s interrupts binding removal",

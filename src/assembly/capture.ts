@@ -1,6 +1,14 @@
 ﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { PACKAGE_NAME, reservedPublisherRefusal } from "../contract/naming.ts";
@@ -52,7 +60,11 @@ export function projectCapture(project: string): FileCapturePort {
       const inside = [project, realpathSync(project)]
         .map((root) => relative(root, folder))
         .find((path) => !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path));
-      return blockCapture.open(folder, shipped, inside || folder);
+      return blockCapture.open(
+        folder,
+        shipped,
+        inside === undefined ? basename(folder) : inside || ".",
+      );
     },
   };
 }

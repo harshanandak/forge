@@ -1776,9 +1776,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         const usedElsewhere = (origin: string, bound?: string) =>
           heldElsewhere(deps, origin, bound) ||
           usedByOtherCheckout(files, deps.root, { origin, identity });
+        const checkActive = (): void => {
+          if (deps.signal.aborted) throw cancelled();
+        };
         if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(identity, (origin) =>
-            usedElsewhere(origin),
+          const tokenId = await store.removeByIdentity(
+            identity,
+            (origin) => usedElsewhere(origin),
+            checkActive,
           );
           return {
             status: "not-connected",
@@ -1787,9 +1792,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           };
         }
         const { binding, bytes } = snapshot;
-        const checkActive = (): void => {
-          if (deps.signal.aborted) throw cancelled();
-        };
         const step = (tokenId: string | undefined, run: () => void): void => {
           try {
             run();

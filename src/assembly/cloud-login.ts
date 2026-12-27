@@ -586,6 +586,7 @@ async function logout(
             deps,
             cloudCredentialStoreFor(openCloudFiles(home, deps.security), deps),
             manifest.id,
+            checkActive,
           );
     return {
       status: "not-bound",
@@ -634,11 +635,13 @@ async function forgetSavedLogins(
   deps: CloudLoginDeps,
   store: CredentialStore,
   identity: string,
+  checkActive: () => void,
 ): Promise<string | undefined> {
   if (store.associations(identity).length === 0) return undefined;
   return store.removeByIdentity(
     identity,
     () => readRemovableBinding(deps.root) !== undefined,
+    checkActive,
   );
 }
 
