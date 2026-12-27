@@ -799,6 +799,9 @@ const STOPPED_REFUSAL = "The restored project is stopped";
 const LOGIN_REFUSAL = "Login is not available for this project";
 const MEMBER_CACHE_LIMIT = 4096;
 const MEMBER_RECHECK_MS = 60_000;
+export const ORG_BIND_ROUTE = "org/bind";
+const ORG_BIND_BODY_BYTES = 1024;
+const ORG_BIND_FIELDS = ["createSlug", "orgId", "expectedGeneration"];
 export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "devices",
   "revoke",
@@ -815,6 +818,7 @@ export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
   "provision",
   "hold",
   "publisher",
+  ORG_BIND_ROUTE,
 ]);
 
 type RuntimeSocketState = DurableState & {
@@ -1932,6 +1936,16 @@ export class Project {
 
   #hasTokenApprover(): boolean {
     return this.#storage.sql.exec(TOKEN_APPROVER_PROBE).toArray().length === 1;
+  }
+
+  async #organization(project: string) {
+    try {
+      const org = await this.#directory().projectOrg?.(project);
+      if (org === undefined) return { state: "unavailable" };
+      return org === null ? { state: "unbound" } : { state: "bound", ...org };
+    } catch {
+      return { state: "unavailable" };
+    }
   }
 
   async #isProvisioned(): Promise<boolean> {
@@ -3512,6 +3526,24 @@ export class Project {
           );
         }
       }
+      if (request.method === "POST" && subroute === ORG_BIND_ROUTE) {
+        if (!this.#hasV3Root() && !(await this.#isProvisioned()))
+          throw fail("NOT_FOUND", "No such project on this server");
+        const input = object(await bounded(request, ORG_BIND_BODY_BYTES));
+        if (Object.keys(input).some((key) => !ORG_BIND_FIELDS.includes(key)))
+          throw fail(
+            "INPUT_INVALID",
+            "Expected createSlug or orgId, and expectedGeneration",
+          );
+        const value = await this.#directory().assignFirstOrg?.({
+          expectedGeneration: input.expectedGeneration,
+          createSlug: input.createSlug,
+          orgId: input.orgId,
+          project: segments[2],
+        });
+        if (value === undefined) throw unavailable();
+        return Response.json({ ok: true, value });
+      }
       if (request.method === "POST" && subroute === "invites/revoke") {
         const project = segments[2]!;
         const admin = await this.#memberAdmin(request, project);
@@ -3601,6 +3633,7 @@ export class Project {
               ...(this.#selection.reason === undefined
                 ? {}
                 : { selectionReason: this.#selection.reason }),
+              organization: await this.#organization(segments[2]!),
             },
           });
         try {
@@ -3612,7 +3645,11 @@ export class Project {
             throw new Error("Missing dump tables");
           return Response.json({
             ok: true,
-            value: { initialized, dump: dumpUsage(db, this.#limits, true) },
+            value: {
+              initialized,
+              dump: dumpUsage(db, this.#limits, true),
+              organization: await this.#organization(segments[2]!),
+            },
           });
         } catch (error) {
           const refusal = storageFailure(error);

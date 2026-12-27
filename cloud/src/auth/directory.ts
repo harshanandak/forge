@@ -319,6 +319,19 @@ const boundOrg = (db: SqlDatabase, project: string): ProjectOrg | undefined => {
   };
 };
 
+export function projectOrg(
+  db: SqlDatabase,
+  project: string,
+): ProjectOrg | null {
+  if (countsMoves(db)) return boundOrg(db, project) ?? null;
+  const uncounted = db.get(
+    `SELECT project FROM ${ORG_PROJECTS} WHERE project=?`,
+    [project],
+  );
+  if (uncounted === undefined) return null;
+  throw failure("UNAVAILABLE", "The member directory is not upgraded");
+}
+
 export function assignFirstOrg(
   db: SqlDatabase,
   request: FirstOrgRequest,
@@ -724,6 +737,8 @@ export const DIRECTORY_BINDING = "DIRECTORY";
 
 export interface DirectoryPort {
   projectZone?(project: string): Promise<ProjectZone>;
+  projectOrg?(project: string): Promise<ProjectOrg | null>;
+  assignFirstOrg?(request: FirstOrgRequest): Promise<FirstOrgAssignment>;
   mintInvite(
     project: string,
     role: MemberRole,
@@ -771,6 +786,13 @@ export interface DirectoryPort {
   ): Promise<{ approver: string }>;
 }
 
+const PASSED_REFUSALS: readonly unknown[] = ["AUTH_FORBIDDEN", "NOT_FOUND"];
+export const ORG_REFUSALS: Readonly<Record<string, number>> = {
+  INPUT_INVALID: 400,
+  NOT_FOUND: 404,
+  INPUT_CONFLICT: 409,
+};
+
 const unavailable = (): ForgeFailure =>
   new ForgeFailure({
     code: "UNAVAILABLE",
@@ -783,6 +805,7 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
     path: string,
     method: "GET" | "POST",
     body?: unknown,
+    passed = PASSED_REFUSALS,
   ): Promise<unknown> {
     const stub = namespace.get(namespace.idFromName(DIRECTORY_NAME));
     const response = await stub.fetch(
@@ -805,7 +828,7 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
       | undefined;
     if (envelope?.ok !== true) {
       const error = envelope?.error;
-      if (error?.code === "AUTH_FORBIDDEN" || error?.code === "NOT_FOUND")
+      if (typeof error?.code === "string" && passed.includes(error.code))
         throw failure(
           error.code,
           typeof error.message === "string"
@@ -909,6 +932,18 @@ export function durableDirectory(namespace: DirectoryNamespace): DirectoryPort {
         withQuery("/project-zone", { project }),
         "GET",
       ) as Promise<ProjectZone>,
+    projectOrg: (project) =>
+      call(
+        withQuery("/project-org", { project }),
+        "GET",
+      ) as Promise<ProjectOrg | null>,
+    assignFirstOrg: (request) =>
+      call(
+        "/project-org",
+        "POST",
+        request,
+        Object.keys(ORG_REFUSALS),
+      ) as Promise<FirstOrgAssignment>,
     mintInvite: async (project, role, ttlMs, actorApprover) =>
       (await call("/invites", "POST", {
         project,
