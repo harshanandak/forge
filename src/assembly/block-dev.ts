@@ -5,7 +5,7 @@ import {
 } from "../adapters/fs/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
-import { ForgeFailure } from "../contract/failure.ts";
+import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
   captureInstalledBlock,
   type CapturedBlock,
@@ -99,6 +99,7 @@ async function runOperation(
   const declaration = captured.manifest.operations[op];
   if (declaration === undefined)
     refuse("UNKNOWN_COMMAND", `Block does not declare operation "${op}"`);
+  if (declaration.foregroundOnly) throw new ForgeFailure(foregroundRequired);
   if (declaration.effects.length > 0)
     refuse(
       "GRANT_REQUIRED",
