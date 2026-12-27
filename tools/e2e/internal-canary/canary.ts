@@ -291,6 +291,7 @@ async function run(options: Options) {
   const full = /^[0-9a-f]{40} [0-9a-f]{64}$/i.test(given);
   must(full, "Give the full --commit and --expect-sha256.");
   must(!!(forge && tarball && out), "Give --forge, --tarball and --out.");
+  must(fs.existsSync(tarball), "The tarball does not exist.");
   if (/[\\/]/.test(forge)) options.forge = resolve(forge);
   const parent = fs.realpathSync.native(options["work-dir"] ?? tmpdir());
   const { HOME, USERPROFILE, FORGE_DEVICE_ROOT } = process.env;
@@ -341,6 +342,9 @@ if (import.meta.main)
     console.log(status);
     process.exitCode = EXIT[status];
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Stopped.");
+    const { cause, message } = Object(error) as Error;
+    const code = field(error, "code");
+    const reason = typeof code === "string" ? code : "unknown error";
+    console.error(cause === "FAIL" ? message : `Could not finish: ${reason}.`);
     process.exitCode = 2;
   }

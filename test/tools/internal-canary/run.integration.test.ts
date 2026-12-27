@@ -26,12 +26,12 @@ const tarball = join(folder, "build.tgz");
 writeFileSync(tarball, "not the approved build");
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
-function start(out: string, workDir: string) {
+function start(out: string, workDir: string, build = tarball) {
   const node = Bun.which("node");
   if (node === null) throw new Error("node is not on PATH");
   const options = {
     forge: "forge",
-    tarball,
+    tarball: build,
     "expect-sha256": "0".repeat(64),
     commit: "a".repeat(40),
     machine: "test machine",
@@ -99,6 +99,27 @@ test(
     expect(result.stderr).toContain("real Forge device folder");
     expect(existsSync(out)).toBe(false);
     expect(readdirSync(device)).toEqual([]);
+  },
+  TIMEOUT,
+);
+
+test(
+  "a run that cannot start or save its result names no folder",
+  () => {
+    const work = join(folder, "work-errors");
+    mkdirSync(work);
+    const missing = join(folder, "missing");
+    for (const [result, reason] of [
+      [start(join(folder, "a.json"), work, missing), "tarball does not exist"],
+      [start(join(folder, "b.json"), missing), "ENOENT"],
+      [start(join(missing, "c.json"), work), "ENOENT"],
+    ] as const) {
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(reason);
+      expect(result.stderr).not.toContain("canary-test-");
+      expect(result.stderr).not.toContain("forge-canary-");
+    }
+    expect(readdirSync(work)).toEqual([]);
   },
   TIMEOUT,
 );
