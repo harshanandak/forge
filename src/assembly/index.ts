@@ -58,7 +58,12 @@ import type * as ReportDebug from "./report-debug.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
-import { TrustStore, refuse, type TrustRecord } from "../core/trust/index.ts";
+import {
+  TRUST_NAMESPACE,
+  TrustStore,
+  refuse,
+  type TrustRecord,
+} from "../core/trust/index.ts";
 import {
   escapeDisplayText,
   quoteDisplayText,
@@ -370,7 +375,6 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   if (expiresAt - now <= 2 * advisoryMs) return "claim lease is too short";
 }
 
-const TRUST_NAMESPACE = "forge/core-trust";
 const APPROVALS_NAMESPACE = "forge/core-approvals";
 const DEVICE_MEMORY: BlockInstance = {
   source: { builtin: "forge/memory" },
@@ -5191,6 +5195,7 @@ async function assemble(
                     ),
                     project: readProjectManifest(manifestRoot)?.id,
                     state: deviceState,
+                    running: { root, block: current.blocks.get(instance)! },
                     connect: options.connectDevice,
                     openFiles: () => providers.openFiles(scope),
                   });

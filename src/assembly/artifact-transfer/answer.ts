@@ -1,3 +1,4 @@
+import type { KeyObject } from "node:crypto";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import {
   ARTIFACT_BYTES,
@@ -15,9 +16,13 @@ export interface OfferedArtifact {
   readonly store: Pick<ArtifactStore, "get">;
   readonly key: string;
 }
+export interface VerifiedDevice {
+  readonly nodeId: string;
+  readonly publicKey: KeyObject;
+}
 export type OfferLookup = (
   asked: ArtifactRequest,
-  nodeId: string,
+  device: VerifiedDevice,
   signal: AbortSignal,
 ) => Promise<OfferedArtifact | undefined>;
 
@@ -26,7 +31,7 @@ export function answerArtifactRequests(
   timeoutMs: number = ANSWER_MS,
 ): (
   request: Uint8Array,
-  peer: Readonly<{ nodeId: string }>,
+  device: VerifiedDevice,
   signal: AbortSignal,
 ) => Promise<Uint8Array> {
   const open = new Set<{ readonly caller: string }>();
@@ -35,11 +40,11 @@ export function answerArtifactRequests(
   async function answer(
     asked: ArtifactRequest,
     position: number,
-    caller: string,
+    device: VerifiedDevice,
     signal: AbortSignal,
   ): Promise<Uint8Array> {
     signal.throwIfAborted();
-    const found = await offered(asked, caller, signal);
+    const found = await offered(asked, device, signal);
     if (!found) return writeRefusal("not-offered");
     const expectedDigest = asked.digest;
     const options = { maxBytes: ARTIFACT_BYTES, expectedDigest, signal };
@@ -50,9 +55,10 @@ export function answerArtifactRequests(
     return writePiece(expectedDigest, body, position);
   }
 
-  return async (request, { nodeId: caller }, signal) => {
+  return async (request, device, signal) => {
     const read = readRequest(request);
     if (!read) throw new Error("Invalid artifact request");
+    const { nodeId: caller } = device;
     const mine = [...open].filter((each) => each.caller === caller);
     if (open.size >= OPEN_REQUESTS || mine.length >= OPEN_PER_CALLER)
       return writeRefusal("busy");
@@ -60,7 +66,7 @@ export function answerArtifactRequests(
     open.add(slot);
     const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     const turn = previous.then(() =>
-      answer(read.asked, read.position, caller, limit),
+      answer(read.asked, read.position, device, limit),
     );
     previous = turn.then(
       () => undefined,

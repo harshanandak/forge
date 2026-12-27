@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   answerArtifactRequests,
   type OfferLookup,
@@ -24,7 +24,8 @@ const asked = {
   project: randomUUID(),
   digest: digest(body),
 };
-const laptop = { nodeId: "laptop" };
+const { publicKey } = generateKeyPairSync("ed25519");
+const laptop = { nodeId: "laptop", publicKey };
 const unscanned = () =>
   Promise.resolve({ scanned: false, personalData: false });
 const text = (reply: Uint8Array) =>
@@ -39,7 +40,7 @@ async function holding(bytes: Uint8Array = body) {
     expectedDigest: digest(bytes),
     maxBytes: bytes.length,
   });
-  const lookup: OfferLookup = (request, nodeId) =>
+  const lookup: OfferLookup = (request, { nodeId }) =>
     Promise.resolve(
       nodeId === "laptop" &&
         request.project === asked.project &&
@@ -115,7 +116,7 @@ test("an unknown digest, another project and a stranger get the same answer", as
     [{}, "stranger"],
   ] as const) {
     const request = writeRequest({ ...asked, ...change }, 0);
-    const reply = await answer(request, { nodeId }, signal);
+    const reply = await answer(request, { nodeId, publicKey }, signal);
     expect(Buffer.from(reply).toString()).toBe(refused);
   }
 }, 5000);
@@ -163,12 +164,12 @@ test("open requests are few per caller and in total, one read at a time, and a c
   };
   const stuck = { store: { get }, key: held.key };
   let hang = true;
-  const lookup: OfferLookup = (request, nodeId, over) =>
-    hang ? Promise.resolve(stuck) : held.lookup(request, nodeId, over);
+  const lookup: OfferLookup = (request, device, over) =>
+    hang ? Promise.resolve(stuck) : held.lookup(request, device, over);
   const answer = answerArtifactRequests(lookup);
   const line = new AbortController();
   const ask = (nodeId: string, over: AbortSignal) =>
-    answer(writeRequest(asked, 0), { nodeId }, over);
+    answer(writeRequest(asked, 0), { nodeId, publicKey }, over);
   const busy = "forge-artifact/1 refused busy";
   const mine = Array.from({ length: 4 }, () => ask("laptop", line.signal));
   expect(text(await ask("laptop", signal))).toBe(busy);
