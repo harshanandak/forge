@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { parseCommand } from "../../../cloud/src/issue-commands.ts";
 import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
 import { createAssembly, localContext } from "../../../src/assembly/index.ts";
+import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { relay } from "../../fixtures/owner-approval.ts";
 
 const effects = [
@@ -24,6 +25,7 @@ const effects = [
   "files:read",
   "files:write",
 ];
+const sharing = "external:share-artifacts-with-devices";
 const bytes = Buffer.from([0, 255, 137, 80, 78, 71]);
 const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const input = { key: randomUUID(), output: "first.png" };
@@ -34,6 +36,16 @@ function writeBlock(root: string, name: string) {
   const write = (file: string, value: unknown) =>
     writeFileSync(join(folder, file), JSON.stringify(value));
   const op = `${name}.trip`;
+  const share = `${name}.share`;
+  const rules = {
+    input: "any.json",
+    output: "any.json",
+    context: "project",
+    idempotent: true,
+    callers: ["human", "agent"],
+    stability: "experimental",
+    timeoutMs: 10_000,
+  };
   write("forge.block.json", {
     schemaVersion: "forge.block/1",
     id: `example.org/${name}`,
@@ -44,20 +56,15 @@ function writeBlock(root: string, name: string) {
     docs: "docs.json",
     requires: [{ slot: "store", interface: "forge.artifact-store@1" }],
     operations: {
-      [op]: {
-        input: "any.json",
-        output: "any.json",
-        context: "project",
-        effects,
-        idempotent: true,
-        callers: ["human", "agent"],
-        stability: "experimental",
-        timeoutMs: 10_000,
-      },
+      [op]: { ...rules, effects },
+      [share]: { ...rules, effects: [sharing] },
     },
   });
   write("docs.json", {
-    operations: { [op]: { title: "Trip", summary: "Store and read bytes." } },
+    operations: {
+      [op]: { title: "Trip", summary: "Store and read bytes." },
+      [share]: { title: "Share", summary: "Offer bytes to a device." },
+    },
   });
   write("any.json", { type: "object" });
   writeFileSync(
@@ -70,12 +77,16 @@ function writeBlock(root: string, name: string) {
         maxBytes: 100,
       });
       return { before: before ?? null, put, got };
+    }, "${share}": async ({ input, services: { store } }) => {
+      if (input.key) await store.offer(input.key, input.digest, ["laptop"]);
+      return { offers: await store.offers() };
     } };`,
   );
 }
 
 async function project(bound = false) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "artifact-block-")));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "artifact-block-")));
+  const root = join(base, "project");
   const id = randomUUID();
   execFileSync("git", ["init", "-q", root]);
   writeFileSync(join(root, "shot.png"), bytes);
@@ -86,7 +97,7 @@ async function project(bound = false) {
   );
   writeBlock(root, "first");
   writeBlock(root, "second");
-  const deviceRoot = join(root, "device");
+  const deviceRoot = join(base, "device");
   const requests: string[] = [];
   const fetch = Object.assign(
     (url: string | URL | Request) => {
@@ -124,7 +135,8 @@ async function project(bound = false) {
     expect(await relay(invoke, "block.admit", { digest })).toMatchObject({
       ok: true,
     });
-    return () => relay(invoke, "config.grant", { digest, effects });
+    return (allowed = effects) =>
+      relay(invoke, "config.grant", { digest, effects: allowed });
   };
   const bind = () => {
     if (bound)
@@ -142,6 +154,7 @@ async function project(bound = false) {
     readdirSync(deviceRoot).filter((name) => name.startsWith("artifact-store"));
   return {
     root,
+    deviceRoot,
     assembly,
     invoke,
     install,
@@ -151,7 +164,7 @@ async function project(bound = false) {
     async [Symbol.asyncDispose]() {
       await assembly.close();
       network.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
     },
   };
 }
@@ -186,6 +199,48 @@ test("an installed block needs the grant, then stores only its own bytes", async
   expect(f.stored()).toHaveLength(2);
 }, 30_000);
 
+test("sharing is approved by name, and only the block that stored the bytes can offer them", async () => {
+  await using f = await project();
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const publicKeyPem = publicKey.export({ format: "pem", type: "spki" });
+  writeMeshNodeConfig(f.deviceRoot, {
+    v: 1,
+    peers: [{ nodeId: "laptop", role: "worker", publicKeyPem }],
+  });
+  const grant = await f.install("first");
+  await grant();
+  expect(await f.invoke("first.trip", input)).toMatchObject({ ok: true });
+  const wanted = { key: input.key, digest };
+  expect(await f.invoke("first.share", wanted)).toMatchObject({ ok: false });
+  const block = await f.invoke("block.check", { path: "./first" });
+  const asked = await f.invoke("config.grant", {
+    digest: (block as { result: { digest: string } }).result.digest,
+    effects: [sharing],
+  });
+  expect(asked).toMatchObject({
+    result: {
+      request: {
+        ask: expect.stringContaining(
+          `Grant effects "${sharing}" to block "example.org/first"`,
+        ) as string,
+      },
+    },
+  });
+  await grant([sharing]);
+  expect(await f.invoke("first.share", wanted)).toMatchObject({
+    ok: true,
+    result: { offers: [{ ...wanted, devices: ["laptop"] }] },
+  });
+  await (
+    await f.install("second")
+  )([sharing]);
+  expect(await f.invoke("second.share", {})).toMatchObject({
+    ok: true,
+    result: { offers: [] },
+  });
+  expect(await f.invoke("second.share", wanted)).toMatchObject({ ok: false });
+}, 30_000);
+
 test("a cloud-connected project stores bytes on this device and sends nothing", async () => {
   await using f = await project(true);
   await (
@@ -205,7 +260,7 @@ test("a cloud-connected project stores bytes on this device and sends nothing", 
 test("a put killed before it publishes leaves no artifact", async () => {
   await using f = await project();
   const key = randomUUID();
-  const device = join(f.root, "device");
+  const device = f.deviceRoot;
   mkdirSync(device, { recursive: true });
   const script = resolve(
     import.meta.dirname,
