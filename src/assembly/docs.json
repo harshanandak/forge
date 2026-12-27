@@ -2,7 +2,7 @@
   "operations": {
     "doctor.run": {
       "title": "Check this machine",
-      "summary": "Check Forge on this machine. Covers MCP, file systems, disk space, memory kills and processes, without writing local state.",
+      "summary": "Check Forge on this machine. Covers MCP, file systems, disk space, memory kills and processes, with optional --share <file> for a private redacted copy. Nothing is uploaded.",
       "examples": [{ "command": "forge doctor" }]
     },
     "store.reinit": {

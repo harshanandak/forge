@@ -1,6 +1,21 @@
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  lstatSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { doctor, outcome } from "../../src/assembly/doctor.ts";
+import { doctor, outcome, shareDoctor } from "../../src/assembly/doctor.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
 import type { ProcessPort, SpawnOptions } from "../../src/ports/process.ts";
 const reply = JSON.stringify({
@@ -201,3 +216,101 @@ test("unknown usage on the device mount leaves only disk unfinished", async () =
     },
   });
 }, 5000);
+function sandbox(run: (root: string, file: string) => void) {
+  const root = mkdtempSync(
+    join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "report-"),
+  );
+  try {
+    if (process.platform === "win32")
+      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
+        root,
+        true,
+      );
+    run(root, join(root, "report.json"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+for (const [status, code] of [
+  ["pass", 0],
+  ["failed", 1],
+  ["not finished", 2],
+] as const)
+  test(
+    "private report preserves exit " + code,
+    () =>
+      sandbox((root, file) => {
+        const planted = [
+          "labhost",
+          "labuser",
+          "/home/privateplace",
+          "192.0.2.44",
+          "ghp_" + "x".repeat(36),
+        ];
+        const checks = Object.fromEntries(
+          planted.map((detail, i) => ["check" + i, { status, detail }]),
+        );
+        const saved = shareDoctor(outcome(checks), root, "report.json", {
+          HOSTNAME: planted[0],
+          USER: planted[1],
+          HOME: planted[2],
+        });
+        expect(exitCode(saved)).toBe(code);
+        expect(JSON.stringify(saved.result)).toContain("Nothing was uploaded");
+        const text = readFileSync(file, "utf8");
+        expect(JSON.parse(text)).toMatchObject({
+          result: { checks: { check0: { status } } },
+        });
+        for (const value of planted) expect(text.includes(value)).toBe(false);
+        if (process.platform !== "win32")
+          expect(statSync(file).mode & 0o777).toBe(0o600);
+        expect(readdirSync(root)).toEqual(["report.json"]);
+      }),
+    10000,
+  );
+test(
+  "refused redaction creates nothing",
+  () =>
+    sandbox((root, file) => {
+      expect(() =>
+        shareDoctor(
+          outcome({ mcp: { status: "pass", detail: "x".repeat(8193) } }),
+          root,
+          file,
+          {},
+        ),
+      ).toThrow(/redact/i);
+      expect(readdirSync(root)).toEqual([]);
+    }),
+  10000,
+);
+test(
+  "existing report stays unchanged",
+  () =>
+    sandbox((root, file) => {
+      writeFileSync(file, "original");
+      expect(() =>
+        shareDoctor(outcome({ mcp: { status: "pass" } }), root, file, {}),
+      ).toThrow(/private/i);
+      expect(readFileSync(file, "utf8")).toBe("original");
+    }),
+  10000,
+);
+test(
+  "report refuses symbolic links",
+  () =>
+    sandbox((root, file) => {
+      const target = join(root, "target");
+      const windows = process.platform === "win32";
+      if (windows) mkdirSync(target);
+      const original = windows ? join(target, "original") : target;
+      writeFileSync(original, "original");
+      symlinkSync(target, file, windows ? "junction" : "file");
+      expect(() =>
+        shareDoctor(outcome({ mcp: { status: "pass" } }), root, file, {}),
+      ).toThrow(/private/i);
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(readFileSync(original, "utf8")).toBe("original");
+    }),
+  10000,
+);

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { hostname, homedir, userInfo } from "node:os";
+import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
+import { refuse } from "../core/trust/index.ts";
+import { writeToken } from "./private-token.ts";
+import { redactDoctorReport } from "./doctor-redactor.ts";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -206,4 +211,54 @@ export async function doctor(
       : {}),
   };
   return outcome(checks);
+}
+
+export function shareDoctor(
+  report: ResultEnvelope,
+  root: string,
+  file: string,
+  env: Readonly<Record<string, string | undefined>>,
+): ResultEnvelope {
+  const present = (...values: (string | undefined)[]) =>
+    values.filter((value): value is string => !!value);
+  function redact() {
+    try {
+      const user = userInfo();
+      const hosts = present(hostname(), env.HOSTNAME, env.COMPUTERNAME);
+      return redactDoctorReport(report, {
+        hosts: [...hosts, ...hosts.map((name) => name.split(".")[0]!)],
+        users: present(user.username, env.USER, env.USERNAME, env.LOGNAME),
+        homes: present(user.homedir, homedir(), env.HOME, env.USERPROFILE),
+      });
+    } catch {
+      return undefined;
+    }
+  }
+  const safe = redact();
+  if (!safe?.ok)
+    refuse(
+      "DOCTOR_SHARE_FAILED",
+      "Could not safely redact the report. No file was written.",
+    );
+  const path = resolve(root, file);
+  try {
+    if (process.platform === "win32")
+      writeToken(root, file, Buffer.from(safe.text)).release();
+    else writePrivateTextAtomic(path, safe.text, undefined, "exclusive");
+  } catch {
+    refuse(
+      "DOCTOR_SHARE_FAILED",
+      "Could not create a private report. Choose a new file in a private folder.",
+    );
+  }
+  return {
+    ...report,
+    result: {
+      ...(report.result as object),
+      share:
+        "Saved " +
+        path +
+        ". Nothing was uploaded. Read the report before sending it.",
+    },
+  };
 }
