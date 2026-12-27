@@ -12,11 +12,13 @@ const MAX_DEVICES = 64;
 const WRITE_ATTEMPTS = 5;
 
 type Owner = Pick<ArtifactRequest, "namespace" | "project">;
+type Records = NonNullable<LocalState["current"]>;
 export interface ArtifactOffer extends ArtifactRequest {
   readonly key: string;
   readonly size: number;
   readonly devices: readonly string[];
 }
+export type WithdrawKey = (key: string, beforeChange?: () => void) => boolean;
 export interface BlockOffers {
   offer(
     digest: string,
@@ -24,6 +26,7 @@ export interface BlockOffers {
     devices: readonly string[],
   ): Promise<ArtifactOffer>;
   withdraw(digest: string, device?: string): Promise<boolean>;
+  whileHeld<T>(use: (withdrawKey: WithdrawKey) => Promise<T>): Promise<T>;
   list(): Promise<readonly ArtifactOffer[]>;
 }
 export interface ArtifactOffers {
@@ -49,42 +52,47 @@ function unreadable(error: unknown): never {
 
 export function createArtifactOffers(
   state: Pick<LocalState, "acquire">,
-  storeOf: (owner: Owner) => Pick<ArtifactStore, "get">,
+  storeOf: (owner: Owner) => Pick<ArtifactStore, "get" | "stat">,
 ): ArtifactOffers {
-  async function change<T extends ArtifactOffer | "delete" | undefined>(
-    owner: Owner,
-    digest: string,
+  async function hold<T>(
     signal: AbortSignal,
-    next: (now?: ArtifactOffer) => T,
+    use: (saved: Records) => T | Promise<T>,
   ): Promise<T> {
-    const records = recordsOf(owner);
     const lease = await state.acquire(true, signal);
     try {
-      const saved = lease.value!;
-      for (let attempt = 1; ; attempt++) {
-        const row = saved.get(records, digest);
-        const value = next(row?.value as ArtifactOffer | undefined);
-        const expectRevision = row?.revision ?? 0;
-        try {
-          if (value === "delete")
-            saved.delete(records, digest, ACTOR, { expectRevision });
-          else if (value)
-            saved.put(records, digest, value, ACTOR, { expectRevision });
-          return value;
-        } catch (error) {
-          const raced =
-            error instanceof ForgeFailure &&
-            error.error.code === "REVISION_CONFLICT";
-          if (!raced || attempt === WRITE_ATTEMPTS) throw error;
-        }
-      }
+      return await use(lease.value!);
     } finally {
       await lease.close();
     }
   }
+  function change<T extends ArtifactOffer | "delete" | undefined>(
+    saved: Records,
+    owner: Owner,
+    digest: string,
+    next: (now?: ArtifactOffer) => T,
+  ): T {
+    const records = recordsOf(owner);
+    for (let attempt = 1; ; attempt++) {
+      const row = saved.get(records, digest);
+      const value = next(row?.value as ArtifactOffer | undefined);
+      const expectRevision = row?.revision ?? 0;
+      try {
+        if (value === "delete")
+          saved.delete(records, digest, ACTOR, { expectRevision });
+        else if (value)
+          saved.put(records, digest, value, ACTOR, { expectRevision });
+        return value;
+      } catch (error) {
+        const raced =
+          error instanceof ForgeFailure &&
+          error.error.code === "REVISION_CONFLICT";
+        if (!raced || attempt === WRITE_ATTEMPTS) throw error;
+      }
+    }
+  }
   async function read<T>(
     signal: AbortSignal,
-    use: (saved: NonNullable<LocalState["current"]>) => T,
+    use: (saved: Records) => T,
   ): Promise<T | undefined> {
     const lease = await state.acquire(false, signal);
     try {
@@ -93,6 +101,25 @@ export function createArtifactOffers(
       await lease.close();
     }
   }
+  const listed = (saved: Records, owner: Owner) =>
+    saved.list(recordsOf(owner)).map((row) => row.value as ArtifactOffer);
+  const withdrawKeyOf =
+    (saved: Records, owner: Owner): WithdrawKey =>
+    (key, beforeChange) => {
+      let withdrew = false;
+      for (const { digest } of listed(saved, owner).filter(
+        (offer) => offer.key === key,
+      ))
+        if (
+          change(saved, owner, digest, (now) => {
+            if (now?.key !== key) return undefined;
+            beforeChange?.();
+            return "delete";
+          })
+        )
+          withdrew = true;
+      return withdrew;
+    };
   return {
     forBlock: (owner, signal) => ({
       async offer(digest, key, devices) {
@@ -106,36 +133,43 @@ export function createArtifactOffers(
           expectedDigest: digest,
           signal,
         };
-        const { size } = await storeOf(owner)
-          .get(key, options)
-          .catch(unreadable);
+        const store = storeOf(owner);
+        const { size } = await store.get(key, options).catch(unreadable);
         const { namespace, project } = owner;
-        return await change(owner, digest, signal, (now) => {
-          const all = [...new Set([...(now?.devices ?? []), ...devices])];
-          if (all.length > MAX_DEVICES)
-            refuse(
-              "LIMIT_EXCEEDED",
-              "An artifact can be offered to 64 devices",
-            );
-          return { namespace, project, digest, key, size, devices: all.sort() };
+        return await hold(signal, async (saved) => {
+          const offer = change(saved, owner, digest, (now) => {
+            const all = [...new Set([...(now?.devices ?? []), ...devices])];
+            if (all.length > MAX_DEVICES)
+              refuse(
+                "LIMIT_EXCEEDED",
+                "An artifact can be offered to 64 devices",
+              );
+            all.sort();
+            return { namespace, project, digest, key, size, devices: all };
+          });
+          if (!(await store.stat(key).catch(() => undefined))) {
+            withdrawKeyOf(saved, owner)(key);
+            unreadable(new BlobError("BLOB_MISSING"));
+          }
+          return offer;
         });
       },
       async withdraw(digest, device) {
-        const done = await change(owner, digest, signal, (now) => {
-          if (!now) return undefined;
-          if (device === undefined) return "delete";
-          const devices = now.devices.filter((id) => id !== device);
-          if (devices.length === now.devices.length) return undefined;
-          return devices.length === 0 ? "delete" : { ...now, devices };
-        });
+        const done = await hold(signal, (saved) =>
+          change(saved, owner, digest, (now) => {
+            if (!now) return undefined;
+            if (device === undefined) return "delete";
+            const devices = now.devices.filter((id) => id !== device);
+            if (devices.length === now.devices.length) return undefined;
+            return devices.length === 0 ? "delete" : { ...now, devices };
+          }),
+        );
         return done !== undefined;
       },
-      async list() {
-        const rows = await read(signal, (saved) =>
-          saved.list(recordsOf(owner)),
-        );
-        return (rows ?? []).map((row) => row.value as ArtifactOffer);
-      },
+      whileHeld: (use) =>
+        hold(signal, (saved) => use(withdrawKeyOf(saved, owner))),
+      list: async () =>
+        (await read(signal, (saved) => listed(saved, owner))) ?? [],
     }),
     async lookup(asked, nodeId, signal) {
       const row = await read(signal, (saved) =>
