@@ -471,7 +471,9 @@ for (const overflow of [true, false])
       start(controller) {
         if (overflow) controller.enqueue(new Uint8Array(limits.bodyBytes + 1));
         else {
-          controller.enqueue(new TextEncoder().encode(JSON.stringify(metadata)));
+          controller.enqueue(
+            new TextEncoder().encode(JSON.stringify(metadata)),
+          );
           controller.close();
         }
       },
