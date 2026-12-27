@@ -128,6 +128,38 @@ test("a choice belongs to one person, device, project, block name and digest", a
   expect(state.closed).toBe(state.opened);
 }, 5000);
 
+test("a choice that ends while its folder is being opened is not used", async () => {
+  const { state, device, current } = setup();
+  const reader = device.reader;
+  if (!reader.supported) throw new Error("expected a supported reader");
+  const changes: (() => void)[] = [
+    () => (state.data = undefined),
+    () =>
+      (state.data = JSON.stringify({
+        ...(JSON.parse(state.data!) as object),
+        folderId: "newer",
+      })),
+    () => (state.now += DAY),
+  ];
+  for (const change of changes) {
+    await choose(device, identity, path);
+    expect(await current()).toBeDefined();
+    const raced: FolderDevice = {
+      ...device,
+      reader: {
+        supported: true,
+        openChosenFolder: async (chosenPath, eligible) => {
+          const opened = await reader.openChosenFolder(chosenPath, eligible);
+          change();
+          return opened;
+        },
+      },
+    };
+    expect(await chosen(raced, identity)).toBeUndefined();
+    expect(state.closed).toBe(state.opened);
+  }
+}, 5000);
+
 test("another directory at the same path is not the chosen one", async () => {
   const { state, device, current } = setup();
   await choose(device, identity, path);
