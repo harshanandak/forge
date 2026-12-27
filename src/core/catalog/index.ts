@@ -359,7 +359,7 @@ function missingField({ keyword, pointer }: SchemaProblem): number {
 }
 
 const CREDENTIAL_ENV =
-  /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|COOKIE|AUTH(?!OR)|PRIVATE|(?:^|_)(?:\w*KEY|PAT|PWD|DSN)(?:_|$)/i;
+  /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|COOKIE|AUTH(?!OR(?!IZ))|PRIVATE|(?:^|_)(?:\w*KEY|PAT|PWD|DSN)(?:_|$)/i;
 const HOST_ENV = /^(?:FORGE|NODE|LD|DYLD)_/i;
 
 function externalProblems(manifest: BlockManifest): SchemaProblem[] {

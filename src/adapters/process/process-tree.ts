@@ -96,8 +96,12 @@ export async function endProcessGroup(
 
 const LEFT_BEHIND_GRACE_MS = 500;
 
-export async function lingers(alive: () => boolean): Promise<boolean> {
-  const until = performance.now() + LEFT_BEHIND_GRACE_MS;
+export async function lingers(
+  alive: () => boolean,
+  timing: SupervisionOptions,
+): Promise<boolean> {
+  const grace = cleanupRemaining(timing, 2 * LEFT_BEHIND_GRACE_MS) / 2;
+  const until = performance.now() + grace;
   while (alive()) {
     if (performance.now() >= until) return true;
     await sleep(10);
@@ -105,11 +109,15 @@ export async function lingers(alive: () => boolean): Promise<boolean> {
   return false;
 }
 
-export function groupLingers(pid: number): Promise<boolean> {
+export function groupLingers(
+  pid: number,
+  timing: SupervisionOptions,
+): Promise<boolean> {
   return lingers(
     () =>
       signalGroup((target, kind) => process.kill(target, kind), pid, 0) ===
       "present",
+    timing,
   );
 }
 
@@ -265,14 +273,6 @@ export function runProcessTree(
       child.stdin?.on("error", () => undefined);
       child.stdin?.end(options.stdin);
     }
-    if (options.converse && child.stdin) {
-      const { stdin } = child;
-      stdin.on("error", () => undefined);
-      options.converse({
-        write: (text) => void stdin.write(text),
-        end: () => void stdin.end(),
-      });
-    }
     const exited = new Promise<void>((resolve) =>
       child.once("exit", (code, signal) => {
         Object.assign(timeline, {
@@ -305,7 +305,7 @@ export function runProcessTree(
         options.converse &&
         !interrupt &&
         pid !== undefined &&
-        (await groupLingers(pid));
+        (await groupLingers(pid, supervision));
       const confirmed =
         pid === undefined ||
         (await endProcessGroup(
@@ -403,5 +403,19 @@ export function runProcessTree(
       void settle(false);
     });
     void exited.then(() => settle(false));
+    if (options.converse && child.stdin) {
+      const { stdin } = child;
+      stdin.on("error", () => undefined);
+      try {
+        options.converse({
+          write: (text) => void stdin.write(text),
+          end: () => void stdin.end(),
+        });
+      } catch (error) {
+        failure ??=
+          error instanceof Error ? error : new Error("The conversation failed");
+        void settle(true);
+      }
+    }
   });
 }

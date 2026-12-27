@@ -233,7 +233,7 @@ async function runInJob(
     const leftBehind =
       options.converse &&
       commandExited &&
-      (await lingers(() => scope.job.activeCount() > 0));
+      (await lingers(() => scope.job.activeCount() > 0, config));
     let stop: Awaited<ReturnType<typeof stopCaptured>> | undefined;
     let cleanupFailure: unknown;
     try {
