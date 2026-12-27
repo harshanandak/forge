@@ -1,4 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
 function same(left: string, right: string) {
@@ -42,6 +43,15 @@ const mac = (seal: string, data: string) =>
     .digest("hex");
 function invalid(): never {
   throw fail("UNAVAILABLE", "Invalid approval store");
+}
+class DamagedApprovals extends ForgeFailure {}
+function damaged(): never {
+  throw new DamagedApprovals({
+    code: "UNAVAILABLE",
+    message:
+      "Invalid approval store: this project's device approvals are damaged. Nothing was changed.",
+    retry: "never",
+  });
 }
 export function refuse(): never {
   throw fail("INPUT_INVALID", "Device request unavailable");
@@ -107,8 +117,14 @@ function read(db: SqlDatabase, seal: string) {
     objects[0]?.type !== "table" ||
     objects[0].name !== table
   )
-    invalid();
-  const rows = db.all(`SELECT data,signature FROM ${table} LIMIT 2`);
+    damaged();
+  const columns = db.get(
+    `SELECT json_group_array(name) AS names FROM pragma_table_info('${table}')`,
+  );
+  if (columns?.names !== '["data","signature"]') damaged();
+  const rows = db.all(
+    `SELECT iif(typeof(data)='text',data,NULL) AS data,iif(typeof(signature)='text',signature,NULL) AS signature FROM ${table} LIMIT 2`,
+  );
   const { data, signature } = rows[0] ?? {};
   if (
     rows.length !== 1 ||
@@ -116,20 +132,20 @@ function read(db: SqlDatabase, seal: string) {
     typeof signature !== "string" ||
     !same(signature, mac(seal, data))
   )
-    invalid();
+    damaged();
   let document: unknown;
   try {
     document = JSON.parse(data);
   } catch {
-    invalid();
+    damaged();
   }
-  if (!Array.isArray(document) || document.length > capacity) invalid();
+  if (!Array.isArray(document) || document.length > capacity) damaged();
   for (const pair of document) {
-    if (!Array.isArray(pair) || pair.length !== 2) invalid();
+    if (!Array.isArray(pair) || pair.length !== 2) damaged();
     const [id, entry] = pair as [unknown, Entry];
-    if (!validEntry(entry) || entry.id !== id || entries.has(id)) invalid();
+    if (!validEntry(entry) || entry.id !== id || entries.has(id)) damaged();
     if (entry.status === "approved" && entry.tokenHash !== null) {
-      if (tokens.has(entry.tokenHash)) invalid();
+      if (tokens.has(entry.tokenHash)) damaged();
       tokens.add(entry.tokenHash);
     }
     entries.set(id, entry);
@@ -168,7 +184,15 @@ export function forgetApprovals(
   checkTime(now);
   const retired = new Set(tokenHashes);
   db.transaction(() => {
-    const entries = read(db, seal);
+    let entries: Map<string, Entry>;
+    try {
+      entries = read(db, seal);
+    } catch (error) {
+      if (!(error instanceof DamagedApprovals)) throw error;
+      const { code } = error.error;
+      console.error(JSON.stringify({ event: "serve_approvals_damaged", code }));
+      return;
+    }
     let changed = false;
     for (const [id, entry] of entries) {
       if (
@@ -252,14 +276,15 @@ export function addPending(
     write(db, seal, entries, now, candidate);
   });
 }
+const hiddenText =
+  /(?! )[\\\u2800\p{C}\p{Z}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/gu;
+const unusualText = /(?! )[\\\p{C}\P{ASCII}]/gu;
 const safe = (s: string) =>
-  s.replace(
-    /[\p{Cs}\p{Mn}\p{Me}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
-    (c) =>
-      c
-        .split("")
-        .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
-        .join(""),
+  s.replace(s === s.normalize("NFC") ? hiddenText : unusualText, (c) =>
+    c
+      .split("")
+      .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+      .join(""),
   );
 function details(r: ApprovalRequest) {
   return {
@@ -287,19 +312,28 @@ function decide(
   seal: string,
   id: string,
   now: number,
-  allow: boolean,
+  approval?: { readonly fingerprint: string },
 ) {
   checkTime(now);
   return db.transaction(() => {
     const entries = read(db, seal);
     const entry = entries.get(id);
-    if (!entry || !live(entry, now)) refuse();
+    if (!entry || !live(entry, now))
+      throw fail(
+        "INPUT_INVALID",
+        "No waiting device request has this id. List the device requests again.",
+      );
+    if (approval && approval.fingerprint !== entry.fingerprint)
+      throw fail(
+        "INPUT_INVALID",
+        "The fingerprint does not match this device request. Nothing was approved.",
+      );
     write(
       db,
       seal,
       entries,
       now,
-      allow
+      approval
         ? {
             ...entry,
             status: "approved",
@@ -316,12 +350,13 @@ export function approve(
   db: SqlDatabase,
   seal: string,
   id: string,
+  fingerprint: string,
   now: number,
 ) {
-  return decide(db, seal, id, now, true);
+  return decide(db, seal, id, now, { fingerprint });
 }
 export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
-  return decide(db, seal, id, now, false);
+  return decide(db, seal, id, now);
 }
 const redeemable = (
   entry: Entry | undefined,

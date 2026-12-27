@@ -34,6 +34,9 @@ The sync and async state interfaces use the same namespace for a given capture.
 | Path or package copy declaring `forge/report`                   | `~copy/report/<captured SHA-256 hex>` |
 | Other block IDs                                                 | The exact manifest ID                 |
 
+`forge.device-project-state@1` stores its records in the device store under
+`~copy/device-project/<SHA-256 hex>`, hashing the namespace above with the project manifest ID.
+
 The installed report namespace stays stable across package updates. The host
 requires the built-in source key, shipped flag and captured manifest ID to agree
 before using it. Copy namespaces follow the full captured digest, so identical

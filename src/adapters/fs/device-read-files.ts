@@ -123,12 +123,18 @@ export function createLinuxDeviceFiles(
         const fdPath = `/proc/self/fd/${dirFd}`;
         const resolvedPath = linuxDeviceFs.readlink(fdPath);
         folderMountId = readMountId(dirFd);
+        const { dev, ino, birthtimeNs } = linuxDeviceFs.fstat(dirFd);
         if (
           resolvedPath !== chosenPath ||
           !linuxLocalFilesystems.has(linuxDeviceFs.statfsType(fdPath)) ||
           linuxDeviceFs.fstat(dirFd).nlink === 0n ||
           folderMountId === undefined ||
-          eligibleAfterOpen({ resolvedPath, filesystem: "local" }) !== true
+          birthtimeNs === 0n ||
+          eligibleAfterOpen({
+            resolvedPath,
+            filesystem: "local",
+            identity: `${dev}:${ino}:${birthtimeNs}`,
+          }) !== true
         ) {
           safeClose(dirFd);
           return Promise.resolve(DENIED);

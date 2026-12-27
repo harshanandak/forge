@@ -4,6 +4,7 @@ import {
 } from "node:crypto";
 import {
   checkStoredFormat,
+  type ReadableStorage,
   stampFormat,
   WORKER_FORMAT_VERSION,
 } from "./format-guard.ts";
@@ -22,6 +23,7 @@ import {
   INVITES,
   admitInviteInput,
   approverRole,
+  approverRoleReadOnly,
   listInvites,
   listMembers,
   mintInvite,
@@ -86,6 +88,11 @@ import {
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { forgetApprovals } from "./serve-approvals.ts";
+export {
+  approve as approveDevice,
+  deny as denyDevice,
+  pending as pendingDevices,
+} from "./serve-approvals.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
@@ -111,6 +118,7 @@ import {
   authenticV3Token,
   authorizeV3Token,
   insertV3Token,
+  authorizeV3TokenReadOnly,
   issueV3Token,
   prepareV3Token,
   type RetireTokens,
@@ -543,7 +551,7 @@ export function serveStorageFor(db: SqlDatabase): DurableStorage {
   return storageState(db).storage;
 }
 
-export function checkServeFormat(storage: DurableStorage, version?: number) {
+export function checkServeFormat(storage: ReadableStorage, version?: number) {
   const format = checkStoredFormat(storage, version);
   if (!format.ok)
     throw new ForgeFailure({
@@ -684,12 +692,17 @@ function ensureRoot(
 
 export async function prepareServeToken(db: SqlDatabase, sealText: string) {
   const seal = sealFor(sealText);
-  const state = stateFor(db);
   const prepared = await prepareV3Token();
   return (input: CloudDeviceInput, now: number) => {
-    ensureRoot(state.db, seal, state);
-    const retire = retireFor(state.db, seal);
-    return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+    const cached = states.has(db);
+    try {
+      const state = stateFor(db);
+      ensureRoot(state.db, seal, state);
+      const retire = retireFor(state.db, seal);
+      return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+    } finally {
+      if (!cached) states.delete(db);
+    }
   };
 }
 
@@ -1053,6 +1066,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     });
     return same(approver, await ownerApprover);
   };
+  const grantedRole = (role: MemberRole | undefined): MemberRole => {
+    if (role === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    return role;
+  };
   const assertApproverCurrent = async (
     state: HostState,
     project: string,
@@ -1061,13 +1082,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (approver === null) return undefined;
     if (await configuredOwner(approver)) return "owner";
     ensureDirectory(state);
-    const role = approverRole(state.db, project, approver);
-    if (role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    return role;
+    return grantedRole(approverRole(state.db, project, approver));
   };
   const memberAdmin = async (
     call: V3Call,
@@ -1167,16 +1182,30 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       return { id };
     },
+    checkFormat(db) {
+      checkServeFormat({
+        sql: {
+          exec: (sql, ...bindings) => ({
+            toArray: () => eagerExec(db, sql, bindings),
+          }),
+        },
+      });
+    },
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
-      const token = authorizeV3Token(
-        stateFor(db).db,
+      const readable = states.get(db)?.db ?? savepointTransactions(db);
+      const token = authorizeV3TokenReadOnly(
+        readable,
         sealFor(sealText),
         parts,
         now,
       );
-      if (project !== undefined)
-        await assertApproverCurrent(stateFor(db), project, token.approver);
+      if (
+        project !== undefined &&
+        token.approver !== null &&
+        !(await configuredOwner(token.approver))
+      )
+        grantedRole(approverRoleReadOnly(readable, project, token.approver));
       return {
         tokenId: token.id,
         device: token.device,

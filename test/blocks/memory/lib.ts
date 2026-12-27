@@ -91,6 +91,7 @@ async function bundleModule(relPath: string): Promise<string> {
 }
 const prEvidenceBundle = await bundleModule("src/blocks/memory/pr-evidence.ts");
 const snapshotRevBundle = await bundleModule("src/contract/snapshot-rev.ts");
+const noteMatchBundle = await bundleModule("src/contract/note-match.ts");
 const historyBundle = await bundleModule("src/blocks/memory/history.ts");
 const validityBundle = await bundleModule("src/blocks/memory/validity.ts");
 function inlineRequires(code: string): string {
@@ -100,6 +101,7 @@ function inlineRequires(code: string): string {
       'require("../../contract/snapshot-rev.ts")',
       () => snapshotRevBundle,
     )
+    .replace('require("../../contract/note-match.ts")', () => noteMatchBundle)
     .replace('require("./history.ts")', () => historyBundle)
     .replace('require("./validity.ts")', () => validityBundle);
 }

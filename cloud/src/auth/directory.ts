@@ -1,5 +1,6 @@
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../../src/ports/store.ts";
+import { TABLE_PROBE } from "../store.ts";
 import { approverOf, sha256 } from "../tokens.ts";
 
 export type MemberRole = "owner" | "admin" | "member" | "agent" | "viewer";
@@ -37,6 +38,7 @@ const SECRET_BYTES = 32;
 const ORG_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export const MEMBERS = "domain_cloud_members";
+const LEGACY_ROLE = "tester";
 export const INVITES = "domain_cloud_invites";
 export const ORGS = "domain_cloud_orgs";
 export const ORG_MEMBERS = "domain_cloud_org_members";
@@ -68,8 +70,8 @@ export const DIRECTORY_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${ORGS} (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${ORG_MEMBERS} (org_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (org_id, issuer, subject))`,
   `CREATE TABLE IF NOT EXISTS ${ORG_PROJECTS} (project TEXT PRIMARY KEY, org_id TEXT NOT NULL, added_at INTEGER NOT NULL)`,
-  `UPDATE ${MEMBERS} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
-  `UPDATE ${INVITES} SET role='${MEMBER_ROLE}' WHERE role='tester'`,
+  `UPDATE ${MEMBERS} SET role='${MEMBER_ROLE}' WHERE role='${LEGACY_ROLE}'`,
+  `UPDATE ${INVITES} SET role='${MEMBER_ROLE}' WHERE role='${LEGACY_ROLE}'`,
 ];
 
 export interface Org {
@@ -474,13 +476,19 @@ const lookupRole = (
   directWhere: string,
   orgWhere: string,
   params: readonly string[],
+  present: (table: string) => boolean = () => true,
 ): MemberRole | undefined => {
-  const direct = db.get(
-    `SELECT role, revoked_at FROM ${MEMBERS} WHERE project=? AND ${directWhere}`,
-    [project, ...params],
-  );
+  const direct = present(MEMBERS)
+    ? db.get(
+        `SELECT role, revoked_at FROM ${MEMBERS} WHERE project=? AND ${directWhere}`,
+        [project, ...params],
+      )
+    : undefined;
   if (direct !== undefined)
-    return direct.revoked_at === null ? parseRole(direct.role) : undefined;
+    return direct.revoked_at === null
+      ? parseRole(direct.role === LEGACY_ROLE ? MEMBER_ROLE : direct.role)
+      : undefined;
+  if (!present(ORG_PROJECTS) || !present(ORG_MEMBERS)) return undefined;
   return parseRole(
     db.get(
       `SELECT m.role FROM ${ORG_PROJECTS} p JOIN ${ORG_MEMBERS} m ON m.org_id=p.org_id WHERE p.project=? AND ${orgWhere} AND m.revoked_at IS NULL`,
@@ -553,6 +561,20 @@ export const approverRole = (
   approver: string,
 ): MemberRole | undefined =>
   lookupRole(db, project, "approver=?", "m.approver=?", [approver]);
+
+export const approverRoleReadOnly = (
+  db: SqlDatabase,
+  project: string,
+  approver: string,
+): MemberRole | undefined =>
+  lookupRole(
+    db,
+    project,
+    "approver=?",
+    "m.approver=?",
+    [approver],
+    (table) => db.get(TABLE_PROBE, [table]) !== undefined,
+  );
 
 export const isMember = (
   db: SqlDatabase,

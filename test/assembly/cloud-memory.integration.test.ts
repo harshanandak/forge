@@ -1724,17 +1724,12 @@ test("a combined search needs a connected project", () =>
   }));
 
 test("a stalled credential lookup releases device results", async () => {
+  using window = controlledDeadline(CLOUD_REPLY_FRESH_MS);
   const start = performance.now();
-  const result = await combinedSearch(
-    { query: "tern" },
-    async () => {
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      return undefined;
-    },
-    () =>
-      Promise.resolve(
-        answered({ hits: [{ level: "device" }], truncated: false }),
-      ),
+  const result = await combinedSearch({ query: "tern" }, window.expire, () =>
+    Promise.resolve(
+      answered({ hits: [{ level: "device" }], truncated: false }),
+    ),
   );
   expect(performance.now() - start).toBeLessThan(2500);
   expect(done(result)).toMatchObject({ hits: [{ source: "device" }] });
@@ -2203,11 +2198,12 @@ test("overlapping refusal preserves recovery after a lost note reply", () => {
 
 test("slow write credential lookup times out before sending or recording", async () => {
   const values = new Map<string, string>();
-  let slow = false;
+  const lookup = Promise.withResolvers<void>();
+  let stall: (() => Promise<never>) | undefined;
   const handles: ForgeHandleStore = {
     backend: "memory",
     async get(name) {
-      if (slow) await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (stall) await Promise.race([stall(), lookup.promise]);
       return values.get(name);
     },
     set(name, value) {
@@ -2225,18 +2221,23 @@ test("slow write credential lookup times out before sending or recording", async
     fx.entry(Date.now()),
     undefined,
     undefined,
-    100,
+    undefined,
     handles,
   );
   try {
     await m.bind();
-    slow = true;
-    const start = performance.now();
+    using deadline = controlledDeadline(15_000);
+    let start = Number.NaN;
+    stall = () => {
+      start = performance.now();
+      return deadline.expire();
+    };
     const result = await m.call("memory.add", note);
     expect(result).toMatchObject({
       error: { code: "INVOCATION_TIMEOUT", retry: "never" },
     });
     expect(performance.now() - start).toBeLessThan(750);
+    lookup.resolve();
     await new Promise((resolve) => setTimeout(resolve, 1100));
     expect(m.calls).toHaveLength(0);
     expect(openCloudFiles(m.home).read("pending-writes.json")).toBeUndefined();
@@ -2247,21 +2248,20 @@ test("slow write credential lookup times out before sending or recording", async
 
 test("a sent note timeout keeps reconcile_first with a recovery warning", async () => {
   const host = await cloudHost();
+  using deadline = controlledDeadline(15_000);
   const m = await machine(
     "laptop",
     {
       project: host.project,
       fetch: async (_url, init) =>
-        new Promise<never>((_, reject) =>
+        new Promise<never>((_, reject) => {
           init.signal?.addEventListener("abort", () =>
             reject(new Error("timeout")),
-          ),
-        ),
+          );
+          void deadline.expire();
+        }),
     },
     await host.issue("laptop"),
-    undefined,
-    undefined,
-    500,
   );
   try {
     await m.bind();

@@ -16,7 +16,15 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { hostname } from "node:os";
 import type { DeviceIdentity } from "../../ports/device-identity.ts";
 import {
@@ -166,7 +174,7 @@ function isPlainObjectJson(text: string): boolean {
     return false;
   }
 }
-export type DeviceFilesDirectory = "accounts" | "cloud";
+export type DeviceFilesDirectory = "accounts" | "cloud" | "device-access";
 export function createDeviceFiles(
   home: PrivateLocation,
   security?: {
@@ -178,7 +186,7 @@ export function createDeviceFiles(
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
-  const strict = folder === "cloud";
+  const strict = folder !== "accounts";
   const permissions = (): never => {
     throw new ForgeFailure({
       code: "ACCOUNT_INTEGRITY",
@@ -227,6 +235,12 @@ export function createDeviceFiles(
     }
     const st = lstatSync(path);
     if (st.isSymbolicLink() || !st.isDirectory()) refuse();
+    if (
+      folder === "device-access" &&
+      !owned &&
+      (foreign(st) || (st.mode & 0o022) !== 0)
+    )
+      refuse();
     if (owned) {
       if (foreign(st)) permissions();
       if (security) secure(() => security.directory(path, created));
@@ -397,6 +411,7 @@ export function createDeviceFiles(
         if (!ready(false)) return;
         const path = target(name);
         if (!present(path)) return;
+        if (folder === "device-access") return removeDurable(path);
         checkFile(
           path,
           !strict && name === AUDIT_FILE ? null : DEVICE_FILE_LIMIT,
@@ -522,4 +537,23 @@ export function createDeviceFiles(
       return { path: canonical, size: st.size, mtimeMs: st.mtimeMs };
     },
   };
+}
+
+function resolvedOrPlanned(path: string): string {
+  try {
+    lstatSync(path);
+  } catch (error) {
+    if (code(error) !== "ENOENT" || dirname(path) === path) throw error;
+    return join(resolvedOrPlanned(dirname(path)), basename(path));
+  }
+  return realpathSync(path);
+}
+export function protectedFolders(paths: readonly string[]): string[] {
+  try {
+    return paths
+      .map((path) => resolve(path))
+      .flatMap((path) => [path, resolvedOrPlanned(path)]);
+  } catch {
+    return refuse();
+  }
 }

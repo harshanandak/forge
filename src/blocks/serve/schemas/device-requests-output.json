@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requester": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "agent": {
+            "type": ["string", "null"]
+          },
+          "harness": {
+            "type": ["string", "null"]
+          },
+          "ttlMs": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "device",
+          "fingerprint",
+          "name",
+          "requester",
+          "session",
+          "agent",
+          "harness",
+          "ttlMs",
+          "project",
+          "expiresAt"
+        ]
+      }
+    }
+  },
+  "required": ["requests"]
+}

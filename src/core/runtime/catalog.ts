@@ -14,7 +14,7 @@ import type {
 } from "../../generated/types.ts";
 import {
   Catalog,
-  captureBlock,
+  captureInstalledBlock,
   type CapturedBlock,
   type FileCapturePort,
 } from "../catalog/index.ts";
@@ -159,7 +159,10 @@ export class BlockCatalog {
         if (candidates.length === 0)
           refuse("NOT_FOUND", "no captured candidate has this digest");
         for (const candidate of candidates) {
-          if (captureBlock(candidate.root, this.#capture).digest !== digest)
+          if (
+            captureInstalledBlock(candidate.root, this.#capture).digest !==
+            digest
+          )
             refuse(
               "INPUT_CONFLICT",
               "candidate bytes changed since capture; add again before admission",
@@ -180,7 +183,7 @@ export class BlockCatalog {
         };
       }
       const root = input.path!;
-      const block = captureBlock(root, this.#capture);
+      const block = captureInstalledBlock(root, this.#capture);
       this.#docs(block);
       const candidates = new Map(this.#candidates);
       const blockName = block.manifest.id.split("/").at(-1)!;

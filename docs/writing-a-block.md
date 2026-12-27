@@ -63,6 +63,14 @@ into a digest before executing code.
   hours returns the first result. Use it only when one `putNext` makes the whole effect. Built-in blocks
   that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
+- `foregroundOnly: true` (optional) lets the operation run only as a command typed in a
+  terminal. It needs `callers: [human]` and no `retryKey`; otherwise
+  `block check` and `block add` refuse the block. Admission, grants, schemas and the
+  deadline apply as usual. Forge refuses it before the handler runs when input, output
+  or errors are redirected, in an agent session, and for calls from MCP, servers,
+  hooks, workflows, `catalog call`, `block dev` or another block.
+  This does not prove that a person is there: another program in the same account can
+  imitate a terminal.
 - `stability: stable` marks the public operation contract stable.
 
 A block may also declare `distribution`, an optional `forge.distribution/1`
@@ -80,6 +88,17 @@ For device-only records, declare `context: device` on the operation and obtain
 including `forge.project-state@1` project selection from a device operation.
 Project and leased operations need a cloud version of the block. Keep shared
 records in project state. Broader cloud support is tracked in forge-1345.
+
+For records that belong to a project but must stay on this device, require
+`forge.device-project-state@1` and keep `context: project`. It has the methods and
+limits of `forge.state@1`, and writes need the same `<noun>:write` effect. It works
+the same with or without Forge cloud: these records are never synced or enrolled,
+and connecting or disconnecting changes nothing about them. Core splits them by
+block and by the project id in `.forge/project.json`; the block cannot choose
+either. Two clones of one project on a device have the same id, so they share the
+records. Without a project id every call is refused until `forge project init`.
+A block whose operations write must not also require `forge.state@1`: those
+operations then count as project writes too, and a cloud-connected project refuses them.
 
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond

@@ -25,7 +25,7 @@ export interface TransportAdapter<C extends MeshChannel = MeshChannel> {
   connect(target: MeshTarget, signal: AbortSignal): Promise<C | undefined>;
 }
 
-type Peer = Exclude<MeshTarget, { role: "relay" }>;
+export type Peer = Exclude<MeshTarget, { role: "relay" }>;
 export function meshTranscript(
   peer: Peer,
   binding: string,
@@ -37,6 +37,26 @@ export function meshTranscript(
       peer.role,
       binding,
       peer.publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+      Buffer.from(nonce).toString("base64"),
+    ]),
+  );
+}
+export function meshCallerTranscript(
+  caller: Peer & { nodeId: string },
+  answeringKey: KeyObject,
+  binding: string,
+  nonce: Uint8Array,
+): Buffer {
+  const text = (key: KeyObject) =>
+    key.export({ format: "der", type: "spki" }).toString("base64");
+  return Buffer.from(
+    JSON.stringify([
+      "forge-mesh-caller-v1",
+      caller.nodeId,
+      caller.role,
+      binding,
+      text(caller.publicKey),
+      text(answeringKey),
       Buffer.from(nonce).toString("base64"),
     ]),
   );

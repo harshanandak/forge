@@ -11,7 +11,7 @@ import {
   rmSync,
   existsSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createAssembly } from "@southbrick/forge/runtime";
 
 assert.equal(process.versions.bun, undefined);
@@ -133,7 +133,12 @@ try {
       "config show must retain readable invalid configuration",
     );
     assert.equal(show.result.valid, false);
-    assert.equal(show.error.message, show.result.problems.join("\n"));
+    assert.equal(
+      show.error.message,
+      show.result.problems
+        .map((problem) => `Project ${basename(root)}: ${problem}`)
+        .join("\n"),
+    );
     for (const name of ["removed", "uninstalled"])
       assert.ok(
         show.result.problems.some(

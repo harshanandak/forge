@@ -90,6 +90,12 @@ if (import.meta.main) {
       specifier: "./validity",
     },
     {
+      block: "memory",
+      entry: "index.cjs",
+      module: "contract/note-match.ts",
+      specifier: "../../contract/note-match",
+    },
+    {
       block: "report",
       entry: "entry.cjs",
       module: "blocks/report/store.ts",

@@ -833,13 +833,17 @@ const cases = {
     try {
       const owner = new StateOwner(handle.value, { now: () => 1000 });
       owner.initialize();
-      assert.throws(
-        () =>
-          owner.put(ns, "sparse", new Array(1), holder.actor, {
-            expectRevision: 0,
-          }),
-        code("INPUT_INVALID"),
-      );
+      for (const sparse of [
+        new Array(1),
+        Object.assign(new Array(1), { extra: true }),
+      ])
+        assert.throws(
+          () =>
+            owner.put(ns, "sparse", sparse, holder.actor, {
+              expectRevision: 0,
+            }),
+          code("INPUT_INVALID"),
+        );
       assert.equal(owner.get(ns, "sparse"), undefined);
       assert.equal(owner.events(ns, "sparse").length, 0);
 

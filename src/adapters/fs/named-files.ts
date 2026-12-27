@@ -46,7 +46,12 @@ export function readNamedFiles(
     [names.files, "file"],
   ] as const)
     for (const top of group) {
-      const kind = entryKind(root, top);
+      let kind: string;
+      try {
+        kind = entryKind(root, top);
+      } catch (error) {
+        refuseUnnamed(top, error);
+      }
       if (kind === "missing") continue;
       if (kind !== expected)
         refuse("INPUT_INVALID", `${top} must be a regular ${expected}.`);

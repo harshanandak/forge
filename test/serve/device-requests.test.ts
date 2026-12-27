@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   createHash,
+  createPublicKey,
   generateKeyPairSync,
   randomBytes,
   sign,
+  verify,
   type KeyObject,
 } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -113,9 +115,11 @@ const ask = (db: Db, now = start, extra: object = {}) =>
   );
 const redeem = (db: Db, input: unknown, now = start + 2, on = project) =>
   redeemDevice(db, seal, on, input, now, () => prepareServeToken(db, seal));
+const accept = (db: Db, id: string, now: number) =>
+  approve(db, seal, id, String(entryOf(db, id)?.fingerprint), now);
 const approved = (db: Db, now = start) => {
   const { id } = ask(db, now);
-  approve(db, seal, id, now + 1);
+  accept(db, id, now + 1);
   return id;
 };
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -141,7 +145,7 @@ const failure = async (action: () => unknown) => {
   }
   throw Error("Expected a refusal");
 };
-const call = (db: Db, route: string, body: object) =>
+const call = (db: Db, route: string, body: object, now = start + 5) =>
   host.handler({
     project,
     route,
@@ -150,11 +154,116 @@ const call = (db: Db, route: string, body: object) =>
     db,
     seal,
     auth: { kind: "admin" },
-    now: start + 5,
+    now,
     method: "POST",
     search: "",
     presented: undefined,
   });
+const schemaOf = (db: Db) =>
+  db.all("SELECT type,name,sql FROM sqlite_schema ORDER BY name");
+const command = async (
+  db: Db,
+  issued: { id: string; token: string },
+  now: number,
+  op: string,
+  input: object,
+) => {
+  const { status } = await host.handler({
+    project,
+    route: "command",
+    state: false,
+    body: JSON.stringify({
+      requestId: op,
+      op,
+      input,
+      context: {
+        actor: { kind: "agent", id: "agent-1" },
+        session: { id: labels.session },
+      },
+    }),
+    db,
+    seal,
+    auth: {
+      kind: "device",
+      tokenId: issued.id,
+      device: labels.device,
+      session: labels.session,
+      expiresAt: now + minute,
+    },
+    now,
+    method: "POST",
+    search: "",
+    presented: issued.token,
+  });
+  expect([op, status]).toEqual([op, 200]);
+};
+const damages = {
+  "a bad signature":
+    "UPDATE serve_approvals SET signature=replace(hex(zeroblob(32)),'0','a')",
+  "unreadable data": "UPDATE serve_approvals SET data=x'ff00'",
+  "a deleted row": "DELETE FROM serve_approvals",
+  "wrong columns":
+    "DROP TABLE serve_approvals; CREATE TABLE serve_approvals(other TEXT); INSERT INTO serve_approvals VALUES('x')",
+  "huge integers":
+    "DROP TABLE serve_approvals; CREATE TABLE serve_approvals(data,signature); INSERT INTO serve_approvals VALUES(9223372036854775807,1)",
+  "an extra required column":
+    "ALTER TABLE serve_approvals ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'",
+  "a view in its place":
+    "ALTER TABLE serve_approvals RENAME TO kept; CREATE VIEW serve_approvals AS SELECT * FROM kept",
+};
+const approvalRows = (db: Db) => {
+  const columns = db
+    .all("SELECT name FROM pragma_table_info('serve_approvals')")
+    .map(({ name }) => "quote(" + String(name) + ")");
+  return db.all("SELECT " + columns.join(",") + " FROM serve_approvals");
+};
+const logged = async (action: () => unknown) => {
+  const spies = (["error", "log", "warn"] as const).map((name) =>
+    spyOn(console, name).mockImplementation(() => undefined),
+  );
+  try {
+    await action();
+    return spies
+      .flatMap((spy) => spy.mock.calls.map((line) => line.join(" ")))
+      .filter((line) => !line.startsWith('{"event":"forge.v3.maintenance"'));
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+};
+const damageLine = '{"event":"serve_approvals_damaged","code":"UNAVAILABLE"}';
+const prime = 2n ** 255n - 19n;
+const encodeY = (y: bigint, signBit = 0) => {
+  const bytes = Buffer.from(y.toString(16).padStart(64, "0"), "hex").reverse();
+  bytes[31]! |= signBit << 7;
+  return bytes.toString("base64url");
+};
+const orderEight =
+  0x7a03ac9277fdc74ec6cc392cfa53202a0f67100d760b3cba4fd84d3d706a17c7n;
+const weakKeys = Object.entries({
+  "order 1": 1n,
+  "order 2": prime - 1n,
+  "order 4": 0n,
+  "order 8": orderEight,
+  "the other order 8": prime - orderEight,
+  "order 4 written as the prime": prime,
+  "order 1 written above the prime": prime + 1n,
+}).flatMap(([name, y]) => [
+  [name, encodeY(y)] as const,
+  [name + " with the sign bit", encodeY(y, 1)] as const,
+]);
+const forgery = Buffer.concat([Buffer.from([1]), Buffer.alloc(63)]);
+const forgeableId = (publicKey: string) => {
+  const weak = createPublicKey({
+    format: "jwk",
+    key: { kty: "OKP", crv: "Ed25519", x: publicKey },
+  });
+  for (let i = 0; i < 400; i++) {
+    const id = randomBytes(32).toString("base64url");
+    const message = deviceLoginMessage(project, id, publicKey);
+    if (verify(null, message, weak, forgery)) return id;
+  }
+  throw Error("No forgeable id found");
+};
 const blockApprovalWrites = (db: Db) =>
   db.exec(
     "CREATE TRIGGER stop_link BEFORE INSERT ON serve_approvals BEGIN SELECT RAISE(ABORT,'link stopped'); END",
@@ -173,7 +282,7 @@ for (const [kind, open] of Object.entries(databases)) {
         .update(Buffer.from(key.publicKey, "base64url"))
         .digest("hex"),
     );
-    approve(db, seal, id, start + 1);
+    accept(db, id, start + 1);
     const { token, id: tokenId } = await redeem(db, proof(id));
     expect(
       await host.tokens.authorize(db, seal, token, start + 3),
@@ -388,7 +497,190 @@ for (const [kind, open] of Object.entries(databases)) {
     expect(tokenCount(db)).toBe(0);
     expect(history(db)).toEqual([]);
   });
+
+  check("a refused redeem on a new store creates nothing", async (db) => {
+    const unknown = proof(randomBytes(32).toString("base64url"));
+    expect(await failure(() => redeem(db, unknown))).toEqual(refused);
+    expect(schemaOf(db)).toEqual([]);
+    const waiting = proof(ask(db).id);
+    const before = schemaOf(db);
+    expect(await failure(() => redeem(db, waiting))).toEqual(refused);
+    expect(schemaOf(db)).toEqual(before);
+  });
+
+  check(
+    "a redeem that rolls back on a new store leaves the next one working",
+    async (db) => {
+      const id = approved(db);
+      const before = schemaOf(db);
+      blockApprovalWrites(db);
+      expect((await failure(() => redeem(db, proof(id)))).message).toContain(
+        "link stopped",
+      );
+      db.exec("DROP TRIGGER stop_link");
+      expect(schemaOf(db)).toEqual(before);
+      const issued = await redeem(db, proof(id));
+      host.sync.rotateEpoch(db);
+      expect(host.sync.info(db, seal)?.epoch).toMatch(/^sha256:/);
+      expect(host.sync.tokenState(db, seal, issued.id, start + 3)).toBe("live");
+    },
+  );
+
+  for (const [name, sql] of Object.entries(damages)) {
+    check("revoking works when approvals have " + name, async (db) => {
+      const now = Date.now();
+      const id = approved(db, now);
+      const issued = await redeem(db, proof(id), now + 2);
+      await command(db, issued, now + 3, "issue.create", { title: "Leased" });
+      await command(db, issued, now + 3, "issue.claim", {
+        id: "proj-1",
+        ttlSeconds: 600,
+      });
+      const linked = entryOf(db, id) as unknown as Parameters<
+        typeof hasApproval
+      >[3];
+      expect(hasApproval(db, seal, issued.token, linked)).toBe(true);
+      db.exec(sql);
+      expect(hasApproval(db, seal, issued.token, linked)).toBe(false);
+      const before = [schemaOf(db), approvalRows(db)];
+      let reply: unknown;
+      const lines = await logged(async () => {
+        reply = await call(db, "revoke", { id: issued.id }, now + 4);
+      });
+      expect(reply).toMatchObject({
+        status: 200,
+        body: { value: { leasesReleased: true } },
+      });
+      expect(host.sync.tokenState(db, seal, issued.id, now + 5)).toBe(
+        "revoked",
+      );
+      expect(lines).toEqual([damageLine]);
+      expect([schemaOf(db), approvalRows(db)]).toEqual(before);
+    });
+
+    check("old tokens are purged when approvals have " + name, async (db) => {
+      const old = await redeem(db, proof(approved(db)));
+      db.exec(sql);
+      const before = [schemaOf(db), approvalRows(db)];
+      const lines = await logged(() =>
+        host.tokens.issue(db, seal, labels, purgeAt),
+      );
+      expect(lines).toEqual([damageLine]);
+      expect(host.sync.tokenState(db, seal, old.id, purgeAt)).toBe("missing");
+      expect([schemaOf(db), approvalRows(db)]).toEqual(before);
+    });
+  }
+
+  for (const [name, message, breakWrites] of [
+    [
+      "an ignored approval write",
+      "Invalid approval store",
+      (db: Db): Db => {
+        db.exec(
+          "CREATE TRIGGER skip_link BEFORE INSERT ON serve_approvals BEGIN SELECT RAISE(IGNORE); END",
+        );
+        return db;
+      },
+    ],
+    [
+      "a full disk",
+      "database or disk is full",
+      (db: Db): Db => ({
+        ...db,
+        run: (sql, params) => {
+          if (sql.startsWith("INSERT INTO serve_approvals"))
+            throw Error("database or disk is full");
+          return db.run(sql, params);
+        },
+      }),
+    ],
+    [
+      "a locked approval read",
+      "database is locked",
+      (db: Db): Db => ({
+        ...db,
+        all: (sql, params) => {
+          if (sql.includes("FROM serve_approvals"))
+            throw Error("database is locked");
+          return db.all(sql, params);
+        },
+      }),
+    ],
+  ] as const)
+    check(name + " undoes the whole revoke", async (db) => {
+      const issued = await redeem(db, proof(approved(db)));
+      const broken = breakWrites(db);
+      expect(() =>
+        host.tokens.revoke(broken, seal, issued.id, start + 4),
+      ).toThrow(message);
+      expect(host.sync.tokenState(db, seal, issued.id, start + 5)).toBe("live");
+    });
+
+  check(
+    "a signature made for one request id can't redeem another",
+    async (db) => {
+      const [first, second] = [approved(db), approved(db)] as const;
+      const { signature } = proof(first);
+      expect(
+        await failure(() => redeem(db, { ...proof(second), signature })),
+      ).toEqual(refused);
+      expect(tokenCount(db)).toBe(0);
+      await redeem(db, proof(second));
+      expect(entryOf(db, first)?.tokenHash).toBeNull();
+    },
+  );
+
+  check("one key used for two requests needs two approvals", async (db) => {
+    const [first, second] = [ask(db).id, ask(db).id] as const;
+    expect(first).not.toBe(second);
+    accept(db, first, start + 1);
+    const one = await redeem(db, proof(first));
+    expect(await failure(() => redeem(db, proof(second)))).toEqual(refused);
+    accept(db, second, start + 3);
+    const two = await redeem(db, proof(second), start + 4);
+    expect(two.id).not.toBe(one.id);
+    host.tokens.revoke(db, seal, one.id, start + 5);
+    expect(entryOf(db, first)?.status).toBe("denied");
+    expect(entryOf(db, second)?.status).toBe("approved");
+  });
+
+  check("a key anyone can sign for can't redeem an approval", async (db) => {
+    for (const [name, publicKey] of weakKeys) {
+      const id = forgeableId(publicKey);
+      const fingerprint = createHash("sha256")
+        .update(Buffer.from(publicKey, "base64url"))
+        .digest("hex");
+      addPending(
+        db,
+        seal,
+        { ...labels, id, fingerprint, project, expiresAt: start + minute },
+        start,
+      );
+      accept(db, id, start + 1);
+      const signature = forgery.toString("base64url");
+      expect([
+        name,
+        await failure(() => redeem(db, { id, publicKey, signature })),
+      ]).toEqual([name, refused]);
+    }
+    expect(tokenCount(db)).toBe(0);
+  });
 }
+
+test("weak and non-canonical keys are refused when filed", async () => {
+  const db = await databases["test database"]();
+  const aboveField = Array.from({ length: 19 }, (_, i) =>
+    encodeY(prime + BigInt(i)),
+  );
+  for (const publicKey of [...weakKeys.map(([, weak]) => weak), ...aboveField])
+    expect([
+      publicKey,
+      await failure(() => ask(db, start, { publicKey })),
+    ]).toMatchObject([publicKey, { error: { code: "INPUT_INVALID" } }]);
+  expect(hasTable(db, "serve_approvals")).toBe(false);
+  for (let i = 0; i < 16; i++)
+    ask(db, start, { publicKey: newKey().publicKey });
+}, 5000);
 
 test("two connections redeeming at once get one token", async () => {
   const path = filePath();
@@ -481,7 +773,7 @@ test("an approval for another device label can't be linked", async () => {
     { ...labels, id: "x", fingerprint: "f", project, expiresAt: start + 9 },
     start,
   );
-  approve(db, seal, "x", start);
+  accept(db, "x", start);
   const link = () =>
     linkApproval(db, seal, "fct_a.b", "x", start, {
       device: "other",
