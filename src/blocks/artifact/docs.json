@@ -1,0 +1,9 @@
+{
+  "operations": {
+    "artifact.put": {
+      "title": "Store a file on this device",
+      "summary": "Keep a copy of one file, up to 32 MiB, in Forge's private folder on this device. Text that looks like it holds a secret, email address or phone number is refused; binary files are not scanned. The same bytes are stored once per project.",
+      "examples": [{ "command": "forge artifact put screenshot.png" }]
+    }
+  }
+}

@@ -1340,6 +1340,27 @@
       }
     },
     {
+      "id": "forge.artifact",
+      "title": "Artifact commands",
+      "summary": "Keep a file such as a screenshot or report in Forge on this device.",
+      "status": "beta",
+      "docs": ["src/blocks/artifact/docs.json"],
+      "operations": [
+        {
+          "blockId": "forge/artifact",
+          "declaredOp": "artifact.put",
+          "cli": "forge artifact put",
+          "mcp": { "exposure": "human-only" }
+        }
+      ],
+      "evidence": {
+        "commit": "10f5eeacec893a07590e1b0927e6486ef1273e4f",
+        "sourcePaths": ["src/adapters/fs/artifact-fs/index.ts"],
+        "testPaths": ["test/adapters/artifact-store/folder.test.ts"],
+        "supportLimitation": "Opt-in block. Works only from the CLI on Linux and macOS, never on a cloud project, and is outside the supported release."
+      }
+    },
+    {
       "id": "forge.serve",
       "title": "Serve foreground commands",
       "summary": "Run the foreground Forge serve commands when the serve block is enabled.",

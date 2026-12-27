@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "mediaType": { "type": "string" },
+    "digest": { "type": "string" },
+    "size": { "type": "integer" },
+    "classification": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "created": { "type": "boolean" },
+    "secretScan": { "type": "string" }
+  },
+  "additionalProperties": false
+}

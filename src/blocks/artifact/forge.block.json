@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/artifact",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "artifact.put": {
+      "input": "schemas/put-input.json",
+      "output": "schemas/output.json",
+      "context": "project",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["state:write", "files:write"],
+      "args": ["file"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}

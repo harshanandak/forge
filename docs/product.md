@@ -60,6 +60,16 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - `forge/agent-config` / `setup.route` · CLI `forge setup route` · MCP human-only
 - `forge/agent-config` / `setup.trust` · CLI `forge setup trust` · MCP human-only
 
+### Artifact commands
+
+Keep a file such as a screenshot or report in Forge on this device.
+
+- ID `forge.artifact`
+- Support limitation: Opt-in block. Works only from the CLI on Linux and macOS, never on a cloud project, and is outside the supported release.
+- Main witness `10f5eeacec893a07590e1b0927e6486ef1273e4f` · source `src/adapters/fs/artifact-fs/index.ts` · tests `test/adapters/artifact-store/folder.test.ts`
+- Docs `src/blocks/artifact/docs.json`
+- `forge/artifact` / `artifact.put` · CLI `forge artifact put` · MCP human-only
+
 ### Board foreground command
 
 Run the foreground Board command when the Board block is enabled.
