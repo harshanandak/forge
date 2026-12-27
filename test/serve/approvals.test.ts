@@ -448,6 +448,44 @@ test("owner text escapes lone surrogates and combining marks", () => {
   addPending(db, seal, { ...request, name: "\ud800a\u0301\u20dd" }, 1);
   expect(pending(db, seal, 1)[0]?.name).toBe("\\ud800a\\u0301\\u20dd");
 }, 5000);
+test("different owner text never displays alike", () => {
+  const texts = [
+    "a\u200b",
+    "a\\u200b",
+    "a\\\\u200b",
+    "a\\u005cu200b",
+    "a b",
+    "a\u00a0b",
+    "a\u2003b",
+    "a\u3000b",
+    "a\u2800b",
+    "a\ue000b",
+    "a\u{e0001}",
+    "a\udb40\\udc01",
+  ];
+  const db = makeDatabase();
+  for (const field of [
+    "device",
+    "fingerprint",
+    "name",
+    "requester",
+    "session",
+    "agent",
+    "harness",
+    "project",
+  ] as const) {
+    const shown = texts.map((value, i) => {
+      const key = field + i;
+      addPending(db, seal, { ...request, id: key, [field]: value }, 1);
+      const label = pending(db, seal, 1)[0]?.[field];
+      expect(deny(db, seal, key, 1)[field]).toBe(label!);
+      return label;
+    });
+    expect(new Set(shown).size).toBe(texts.length);
+    expect(shown.slice(0, 2)).toEqual(["a\\u200b", "a\\u005cu200b"]);
+    for (const label of shown) expect(label).toMatch(/^[ -~]+$/);
+  }
+}, 5000);
 test("full store retains links and reserves denied ids until expiry", () => {
   const db = linked();
   for (let i = 0; i < 127; i++) {

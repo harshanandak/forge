@@ -1,4 +1,5 @@
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
 function same(left: string, right: string) {
@@ -42,6 +43,14 @@ const mac = (seal: string, data: string) =>
     .digest("hex");
 function invalid(): never {
   throw fail("UNAVAILABLE", "Invalid approval store");
+}
+class DamagedApprovals extends ForgeFailure {}
+function damaged(): never {
+  throw new DamagedApprovals({
+    code: "UNAVAILABLE",
+    message: "Invalid approval store",
+    retry: "never",
+  });
 }
 export function refuse(): never {
   throw fail("INPUT_INVALID", "Device request unavailable");
@@ -107,8 +116,14 @@ function read(db: SqlDatabase, seal: string) {
     objects[0]?.type !== "table" ||
     objects[0].name !== table
   )
-    invalid();
-  const rows = db.all(`SELECT data,signature FROM ${table} LIMIT 2`);
+    damaged();
+  const columns = db.get(
+    `SELECT json_group_array(name) AS names FROM pragma_table_info('${table}')`,
+  );
+  if (columns?.names !== '["data","signature"]') damaged();
+  const rows = db.all(
+    `SELECT iif(typeof(data)='text',data,NULL) AS data,iif(typeof(signature)='text',signature,NULL) AS signature FROM ${table} LIMIT 2`,
+  );
   const { data, signature } = rows[0] ?? {};
   if (
     rows.length !== 1 ||
@@ -116,20 +131,20 @@ function read(db: SqlDatabase, seal: string) {
     typeof signature !== "string" ||
     !same(signature, mac(seal, data))
   )
-    invalid();
+    damaged();
   let document: unknown;
   try {
     document = JSON.parse(data);
   } catch {
-    invalid();
+    damaged();
   }
-  if (!Array.isArray(document) || document.length > capacity) invalid();
+  if (!Array.isArray(document) || document.length > capacity) damaged();
   for (const pair of document) {
-    if (!Array.isArray(pair) || pair.length !== 2) invalid();
+    if (!Array.isArray(pair) || pair.length !== 2) damaged();
     const [id, entry] = pair as [unknown, Entry];
-    if (!validEntry(entry) || entry.id !== id || entries.has(id)) invalid();
+    if (!validEntry(entry) || entry.id !== id || entries.has(id)) damaged();
     if (entry.status === "approved" && entry.tokenHash !== null) {
-      if (tokens.has(entry.tokenHash)) invalid();
+      if (tokens.has(entry.tokenHash)) damaged();
       tokens.add(entry.tokenHash);
     }
     entries.set(id, entry);
@@ -168,7 +183,15 @@ export function forgetApprovals(
   checkTime(now);
   const retired = new Set(tokenHashes);
   db.transaction(() => {
-    const entries = read(db, seal);
+    let entries: Map<string, Entry>;
+    try {
+      entries = read(db, seal);
+    } catch (error) {
+      if (!(error instanceof DamagedApprovals)) throw error;
+      const { code } = error.error;
+      console.error(JSON.stringify({ event: "serve_approvals_damaged", code }));
+      return;
+    }
     let changed = false;
     for (const [id, entry] of entries) {
       if (
@@ -254,7 +277,7 @@ export function addPending(
 }
 const safe = (s: string) =>
   s.replace(
-    /[\p{Cs}\p{Mn}\p{Me}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    /(?! )[\\\u2800\p{C}\p{Z}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/gu,
     (c) =>
       c
         .split("")
