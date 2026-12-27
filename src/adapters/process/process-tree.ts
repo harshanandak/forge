@@ -127,8 +127,8 @@ function onTerminate() {
 }
 
 function terminate(signal: "SIGINT" | "SIGTERM", listener: () => void) {
-  // Hosts with their own signal policy decide when to exit.
-  if (process.listenerCount(signal) > 1) return;
+  const hostDecidesWhenToExit = process.listenerCount(signal) > 1;
+  if (hostDecidesWhenToExit) return;
   reapGroups();
   process.off(signal, listener);
   process.kill(process.pid, signal);
@@ -137,8 +137,8 @@ function terminate(signal: "SIGINT" | "SIGTERM", listener: () => void) {
 export function trackGroup(stop: () => void): () => void {
   if (!liveGroups.size) {
     process.on("exit", reapGroups);
-    process.on("SIGINT", onInterrupt);
-    process.on("SIGTERM", onTerminate);
+    process.prependListener("SIGINT", onInterrupt);
+    process.prependListener("SIGTERM", onTerminate);
   }
   liveGroups.add(stop);
   return () => {

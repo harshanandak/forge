@@ -53,6 +53,35 @@ for (const mode of ["exit", "throw", "SIGINT", "SIGTERM"]) {
   );
 }
 
+test.skipIf(process.platform === "win32")(
+  "a host that handles a signal once still finishes its own shutdown",
+  () => {
+    const source = new URL(
+      "../../../src/adapters/process/process-tree.ts",
+      import.meta.url,
+    ).href;
+    const result = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const { trackGroup } = await import(${JSON.stringify(source)});
+process.once("SIGTERM", () => setTimeout(() => {
+  console.log("host finished");
+  process.exit(0);
+}, 50));
+trackGroup(() => console.log("group ended"));
+setInterval(() => {}, 1000);
+process.kill(process.pid, "SIGTERM");`,
+      ],
+      { timeout: 10_000, killSignal: "SIGKILL", encoding: "utf8" },
+    );
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("host finished\ngroup ended\n");
+  },
+  15_000,
+);
+
 test("group supervision shares exit listeners and releases them after disposal", () => {
   const counts = () =>
     ["exit", "SIGINT", "SIGTERM"].map((name) => process.listenerCount(name));
