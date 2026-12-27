@@ -8,7 +8,7 @@ import {
   statSync,
   constants,
 } from "node:fs";
-import { join, resolve, relative, isAbsolute, sep } from "node:path";
+import { basename, join, resolve, relative, isAbsolute, sep } from "node:path";
 import type {
   CaptureFiles,
   FileCapturePort,
@@ -49,7 +49,7 @@ export function createNodeFileCapture(
 ): FileCapturePort {
   let chosen: ((path: string) => string) | undefined;
   return {
-    open(rootPath, shipped = false, shownAs = rootPath) {
+    open(rootPath, shipped = false, shownAs = basename(rootPath)) {
       if (shipped)
         return { ownership: "borrowed", value: shippedFiles(rootPath) };
       let root: string;

@@ -78,6 +78,18 @@ test("block check and config show name the folder that stands where a block mani
     }
   }));
 
+test("a capture without a display name shows only the folder's own name", () =>
+  project((_, block) => {
+    writeFileSync(join(block, "entry"), SECRET);
+    const capture = createNodeFileCapture();
+    const messages = [
+      refusalOf(() => capture.open(block).value.read("entry", 3)),
+      refusalOf(() => capture.open(join(block, "entry"))),
+    ].map(({ message }) => message);
+    expect(messages[0]).toStartWith('Block file "mine/entry" is too large');
+    expect(messages[1]).toStartWith('Block folder "entry" is not a folder');
+  }));
+
 test("a block file that leaves its folder, is too large or sits under a file is named from the project root", () =>
   project((root, block) => {
     mkdirSync(join(root, "elsewhere"));
