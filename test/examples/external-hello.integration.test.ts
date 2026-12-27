@@ -29,6 +29,7 @@ test("an outside tool goes through its whole life with the built command", () =>
     HOME: root,
     USERPROFILE: root,
     FORGE_DEVICE_ROOT: deviceRoot,
+    FORGE_DAEMON: "0",
     ...(process.env["SystemRoot"]
       ? { SystemRoot: process.env["SystemRoot"] }
       : {}),
