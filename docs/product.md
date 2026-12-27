@@ -239,7 +239,7 @@ Record check results against a commit. The merge gate requires the newest verifi
 
 ### Direct device commands
 
-Name this device and answer your trusted devices, with no cloud.
+Name and trust your own devices, listen, and ask one for its status, with no cloud.
 
 - ID `forge.mesh`
 - Support limitation: The commands require a human caller and are outside the supported release.
@@ -247,6 +247,8 @@ Name this device and answer your trusted devices, with no cloud.
 - Docs `docs/mesh.md`
 - `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
+- `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
+- `forge/mesh` / `mesh.trust` · CLI `forge mesh trust` · MCP human-only
 
 ### Block admission and approvals
 
