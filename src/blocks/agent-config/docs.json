@@ -2,7 +2,7 @@
   "operations": {
     "setup.check": {
       "title": "Check agent configuration",
-      "summary": "Check this folder's agent configuration, trust state, and home-folder drift. Writes nothing."
+      "summary": "Check this folder's agent configuration, trust state, home-folder drift, and approval of listed optional blocks. Writes nothing."
     },
     "setup.init": {
       "title": "Bind device to agent configuration profile",

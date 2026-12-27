@@ -1,11 +1,10 @@
 import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { realpath } from "../adapters/fs/index.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
-import { ForgeFailure } from "../contract/failure.ts";
 import { renamedOperation } from "../contract/mcp.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
-import type { TrustRecord, TrustStore } from "../core/trust/index.ts";
+import type { TrustRecord } from "../core/trust/index.ts";
 import type { BlockInstance, BlockSource } from "../generated/types.ts";
 import { isPackageName } from "./capture.ts";
 import type { UnavailableBlock } from "./index.ts";
@@ -42,14 +41,15 @@ export interface ReconcileResult {
   readonly blocks: readonly ReconcileBlockResult[];
 }
 
+export type ReadTrust = (digest: string) => TrustRecord | undefined;
+
 export interface ReconcileInput {
   readonly root: string;
   readonly blocks: Readonly<Record<string, BlockInstance>>;
   readonly captured: ReadonlyMap<string, CapturedBlock>;
   readonly unavailable: readonly UnavailableBlock[];
   readonly sourceMissing: (source: BlockSource) => boolean;
-  readonly trust: TrustStore;
-  readonly readTrust: (digest: string) => TrustRecord | undefined;
+  readonly readTrust: ReadTrust;
   readonly cloudBound: boolean;
   readonly storageApproved: (namespace: string) => boolean;
 }
@@ -107,8 +107,32 @@ function declaredEffects(block: CapturedBlock): readonly string[] {
   return [...effects].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function isCode(error: unknown, code: string): boolean {
-  return error instanceof ForgeFailure && error.error.code === code;
+export function deviceApproval(
+  readTrust: ReadTrust,
+  digest: string,
+  effects: readonly string[],
+): { readonly admitted: boolean; readonly missingEffects: string[] } {
+  const record = readTrust(digest);
+  return {
+    admitted: record?.admitted === true,
+    missingEffects: effects.filter(
+      (effect) => !record?.effects.includes(effect),
+    ),
+  };
+}
+
+export function approvalCommands(
+  digest: string,
+  admitted: boolean,
+  effects: readonly string[],
+): string[] {
+  const grant = ["config", "grant", "--digest", digest, "--effects"];
+  return [
+    ...(admitted ? [] : [localForgeCommand(["block", "admit", digest])]),
+    ...(effects.length > 0
+      ? [localForgeCommand([...grant, JSON.stringify(effects)])]
+      : []),
+  ];
 }
 
 export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
@@ -126,32 +150,11 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
     const source = relativeSource(input.root, instance.source);
     const captured = input.captured.get(name);
     if (captured !== undefined) {
-      const effects = declaredEffects(captured);
-      let admitted = false;
-      try {
-        input.trust.check(captured.digest, []);
-        admitted = true;
-      } catch (error) {
-        if (!isCode(error, "ADMISSION_REQUIRED")) throw error;
-      }
-      const missingEffects: string[] = [];
-      if (admitted) {
-        for (const effect of effects) {
-          try {
-            input.trust.check(captured.digest, [effect]);
-          } catch (error) {
-            if (!isCode(error, "GRANT_REQUIRED")) throw error;
-            missingEffects.push(effect);
-          }
-        }
-      } else {
-        const granted = new Set(
-          input.readTrust(captured.digest)?.effects ?? [],
-        );
-        for (const effect of effects) {
-          if (!granted.has(effect)) missingEffects.push(effect);
-        }
-      }
+      const { admitted, missingEffects } = deviceApproval(
+        input.readTrust,
+        captured.digest,
+        declaredEffects(captured),
+      );
       const blocked = input.cloudBound ? cloudBlockedOperations(captured) : [];
       const usable = new Set(
         Object.entries(captured.manifest.operations)
@@ -166,20 +169,7 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
           : blocked.length > 0
             ? "cloud_unsupported"
             : "ready";
-      const next: string[] = [];
-      if (!admitted)
-        next.push(localForgeCommand(["block", "admit", captured.digest]));
-      if (grantable.length > 0)
-        next.push(
-          localForgeCommand([
-            "config",
-            "grant",
-            "--digest",
-            captured.digest,
-            "--effects",
-            JSON.stringify(grantable),
-          ]),
-        );
+      const next = approvalCommands(captured.digest, admitted, grantable);
       blocks.push({
         instance: name,
         blockId: captured.manifest.id,

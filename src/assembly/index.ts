@@ -891,6 +891,10 @@ async function assemble(
       ? { ...record, revision: current.revision }
       : undefined;
   };
+  const openBlockTrust = async () => {
+    if (existsSync(join(deviceRoot, "trust.sqlite"))) await ensureTrust(false);
+    return readTrust;
+  };
   const trust = new TrustStore(
     {
       get: readTrust,
@@ -3613,8 +3617,7 @@ async function assemble(
             }
           };
           if (request.op === "block.reconcile") {
-            if (existsSync(join(deviceRoot, "trust.sqlite")))
-              await ensureTrust(false);
+            await openBlockTrust();
             checkCancellation(signal);
             const current = snapshot(
               call,
@@ -3645,7 +3648,6 @@ async function assemble(
               captured: current.blocks,
               unavailable: current.unavailable,
               sourceMissing: (source) => blockSourceMissing(root, source),
-              trust,
               readTrust,
               cloudBound,
               storageApproved,
@@ -4127,6 +4129,7 @@ async function assemble(
                   manifestRoot,
                   deviceRoot,
                   noteUpgrade,
+                  openBlockTrust,
                   attendedApproval: (ask, displayAsk = ask) =>
                     attendedApproval(request, ask, displayAsk, signal),
                 },
