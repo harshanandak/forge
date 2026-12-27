@@ -49,7 +49,7 @@ import type { Unavailable, Warning } from "../generated/types.ts";
 let security: PrivateFileGuard | undefined;
 let deviceSecurity: PrivateFileGuard | undefined;
 let strictDeviceSecurity: PrivateFileGuard | undefined;
-function storeSecurity(): PrivateFileGuard | undefined {
+export function storeSecurity(): PrivateFileGuard | undefined {
   if (process.platform === "win32")
     security ??= privateFileGuard(windowsPrivateFiles());
   return security;
