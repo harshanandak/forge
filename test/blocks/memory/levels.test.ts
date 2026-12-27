@@ -565,6 +565,46 @@ test("integration: two projects with one folder name are told apart by id, never
   expect(found.unreachable?.[0]!.candidates).toHaveLength(2);
 }, 60_000);
 
+test("integration: name lookup finds later registrations and reports every matching page", async () => {
+  const fresh = await openHarness(["memory"], POLICY, { project: "reader" });
+  try {
+    const device = LocalState.deviceRecords(fresh.deviceRoot);
+    try {
+      const owner = (await device.open(true))!;
+      for (let i = 0; i <= 1001; i++) {
+        const name =
+          i === 1001 ? "late" : i === 0 || i === 1000 ? "shared" : "other";
+        owner.put(
+          "forge/core-projects",
+          `project/${i.toString(16).padStart(16, "0")}`,
+          { name, root: join(fresh.root, "missing") },
+          { kind: "human", id: "tester" },
+          { expectRevision: 0 },
+        );
+      }
+    } finally {
+      await device.close();
+    }
+    const result = await search(fresh, {
+      query: "plover",
+      projects: ["late", "shared"],
+    });
+    expect(result.unreachable).toEqual([
+      expect.objectContaining({ ref: "late", status: "unavailable" }),
+      expect.objectContaining({
+        ref: "shared",
+        status: "ambiguous",
+        candidates: [
+          { id: "0000000000000000", name: "shared" },
+          { id: "00000000000003e8", name: "shared" },
+        ],
+      }),
+    ]);
+  } finally {
+    await fresh.close();
+  }
+}, 60_000);
+
 test("integration: an agent must say the level; a person gets the configured default", async () => {
   const refused = failed(
     await alpha.call("memory.add", { text: "no level" }, agent),
@@ -1234,6 +1274,51 @@ test("integration: existing project identity keeps registration, manifest confli
     await corrupt.close();
     await own.close();
     await peer.close();
+  }
+}, 60_000);
+
+test("integration: a hexadecimal project name resolves by name or id and reports collisions", async () => {
+  const name = "abcdef0123456789";
+  const first = await openHarness(["memory"], POLICY, { project: name });
+  const on = { deviceRoot: first.deviceRoot };
+  const reader = await openHarness(["memory"], POLICY, {
+    ...on,
+    project: "reader",
+  });
+  try {
+    const note = await add(first, "hexadecimal albatross", "project");
+    const id = projectOf(note.id);
+    const find = (ref: string) =>
+      search(reader, { query: "albatross", projects: [ref] });
+    for (const ref of [id, name]) {
+      const result = await find(ref);
+      expect(result.hits.map((hit) => hit.id)).toEqual([note.id]);
+      expect(result.hits[0]!.origin).toMatchObject({ project: { id, name } });
+    }
+    const second = await openHarness(["memory"], POLICY, {
+      ...on,
+      project: id,
+    });
+    try {
+      const other = await add(second, "second albatross", "project");
+      const result = await find(id);
+      expect(result.hits).toEqual([]);
+      expect(result.unreachable).toEqual([
+        {
+          ref: id,
+          status: "ambiguous",
+          candidates: [
+            { id, name },
+            { id: projectOf(other.id), name: id },
+          ].sort((a, b) => a.id.localeCompare(b.id)),
+        },
+      ]);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await reader.close();
+    await first.close();
   }
 }, 60_000);
 

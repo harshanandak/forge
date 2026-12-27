@@ -308,7 +308,7 @@ test("a renamed work noun orients its claim and stamps the session", () => {
 
 test("startup finds a live claim past the first open list page", () => {
   using f = fixture({ FORGE_SESSION: "one" });
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < 6; i++)
     f.call(["issue", "create", "--input", "-", "--json"], {
       title: "Filler " + i,
       body: "界".repeat(64_000),

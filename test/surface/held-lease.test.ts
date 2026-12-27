@@ -185,6 +185,15 @@ test("another session cannot link or close a claim it does not hold", async () =
 test("a held command on an unclaimed item still names the missing lease", async () => {
   await useFixture("main");
   const id = await created();
+  const lane = await forge([
+    "lane",
+    "close",
+    id,
+    "--no-pr",
+    "--dropped",
+    "unused",
+  ]);
+  expect(lane.error?.repair).toContain(`forge issue claim ${id}`);
   const refused = await forge(["issue", "close", id]);
   expect(refused).toMatchObject({
     ok: false,
@@ -210,6 +219,7 @@ test("expired claim then close and renew guide the user to claim again without a
   for (const argv of [
     ["issue", "close", "--input", JSON.stringify({ id, withoutReceipt })],
     ["issue", "renew", id],
+    ["lane", "close", id, "--no-pr", "--dropped", "unused"],
   ]) {
     const refused = await forge(argv);
     expect(refused).toMatchObject({
@@ -257,8 +267,8 @@ test("a missing lane lease never suggests a command that needs more than the id"
     ok: false,
     error: {
       code: "CONTEXT_MISSING",
-      message: `The lease on ${id} expired or is not held.`,
-      repair: "Take the lease again and try again.",
+      message: `The claim on ${id} expired or is not held.`,
+      repair: `Run \`forge issue claim ${id}\` and try again.`,
     },
   });
 }, 30_000);
@@ -267,7 +277,7 @@ for (const [label, change, repair] of [
   [
     "uses its CLI spelling",
     { cli: "issue.lease.take" },
-    (id: string) => `Run \`issue lease take ${id}\` and try again.`,
+    (id: string) => `Run \`forge issue lease take ${id}\` and try again.`,
   ],
   [
     "is not suggested without a positional id",

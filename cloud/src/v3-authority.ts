@@ -141,8 +141,8 @@ function fingerprintTied(
   try {
     const input: unknown = JSON.parse(String(outcome.fingerprint));
     if (
-      operation === "restore.promote" ||
-      operation === "lane.resume" ||
+      operation === PROMOTE_OPERATION ||
+      operation === RESUME_OPERATION ||
       String(operation).startsWith("issue.") ||
       String(operation).startsWith("memory.") ||
       String(operation).startsWith("decision.") ||
@@ -314,7 +314,7 @@ export function isResumedResult(
 }
 
 function restoreOutcome(
-  operation: "restore.promote" | "lane.resume",
+  operation: typeof PROMOTE_OPERATION | typeof RESUME_OPERATION,
   outcome: unknown,
   time: number,
   archivedResult: (sequence: number | undefined) => unknown,
@@ -330,7 +330,7 @@ function restoreOutcome(
       true,
       archived,
       false,
-      operation === "lane.resume" ? "resume" : true,
+      operation === RESUME_OPERATION ? "resume" : true,
     ) !== undefined ||
     Number(outcome.retryUntil) <= time ||
     !fingerprintTied(operation, undefined, outcome)
@@ -358,7 +358,7 @@ export function promoteOutcome(
   archived = false,
 ) {
   return restoreOutcome(
-    "restore.promote",
+    PROMOTE_OPERATION,
     outcome,
     time,
     (covered) => ({ state: "promoted", stopped: true, sequence: covered }),
@@ -375,7 +375,7 @@ export function resumeOutcome(
   archived = false,
 ) {
   return restoreOutcome(
-    "lane.resume",
+    RESUME_OPERATION,
     outcome,
     time,
     (covered) => ({ state: "resumed", stopped: false, sequence: covered }),
