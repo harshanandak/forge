@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { ExtendedStateClient } from "../../ports/state.ts";
 import type { RemovingStateClient } from "../state-client.ts";
-import type { Actor } from "../../generated/types.ts";
+import type { Actor, Warning } from "../../generated/types.ts";
 import { record } from "../../surface/dispatch.ts";
 import { openLevels } from "../levels.ts";
 import type { LocalState } from "../state.ts";
@@ -30,12 +30,18 @@ type BoardReaders = Pick<BoardLevels, "projectState" | "deviceState">;
 export function boardStore(
   writers: BoardLevels,
   readers?: BoardReaders,
+  note: (warning: Warning) => void = (warning) =>
+    process.emitWarning(warning.message, { code: warning.code }),
 ): BoardStore {
   return async (write, actor, signal, run) => {
     signal.throwIfAborted();
     const options = write || !readers ? writers : { ...writers, ...readers };
+    let register: (() => void) | undefined;
     const scope = openLevels({
       ...options,
+      deferRegistration(publish) {
+        register = publish;
+      },
       namespace,
       servesProject: true,
       write,
@@ -49,6 +55,15 @@ export function boardStore(
       if (state && !isBoardOwner(state))
         throw new Error("Board store cannot remove records in a batch.");
       const result = await run(state);
+      try {
+        register?.();
+      } catch {
+        note({
+          code: "UNAVAILABLE",
+          message:
+            "The Board operation was saved, but this project could not be registered on this device. The next Board write tries again.",
+        });
+      }
       const candidates: readonly LocalState[] = [
         options.projectState,
         options.deviceState,

@@ -438,6 +438,23 @@ export async function selectCloud(
     handles,
   } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
+  const labelOrder =
+    declared === "issue.ready"
+      ? (flight.config as { labelOrder?: readonly string[] } | undefined)
+          ?.labelOrder
+      : undefined;
+  const ranked = !!labelOrder?.length;
+  const cacheInput = ranked ? [request.input, labelOrder] : request.input;
+  const orderWarnings =
+    ranked && !(await loadHttp()).readyOrderHeader(labelOrder)
+      ? [
+          {
+            code: "LABEL_ORDER_TOO_LONG",
+            message:
+              "The configured label order is too long, so the server uses its stored order.",
+          },
+        ]
+      : [];
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
@@ -519,7 +536,7 @@ export async function selectCloud(
       const readAt = clockNow();
       const hit = session.hit(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         valid,
         readAt,
       );
@@ -541,6 +558,7 @@ export async function selectCloud(
               code: "CLOUD_REPLY_CACHED",
               message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
             },
+            ...orderWarnings,
             ...cacheWarnings.map((warning) => ({
               ...warning,
               message:
@@ -646,6 +664,7 @@ export async function selectCloud(
               : {}),
             requestId: pending?.requestId ?? request.requestId,
             op: declared,
+            ...(ranked ? { labelOrder } : {}),
             input: memory ? memory.input : request.input,
             ...(request.dryRun === true ? { dryRun: true } : {}),
             context: {
@@ -725,6 +744,7 @@ export async function selectCloud(
         };
       throw timeout;
     }
+    cacheWarnings.push(...orderWarnings);
     const saved = pending;
     if (saved) await confirmWrite((outcome) => saved.clear(outcome));
     if (saved?.recovered)
@@ -737,7 +757,7 @@ export async function selectCloud(
     if (cacheable && session !== undefined) {
       session.store(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         result,
         startedAt,
         clockNow(),

@@ -55,7 +55,11 @@ linux(
       "gitdir: " + cloneFixture().common + "\n",
     );
     expect(inspect(other)).toEqual([
-      { kind: "git:UNINSPECTABLE", path: "[checkout]", count: 1 },
+      {
+        kind: "git:SEPARATE_DOT_GIT_UNSUPPORTED",
+        path: "[checkout]",
+        count: 1,
+      },
     ]);
   },
   30_000,

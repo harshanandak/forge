@@ -373,7 +373,9 @@ export async function runCloudReplyRefresherProcess(
             {
               requestId: `refresh-${randomUUID()}`,
               op: row.op,
-              input,
+              ...(row.op === "issue.ready" && Array.isArray(input)
+                ? { input: input[0], labelOrder: input[1] as string[] }
+                : { input }),
               context: {
                 actor: { kind: "agent", id: CLOUD_REPLY_REFRESH_ACTOR },
                 device: { id: config.device },
