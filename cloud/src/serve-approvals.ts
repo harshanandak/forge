@@ -192,7 +192,7 @@ function persist(db: SqlDatabase, seal: string, entries: Map<string, Entry>) {
   ]);
   if (
     Number(result.changes) !== 1 ||
-    db.get(`SELECT count(*) AS n FROM ${table}`)?.n !== 1
+    Number(db.get(`SELECT count(*) AS n FROM ${table}`)?.n) !== 1
   )
     invalid();
 }

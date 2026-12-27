@@ -536,3 +536,25 @@ test("failed insert after delete preserves signed history across reopen", () => 
     rmSync(dir, { recursive: true, force: true });
   }
 }, 5000);
+test("approval works when the server database returns integers as bigint", () => {
+  const plain = makeDatabase();
+  const db: typeof plain = {
+    ...plain,
+    get(sql, params) {
+      const row = plain.get(sql, params);
+      return (
+        row &&
+        Object.fromEntries(
+          Object.entries(row).map(([name, value]) => [
+            name,
+            typeof value === "number" ? BigInt(value) : value,
+          ]),
+        )
+      );
+    },
+  };
+  addPending(db, seal, request, 1);
+  approve(db, seal, id, 2);
+  linkApproval(db, seal, token, id, 3, request);
+  expect(hasApproval(db, seal, token, request)).toBe(true);
+}, 5000);
