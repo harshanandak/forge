@@ -16,6 +16,7 @@ import type {
   StoreLevels,
 } from "../../assembly/levels.ts";
 import type { RetryStateClient } from "../../assembly/state-client.ts";
+import type { DocumentTerms } from "../../contract/note-match.ts";
 import type {
   MemorySearchIndex,
   FtsHit,
@@ -50,6 +51,16 @@ const {
   require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
 const { VALID_TO_ERROR, isExpired, validUtcIso } =
   require("./validity.ts") as typeof import("./validity.ts");
+const {
+  conflictingNotes,
+  countTerms,
+  scoreDocuments,
+  stem,
+  termStatistics,
+  terms,
+  textMatcher,
+} =
+  require("../../contract/note-match.ts") as typeof import("../../contract/note-match.ts");
 
 type Level = "device" | "project";
 interface Services {
@@ -277,20 +288,12 @@ const RESTORE_RACE =
   "Another writer changed the memory store while this restore ran, so nothing was restored. Run the same restore again.";
 const DEFAULT_LIMIT = 10;
 const SNIPPET_LENGTH = 200;
-const NEAR_DUPLICATE_OVERLAP = 0.9;
-const DEFAULT_CONFLICT_THRESHOLD = 1.8;
-const CONFLICT_MATCHES = 3;
 const SIMILAR_LIMIT = 2;
 const PROPOSALS_DEFAULT = 7;
 const PROPOSALS_MAX = 10;
 // A bare note-N is a note written before notes had levels: every one of those is a device note.
 const NOTE_REF = /^(?:(device|project\/([0-9a-f]{16}))\/)?note-([0-9]{1,9})$/;
 const LEGACY_REF = /^note-[0-9]{1,9}$/;
-const STOPWORDS = new Set(
-  "a an and are as at be but by do does for from how i if in is it its my of on or our so that the their then there these they this to was we were what when where which who why will with you your".split(
-    " ",
-  ),
-);
 
 /** Neutralise the delimiters of the earlier text fence so quoted text cannot forge one. */
 function neutralize(text: string): string {
@@ -324,36 +327,6 @@ const removedOwnerTags = (
   from
     .filter((tag) => !to.includes(tag) && ownerTag([tag], config) !== undefined)
     .sort();
-function words(text: string): string[] {
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
-}
-/**
- * The same text after only trimming, collapsing runs of whitespace and folding case. Punctuation,
- * symbols, digits and signs are never touched: "replicas >= 3" and "replicas <= 3" differ.
- */
-function foldedText(text: string): string {
-  return text.trim().replace(/\s+/gu, " ").toLowerCase();
-}
-function sameText(a: string, b: string): boolean {
-  return foldedText(a) === foldedText(b);
-}
-/** Word sets (punctuation ignored) that overlap by NEAR_DUPLICATE_OVERLAP: a hint only. */
-function similarText(a: string, b: string): boolean {
-  return wordOverlap(new Set(words(a)), new Set(words(b)));
-}
-function wordOverlap(
-  one: ReadonlySet<string>,
-  two: ReadonlySet<string>,
-): boolean {
-  let shared = 0;
-  for (const word of one) if (two.has(word)) shared += 1;
-  const union = one.size + two.size - shared;
-  return union > 0 && shared / union >= NEAR_DUPLICATE_OVERLAP;
-}
 interface Twins {
   /** An active or proposed owner-tagged note with exactly this text: nothing new is created. */
   readonly exact?: { id: string; state: "active" | "proposed" };
@@ -373,6 +346,7 @@ function twinsOf(
   except?: number,
 ): Twins {
   const similar: string[] = [];
+  const matches = textMatcher(text);
   const tagged = (tags: readonly string[]) =>
     ownerTag(tags, config) !== undefined;
   let after = 0;
@@ -420,12 +394,13 @@ function twinsOf(
         });
       for (const candidate of candidates) {
         if (candidate.scope !== scope || !tagged(candidate.tags)) continue;
-        if (sameText(candidate.text, text))
+        const match = matches(candidate.text);
+        if (match === "duplicate")
           return { exact: { id, state: candidate.state }, similar: [] };
         if (
           similar.length < SIMILAR_LIMIT &&
           !similar.includes(id) &&
-          similarText(candidate.text, text)
+          match === "overlap"
         )
           similar.push(id);
       }
@@ -1237,62 +1212,6 @@ function contentTime(
   }
   return changed;
 }
-const CONTRACTION_ENDING = /(?<=\p{L})['’][a-z](?![\p{L}\p{N}])/gu;
-const TERM_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}+#]*/gu;
-function terms(text: string): string[] {
-  const out: string[] = [];
-  for (const match of text
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(CONTRACTION_ENDING, "")
-    .matchAll(TERM_TOKEN))
-    if (!STOPWORDS.has(match[0])) out.push(match[0]);
-  return out;
-}
-function stem(term: string): string {
-  return term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term;
-}
-type DocumentTerms = { counts: Map<string, number>; length: number };
-function countTerms(text: string, wanted?: ReadonlySet<string>): DocumentTerms {
-  const words = terms(text);
-  const counts = new Map<string, number>();
-  for (const word of words) {
-    const key = stem(word);
-    if (wanted === undefined || wanted.has(key))
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return { counts, length: words.length };
-}
-function scoreDocuments<T extends DocumentTerms>(
-  documents: readonly T[],
-  wanted: Iterable<string>,
-) {
-  const total = documents.length;
-  const holders = new Map<string, number>();
-  for (const term of wanted) {
-    let count = 0;
-    for (const document of documents) if (document.counts.has(term)) count += 1;
-    holders.set(term, count);
-  }
-  const average =
-    documents.reduce((sum, document) => sum + document.length, 0) /
-    Math.max(1, total);
-  return documents
-    .map((document) => {
-      let score = 0;
-      for (const term of wanted) {
-        const frequency = document.counts.get(term);
-        if (frequency === undefined) continue;
-        const held = holders.get(term) ?? 0;
-        const rarity = Math.log(1 + (total - held + 0.5) / (held + 0.5));
-        const norm =
-          1.2 * (0.25 + (0.75 * document.length) / Math.max(1, average));
-        score += (rarity * frequency * 2.2) / (frequency + norm);
-      }
-      return { document, score };
-    })
-    .filter((entry) => entry.score > 0);
-}
 async function ftsQuerySources(
   searchIndex: MemorySearchIndex,
   sources: readonly Source[],
@@ -1416,8 +1335,7 @@ function checkNewNote(
   },
   nowMs = Date.now(),
 ) {
-  const folded = foldedText(value.text);
-  const tokens = new Set(words(value.text));
+  const matches = textMatcher(value.text);
   const wanted = new Set(terms(value.text).map(stem));
   const replacements: Replacements = new Map();
   const overlaps = new Set<Note>();
@@ -1444,13 +1362,13 @@ function checkNewNote(
             ? old.validTo
             : (candidate.validTo ?? undefined);
         if (isExpired({ validTo }, nowMs)) continue;
-        if (foldedText(candidate.text) === folded)
+        const match = matches(candidate.text);
+        if (match === "duplicate")
           fail(
             "INPUT_INVALID",
             `Note ${note.id} says the same thing; revise it with id and expectRevision instead.`,
           );
-        if (wordOverlap(tokens, new Set(words(candidate.text))))
-          overlaps.add(note);
+        if (match === "overlap") overlaps.add(note);
         texts.push(candidate.text, ...candidate.tags);
       }
       if (texts.length)
@@ -1460,20 +1378,17 @@ function checkNewNote(
     if (page.length < LIST_LIMIT || last === undefined) break;
     after = last.number;
   }
-  const threshold = config.conflictThreshold ?? DEFAULT_CONFLICT_THRESHOLD;
-  const topics = scoreDocuments(documents, wanted)
-    .filter(
-      ({ document, score }) =>
-        score > threshold &&
-        !replacers(replacements, document.note, config).length,
-    )
-    .sort(
-      (a, b) =>
-        b.score - a.score || b.document.note.number - a.document.note.number,
-    )
-    .slice(0, CONFLICT_MATCHES)
-    .map(({ document }) => document.note);
-  const conflicts = [...new Set([...topics, ...overlaps])];
+  const scored = scoreDocuments(
+    documents,
+    termStatistics(documents, wanted),
+  ).filter(
+    ({ document }) => !replacers(replacements, document.note, config).length,
+  );
+  const conflicts = conflictingNotes(
+    scored,
+    overlaps,
+    config.conflictThreshold,
+  );
   if (!conflicts.length) return readSet;
   const acknowledged = new Set(
     [...(input.replaces ?? []), ...(input.coexistsWith ?? [])].map((id) =>
@@ -3085,10 +3000,9 @@ module.exports = {
     const scopedScores =
       fts && input.scope !== undefined
         ? new Map(
-            scoreDocuments(documents, wanted).map(({ document, score }) => [
-              document.note,
-              score,
-            ]),
+            scoreDocuments(documents, termStatistics(documents, wanted)).map(
+              ({ document, score }) => [document.note, score],
+            ),
           )
         : undefined;
     const scored = (
@@ -3099,7 +3013,7 @@ module.exports = {
               ? (scopedScores.get(document.note) ?? 0)
               : fts.matches.get(document.note.id)!.score,
           }))
-        : scoreDocuments(documents, wanted)
+        : scoreDocuments(documents, termStatistics(documents, wanted))
     ).sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       const byTime = createdTime(b.document) - createdTime(a.document);
@@ -4681,8 +4595,7 @@ module.exports = {
         ([lead]) =>
           lead!.level === entry.level &&
           lead!.scope === entry.scope &&
-          (sameText(lead!.text, entry.text) ||
-            similarText(lead!.text, entry.text)),
+          textMatcher(lead!.text)(entry.text) !== undefined,
       );
       if (group) group.push(entry);
       else groups.push([entry]);

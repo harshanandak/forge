@@ -81,6 +81,17 @@ including `forge.project-state@1` project selection from a device operation.
 Project and leased operations need a cloud version of the block. Keep shared
 records in project state. Broader cloud support is tracked in forge-1345.
 
+For records that belong to a project but must stay on this device, require
+`forge.device-project-state@1` and keep `context: project`. It has the methods and
+limits of `forge.state@1`, and writes need the same `<noun>:write` effect. It works
+the same with or without Forge cloud: these records are never synced or enrolled,
+and connecting or disconnecting changes nothing about them. Core splits them by
+block and by the project id in `.forge/project.json`; the block cannot choose
+either. Two clones of one project on a device have the same id, so they share the
+records. Without a project id every call is refused until `forge project init`.
+A block whose operations write must not also require `forge.state@1`: those
+operations then count as project writes too, and a cloud-connected project refuses them.
+
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond
 to v1's `listRange` and `maxNumber`; v2 has no unbounded `list` or `events`.

@@ -140,12 +140,18 @@ function stored(db: SqlDatabase, id: string) {
   return readStored(db, id, true);
 }
 
+function storedReadOnly(db: SqlDatabase, id: string) {
+  if (db.get(TABLE_PROBE, [V3_TOKENS]) === undefined) return undefined;
+  return readStored(db, id, db.get(APPROVER_COLUMN) !== undefined);
+}
+
 export function authenticV3Token(
   db: SqlDatabase,
   seal: Seal,
   id: string,
+  read: typeof stored = stored,
 ): TokenFields | undefined {
-  const found = stored(db, id);
+  const found = read(db, id);
   if (found && !verifyToken(seal, found.fields, found.mac)) throw unavailable();
   return found?.fields;
 }
@@ -277,10 +283,11 @@ export function liveV3Token(
   id: string,
   now: number,
   hash: string,
+  read: typeof stored = stored,
 ) {
   let token: TokenFields | undefined;
   try {
-    token = authenticV3Token(db, seal, id);
+    token = authenticV3Token(db, seal, id, read);
   } catch (error) {
     if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
       audit({
@@ -321,11 +328,19 @@ export function authorizeV3Token(
   seal: Seal,
   parts: { id: string; hash: string },
   now: number,
+  read: typeof stored = stored,
 ) {
   const { id, device, session, agent, harness, expiresAt, approver } =
-    liveV3Token(db, seal, parts.id, now, parts.hash);
+    liveV3Token(db, seal, parts.id, now, parts.hash, read);
   return { id, device, session, agent, harness, expiresAt, approver };
 }
+
+export const authorizeV3TokenReadOnly = (
+  db: SqlDatabase,
+  seal: Seal,
+  parts: { id: string; hash: string },
+  now: number,
+) => authorizeV3Token(db, seal, parts, now, storedReadOnly);
 
 const requiredApprover = (value: unknown) => {
   if (typeof value !== "string" || !HASH.test(value))

@@ -223,6 +223,35 @@ test("setup check refuses a link inside the configuration folder", () => {
   });
 }, 60_000);
 
+test("setup check refuses a block list behind a link without naming its real folder", () => {
+  using f = fixture();
+  f.config("agent-config.yaml", `${MANIFEST}  blocks: blocks/optional.json\n`);
+  f.write(
+    join(f.home, "real/optional.json"),
+    '{"schemaVersion":"forge.agent-config-blocks/1","blocks":[]}',
+  );
+  symlinkSync(join(f.home, "real"), join(f.root, "blocks"), "junction");
+  const linked = f.check();
+  expect(linked.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  rmSync(join(f.root, "blocks"));
+  f.config("blocks", "a file");
+  const blocked = f.check();
+  expect(blocked.envelope.ok).toBe(false);
+  expect(linked.text + blocked.text).not.toContain(dirname(f.root));
+  rmSync(join(f.root, "blocks"));
+  f.config(
+    "blocks/optional.json",
+    '{"schemaVersion":"forge.agent-config-blocks/1","blocks":[]}',
+  );
+  expect(f.check().envelope).toMatchObject({
+    ok: true,
+    result: { blocks: [] },
+  });
+}, 60_000);
+
 test("setup check fails when pin exists without device trust", () => {
   using f = fixture();
   f.config(PIN_PATH, "{not-json");

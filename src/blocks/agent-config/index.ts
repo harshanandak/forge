@@ -2,6 +2,7 @@ import type { JsonSchema } from "../../contract/schema.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
 import {
+  BLOCKS_SCHEMA,
   MANIFEST_SCHEMA,
   MCP_SCHEMA,
   SECRETS_SCHEMA,
@@ -12,7 +13,7 @@ import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 
-const MANIFEST_PATH = "agent-config.yaml";
+export const MANIFEST_PATH = "agent-config.yaml";
 const EXTERNAL_SKILLS_PATH = "skills/external.json";
 const SECRETS_PATH = "secrets/schema.json";
 const OPTIONAL_ROUTING = ["routing/data-policy.json", "routing/objective.json"];
@@ -45,6 +46,7 @@ export interface AgentConfigManifest {
     readonly mcp?: string;
     readonly workflows?: readonly string[];
     readonly hooks?: readonly string[];
+    readonly blocks?: string;
     readonly secretBlock?: {
       readonly provider: "doppler" | "deadbolt";
       readonly project?: string;
@@ -79,6 +81,14 @@ export type McpServer =
       readonly headers?: Readonly<Record<string, string>>;
     };
 
+export interface ListedBlock {
+  readonly id: string;
+  readonly package: string;
+  readonly version: string;
+  readonly digest: string;
+  readonly effects: readonly string[];
+}
+
 export interface CompiledSystemBundle {
   readonly manifest: AgentConfigManifest;
   readonly routingPolicy: RoutingPolicy;
@@ -92,6 +102,7 @@ export interface CompiledSystemBundle {
   readonly secrets: readonly BundleFile[];
   readonly mcpServers: Readonly<Record<string, McpServer>>;
   readonly secretVariables: Readonly<Record<string, string>>;
+  readonly listedBlocks: readonly ListedBlock[];
   readonly secretRefs: readonly string[];
   readonly bundleDigest: string;
 }
@@ -203,7 +214,18 @@ export function compileBundle(
     workflows: take(profile.workflows ?? []),
     hooks: take(profile.hooks ?? []),
     secrets: structured(present(SECRETS_PATH), SECRETS_SCHEMA),
+    ...(profile.blocks && {
+      blocks: structured([profile.blocks], BLOCKS_SCHEMA),
+    }),
   };
+  const { blocks: listedBlocks = [] } = (values.get(profile.blocks ?? "") ??
+    {}) as { blocks?: readonly ListedBlock[] };
+  for (const [index, { id }] of listedBlocks.entries()) {
+    if (listedBlocks.findIndex((block) => block.id === id) === index) continue;
+    const [path, at] = [profile.blocks!, `/blocks/${index}/id`];
+    const message = "This block id is listed more than once.";
+    problems.push({ code: "FILE_INVALID", path, at, message });
+  }
   if (problems.length > 0) return { ok: false, problems };
 
   const routingPolicy = profile.routing
@@ -233,6 +255,7 @@ export function compileBundle(
       routingPolicy,
       mcpServers,
       secretVariables: variables,
+      listedBlocks,
       secretRefs: [...refs].sort(),
       bundleDigest: digestValue({ manifest, sections }),
     },

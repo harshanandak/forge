@@ -448,6 +448,62 @@ test("owner text escapes lone surrogates and combining marks", () => {
   addPending(db, seal, { ...request, name: "\ud800a\u0301\u20dd" }, 1);
   expect(pending(db, seal, 1)[0]?.name).toBe("\\ud800a\\u0301\\u20dd");
 }, 5000);
+test("different owner text never displays alike", () => {
+  const texts = [
+    "a\u200b",
+    "a\\u200b",
+    "a\\\\u200b",
+    "a\\u005cu200b",
+    "a b",
+    "a\u00a0b",
+    "a\u2003b",
+    "a\u3000b",
+    "a\u2800b",
+    "a\ue000b",
+    "a\u{e0001}",
+    "a\udb40\\udc01",
+  ];
+  const db = makeDatabase();
+  for (const field of [
+    "device",
+    "fingerprint",
+    "name",
+    "requester",
+    "session",
+    "agent",
+    "harness",
+    "project",
+  ] as const) {
+    const shown = texts.map((value, i) => {
+      const key = field + i;
+      addPending(db, seal, { ...request, id: key, [field]: value }, 1);
+      const label = pending(db, seal, 1)[0]?.[field];
+      expect(deny(db, seal, key, 1)[field]).toBe(label!);
+      return label;
+    });
+    expect(new Set(shown).size).toBe(texts.length);
+    expect(shown.slice(0, 2)).toEqual(["a\\u200b", "a\\u005cu200b"]);
+    for (const label of shown) expect(label).toMatch(/^[ -~]+$/);
+  }
+}, 5000);
+test("two encodings of the same character never display alike", () => {
+  const db = makeDatabase();
+  const show = (name: string, i: number) => {
+    addPending(db, seal, { ...request, id: "encoding" + i, name }, 1);
+    return pending(db, seal, 1).at(-1)?.name;
+  };
+  const pairs = [
+    ["\uac00", "\u1100\u1161"],
+    ["\u09cb", "\u09c7\u09be"],
+    ["\u0bcb", "\u0bc7\u0bbe"],
+    ["\u00c5", "\u212b"],
+  ];
+  pairs.forEach(([composed, other], i) => {
+    expect(composed!.normalize("NFC")).toBe(other!.normalize("NFC"));
+    expect(show(composed!, i * 2)).toBe(composed);
+    expect(show(other!, i * 2 + 1)).toMatch(/^(?:\\u[0-9a-f]{4})+$/);
+  });
+}, 5000);
 test("full store retains links and reserves denied ids until expiry", () => {
   const db = linked();
   for (let i = 0; i < 127; i++) {

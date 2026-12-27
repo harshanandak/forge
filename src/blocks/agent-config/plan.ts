@@ -48,7 +48,7 @@ export type ApplyNotice =
   | {
       readonly code: "MANUAL_STEP";
       readonly harness: string;
-      readonly flag: "externalSkills";
+      readonly flag: "externalSkills" | "blocks";
       readonly instruction: string;
     };
 
