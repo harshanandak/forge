@@ -21,7 +21,8 @@ import { createProjectContextResources } from "../../src/assembly/context-resour
 import { runCli } from "../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
-import { serveShipped, stageWork } from "../support/shipped-blocks.ts";
+import { serveShipped } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 
 let assembly: Assembly;
 let root: string;

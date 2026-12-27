@@ -23,7 +23,8 @@ import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { stageBlock } from "../../blocks/memory/lib.ts";
 import { childStep } from "../../child-step.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../../support/git-history.ts";
-import { serveShipped, stageWork } from "../../support/shipped-blocks.ts";
+import { serveShipped } from "../../support/shipped-blocks.ts";
+import { stageWork } from "../../support/stage-work.ts";
 
 setDefaultTimeout(60_000);
 

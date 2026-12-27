@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
 import type { AmbientContext } from "../../../src/generated/types.ts";
-import { serveShipped, stageWork } from "../../support/shipped-blocks.ts";
+import { serveShipped } from "../../support/shipped-blocks.ts";
+import { stageWork } from "../../support/stage-work.ts";
 
 setDefaultTimeout(60_000);
 const DAY = 24 * 60 * 60 * 1000;
