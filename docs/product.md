@@ -299,7 +299,10 @@ Run the foreground Forge serve commands when the serve block is enabled.
 - Main witness `2ff4bda11da3e301ef53d16358b14b3ea0a3f103` · source `src/blocks/serve/forge.block.json` · tests `test/serve/server.test.ts`
 - Docs `src/blocks/serve/README.md`
 - `forge/serve` / `serve.backup` · CLI `forge serve backup` · MCP human-only
+- `forge/serve` / `serve.device-approve` · CLI `forge serve device approve` · MCP human-only
+- `forge/serve` / `serve.device-deny` · CLI `forge serve device deny` · MCP human-only
 - `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
+- `forge/serve` / `serve.device-requests` · CLI `forge serve device requests` · MCP human-only
 - `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only

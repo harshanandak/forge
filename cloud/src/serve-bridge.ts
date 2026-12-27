@@ -86,6 +86,11 @@ import {
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import { forgetApprovals } from "./serve-approvals.ts";
+export {
+  approve as approveDevice,
+  deny as denyDevice,
+  pending as pendingDevices,
+} from "./serve-approvals.ts";
 import { sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
