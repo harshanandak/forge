@@ -184,6 +184,28 @@ test.each([
   30_000,
 );
 
+test("a program that exits in time is not blamed for slow cleanup", async () => {
+  const reply = await run("ok", {
+    host: (host) => ({
+      ...host,
+      process: {
+        ...host.process,
+        async run(executable, args, options) {
+          const result = await host.process.run(executable, args, options);
+          const { signal } = options;
+          if (signal && !signal.aborted)
+            await new Promise((resolve) =>
+              signal.addEventListener("abort", resolve, { once: true }),
+            );
+          return result;
+        },
+      },
+    }),
+  });
+  expect(reply).toMatchObject({ ok: true, result: { message: "Hello, Ada" } });
+  expectNothingLeft();
+}, 30_000);
+
 test.each([true, false])(
   "a strict operation asks its own process provider for containment (available: %p)",
   async (available) => {

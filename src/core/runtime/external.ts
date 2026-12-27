@@ -238,7 +238,7 @@ export function externalProgram(
               converse: (opened) => talk.start(opened),
             },
           );
-          if (late.signal.aborted)
+          if (late.signal.aborted && result.exitCode === null)
             failed("kept running after its input closed, so it was stopped");
           return talk.finish(result);
         } catch (error) {
