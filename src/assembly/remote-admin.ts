@@ -34,6 +34,12 @@ export async function remoteAdmin(
   input: unknown,
   deps: RemoteDeps,
 ): Promise<unknown> {
+  if (
+    (route === "devices" || route === "dump") &&
+    process.platform !== "linux" &&
+    process.platform !== "win32"
+  )
+    throw invalid("Private file output requires Linux or Windows.");
   const args = object(input);
   function field(key: string) {
     const value = args?.[key];
@@ -124,13 +130,20 @@ export async function remoteAdmin(
           "Could not check target status. No restore pages were sent. Local pages are unchanged.",
         );
     }
-    if (action === "devices" && !result)
+    const value = object(result?.value);
+    if (
+      action === "devices" &&
+      result?.ok !== false &&
+      (!response?.ok ||
+        result?.ok !== true ||
+        result.error !== undefined ||
+        !validId(value?.id))
+    )
       throw unavailable(
         "A token may have been created. Check GET /p/<project>/devices for the device and session, then run forge remote revoke with --id.",
       );
     if (!response?.ok || !result)
       throw unavailable("Admin request failed. Check host and credential.");
-    const value = object(result.value);
     if (result.ok !== true || result.error !== undefined || !value) throw bad();
     return value;
   }
@@ -247,11 +260,22 @@ export async function remoteAdmin(
       Buffer.from("Incomplete dump"),
     );
     try {
+      const credential = (text: string) =>
+        text.includes(adminToken) || /fct_[a-f0-9]{16}\.[\w-]{43}/.test(text);
       let cursor = "start";
       for (let page = 0; page < tables.length * 30000; page++) {
         const value = await send("dump?cursor=" + encodeURIComponent(cursor));
         const { next, last } = value;
-        const bytes = Buffer.from(JSON.stringify(value));
+        const bytes = Buffer.from(
+          JSON.stringify(value, (key, item: unknown) => {
+            if (
+              credential(key) ||
+              (typeof item === "string" && credential(item))
+            )
+              throw bad();
+            return item;
+          }),
+        );
         const current = inspect(path);
         if (!current || !sameFile(current, folder))
           throw conflict("Output folder changed.");
@@ -260,8 +284,6 @@ export async function remoteAdmin(
           value.page !== page ||
           !object(value.tables) ||
           bytes.length > 4 * 1024 * 1024 ||
-          bytes.includes(adminToken) ||
-          /fct_[a-f0-9]{16}\.[\w-]{43}/.test(bytes.toString()) ||
           typeof last !== "boolean" ||
           (last
             ? next !== null
@@ -396,8 +418,9 @@ export async function remoteAdmin(
     return revoke(id);
   }
   const out = field("out"),
-    device = field("device");
-  const { session, agent, harness, ttlMs } = args ?? {};
+    device = field("device"),
+    session = field("session");
+  const { agent, harness, ttlMs } = args ?? {};
   if (
     typeof ttlMs !== "number" ||
     !Number.isSafeInteger(ttlMs) ||

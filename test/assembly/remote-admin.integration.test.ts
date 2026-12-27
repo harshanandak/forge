@@ -24,7 +24,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       ? privateFileGuard(windowsPrivateFiles())
       : undefined;
   guard?.directory(cwd, true);
-  const admin = crypto.randomUUID();
+  const admin = crypto.randomUUID() + '"\\';
   writeFileSync(join(cwd, "admin"), admin, { mode: 0o600 });
   const cloud = guardFixture({
     FORGE_CLOUD_PROJECT: "a",
@@ -51,7 +51,16 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     format: fault === "format" ? "bad" : "forge-cloud-dump-page/2",
     page: fault === "number" ? 5 : n,
     last: n === 2,
-    next: n === 2 ? null : n === 1 ? "end" : "a+b&c",
+    next:
+      n === 2
+        ? null
+        : fault === "cursor"
+          ? admin
+          : fault === "device-cursor"
+            ? "fct_0123456789abcdef." + "a".repeat(43)
+            : n === 1
+              ? "end"
+              : "a+b&c",
     ...(fault === "large" && { extra: "x".repeat(4 * 1024 * 1024) }),
     ...(fault === "echo" && { extra: admin }),
     ...(fault === "credential" && {
@@ -159,6 +168,9 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       if (path.endsWith("/devices") && res.ok) {
         const data = (await res.clone().json()) as { value: { token: string } };
         secrets.push(data.value.token);
+        if (fault === "missing-envelope") return Response.json({});
+        if (fault === "missing-id")
+          return Response.json({ ok: true, value: {} });
         if (fault === "lost") return new Response(secrets.join(" "));
         if (race) writeFileSync(join(cwd, fault || "race"), "untouched");
       }
@@ -205,6 +217,29 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       12 * 24 * 60 * 60 * 1000,
     );
     const dump = (name: string) => run("dump", "--out", name);
+    if (process.platform === "darwin") {
+      expect((await dump("backup")).error.message).toContain(
+        "Linux or Windows",
+      );
+      expect(readdirSync(cwd)).not.toContain("backup");
+      expect(
+        (
+          await run(
+            "provision",
+            "--device",
+            "laptop",
+            "--session",
+            "session1",
+            "--ttl-ms",
+            "60000",
+            "--out",
+            "device",
+          )
+        ).error.message,
+      ).toContain("Linux or Windows");
+      expect(calls).toEqual([]);
+      return;
+    }
     const folder = join(cwd, "backup");
     expect((await dump("backup")).result).toEqual({ pages: 3, path: folder });
     guard?.directory(folder);
@@ -305,14 +340,28 @@ blocks:
       "large",
       "echo",
       "credential",
+      "cursor",
+      "device-cursor",
     ]) {
+      const before = calls.length;
       const result = await dump(fault);
       expect(result.code).not.toBe(0);
       if (fault === "INPUT_CONFLICT" || fault === "DUMP_CHANGED")
         expect(result.error).toMatchObject({ code: fault });
       if (fault === "INPUT_CONFLICT")
         expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
-      if (["number", "format", "large", "echo", "credential"].includes(fault))
+      if (fault.endsWith("cursor")) expect(calls.length).toBe(before + 1);
+      if (
+        [
+          "number",
+          "format",
+          "large",
+          "echo",
+          "credential",
+          "cursor",
+          "device-cursor",
+        ].includes(fault)
+      )
         expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
       if (fault === "OTHER")
         expect(result.error.message).toContain(
@@ -344,6 +393,19 @@ blocks:
       );
 
     calls.length = 0;
+    expect(
+      (
+        await run(
+          "provision",
+          "--device",
+          "laptop",
+          "--ttl-ms",
+          "60000",
+          "--out",
+          "missing-session",
+        )
+      ).code,
+    ).not.toBe(0);
     linkSync(join(cwd, "admin"), join(cwd, "alias"));
     expect((await provision("linked")).code).not.toBe(0);
     expect(calls).toEqual([]);
@@ -383,7 +445,7 @@ blocks:
       result: { released: [] },
     });
     deny = true;
-    const refused = await provision("other");
+    const refused = await provision("denied-device");
     expect(refused.error.message).not.toContain("may have been created");
     for (const result of [refused, await run("revoke", "--id", id)])
       expect(result.code).not.toBe(0);
@@ -402,6 +464,8 @@ blocks:
     expect((await run("revoke", "--id", id)).code).toBe(0);
     fault = "lost";
     const lost = await provision(fault);
+    for (fault of ["missing-envelope", "missing-id"])
+      expect((await provision(fault)).error.message).toBe(lost.error.message);
     fault = "empty";
     const direct = await run("revoke", "--id", id);
     const empty = await provision(fault);
