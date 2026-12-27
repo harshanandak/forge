@@ -183,7 +183,7 @@ test("files offered while the listener runs arrive whole, and a long pause or a 
   });
 });
 
-test("a file withdrawn during its download, and a device removed while the listener runs, get nothing", async () => {
+test("a file withdrawn during its download, and a device removed during its download, get nothing", async () => {
   const { id, fetch } = await large();
   let withdrawn: Shared | undefined;
   onMiddle = async () => {
@@ -194,8 +194,9 @@ test("a file withdrawn during its download, and a device removed while the liste
 
   await offer(id);
   const others = settings("hub", "desk", peers.slice(1));
-  writeMeshNodeConfig(desk.deviceRoot, others);
-  await refused(fetch, notOffered);
+  onMiddle = () => writeMeshNodeConfig(desk.deviceRoot, others);
+  await refused(fetch, "The connection to the other device was lost");
+  await refused(fetch, "desk did not accept this device");
 });
 
 test("a listener killed during a download leaves nothing on the other device", async () => {
