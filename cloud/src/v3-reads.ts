@@ -409,7 +409,6 @@ type Row = {
   size: number;
   updatedAt: string | undefined;
 };
-const CLOUD_LABEL_ORDER: readonly string[] = [];
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every((name): name is string => typeof name === "string");
@@ -695,6 +694,7 @@ function list(
   mode?: "blocked" | "stale",
   forceReady = false,
   includeLeaseState = false,
+  labelOrder: readonly string[] = [],
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
@@ -766,7 +766,6 @@ function list(
   };
   const onlyOpen =
     onlyReady || wantBlocked || wantStale || by.status === "open";
-  const labelOrder = CLOUD_LABEL_ORDER;
   const eligible =
     listOrder !== undefined && (onlyReady || wantStale)
       ? new Set(openRowsOf(index).filter(matches))
@@ -894,8 +893,10 @@ export function readyV3Issues(
   input: unknown,
   now: number,
   prefix: string,
+  _project?: string,
+  order?: readonly string[],
 ) {
-  return list(db, image, input, now, prefix, undefined, true);
+  return list(db, image, input, now, prefix, undefined, true, false, order);
 }
 
 export function blockedV3Issues(

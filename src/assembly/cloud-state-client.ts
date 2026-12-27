@@ -290,6 +290,7 @@ export function createCloudLeaseClient(
         requestId: call.requestId,
         op: call.op,
         input: call.input,
+        ...(call.labelOrder ? { labelOrder: call.labelOrder } : {}),
         context: contextFor(call.context, device),
         ...(call.replayOnly ? { replayOnly: true as const } : {}),
         ...(call.dryRun === undefined ? {} : { dryRun: call.dryRun }),

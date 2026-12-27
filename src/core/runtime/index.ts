@@ -36,7 +36,9 @@ export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
   parse: DEFAULT_PARSE_LIMITS,
 };
 
-export type ServiceHandle = Handle<unknown>;
+export type ServiceHandle = Handle<unknown> & {
+  readonly strictFilesVerified?: boolean;
+};
 
 /** The one refusal of a dry run: this profile has no dry-run execution contract. */
 export function refuseDryRun(): never {
@@ -590,7 +592,7 @@ export class Runtime {
         },
         this.#options.drainServicePreparation,
       );
-      await scope.prepare(handle?.value);
+      await scope.prepare(handle?.value, handle?.strictFilesVerified);
       scope.check();
       // Opening clients may yield; trust must still hold immediately before execution.
       this.#checkTrust(block, declaration.effects);

@@ -53,6 +53,10 @@ export interface CloudHttpOptions {
   /** Largest command response accepted: the server's 1 MiB show-envelope cap. */
   readonly commandMaxBytes?: number;
 }
+export function readyOrderHeader(order: readonly string[]): string | undefined {
+  const encoded = encodeURIComponent(JSON.stringify(order));
+  return encoded.length <= 4096 ? encoded : undefined;
+}
 type Answer = {
   status: number;
   value: Record<string, unknown>;
@@ -423,6 +427,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     caller: AbortSignal | undefined,
     limit = maxBytes,
     retry: Retry = "never",
+    order?: string,
   ): Promise<Answer> {
     // Commands include the server's GitHub read plus policy, commit and transport work.
     const deadline = AbortSignal.timeout(
@@ -441,6 +446,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         method,
         headers: {
           accept: "application/json",
+          ...(order ? { "x-forge-label-order": order } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
         },
@@ -643,7 +649,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
-      const wire = JSON.stringify(body);
+      const { labelOrder, ...command } = body;
+      const wire = JSON.stringify(command);
       const answer = await exchange(
         "POST",
         "command",
@@ -652,6 +659,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         signal,
         commandMax,
         unknownCloudRetry(body.op),
+        labelOrder ? readyOrderHeader(labelOrder) : undefined,
       );
       return decodeCommand(answer, body, token);
     },

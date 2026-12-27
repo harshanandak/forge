@@ -550,6 +550,9 @@ export const ONLY: Readonly<
         "decision_supersede",
         "memory_accept",
         "memory_attach",
+        "memory_blame",
+        "memory_diff",
+        "memory_projects",
         "memory_export",
         "memory_forget",
         "memory_move",
@@ -560,6 +563,10 @@ export const ONLY: Readonly<
         "memory_scope",
         "memory_withdraw",
       ],
+    },
+    {
+      reason: "Writes a starter block into the local project folder",
+      tools: ["block_new"],
     },
     {
       reason: "Reports about this installation",

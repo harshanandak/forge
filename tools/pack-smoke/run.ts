@@ -24,6 +24,7 @@ import {
   environmentWithoutBun,
   resolveBun,
 } from "./environment.ts";
+import { installPacked } from "./install.ts";
 import { packInput } from "./input.ts";
 import { probeInstalledBuildIdentity } from "./identity.ts";
 import { gitExecutable } from "../git-executable.ts";
@@ -138,11 +139,7 @@ async function main(): Promise<void> {
       join(consumer, "package.json"),
       JSON.stringify({ name: "consumer", version: "0.0.0", private: true }),
     );
-    npm(
-      ["install", tarball, "--no-audit", "--no-fund", "--prefer-offline"],
-      consumer,
-    );
-    console.log("- installed the tarball with npm");
+    installPacked(tarball, consumer, npm);
 
     const installedDir = join(consumer, "node_modules", "@southbrick", "forge");
     const files = readdirSync(installedDir, {

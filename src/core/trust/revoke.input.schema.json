@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "required": ["digest"],
+  "properties": {
+    "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "effects": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "approval": {}
+  },
+  "additionalProperties": false
+}

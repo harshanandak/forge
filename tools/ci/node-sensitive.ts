@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/up.integration.test.ts":
+    "Runs the built setup CLI with Node for skills and block admission.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
@@ -365,6 +367,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for bounded coverage.",
   "test/tools/pack-smoke/environment.integration.test.ts":
     "Launches selected Node for environment coverage.",
+  "test/tools/pack-smoke/offline.integration.test.ts":
+    "Packs and installs a sample package with npm under Node.",
   "test/tools/pack-smoke/pinned-artifact.integration.test.ts":
     "Launches the real smoke runner to prove both digest refusals precede npm install.",
   "test/tools/pack-smoke/signals.integration.test.ts":

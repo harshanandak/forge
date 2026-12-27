@@ -147,6 +147,7 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
   readonly holdDevice?: string;
   readonly accept?: string;
@@ -1389,6 +1390,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           head = image.head;
         }
         const response = commandV3(db, seal, image, body, {
+          labelOrderHeader: call.labelOrderHeader,
           ...host,
           ...(fresh === undefined ? {} : fresh),
           ...(closeProof === undefined ? {} : { closeProof }),

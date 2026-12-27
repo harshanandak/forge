@@ -1,6 +1,7 @@
 import type { AmbientContext } from "../../generated/types.ts";
 
 export interface CommandWire {
+  readonly labelOrder?: readonly string[];
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;

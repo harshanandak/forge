@@ -28,6 +28,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -191,6 +192,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -945,6 +947,7 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
@@ -1169,7 +1172,22 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    const value = read(db, image, input, now, prefix, host.project);
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
+      const header = host.labelOrderHeader;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header)) as string[];
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
+      if (
+        !order ||
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;

@@ -219,7 +219,7 @@ export class InvocationServices {
     if (this.#cleanupErrors.length)
       throw new AggregateError(this.#cleanupErrors, "Process cleanup failed");
   }
-  async prepare(value: unknown): Promise<void> {
+  async prepare(value: unknown, strictFilesVerified = false): Promise<void> {
     if (!this.#strict) return;
     const seen = new Set<object>();
     const ports: ProcessPort[] = [];
@@ -246,7 +246,7 @@ export class InvocationServices {
       for (const child of Object.values(entry)) visit(child, depth + 1);
     };
     visit(value, 0);
-    if (!ports.length)
+    if (!ports.length && !strictFilesVerified)
       refuse(
         "CONTAINMENT_UNAVAILABLE",
         "Operation requires a containment-capable process provider",

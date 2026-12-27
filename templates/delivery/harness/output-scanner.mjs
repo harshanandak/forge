@@ -3,7 +3,7 @@
 // slack-bot-token, aws-access-token, gcp-api-key, generic-api-key.
 // https://github.com/gitleaks/gitleaks/blob/master/config/gitleaks.toml
 // URI userinfo follows RFC 3986 section 3.2.1 (https://www.rfc-editor.org/rfc/rfc3986).
-const credential = /KEY|TOKEN|SECRET|PASSWORD/i;
+const credential = /KEY|TOKEN|SECRET|PASSWORD|session_?cookie$/i;
 const identifier = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const generic = (value) =>
   !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) &&
