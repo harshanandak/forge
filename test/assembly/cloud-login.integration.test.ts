@@ -260,3 +260,20 @@ for (const [command, status, error] of [
     }
   }, 60_000);
 }
+
+test("login redacts token values in wrong-typed and unknown fields", () => {
+  const f = fixture();
+  try {
+    f.manifest();
+    const token = `fct_0123456789abcdef.${"Z".repeat(43)}`;
+    for (const input of [{ bindSession: token }, { unexpected: token }]) {
+      const out = f.run(["auth", "login", "--input", JSON.stringify(input)]);
+      expect(code(out.envelope)).toBe("INPUT_INVALID");
+      for (const text of [out.stdout, out.stderr, JSON.stringify(out.envelope)])
+        expect(text).not.toContain(token);
+      expect(out.stdout).toContain("[redacted]");
+    }
+  } finally {
+    f.close();
+  }
+}, 60_000);
