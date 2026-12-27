@@ -21,6 +21,9 @@ import type {
   DocsRecords,
 } from "../../generated/types.ts";
 import { Catalog, codeFile, type CapturedBlock } from "../catalog/index.ts";
+import type { ExternalProgramHost } from "../../ports/external-program.ts";
+import type { ProcessPort } from "../../ports/process.ts";
+import { externalProgram } from "./external.ts";
 import { NewerStoreError } from "../state/migrations.ts";
 import { TrustStore, refuse } from "../trust/index.ts";
 import type { Handle, LifetimeProvider } from "../../ports/lifetime.ts";
@@ -103,6 +106,7 @@ export type RunIsolationPort = LifetimeProvider<RunIsolation, void>;
 export interface RuntimeOptions {
   readonly clock?: ClockPort;
   readonly isolation?: RunIsolationPort;
+  readonly external?: ExternalProgramHost;
   readonly limits?: Partial<RuntimeLimits>;
   readonly drainServicePreparation?: boolean;
   readonly redactInput?: boolean;
@@ -513,7 +517,8 @@ export class Runtime {
         refuse("INPUT_INVALID", "Invocation deadline must be finite");
       const { block, operation, config } = flight;
       const declaration = operation.declaration;
-      if (block.manifest.external !== undefined)
+      const program = block.manifest.external && this.#options.external;
+      if (block.manifest.external && (checking || !program))
         refuse(
           "PROVIDER_MISSING",
           "this host cannot run blocks that are separate programs",
@@ -601,19 +606,22 @@ export class Runtime {
       scope.check();
       // Opening clients may yield; trust must still hold immediately before execution.
       this.#checkTrust(block, declaration.effects);
-      if (this.#options.isolation === undefined)
+      const isolation = program
+        ? externalProgram(block, operation.declaredOp, this.#limits, {
+            ...program,
+            process: scope.wrap(program.process) as ProcessPort,
+          })
+        : this.#options.isolation;
+      if (isolation === undefined)
         refuse("PROVIDER_MISSING", "execution needs an isolation provider");
-      const opened = await scope.wait(
-        this.#options.isolation.open(),
-        async (late) => {
-          if (!late.ok) return;
-          try {
-            await late.handle.close();
-          } catch (error) {
-            recordLateCleanupFailure(error);
-          }
-        },
-      );
+      const opened = await scope.wait(isolation.open(), async (late) => {
+        if (!late.ok) return;
+        try {
+          await late.handle.close();
+        } catch (error) {
+          recordLateCleanupFailure(error);
+        }
+      });
       if (!opened.ok) refuse("PROVIDER_MISSING", opened.unavailable.reason);
       let encoded: unknown;
       try {
