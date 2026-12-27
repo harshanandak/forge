@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "project": { "type": "string" },
+    "orgId": { "type": "string" },
+    "slug": { "type": "string" },
+    "assignmentGeneration": { "type": "integer", "minimum": 1 },
+    "changed": { "type": "boolean" },
+    "status": { "enum": ["set", "already set"] }
+  },
+  "required": [
+    "project",
+    "orgId",
+    "slug",
+    "assignmentGeneration",
+    "changed",
+    "status"
+  ]
+}

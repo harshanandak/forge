@@ -118,6 +118,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-bind": {
+      "cli": "remote.bind",
+      "args": ["url"],
+      "input": "schemas/remote-bind-input.json",
+      "output": "schemas/remote-bind-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "external:network"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-hold": {
       "cli": "remote.hold",
       "args": ["url"],

@@ -2402,6 +2402,7 @@ async function assemble(
     "cloud.remote-restore",
     "cloud.remote-provision",
     "cloud.remote-revoke",
+    "cloud.remote-bind",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
   function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {

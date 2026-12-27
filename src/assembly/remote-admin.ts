@@ -29,8 +29,79 @@ import {
   unavailable,
 } from "./remote-migrate-protocol.ts";
 
+const BIND_CONFLICTS: ReadonlyMap<unknown, string> = new Map([
+  [
+    "The project already has another organisation",
+    "The project already has another organization. Run forge remote status to see it. Moving a project is not supported yet.",
+  ],
+  [
+    "Org slug already exists",
+    "Another organization already uses this slug. Choose another slug, or join that organization with --org and its id.",
+  ],
+  [
+    "The project had an organisation before",
+    "The project had an organization before, so this command cannot set one.",
+  ],
+]);
+
+function bindRefusal(status: number | undefined, error: unknown) {
+  const { code, message } = object(error) ?? {};
+  if (code === "UNKNOWN_COMMAND")
+    return unavailable(
+      "This server is too old for forge remote bind. Upgrade the server first. Nothing was changed.",
+    );
+  if (code === "NOT_FOUND")
+    return failure(
+      code,
+      message === "No such org"
+        ? "This server has no organization with that id. Nothing was changed."
+        : "This server has no such project. Nothing was changed.",
+    );
+  if (code === "INPUT_CONFLICT")
+    return conflict(
+      BIND_CONFLICTS.get(message) ??
+        "The server refused to set the organization. Check forge remote status.",
+    );
+  if (code === "INPUT_INVALID")
+    return invalid(
+      "The server refused the slug or organization id as invalid. Nothing was changed.",
+    );
+  if (status === 401 || status === 403)
+    return unavailable("Admin request failed. Check host and credential.");
+  return unavailable(
+    "The server gave no clear answer, so the organization may have been set. Check the host. Running the same command again is safe.",
+  );
+}
+
+function organizationOf(value: unknown) {
+  const org = object(value);
+  if (
+    typeof org?.orgId !== "string" ||
+    !/^org_[\w-]{1,64}$/.test(org.orgId) ||
+    typeof org.slug !== "string" ||
+    !/^[a-z0-9][a-z0-9-]{0,63}$/.test(org.slug) ||
+    typeof org.assignmentGeneration !== "number" ||
+    !Number.isSafeInteger(org.assignmentGeneration) ||
+    org.assignmentGeneration < 1
+  )
+    return undefined;
+  return {
+    orgId: org.orgId,
+    slug: org.slug,
+    assignmentGeneration: org.assignmentGeneration,
+  };
+}
+
+function organizationStatus(value: unknown) {
+  if (value === undefined) return { state: "not-reported" };
+  const state = object(value)?.state;
+  if (state === "unbound" || state === "unavailable") return { state };
+  const org = organizationOf(value);
+  return state === "bound" && org ? { state, ...org } : undefined;
+}
+
 export async function remoteAdmin(
-  route: "devices" | "revoke" | "status" | "dump" | "restore",
+  route: "devices" | "revoke" | "status" | "dump" | "restore" | "org/bind",
   input: unknown,
   deps: RemoteDeps,
 ): Promise<unknown> {
@@ -130,6 +201,8 @@ export async function remoteAdmin(
           "Could not check target status. No restore pages were sent. Local pages are unchanged.",
         );
     }
+    if (route === "org/bind" && !(response?.ok && result?.ok === true))
+      throw bindRefusal(response?.status, result?.error);
     const value = object(result?.value);
     if (
       action === "devices" &&
@@ -306,6 +379,30 @@ export async function remoteAdmin(
       marker.release();
     }
   }
+  if (route === "org/bind") {
+    const { createOrg, org } = args ?? {};
+    const value = await send(route, {
+      ...(createOrg === undefined ? { orgId: org } : { createSlug: createOrg }),
+      expectedGeneration: 0,
+    });
+    const bound = organizationOf(value);
+    if (
+      !bound ||
+      value.project !== project ||
+      typeof value.changed !== "boolean" ||
+      (createOrg === undefined
+        ? bound.orgId !== org
+        : bound.slug !== createOrg) ||
+      unsafe(JSON.stringify(bound))
+    )
+      throw bindRefusal(undefined, undefined);
+    return {
+      project,
+      ...bound,
+      changed: value.changed,
+      status: value.changed ? "set" : "already set",
+    };
+  }
   if (route === "status") {
     const {
       initialized,
@@ -315,8 +412,10 @@ export async function remoteAdmin(
       selected,
       stopped,
       selectionReason,
+      organization,
     } = await send(route);
-    if (typeof initialized !== "boolean") throw bad();
+    const reported = organizationStatus(organization);
+    if (typeof initialized !== "boolean" || !reported) throw bad();
     function status() {
       const d = object(dump),
         r = object(restore),
@@ -393,7 +492,7 @@ export async function remoteAdmin(
         }),
       };
     }
-    const result = status();
+    const result = { ...status(), organization: reported };
     if (unsafe(JSON.stringify(result))) throw bad();
     return result;
   }

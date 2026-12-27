@@ -45,7 +45,13 @@ Run `forge remote restore <origin> --project <project> --admin-token-file <priva
 on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
 
 Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
-outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
+outside a checkout to read the project's organization, v2 dump capacity or v3 checkpoint and restore state.
+`organization.state` is `bound`, `unbound`, `unavailable`, or `not-reported` for an older server.
+
+Run `forge remote bind <origin> --project <project> --create-org <slug> --admin-token-file <private-file>`
+to give a project its first organization, or use `--org <org-id>` to join an existing one. Everyone who is a
+member of that organization gets access to the project at once. Moving a project later is not supported yet.
+Running the same command again is safe and reports `already set`.
 
 `forge remote hold <url> --project <name> --admin-token-env <NAME>` shows whether
 the project is free, held or reserved for a named move. It works without a checkout.

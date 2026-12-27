@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "url": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "adminTokenFile": { "type": "string", "minLength": 1 },
+    "createOrg": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Slug of a new organization to create. Give this or --org, not both."
+    },
+    "org": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Id of an existing organization to join. Its members get access at once."
+    }
+  },
+  "required": ["url", "project", "adminTokenFile"],
+  "oneOf": [{ "required": ["createOrg"] }, { "required": ["org"] }]
+}

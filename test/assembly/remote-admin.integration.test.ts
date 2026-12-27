@@ -421,6 +421,7 @@ blocks:
       initialized: true,
       selected: true,
       v3: { coveredHead: 3, activated: false },
+      organization: { state: "not-reported" },
     });
     fault = "invalid";
     expect((await run("status")).code).not.toBe(0);
