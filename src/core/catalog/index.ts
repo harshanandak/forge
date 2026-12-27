@@ -417,16 +417,8 @@ export function captureInstalledBlock(
   rootPath: string,
   capture: FileCapturePort,
   limits?: CaptureLimits,
-  pinnedVersion?: string,
 ): CapturedBlock {
-  const { block } = captureDetailed(
-    rootPath,
-    capture,
-    limits,
-    false,
-    NOTHING_CHECKED,
-    pinnedVersion,
-  );
+  const block = captureBlock(rootPath, capture, limits);
   requirePersonOnly(block.manifest);
   return block;
 }
@@ -494,7 +486,6 @@ function captureDetailed(
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
   shipped = false,
   buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
-  pinnedVersion?: string,
 ): {
   readonly block: CapturedBlock;
   readonly files: ReadonlyMap<string, string>;
@@ -594,9 +585,7 @@ function captureDetailed(
       shipped,
       unchanged,
       limits.parse,
-      pinnedVersion === undefined
-        ? undefined
-        : installedVersion(source, limits.parse),
+      shipped ? undefined : installedVersion(source, limits.parse),
     ),
     files,
     hashes,

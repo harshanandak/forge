@@ -194,12 +194,7 @@ export function captureOutsideBlock(
   source: BlockSource,
   folder: string = resolveConfiguredBlock(root, source),
 ): CapturedBlock {
-  const captured = captureInstalledBlock(
-    folder,
-    projectCapture(root),
-    undefined,
-    "package" in source ? source.version : undefined,
-  );
+  const captured = captureInstalledBlock(folder, projectCapture(root));
   const error = reservedPublisherRefusal(captured.manifest.id, source);
   if (error) throw new ForgeFailure(error);
   return captured;
