@@ -1,4 +1,5 @@
 import { KeyObject, randomBytes, verify } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   priorities,
   meshTranscript,
@@ -6,7 +7,73 @@ import {
   type MeshTarget,
   type TransportAdapter,
 } from "../ports/node-mesh.ts";
+import type {
+  ProcessPort,
+  ProcessResult,
+  SpawnOptions,
+} from "../ports/process.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { clampMs } from "./mesh-session.ts";
+
+export type MeshRoute<C extends MeshChannel = MeshChannel> =
+  TransportAdapter<C> & { stop?: () => Promise<boolean> };
+export interface StopOptions {
+  teardownMs?: number;
+  onCloseError?: (error: Error) => void;
+}
+export interface HelperRuns {
+  run: (
+    binary: Parameters<ProcessPort["run"]>[0],
+    args: readonly string[],
+    options: SpawnOptions & { signal: AbortSignal },
+  ) => { result: Promise<ProcessResult>; stop: () => Promise<boolean> };
+  stop: () => Promise<boolean>;
+}
+const forcedStopMs = 3000;
+const neverStarted: ReadonlySet<unknown> = new Set([
+  "SPAWN_FAILED",
+  "INVALID_OPTIONS",
+  "UNSAFE_ARGUMENT",
+  "CONTAINMENT_UNAVAILABLE",
+  "PROCESS_LIMIT_EXCEEDED",
+]);
+export function helperRuns(
+  process: ProcessPort,
+  label: string,
+  { teardownMs = forcedStopMs, onCloseError }: StopOptions,
+): HelperRuns {
+  const live = new Set<() => Promise<boolean>>();
+  const run: HelperRuns["run"] = (binary, args, options) => {
+    const control = new AbortController();
+    const signal = AbortSignal.any([options.signal, control.signal]);
+    const result = process.run(binary, args, { ...options, signal });
+    const ended = result.then(
+      ({ supervision }) => supervision?.confirmed !== false,
+      (reason: { code?: unknown } | undefined) =>
+        neverStarted.has(reason?.code),
+    );
+    let verdict: Promise<boolean> | undefined;
+    async function confirm() {
+      control.abort();
+      const timer = new AbortController();
+      const late = delay(clampMs(teardownMs), false, { signal: timer.signal });
+      const confirmed = await Promise.race([ended, late]);
+      timer.abort();
+      if (!confirmed)
+        onCloseError?.(new Error(label + " teardown unconfirmed"));
+      return confirmed;
+    }
+    const stop = () => (verdict ??= confirm());
+    live.add(stop);
+    void ended.then((confirmed) => confirmed && live.delete(stop));
+    return { result, stop };
+  };
+  async function stop() {
+    const stopped = await Promise.all([...live].map((end) => end()));
+    return stopped.every(Boolean);
+  }
+  return { run, stop };
+}
 function mismatch() {
   return new ForgeFailure({
     message: "Peer identity mismatch",
@@ -83,7 +150,7 @@ async function release<T>(signal: AbortSignal, send: () => T) {
 }
 export async function openMesh<C extends MeshChannel, T>(
   target: MeshTarget,
-  routes: readonly TransportAdapter<C>[],
+  routes: readonly MeshRoute<C>[],
   signal: AbortSignal,
   credentials: (channel: C, signal: AbortSignal) => T,
   timeoutMs = 1500,
@@ -101,14 +168,21 @@ export async function openMesh<C extends MeshChannel, T>(
   const sorted = [...routes].sort(
     (a, b) => priorities[a.kind] - priorities[b.kind],
   );
+  const running = new Set<string>();
+  async function stopped(route: MeshRoute<C>) {
+    if ((await reachable(async () => route.stop?.() ?? true)) !== true)
+      running.add(route.kind);
+  }
   for (let i = 0; i < sorted.length; i += 2) {
     const batch = sorted.slice(i, i + 2);
     const ready = await Promise.all(
-      batch.map((route) =>
-        reachable(() =>
+      batch.map(async (route) => {
+        const found = await reachable(() =>
           bounded(signal, ms, (s) => route.probe(target, ms, s), false),
-        ),
-      ),
+        );
+        await stopped(route);
+        return found;
+      }),
     );
     for (const [index, route] of batch.entries()) {
       if (!ready[index]) continue;
@@ -130,7 +204,10 @@ export async function openMesh<C extends MeshChannel, T>(
           },
         ),
       );
-      if (!channel) continue;
+      if (!channel) {
+        await stopped(route);
+        continue;
+      }
       try {
         try {
           const binding = channel.binding;
@@ -161,12 +238,16 @@ export async function openMesh<C extends MeshChannel, T>(
         return await release(signal, () => credentials(channel, signal));
       } finally {
         await close(channel, ms);
+        await stopped(route);
       }
     }
   }
   signal.throwIfAborted();
   throw new ForgeFailure({
-    message: "Transport unreachable",
+    message:
+      running.size > 0
+        ? `Transport unreachable. A helper program may still be running for: ${[...running].join(", ")}.`
+        : "Transport unreachable",
     code: "TRANSPORT_UNREACHABLE",
     retry: "safe",
   });
