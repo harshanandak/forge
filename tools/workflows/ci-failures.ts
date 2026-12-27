@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { readJson } from "./ci-record.ts";
+import { readJson } from "../ci/ci-record.ts";
 
 type Job = { name: string; link: string };
 type Log = Job & { text: string };
@@ -119,7 +119,7 @@ if (import.meta.main) {
   const [, , dir, base] = process.argv;
   if (!dir)
     throw new Error(
-      "Usage: bun tools/ci/ci-failures.ts <failed-logs> [main-logs]",
+      "Usage: bun tools/workflows/ci-failures.ts <failed-logs> [main-logs]",
     );
   const main = base
     ? new Set(logs(base).flatMap((job) => [...parse(job.text).names]))

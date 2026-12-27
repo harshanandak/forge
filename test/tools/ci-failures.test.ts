@@ -1,5 +1,5 @@
 import { expect, test, setDefaultTimeout } from "bun:test";
-import { groupFailures, render } from "../../tools/ci/ci-failures.ts";
+import { groupFailures, render } from "../../tools/workflows/ci-failures.ts";
 setDefaultTimeout(1000);
 const job = (text: string, name = "linux") => ({
   name,

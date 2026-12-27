@@ -25,6 +25,7 @@ Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 | Gate before `git push`        | `bun tools/workflows/pr-preflight.ts`            |
 | Open PR gate and review state | `bun tools/workflows/ci-drain.ts`                |
 | Cancel superseded CI runs     | `bun tools/workflows/ci-drain.ts --cancel-stale` |
+| Group failures in CI logs     | `bun tools/workflows/ci-failures.ts <logs>`      |
 
 **Discover → Script → Register:** encode recurring friction or a >2x speedup as a script in `tools/workflows/` and list it here, in the same PR.
 

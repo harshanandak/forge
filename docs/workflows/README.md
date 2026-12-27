@@ -30,6 +30,14 @@ With no flag it prints one snapshot of open pull requests: `CI Gate` and the Cod
 
 `--cancel-stale` cancels unfinished `ci.yml` and `cloud.yml` runs whose commit is no longer the branch head. The branch defaults to the current one. On the default branch only push runs are cancelled. Release and deploy runs are never touched. Cancelling a run on `main` leaves that commit unverified, so use `--dry-run` first. Undo with `gh run rerun <id>`.
 
+## Failed CI logs: `ci-failures`
+
+```sh
+bun tools/workflows/ci-failures.ts <failed-logs> [main-logs]
+```
+
+Point it at a folder with one saved log per failed job. It prints each failing test, type error, lint problem or unformatted file once, with the jobs that hit it. Give it a second folder of logs from `main` to mark each failure `new` or `also on main`. It reads files only and never contacts GitHub.
+
 ## Concurrency
 
 | Runs                    | A newer run                                                      |
