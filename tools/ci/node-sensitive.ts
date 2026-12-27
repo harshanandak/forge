@@ -15,6 +15,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Races two Node processes to create one device key.",
   "test/assembly/mesh-exchange.integration.test.ts":
     "Checks verified data exchange and stream cleanup in a Node process.",
+  "test/assembly/mesh-node.integration.test.ts":
+    "Checks configured device routes and the loopback listener in a Node process.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
   "test/assembly/doctor.integration.test.ts":
@@ -101,6 +103,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for the built agent configuration init command.",
   "test/assembly/agent-config/sync.integration.test.ts":
     "Launches selected Node for the built agent configuration apply command and real git for sync coverage.",
+  "test/assembly/attended-block.integration.test.ts":
+    "Launches selected Node to type a terminal-only block command.",
   "test/assembly/board/board-http.integration.test.ts":
     "Launches selected Node to verify Board HTTP ingress and pipelined cancellation.",
   "test/assembly/board/board-serve.integration.test.ts":
@@ -307,6 +311,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":
     "Launches selected Node to start built Serve commands at the same time.",
+  "test/serve/device-approval-commands.integration.test.ts":
+    "Launches the built CLI on Node to print device requests as text.",
   "test/serve/reader.integration.test.ts":
     "Launches Node to check SQLite reader versions containing an embedded NUL.",
   "test/spawn-budget.test.ts":

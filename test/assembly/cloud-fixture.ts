@@ -328,6 +328,7 @@ export interface Sandbox {
   readonly deviceRoot: string;
   readonly credentials: string;
   readonly binding: string;
+  readonly localBinding: string;
   close(): void;
 }
 /** A checkout (with a project identity unless told otherwise), a home folder and a device folder. */
@@ -350,6 +351,7 @@ export function sandbox(options: { manifest?: boolean } = {}): Sandbox {
     deviceRoot,
     credentials: join(home, ".forge", "cloud", "credentials.json"),
     binding: join(root, ".forge", "cloud.json"),
+    localBinding: join(root, ".forge", "local.json"),
     close: () => removeFixtureRoot(dir),
   };
 }

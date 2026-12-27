@@ -51,6 +51,45 @@
         }
       ]
     },
+    "serve.device-requests": {
+      "title": "List waiting serve device requests",
+      "summary": "List the device requests waiting for a decision in a registered project. Read only.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
+    },
+    "serve.device-approve": {
+      "title": "Approve a serve device request",
+      "summary": "Approve one waiting device request by id. The fingerprint must match the request; compare it with the one shown on the new device first.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "mS7hYb0kT2v9QeXw4cLr8uNfJ3aZpD6gKi1oVtBnRxE",
+            "fingerprint": "3f8a1c5e7b902d46f18e6ac3b5d7092e4c6a8f1b3d5e70922a4c6e8f0b1d3f57"
+          }
+        }
+      ]
+    },
+    "serve.device-deny": {
+      "title": "Deny a serve device request",
+      "summary": "Deny one waiting device request by id, so it can never be approved or redeemed.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "mS7hYb0kT2v9QeXw4cLr8uNfJ3aZpD6gKi1oVtBnRxE"
+          }
+        }
+      ]
+    },
     "serve.backup": {
       "title": "Back up Forge serve data",
       "summary": "Snapshot the serve registry and each project database into an output directory with a SHA-256 manifest. Offline only: refuses while a server holds the data directory.",

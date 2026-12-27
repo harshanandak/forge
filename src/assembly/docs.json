@@ -7,7 +7,7 @@
     },
     "store.reinit": {
       "title": "Reinitialize a missing store",
-      "summary": "Create a new empty project store and identity, replacing its old device registration. Refuse if a store is present.",
+      "summary": "Create a new empty project store. It gets a new identity, replacing its old device registration. Refuse if a store is present.",
       "examples": [{ "input": {} }]
     },
     "store.export": {
@@ -105,12 +105,12 @@
     },
     "block.enroll": {
       "title": "Approve a block's storage",
-      "summary": "Approve one custom block's project storage on this device and see its size against runtime.sharedInlineBytes. Nothing syncs yet. Needs the owner's reply.",
+      "summary": "Approve one custom block's project storage on this device. Shows its size against runtime.sharedInlineBytes. Nothing syncs yet. Needs the owner's reply.",
       "examples": [{ "input": { "id": "example.org/notes" } }]
     },
     "block.withdraw": {
       "title": "Withdraw a block's storage approval",
-      "summary": "Remove only the named block's storage approval for this project on this device. Block state, admission and grants are unchanged. Other devices and any hosted approval are unaffected.",
+      "summary": "Remove a block's storage approval on this device. Only the named block's approval for this project is removed. Block state, admission and grants are unchanged. Other devices and any hosted approval are unaffected.",
       "examples": [{ "input": { "id": "example.org/notes" } }]
     },
     "mcp.install": {

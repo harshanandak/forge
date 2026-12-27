@@ -3036,7 +3036,7 @@ test("login with only --origin binds the project from the matching saved tunnel 
       `${tunnelOne}/p/${project}/loginpoll`,
       `${tunnelOne}/p/${project}/loginpoll`,
     ]);
-    expect(JSON.parse(read(r.sb.binding) ?? "")).toEqual(
+    expect(JSON.parse(read(r.sb.localBinding) ?? "")).toEqual(
       bindingFor({ origin: tunnelOne, project }),
     );
     const readStore = credentialStore(openCloudFiles(r.sb.home), {

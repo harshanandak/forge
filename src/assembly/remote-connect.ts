@@ -13,7 +13,11 @@ import {
   nodeDeviceIdentity,
   type DeviceFileChecks,
 } from "../adapters/fs/device-identity.ts";
-import { listBoundedEntries, realpath } from "../adapters/fs/index.ts";
+import {
+  entryKind,
+  listBoundedEntries,
+  realpath,
+} from "../adapters/fs/index.ts";
 import { envValue } from "../adapters/process/env.ts";
 import {
   createProcessPort,
@@ -45,11 +49,16 @@ import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
 import {
   BINDING_PATH,
+  LOCAL_BINDING_PATH,
+  bindingFor,
   checkBindingBytes,
+  isDeviceOrigin,
   isEphemeralTunnelOrigin,
   openCloudFiles,
   readBinding,
   readBindingSnapshot,
+  moveBinding,
+  readRemovableBinding,
   removeBinding,
   resolveTarget,
   writeTunnelBinding,
@@ -66,6 +75,8 @@ import { previewRemoteMove } from "./remote-move-preview.ts";
 import { mintServeDevice } from "./serve-device.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
+import { projectAuthorityRoots } from "./providers.ts";
+import { excludeStore } from "./store-exclude.ts";
 import { wireDeviceId } from "./wire-device.ts";
 
 export const REMOTE_TUNNEL_ENV = "FORGE_REMOTE_TUNNEL";
@@ -87,6 +98,7 @@ const END_TUNNEL_YOURSELF =
 const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const DAY_MS = 86_400_000;
 const DEFAULT_SERVE_PORT = 8787;
+const UNOPENED_QUICK_TUNNEL = "https://unopened.trycloudflare.com";
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/;
 export const TAILSCALE_DNS_TIMEOUT_MS = 1500;
 
@@ -1322,6 +1334,35 @@ function normalizePortFields(input: unknown): unknown {
   return fields;
 }
 
+export async function keepAddressPrivate(
+  deps: Pick<RemoteDeps, "root" | "env" | "process">,
+  origin: string,
+): Promise<string[]> {
+  if (!isDeviceOrigin(origin)) return [];
+  const port =
+    deps.process ?? createProcessPort({ supervision: TUNNEL_SUPERVISION });
+  const file = LOCAL_BINDING_PATH;
+  const files = [file, ".forge/authority.lock"];
+  const problem = await excludeStore(deps.root, port, deps.env, files, files);
+  const notes: string[] = [];
+  if (problem !== undefined)
+    notes.push(
+      problem.code === "STORE_TRACKED"
+        ? `Git tracks a file that belongs to this device only. Run \`git rm --cached --ignore-unmatch ${files.join(" ")}\`, then commit.`
+        : `Forge could not make Git ignore ${file}, which holds this device's server address. Add /${file} to the .gitignore in the project folder.`,
+    );
+  if (entryKind(deps.root, BINDING_PATH) !== "missing")
+    notes.push(
+      `This device uses ${file}. The shared ${BINDING_PATH} names another device's address or an earlier server; to remove it for the whole team, run \`git rm ${BINDING_PATH}\`, then commit.`,
+    );
+  return notes;
+}
+
+export function connectionRoot(root: string): string {
+  const { shared } = projectAuthorityRoots(root);
+  return entryKind(shared, LOCAL_BINDING_PATH) === "missing" ? root : shared;
+}
+
 interface RemoteService {
   connect(input: unknown): Promise<RemoteConnectResult>;
   status(input: unknown): Promise<RemoteStatusResult>;
@@ -1437,7 +1478,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       resolveTarget(
         { origin: resolved.origin, project },
         manifest.id,
-        bindingBefore,
+        bindingFor(deps.root, resolved.origin),
         store.associations(manifest.id),
       );
     } else {
@@ -1457,7 +1498,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           `${BINDING_PATH} belongs to a different project identity`,
         );
       const established =
-        bindingBefore ??
+        bindingFor(deps.root, UNOPENED_QUICK_TUNNEL) ??
         (associations.length === 1 ? associations[0] : undefined);
       if (established !== undefined) {
         if (
@@ -1511,9 +1552,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       const target = resolveTarget(
         { origin, project },
         manifest.id,
-        readBinding(deps.root),
+        bindingFor(deps.root, origin),
         store.associations(manifest.id),
       );
+      const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);
       let saved: "created" | "unchanged";
       try {
@@ -1541,7 +1583,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
                   "INPUT_CONFLICT",
                   "The project identity changed during remote connect.",
                 );
-              resolveTarget(target, manifest.id, readBinding(deps.root), []);
+              const agreed = bindingFor(deps.root, target.origin);
+              resolveTarget(target, manifest.id, agreed, []);
             }),
           (old) =>
             openedEarlier &&
@@ -1557,7 +1600,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       }
       bound = true;
       const { left } = await stopTunnels(deps, tunnel?.earlier ?? []);
-      const guidance = [resolved.guidance ?? [], left].flat();
+      const guidance = [resolved.guidance ?? [], notes, left].flat();
       return {
         origin: target.origin,
         project: target.project,
@@ -1657,7 +1700,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     if (validateWithSchema(EMPTY_SCHEMA, input).length > 0)
       throw invalidInput("Invalid input for remote.disconnect: expected {}");
     if (deps.signal.aborted) throw cancelled();
-    const snapshot = readBindingSnapshot(deps.root);
+    const snapshot = readRemovableBinding(deps.root);
     const manifest = readProjectManifest(deps.root);
     if (snapshot !== undefined && manifest === undefined)
       throw new ForgeFailure({
@@ -1674,7 +1717,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     )
       throw failed(
         "INPUT_CONFLICT",
-        ".forge/cloud.json belongs to a different project identity",
+        `${snapshot.path} belongs to a different project identity`,
       );
     const stop = async (): Promise<boolean> => {
       const records = connectionTunnels(deps, snapshot?.binding.origin);
@@ -1690,7 +1733,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     try {
       const exit = authority.enter(() => {
         if (deps.signal.aborted) throw cancelled();
-        const current = readBindingSnapshot(deps.root);
+        const current = readRemovableBinding(deps.root);
         if (snapshot === undefined) {
           if (current !== undefined)
             throw failed(
@@ -1748,6 +1791,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           removeBinding: (id) =>
             step(id, () => removeBinding(deps.root, bytes)),
         });
+        if (entryKind(deps.root, BINDING_PATH) !== "missing")
+          reportProgress(
+            deps,
+            `${BINDING_PATH} still names a server for this project, so this checkout does not use the local store.`,
+          );
         return {
           status: "disconnected",
           origin: binding.origin,
@@ -1857,6 +1905,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         );
       checkBindingBytes(deps.root, sourceSnapshot.bytes);
     };
+    for (const line of await keepAddressPrivate(deps, target.origin))
+      reportProgress(deps, line);
     const authority = await openAuthorityLock(deps.root);
     let exit: (() => void) | undefined;
     try {
@@ -1892,7 +1942,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             localDevice: local,
             ...credential,
           },
-          () => writeTunnelBinding(deps.root, { schema: 1, ...target }, true),
+          () => moveBinding(deps.root, { schema: 1, ...target }),
           () => authority.enter(checkSource),
           attendedSession(deps),
         )

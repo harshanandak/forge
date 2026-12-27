@@ -1372,6 +1372,24 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.device-requests",
+          "cli": "forge serve device requests",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-approve",
+          "cli": "forge serve device approve",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-deny",
+          "cli": "forge serve device deny",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.start",
           "cli": "forge serve start",
           "mcp": { "exposure": "human-only" }

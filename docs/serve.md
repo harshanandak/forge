@@ -15,6 +15,9 @@ forge serve init --data-dir /srv/forge-serve
 forge serve register --data-dir /srv/forge-serve --project my-project
 forge serve device mint --data-dir /srv/forge-serve --project my-project --device laptop --session main --ttl-ms 604800000
 forge serve device revoke --data-dir /srv/forge-serve --project my-project --id <token-id>
+forge serve device requests --data-dir /srv/forge-serve --project my-project
+forge serve device approve --data-dir /srv/forge-serve --project my-project --id <request-id> --fingerprint <fingerprint>
+forge serve device deny --data-dir /srv/forge-serve --project my-project --id <request-id>
 forge serve start --data-dir /srv/forge-serve --port 8787
 forge serve backup --data-dir /srv/forge-serve --out /srv/forge-serve-backup
 forge serve restore --from /srv/forge-serve-backup --data-dir /srv/forge-serve-restored
@@ -26,6 +29,13 @@ stored. Per-project seals are generated at registration, persisted in the
 registry database (a private, owner-only file), and stay stable across
 restarts.
 
+`serve device requests` lists the device requests waiting for a decision
+and writes nothing. Before approving one, compare its fingerprint with the
+one shown on the new device: the requester picks every other label.
+`serve device approve` refuses a fingerprint that doesn't match. These
+commands work while the server runs. Agents can't use them over MCP, and
+approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
+
 ## Backup and restore
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
@@ -36,7 +46,7 @@ You can't undo the upgrade.
 `serve backup` and `serve restore` are offline operations. Locking is
 SQLite-file based on a dedicated `serve.lock.sqlite` in the data
 directory (`journal_mode=DELETE`): `serve start`, `serve init`,
-`serve register`, `serve device mint` and `serve device revoke` each
+`serve register` and the `serve device` commands each
 hold a shared read transaction for the command or server lifetime, so
 they coexist with a running server. Backup and restore take
 `BEGIN EXCLUSIVE` instead and refuse with `INPUT_CONFLICT` while any
@@ -174,7 +184,8 @@ restart keeps the epoch.
 
 A client talks to `forge serve` exactly as it talks to Forge Cloud: a base
 URL plus a device credential in `~/.forge/cloud/credentials.json`, bound by
-`.forge/cloud.json`. Enable the builtin `forge/cloud` block in the client
+`.forge/local.json` (a private, tailnet or tunnel address) or
+`.forge/cloud.json` (a public HTTPS origin). Enable the builtin `forge/cloud` block in the client
 checkout, mint a device token on the serve host, move the token text to the
 client in a private file (mode `0600`, deleted after connecting), and run
 one of:
@@ -233,7 +244,7 @@ Transports:
   `cloudflared` restarts; reconnect to record the new one.
 
 `forge remote disconnect` stops the supervisor, removes this project's
-saved credential and the `.forge/cloud.json` binding, and never revokes
+saved credential and this device's binding, and never revokes
 the token on the server.
 
 ## Scope

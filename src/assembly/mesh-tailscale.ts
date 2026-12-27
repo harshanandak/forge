@@ -1,6 +1,7 @@
 import type { ProcessPort } from "../ports/process.ts";
-import type { TransportAdapter } from "../ports/node-mesh.ts";
+import type { MeshChannel, TransportAdapter } from "../ports/node-mesh.ts";
 import { literal, tcpRoute } from "./mesh-lan.ts";
+import type { OpenChannel } from "./mesh-tcp.ts";
 
 function tailAddress(value: unknown) {
   if (typeof value !== "string") return false;
@@ -17,7 +18,7 @@ function name(value: unknown) {
     ? value.toLowerCase().replace(/\.$/, "")
     : "";
 }
-export function meshTailscale(options: {
+export interface TailscaleOptions {
   enabled?: boolean;
   machine: string;
   port: number;
@@ -25,10 +26,21 @@ export function meshTailscale(options: {
   env: Record<string, string>;
   cwd: string;
   dialAddressOverride?: "127.0.0.1";
-}): TransportAdapter | undefined {
+}
+export function meshTailscale(
+  options: TailscaleOptions,
+): TransportAdapter | undefined;
+export function meshTailscale<C extends MeshChannel>(
+  options: TailscaleOptions,
+  open: OpenChannel<C>,
+): TransportAdapter<C> | undefined;
+export function meshTailscale(
+  options: TailscaleOptions,
+  open?: OpenChannel,
+): TransportAdapter | undefined {
   if (options.enabled !== true) return;
   const { machine, port, process, env, cwd, dialAddressOverride } = options;
-  return tcpRoute("tailscale", async (_, timeoutMs, signal) => {
+  return tcpRoute("tailscale", open, async (_, timeoutMs, signal) => {
     if (
       !/^[a-z0-9][a-z0-9.-]*$/i.test(machine) ||
       !Number.isInteger(port) ||

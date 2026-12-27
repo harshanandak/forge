@@ -7,7 +7,9 @@ import { resolveIn } from "../adapters/fs/index.ts";
 import {
   credentialStore,
   openCloudFiles,
-  readBinding,
+  isDeviceOrigin,
+  LOCAL_BINDING_PATH,
+  readBindingSnapshot,
 } from "./cloud-profile.ts";
 import type { PrivateFiles } from "../ports/private-files.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -32,21 +34,21 @@ function readAuthority(base: string) {
     if (!(error instanceof Error)) throw error;
     throw refuse("INTERNAL", error.message);
   }
-  const binding = readBinding(base);
+  const { binding, path } = readBindingSnapshot(base) ?? {};
   const manifest = readProjectManifest(base);
   if (binding !== undefined) {
     if (manifest === undefined)
       throw refuse(
         "CONTEXT_MISSING",
-        ".forge/cloud.json binds this project but .forge/project.json is missing",
+        `${path} binds this project but .forge/project.json is missing`,
       );
     if (binding.identity !== manifest.id)
       throw refuse(
         "INPUT_CONFLICT",
-        ".forge/cloud.json belongs to a different project identity",
+        `${path} belongs to a different project identity`,
       );
   }
-  return { binding, manifest };
+  return { binding, path, manifest };
 }
 
 export function cloudBinding(
@@ -56,13 +58,20 @@ export function cloudBinding(
   stateRoot?: string,
 ): CloudBindingState {
   const { checkout, shared } = projectAuthorityRoots(root, stateRoot);
-  const { binding, manifest } = readAuthority(shared);
+  const { binding, path, manifest } = readAuthority(shared);
   if (checkout !== shared) {
     const local = readAuthority(checkout);
+    const inherits =
+      path === LOCAL_BINDING_PATH &&
+      local.path !== path &&
+      isDeviceOrigin(local.binding?.origin ?? "");
+    const expected = inherits
+      ? { ...binding, origin: local.binding?.origin }
+      : binding;
     if (
       (local.manifest && local.manifest.id !== manifest?.id) ||
       (local.binding &&
-        JSON.stringify(local.binding) !== JSON.stringify(binding))
+        JSON.stringify(local.binding) !== JSON.stringify(expected))
     )
       throw refuse(
         "INPUT_CONFLICT",
@@ -78,6 +87,12 @@ export function cloudBinding(
   const files = openCloudFiles(home, undefined, { native });
   const known = credentialStore(files).associations(manifest.id);
   if (known.length === 0) return { kind: "unbound" };
+  const [only] = known;
+  if (known.length === 1 && isDeviceOrigin(only!.origin))
+    throw refuse(
+      "INPUT_CONFLICT",
+      `This device connected this project to ${only!.origin}, but this checkout has no ${LOCAL_BINDING_PATH}; run forge remote connect again`,
+    );
   throw refuse(
     "INPUT_CONFLICT",
     `${known.length > 1 ? "Saved cloud credentials name different servers or projects" : "This project has a saved cloud credential but no .forge/cloud.json"}; run forge auth login again`,
