@@ -136,6 +136,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   LOGIN_REFUSED: ["never"],
   MANUAL_STEP: ["never"],
   MEMORY_INDEX_PURGE_FAILED: ["safe"],
+  MCP_INSTALL_FAILED: ["never"],
   MEMORY_LOCAL_ONLY_NOTES: ["never"],
   MEMORY_LOCAL_ONLY_NOTES_UNKNOWN: ["never"],
   MEMORY_SHARED: ["never"],
