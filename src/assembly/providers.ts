@@ -874,8 +874,8 @@ export function createAssemblyProviders(
           });
         },
         remoteAdmin(route, input) {
-          return adminClient(route === "devices").then((client) =>
-            client.remoteAdmin(route, input),
+          return adminClient(route === "devices" || route === "dump").then(
+            (client) => client.remoteAdmin(route, input),
           );
         },
         remoteHold(input) {

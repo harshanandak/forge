@@ -34,6 +34,19 @@ SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel)
 `tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
 connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
+
+Restore allows 12 days overall. An interruption leaves local pages unchanged. Check server status before restarting at page 0 because the last page may have committed. Adjust `operationTimeouts["cloud.remote-restore"]` in milliseconds within `runtime.timeoutMs` if needed.
+
+Run `forge remote dump <origin> --project <project> --admin-token-file <private-file> --out <new-folder>`
+to save v2 restore pages in filename order. A folder containing `.incomplete` is unusable.
+
+Run `forge remote restore <origin> --project <project> --admin-token-file <private-file> --from <folder>`
+on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
+
+Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
+outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
+
 `forge remote hold <url> --project <name> --admin-token-env <NAME>` shows whether
 the project is free, held or reserved for a named move. It works without a checkout.
 For a hold, it shows the host's time and the device the client reported, which is not verified.

@@ -2409,7 +2409,10 @@ async function assemble(
     return result;
   }
   const deviceRemote = new Set([
+    "cloud.remote-status",
     "cloud.remote-hold",
+    "cloud.remote-dump",
+    "cloud.remote-restore",
     "cloud.remote-provision",
     "cloud.remote-revoke",
   ]);
@@ -4016,7 +4019,11 @@ async function assemble(
           !current.show.configured &&
           request.op.startsWith("cloud.")
         ) {
-          if (!deviceRemote.has(request.op))
+          if (
+            !deviceRemote.has(request.op) ||
+            (request.op === "cloud.remote-status" &&
+              !Object.keys(request.input ?? {}).length)
+          )
             refuse("INPUT_INVALID", "This operation requires a Forge project.");
         }
         if (
@@ -5691,6 +5698,26 @@ async function assemble(
             request,
             signal === undefined ? undefined : { signal },
           );
+        if (
+          !result.ok &&
+          result.error.code === "INVOCATION_TIMEOUT" &&
+          target?.builtin &&
+          target.blockId === "forge/cloud" &&
+          (target.declaredOp === "cloud.remote-dump" ||
+            target.declaredOp === "cloud.remote-restore")
+        ) {
+          const recovery =
+            target.declaredOp === "cloud.remote-dump"
+              ? "The server was only read. Do not use a dump marked .incomplete. Retry in a new folder."
+              : "Local pages are unchanged. The server may have staged pages or completed restore. Check remote status first. If still uninitialized, rerun restore from page 0.";
+          result = {
+            ...result,
+            error: {
+              ...result.error,
+              message: result.error.message + " " + recovery,
+            },
+          };
+        }
         observed?.finish(result);
         observed = undefined;
         if (
