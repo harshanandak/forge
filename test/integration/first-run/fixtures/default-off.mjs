@@ -159,7 +159,14 @@ for (const ecosystem of ["pnpm", "npm"]) {
     catalog
       .filter(({ blockId }) => blockId === "forge/cloud")
       .map(({ op }) => op),
-    ["cloud.remote-hold"],
+    [
+      "cloud.remote-dump",
+      "cloud.remote-hold",
+      "cloud.remote-provision",
+      "cloud.remote-restore",
+      "cloud.remote-revoke",
+      "cloud.remote-status",
+    ],
   );
   assert.deepEqual(
     catalog
