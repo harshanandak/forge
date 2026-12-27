@@ -21,8 +21,8 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 import { readCmdShimTarget } from "../../../bin/install-native.ts";
 import { powerShellArgs } from "../../powershell.ts";
 import { nativeTarget } from "../../../tools/release/native-packages.ts";
@@ -51,14 +51,7 @@ if (!key || !platformTarball) {
 }
 const target = nativeTarget(key);
 const isWindows = process.platform === "win32";
-const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
-const work = mkdtempSync(
-  join(
-    (isWindows ? process.env[ciWindowsOsDiskFlushCostTemp] : undefined) ||
-      tmpdir(),
-    "forge-native-install-proof-",
-  ),
-);
+const work = mkdtempSync(join(projectTemp(), "forge-native-install-proof-"));
 const manifest = JSON.parse(
   readFileSync(join(process.cwd(), "package.json"), "utf8"),
 ) as { version: string };
