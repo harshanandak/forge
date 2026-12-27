@@ -1044,6 +1044,10 @@ async function assemble(
         warning = policy.problem;
       }
     }
+    if (expectedQuote !== undefined) {
+      ask = ask + ` Reply exactly "${expectedQuote}" to approve.`;
+      displayAsk = ask;
+    }
     return ownerApproval({
       ...direct,
       effects,
@@ -5788,7 +5792,7 @@ async function assemble(
               );
           const { binding } = setting;
           const affirmative = "yes";
-          const ask = `${setting.ask} Reply exactly "${affirmative}" to approve.`;
+          const ask = setting.ask;
           const approvalRequest = {
             ...request,
             input: { ...binding, approval: input.approval },

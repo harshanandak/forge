@@ -128,7 +128,7 @@ export async function signPending(options: {
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
   return options.prompt(
-    `Request ${quoteDisplayText(row.ask)}\nProject ${quoteDisplayText(basename(projectRoot))}\n${display}\nSign only. This does not approve or run the operation.\nPassphrase`,
+    `Request ${quoteDisplayText(row.ask)}\nProject ${quoteDisplayText(basename(projectRoot))}\n${display}\nSigning does not run this operation. With enforcement on, anyone can use this signature once to run the exact request.\nPassphrase`,
     (pass) => {
       return keys.withKey(pass, ({ privateKey, trusted, revoked, trust }) => {
         if (trust.enforce) observeClock(state, now());

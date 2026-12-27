@@ -423,3 +423,18 @@ test("renamed shipped configure needs MCP exposure and admitted copies get no ca
   }
   expect((await settings(f)).events).toHaveLength(1);
 });
+
+import { requireSignature } from "../../fixtures/require-signature.ts";
+test("signed report configuration asks for a signature without suggesting a chat reply", async () => {
+  using f = reportFixture();
+  const sign = requireSignature(f.device, f.root);
+  await f.withAssembly(async ({ cli }) => {
+    const first = (await cli(args(local))).envelope;
+    expect(JSON.stringify(first)).not.toContain("Reply exactly");
+    const approval = await sign(first);
+    expect((await cli(args({ ...local, approval }))).envelope).toHaveProperty(
+      "ok",
+      true,
+    );
+  });
+}, 30000);

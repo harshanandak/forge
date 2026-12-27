@@ -48,7 +48,7 @@
     },
     "owner.approve": {
       "title": "Sign a pending request",
-      "summary": "Review and sign the request at your terminal. Signing does not authorize or run the operation.",
+      "summary": "Review and sign at your terminal. With enforcement on, signing authorizes one retry of this request.",
       "examples": [
         { "input": { "request": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
       ]
