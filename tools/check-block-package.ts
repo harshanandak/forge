@@ -12,7 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
 import { initProjectManifest } from "../src/assembly/project-manifest.ts";
-import { packBlock } from "../src/core/catalog/index.ts";
+import { codeFile, packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
 
 interface PackageJson {
@@ -133,7 +133,7 @@ export function blockPackageProblems(folder: string): string[] {
   try {
     const { packed } = packBlock(folder, blockCapture);
     manifest = readJson(join(folder, MANIFEST));
-    named = [MANIFEST, manifest.entry, ...Object.keys(packed.files)].map(
+    named = [MANIFEST, codeFile(manifest), ...Object.keys(packed.files)].map(
       (name) => posix.normalize(name),
     );
   } catch (error) {
@@ -150,8 +150,8 @@ export function blockPackageProblems(folder: string): string[] {
     ];
   const pkg = readJson<PackageJson>(join(folder, "package.json"));
   const problems = importProblems(
-    manifest.entry,
-    readFileSync(join(folder, manifest.entry), "utf8"),
+    codeFile(manifest),
+    readFileSync(join(folder, codeFile(manifest)), "utf8"),
   );
   if (pkg.name?.startsWith(FOREIGN_SCOPE))
     problems.push(
