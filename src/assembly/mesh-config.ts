@@ -3,6 +3,7 @@ import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
   inspect as pathInfo,
+  PrivateFileReplaced,
   readPrivateText,
   sameFile,
   writePrivateTextAtomic,
@@ -111,7 +112,7 @@ function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
       return readSnapshot(deviceRoot, path, held, live);
     } catch (error) {
       if (!live) throw error;
-      if (errorCode(error) === "ESTALE") pause(5);
+      if (error instanceof PrivateFileReplaced) pause(5);
       const replacement = inspect(path);
       if (!replacement || sameFile(held, replacement)) throw error;
       return readSnapshot(deviceRoot, path, replacement, live);
