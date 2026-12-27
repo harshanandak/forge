@@ -3112,9 +3112,16 @@ async function assemble(
               process.platform,
               () => performance.now(),
               signal,
+              input.host as string[] | undefined,
             );
             return typeof input.share === "string"
-              ? shareDoctor(report, root, input.share, env)
+              ? shareDoctor(
+                  report,
+                  root,
+                  input.share,
+                  env,
+                  input.host as string[] | undefined,
+                )
               : report;
           }
           if (request.op === "store.reinit") {
