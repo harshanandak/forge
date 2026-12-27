@@ -207,6 +207,7 @@ export async function guardRegistration(
     )
       return invalid("redirect_uris");
   } catch {
+    void request.body?.cancel().catch(() => undefined);
     return invalid("body");
   }
   const service = namespace as RedemptionNamespace;
