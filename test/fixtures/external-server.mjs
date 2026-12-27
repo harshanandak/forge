@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 
 const [mode, pids] = process.argv.slice(2);
 appendFileSync(pids, `${process.pid}\n`);
+const outlivesParentInsideTree = process.platform === "win32";
 const forever = () => setInterval(() => undefined, 1000);
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -66,7 +67,11 @@ else if (mode === "early-exit") {
     const child = spawn(
       process.execPath,
       ["-e", "setInterval(() => {}, 1000)"],
-      { stdio: "ignore" },
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: outlivesParentInsideTree,
+      },
     );
     appendFileSync(pids, `${child.pid}\n`);
     child.unref();
