@@ -19,6 +19,7 @@ import type { ForegroundHandler } from "./first-party.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
+  readLiveMeshNodeConfig,
   readMeshNodeConfig,
   writeMeshNodeConfig,
 } from "./mesh-config.ts";
@@ -304,7 +305,7 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
       {
         port: Number(port),
         limits: meshStatusLimits,
-        current: () => readMeshNodeConfig(deviceRoot),
+        current: () => readLiveMeshNodeConfig(deviceRoot),
       },
       signal,
     ).catch((error: NodeJS.ErrnoException) => {

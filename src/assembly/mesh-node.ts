@@ -107,7 +107,7 @@ export async function listenMesh(
     }
     function lookup(nodeId: string) {
       pinned = activePeer(current(), nodeId);
-      if (pinned && deps.current) {
+      if (pinned && deps.current && !socket.destroyed) {
         const monitor = setInterval(() => {
           try {
             checkTrust();

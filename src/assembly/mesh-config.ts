@@ -77,6 +77,14 @@ export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     return invalidMeshConfig();
   }
 }
+export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
+  for (let retries = 2; ; retries--)
+    try {
+      return readMeshNodeConfig(deviceRoot);
+    } catch (error) {
+      if (retries === 0) throw error;
+    }
+}
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   const text = JSON.stringify(validateMeshNodeConfig(raw));
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
