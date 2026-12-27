@@ -24,6 +24,7 @@ import {
   stateRows,
   type Harness,
 } from "../blocks/memory/lib.ts";
+import { externalFiles, externalManifest } from "../fixtures/external-block.ts";
 import { relay, TrustStore } from "../fixtures/owner-approval.ts";
 import {
   publishAs,
@@ -178,6 +179,48 @@ for (const id of ["forge/memory", "forge.tools/x", "dev.forge/x"])
         expect(done(await say(h, "wave"))).toEqual({ message: "Hello, Ada!" });
       });
     }, 30_000);
+
+test("an external program that takes a reserved publisher is refused when added and when loaded", async () => {
+  await within(async (h) => {
+    const outcomes: Record<string, unknown> = {};
+    for (const id of ["forge/greeter", "org.example/greeter"]) {
+      const spec = `./blocks/${id.split("/")[0]}`;
+      const folder = join(h.root, spec);
+      mkdirSync(folder, { recursive: true });
+      for (const [name, text] of Object.entries(
+        externalFiles({ ...externalManifest, id }),
+      ))
+        writeFileSync(
+          join(folder, name === "block.json" ? "forge.block.json" : name),
+          text,
+        );
+      const checked = code(await h.call("block.check", { path: spec }));
+      const added = code(await h.call("block.add", { path: spec }));
+      configure(h.root, { greeter: { path: spec } });
+      const loaded = h.assembly.catalog
+        .unavailable()
+        .map(({ error }) => error.code);
+      const { digest } = captureBlock(folder, blockCapture);
+      const admitted = await h.call("block.admit", { digest });
+      outcomes[id] = { checked, added, loaded, admitted: code(admitted) };
+      rmSync(join(h.root, ".forge"), { recursive: true });
+    }
+    expect(outcomes).toEqual({
+      "forge/greeter": {
+        checked: "NAME_RESERVED",
+        added: "NAME_RESERVED",
+        loaded: ["NAME_RESERVED"],
+        admitted: "NAME_RESERVED",
+      },
+      "org.example/greeter": {
+        checked: "ok",
+        added: "ok",
+        loaded: [],
+        admitted: "APPROVAL_REQUIRED",
+      },
+    });
+  });
+}, 30_000);
 
 test("a refused block in settings is listed with its reason, and removing it keeps its records", async () => {
   await within(async (h) => {

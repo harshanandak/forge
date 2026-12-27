@@ -3,6 +3,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly } from "../../src/assembly/index.ts";
+import {
+  TRACKER_INTERFACE,
+  trackerOperations,
+} from "../fixtures/tracker-provider.ts";
 
 test("assembled block-to-block slots require the process-hook fallback", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-slot-"));
@@ -21,6 +25,10 @@ test("assembled block-to-block slots require the process-hook fallback", async (
   try {
     for (const name of ["consumer", "provider"]) {
       const path = join(root, name);
+      const operations = {
+        [`${name}.read`]: operation,
+        ...(name === "provider" ? trackerOperations(name) : {}),
+      };
       mkdirSync(path);
       json(path, "forge.block.json", {
         schemaVersion: "forge.block/1",
@@ -31,17 +39,20 @@ test("assembled block-to-block slots require the process-hook fallback", async (
         entry: "entry.cjs",
         docs: "docs.json",
         ...(name === "consumer"
-          ? { requires: [{ slot: "host", interface: "example.host@1" }] }
+          ? { requires: [{ slot: "host", interface: "forge.tracker@1" }] }
           : {
-              provides: [{ interface: "example.host@1.0.0", noun: "provider" }],
+              provides: [{ interface: TRACKER_INTERFACE, noun: "provider" }],
             }),
-        operations: { [`${name}.read`]: operation },
+        operations,
       });
       writeFileSync(join(path, "value.json"), '{"type":"string"}');
       json(path, "docs.json", {
-        operations: {
-          [`${name}.read`]: { title: "Read", summary: "Read a value." },
-        },
+        operations: Object.fromEntries(
+          Object.keys(operations).map((op) => [
+            op,
+            { title: "Read", summary: "Read a value." },
+          ]),
+        ),
       });
       writeFileSync(
         join(path, "entry.cjs"),
@@ -75,7 +86,7 @@ test("assembled block-to-block slots require the process-hook fallback", async (
       )?.error;
       expect(consumerError?.code).toBe("PROVIDER_MISSING");
       expect(consumerError?.message).toContain("consumer.host");
-      expect(consumerError?.message).toContain("example.host@1");
+      expect(consumerError?.message).toContain("forge.tracker@1");
       expect(consumerError?.message).toContain("provider");
       expect(consumerError?.message).toContain("not supported yet");
       expect(

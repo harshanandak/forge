@@ -345,6 +345,56 @@ function requiredOf(
     : undefined;
 }
 
+export function codeFile(manifest: BlockManifest): string {
+  return manifest.external?.program ?? manifest.entry!;
+}
+
+function missingField({ keyword, pointer }: SchemaProblem): number {
+  return Number(keyword === "required" && pointer.lastIndexOf("/") === 0);
+}
+
+const CREDENTIAL_ENV =
+  /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|COOKIE|AUTH(?!OR(?!IZ))|PRIVATE|(?:^|_)(?:\w*KEY|PAT|PWD|DSN)(?:_|$)/i;
+const HOST_ENV = /^(?:FORGE|NODE|LD|DYLD)_/i;
+
+function externalProblems(manifest: BlockManifest): SchemaProblem[] {
+  const { external } = manifest;
+  if (external === undefined) return [];
+  const problems: SchemaProblem[] = [];
+  const add = (pointer: string, message: string) =>
+    problems.push({ pointer, keyword: "external", message });
+  for (const [op, { effects, retryKey }] of Object.entries(
+    manifest.operations,
+  )) {
+    const at = `/operations/${op}`;
+    if (!Object.hasOwn(external.tools, op))
+      add("/external/tools", `names no tool for operation "${op}"`);
+    if (!effects.includes("external:process"))
+      add(
+        `${at}/effects`,
+        'must include "external:process": a separate program runs',
+      );
+    if (external.env?.length && !effects.includes("environment:read"))
+      add(
+        `${at}/effects`,
+        'must include "environment:read": the program receives environment variables',
+      );
+    if (retryKey === true)
+      add(`${at}/retryKey`, "is not available to an external program");
+  }
+  for (const op of Object.keys(external.tools))
+    if (!Object.hasOwn(manifest.operations, op))
+      add(`/external/tools/${op}`, "names an operation that is not declared");
+  external.env?.forEach((name, index) => {
+    if (HOST_ENV.test(name) || CREDENTIAL_ENV.test(name))
+      add(
+        `/external/env/${index}`,
+        `asks for "${name}"; Forge's own, runtime and credential variables are never passed on`,
+      );
+  });
+  return problems;
+}
+
 const NOTHING_CHECKED: ReadonlySet<string> = new Set();
 
 /** Reads bounded regular files contained in one root; discovery executes no module. */
@@ -445,11 +495,9 @@ function captureDetailed(
     throw new ForgeFailure(
       inputError(
         `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
-        new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE).validate(
-          "block.json",
-          parsed.value,
-          true,
-        ),
+        new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE)
+          .validate("block.json", parsed.value, true)
+          .sort((a, b) => missingField(b) - missingField(a)),
         undefined,
         {},
         [],
@@ -474,8 +522,17 @@ function captureDetailed(
         ],
       ),
     );
+  const external = externalProblems(manifest);
+  if (external.length > 0)
+    throw new ForgeFailure(
+      inputError(
+        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
+        external,
+      ),
+    );
+  const code = codeFile(manifest);
   const paths = new Set([
-    manifest.entry,
+    code,
     manifest.docs,
     ...(manifest.files ?? []),
     ...Object.values(manifest.operations).flatMap((op) => [
@@ -495,7 +552,7 @@ function captureDetailed(
   const unchanged = buildChecked.has(blockDigest);
   if (!unchanged)
     for (const path of paths)
-      if (path !== manifest.entry && path.endsWith(".json")) {
+      if (path !== code && path.endsWith(".json")) {
         const result = parseUntrustedJson(read(path), limits.parse);
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
@@ -525,7 +582,7 @@ export function packBlock(
     false,
     NOTHING_CHECKED,
   );
-  const entry = block.manifest.entry;
+  const entry = codeFile(block.manifest);
   const packedFiles: Record<string, string> = {};
   for (const name of [...files.keys()].sort())
     if (name !== "block.json" && name !== entry)
@@ -704,6 +761,20 @@ export class Catalog {
           "INPUT_INVALID",
           `block ${manifest.id} requires Forge ${manifest.forgeVersion}; current version ${forgeVersion ?? "was not supplied"}`,
         );
+      const { source } = instance;
+      const { digest: captured } = this.#blocks.get(name)!;
+      if (
+        "package" in source &&
+        source.digest !== undefined &&
+        source.digest !== captured
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `blocks.${name}.source.digest pins ${source.digest}, but package ${source.package} is now ${captured}`,
+          {
+            repair: `Review the installed package, then set blocks.${name}.source.digest to ${captured}, or install the pinned version.`,
+          },
+        );
       const publisher = manifest.id.split("/")[0] ?? "";
       for (const op of Object.keys(manifest.operations)) {
         const declared = op.split(".")[0] ?? "";
@@ -719,7 +790,11 @@ export class Catalog {
         const supported = INTERFACE_DOCUMENTS.filter(
           (doc) => doc.id === provision?.id,
         );
-        if (!supported.length) continue;
+        if (!supported.length)
+          refuse(
+            "INTERFACE_INCOMPATIBLE",
+            `block ${manifest.id} provides ${provided.interface}, an interface this Forge does not know. Known interfaces: ${INTERFACE_DOCUMENTS.map((doc) => `${String(doc.id)}@${String(doc.version)}`).join(", ")}`,
+          );
         const document = supported.find(
           (doc) => doc.version === provided.interface.split("@")[1],
         );
