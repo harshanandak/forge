@@ -275,14 +275,15 @@ export function addPending(
     write(db, seal, entries, now, candidate);
   });
 }
+const hiddenText =
+  /(?! )[\\\u2800\p{C}\p{Z}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/gu;
+const unusualText = /(?! )[\\\p{C}\P{ASCII}]/gu;
 const safe = (s: string) =>
-  s.replace(
-    /(?! )[\\\u2800\p{C}\p{Z}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/gu,
-    (c) =>
-      c
-        .split("")
-        .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
-        .join(""),
+  s.replace(s === s.normalize("NFC") ? hiddenText : unusualText, (c) =>
+    c
+      .split("")
+      .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+      .join(""),
   );
 function details(r: ApprovalRequest) {
   return {

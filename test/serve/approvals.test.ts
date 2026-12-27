@@ -486,6 +486,24 @@ test("different owner text never displays alike", () => {
     for (const label of shown) expect(label).toMatch(/^[ -~]+$/);
   }
 }, 5000);
+test("two encodings of the same character never display alike", () => {
+  const db = makeDatabase();
+  const show = (name: string, i: number) => {
+    addPending(db, seal, { ...request, id: "encoding" + i, name }, 1);
+    return pending(db, seal, 1).at(-1)?.name;
+  };
+  const pairs = [
+    ["\uac00", "\u1100\u1161"],
+    ["\u09cb", "\u09c7\u09be"],
+    ["\u0bcb", "\u0bc7\u0bbe"],
+    ["\u00c5", "\u212b"],
+  ];
+  pairs.forEach(([composed, other], i) => {
+    expect(composed!.normalize("NFC")).toBe(other!.normalize("NFC"));
+    expect(show(composed!, i * 2)).toBe(composed);
+    expect(show(other!, i * 2 + 1)).toMatch(/^(?:\\u[0-9a-f]{4})+$/);
+  });
+}, 5000);
 test("full store retains links and reserves denied ids until expiry", () => {
   const db = linked();
   for (let i = 0; i < 127; i++) {
