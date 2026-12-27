@@ -56,9 +56,11 @@ export function cloudBinding(
   home: PrivateLocation | undefined,
   native?: () => PrivateFiles,
   stateRoot?: string,
+  onSharedRoot?: (root: string) => void,
 ): CloudBindingState {
   const { checkout, shared } = projectAuthorityRoots(root, stateRoot);
   const { binding, path, manifest } = readAuthority(shared);
+  onSharedRoot?.(shared);
   if (checkout !== shared) {
     const local = readAuthority(checkout);
     const inherits =
