@@ -14,6 +14,7 @@ syncBuiltinESMExports();
 
 const { createArtifactStoreService } =
   await import("../../src/assembly/artifact-store-service.ts");
+const { LocalState } = await import("../../src/assembly/state.ts");
 const git = `${root}/.git`;
 await createArtifactStoreService(
   {
@@ -27,6 +28,7 @@ await createArtifactStoreService(
     deviceRoot,
     namespace: "example.org/one",
     project: "project-one",
+    state: LocalState.deviceRecords(deviceRoot),
     openFiles: () =>
       Promise.resolve({
         ownership: "owned" as const,
