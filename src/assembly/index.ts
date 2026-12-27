@@ -2442,15 +2442,19 @@ async function assemble(
     "cloud.remote-revoke",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
-  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
-    const source = { builtin: "forge/cloud" };
+  const isMesh = (op: string | undefined) => op?.startsWith("mesh.") === true;
+  function deviceBlock(call: CallScope, show: ShowResult, name: string) {
+    const source = { builtin: `forge/${name}` };
     const isolated = {
       ...show,
       configured: true,
-      instances: [{ name: "cloud", source, enabled: true }],
-      effective: { blocks: { cloud: { source } } },
+      instances: [{ name, source, enabled: true }],
+      effective: { blocks: { [name]: { source } } },
     };
-    const cloud = buildSnapshot(call, false, false, isolated, "configured");
+    return buildSnapshot(call, false, false, isolated, "configured");
+  }
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
+    const cloud = deviceBlock(call, show, "cloud");
     if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
@@ -2799,6 +2803,10 @@ async function assemble(
             ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
           );
         }
+        if (isMesh(requestedOp) && !candidates.some(({ op }) => isMesh(op)))
+          candidates.push(
+            ...deviceBlock(call, current.show, "mesh").candidates,
+          );
       }
       if (
         call.warnings.some(
@@ -4143,6 +4151,13 @@ async function assemble(
         ) {
           current = deviceRemotes(call, current.show, true);
         }
+        if (
+          !mcp &&
+          isMesh(request.op) &&
+          !current.fallback &&
+          !current.candidates.some(({ op }) => isMesh(op))
+        )
+          current = deviceBlock(call, current.show, "mesh");
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,
         );
