@@ -72,7 +72,7 @@ export async function withPeer<T>(
     return use(channel);
   });
 }
-export function deviceShare() {
+export function deviceShare(): NonNullable<MeshAnswer["admit"]> {
   const open = new Map<string, number>();
   return (nodeId: string, connection: AbortSignal) => {
     connection.throwIfAborted();
