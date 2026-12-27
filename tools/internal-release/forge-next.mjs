@@ -244,7 +244,7 @@ function lock(root) {
     held.exec("BEGIN EXCLUSIVE");
   } catch {
     fail(
-      "Another forge-next install or rollback or prune is running; try again later",
+      "Another forge-next install, rollback or prune is running; try again later",
     );
   }
 }
@@ -377,18 +377,50 @@ function rollback(root, despiteUpgrade) {
   );
 }
 
-function running(folder) {
-  if (process.platform !== "linux") return false;
-  return readdirSync("/proc").some((pid) => {
-    if (!/^\d+$/.test(pid)) return false;
-    try {
-      return readFileSync(`/proc/${pid}/cmdline`, "utf8")
-        .split("\0")
-        .includes(join(folder, entry));
-    } catch {
-      return false;
+function linuxCommand(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+function runningVersions() {
+  const normalize = (s) =>
+    windows ? s.toLowerCase().replaceAll("\\", "/") : s;
+  const options = { timeout: 15000, maxBuffer: 16777216 };
+  try {
+    if (process.platform === "linux") {
+      const pids = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid));
+      const rows = new Map(pids.map((pid) => [pid, linuxCommand(pid)]));
+      if (!rows.get(String(process.pid))) throw Error();
+      const args = new Set(
+        [...rows.values()].flatMap((row) => row.split("\0")),
+      );
+      return (folder) => args.has(join(folder, entry));
     }
-  });
+    const shell = "System32/WindowsPowerShell/v1.0/powershell.exe";
+    const script =
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" -ErrorAction Stop | ForEach-Object { Write-Output "$($_.ProcessId) $($_.CommandLine)" }';
+    const output = windows
+      ? run(
+          join(process.env.SystemRoot, shell),
+          ["-NoProfile", "-NonInteractive", "-Command", script],
+          options,
+        )
+      : run("/bin/ps", ["-axww", "-o", "pid=,command="], options);
+    const rows = normalize(output).trim().split(/\r?\n/);
+    if (
+      !rows.some((row) => row.trimStart().startsWith(process.pid + " ")) ||
+      rows.some((row) => /^\s*\d+\s*(?:\(node\))?$/.test(row))
+    )
+      throw Error();
+    return (folder) =>
+      rows.some((row) => row.includes(normalize(join(folder, entry))));
+  } catch {
+    fail("Cannot verify running Forge processes; no versions removed");
+  }
 }
 
 function removeRetired(folder, name) {
@@ -446,7 +478,6 @@ function prune(root, keep = "1") {
   lock(root);
   const versions = join(root, "versions");
   if (!lstatSync(versions).isDirectory()) fail("Expected a versions directory");
-  let removed = cleanupRetired(root);
   const [active, previous] = lines(join(root, "active"));
   const candidates = [];
   for (const item of readdirSync(versions, { withFileTypes: true })) {
@@ -460,6 +491,8 @@ function prune(root, keep = "1") {
       candidates.push({ folder, name, time });
   }
   candidates.sort((a, b) => b.time - a.time);
+  const running = runningVersions();
+  let removed = cleanupRetired(root);
   for (const { folder, name } of candidates.slice(Number(keep))) {
     if (running(folder)) {
       console.log(`Leaving ${name} in use`);

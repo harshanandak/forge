@@ -301,7 +301,7 @@ test("of two installs at once, one wins and the other says why it stopped", asyn
   expect(prune.code).toBe(1);
   expect(prune.err).toContain("Another forge-next");
   expect(loser.code).toBe(1);
-  expect(loser.err).toContain("Another forge-next install or rollback");
+  expect(loser.err).toContain("Another forge-next install, rollback or prune");
   expect((await winner).code).toBe(0);
   expect((await f.status()).version).toBe("1.0.0");
 });

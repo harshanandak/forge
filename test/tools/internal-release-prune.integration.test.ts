@@ -73,7 +73,9 @@ test("prune rejects invalid counts and shares the installer lock", async () => {
     expect((await f.installer(["prune", "--keep=" + value])).code).toBe(1);
   using db = new Database(join(f.root, "lock"));
   db.run("BEGIN EXCLUSIVE");
-  expect((await f.installer(zero)).err).toContain("Another forge-next");
+  expect((await f.installer(zero)).err).toContain(
+    "Another forge-next install, rollback or prune is running; try again later",
+  );
 });
 
 test("prune names foreign folders, bad receipts and links without following them", async () => {
@@ -126,30 +128,29 @@ test("install finishes killed prune even on reinstall and never prunes on its ow
   expect(readdirSync(versions(f.root))).toContain(other);
 });
 
-test.if(process.platform === "linux")(
-  "prune skips a running Linux Forge",
-  async () => {
-    using f = fixture();
-    const name = build(f.root, 1);
-    const bin = join(
-      versions(f.root),
-      name,
-      "node_modules/@southbrick/forge/dist/bin",
-    );
-    mkdirSync(bin, { recursive: true });
-    const script = join(bin, "forge.js");
-    writeFileSync(script, 'console.log("ready");setInterval(()=>{},1000)');
-    const child = spawn(nodePath, [script], { env: f.env });
-    try {
-      await once(child.stdout, "data");
-      expect((await f.installer(zero)).out).toContain(name + " in use");
-      expect(existsSync(script)).toBe(true);
-    } finally {
-      child.kill();
-      await once(child, "exit");
-    }
-  },
-);
+test("prune skips a running Forge until it exits", async () => {
+  using f = fixture();
+  const name = build(f.root, 1);
+  const bin = join(
+    versions(f.root),
+    name,
+    "node_modules/@southbrick/forge/dist/bin",
+  );
+  mkdirSync(bin, { recursive: true });
+  const script = join(bin, "forge.js");
+  writeFileSync(script, 'console.log("ready");setInterval(()=>{},1000)');
+  const child = spawn(nodePath, [script], { env: f.env });
+  try {
+    await once(child.stdout, "data");
+    expect((await f.installer(zero)).out).toContain(name + " in use");
+    expect(existsSync(script)).toBe(true);
+  } finally {
+    child.kill();
+    await once(child, "exit");
+  }
+  expect((await f.installer(zero)).out).toContain("Removed " + name);
+  expect(existsSync(script)).toBe(false);
+});
 
 test("prune refuses a linked versions directory", async () => {
   using f = fixture();
@@ -193,3 +194,62 @@ test("prune retries incomplete removal and leaves unrelated retired folders alon
   expect((await f.installer(zero)).out).toContain("Removed " + name);
   expect(existsSync(foreign)).toBe(true);
 });
+
+for (const platform of ["linux", "win32", "darwin"]) {
+  for (const scenario of [
+    "running",
+    "failed",
+    "empty",
+    "missing self",
+    "unreadable",
+  ]) {
+    test(`prune process list on ${platform}: ${scenario}`, async () => {
+      using f = fixture();
+      const name = build(f.root, 1);
+      const path = join(
+        versions(f.root),
+        name,
+        "node_modules/@southbrick/forge/dist/bin/forge.js",
+      );
+      const sample =
+        platform === "win32" ? path.toUpperCase().replaceAll("/", "\\") : path;
+      const fault = `
+        import fs from "node:fs";
+        import cp from "node:child_process";
+        import {syncBuiltinESMExports} from "node:module";
+        Object.defineProperty(process,"platform",{value:"${platform}"});
+        process.env.SystemRoot ||= "C:/Windows";
+        const scenario = "${scenario}";
+        const path = ${JSON.stringify(sample)};
+        const pid = String(process.pid);
+        const ids = scenario === "empty" ? [] : scenario === "missing self" ? ["999999"] : [pid,"999999"];
+        const list = fs.readdirSync, read = fs.readFileSync;
+        fs.readdirSync = (dir,...args) => {
+          if(dir !== "/proc") return list(dir,...args);
+          if(scenario === "failed") throw Error();
+          return ids;
+        };
+        fs.readFileSync = (file,...args) => {
+          if(file === "/proc/"+pid+"/cmdline") return "node\\0installer";
+          if(file !== "/proc/999999/cmdline") return read(file,...args);
+          if(scenario === "unreadable") throw Error("denied");
+          return "node\\0"+path+"\\0";
+        };
+        cp.spawnSync = () => ({
+          status: scenario === "failed" ? 1 : 0,
+          stdout: ids.map(id => id === pid ? "  "+pid+" node installer" :
+            scenario === "unreadable" ? "999999 " : '999999 node "' + path + '"').join("\\r\\n")
+        });
+        syncBuiltinESMExports();
+      `;
+      const reply = await f.installer(zero, [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(fault),
+      ]);
+      expect(reply.code).toBe(scenario === "running" ? 0 : 1);
+      if (scenario === "running") expect(reply.out).toContain(name + " in use");
+      else expect(reply.err).toContain("no versions removed");
+      expect(readdirSync(versions(f.root))).toEqual([name]);
+    });
+  }
+}
