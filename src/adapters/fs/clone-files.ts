@@ -1007,7 +1007,18 @@ function createCloneFilesAccess(
               );
             throw error;
           }
-          removeDurable(lock);
+          try {
+            removeDurable(lock);
+          } catch (error) {
+            const published = stat(target);
+            if (
+              condition.expected === null &&
+              published !== null &&
+              sameFile(published, identity)
+            )
+              removeDurable(target);
+            throw error;
+          }
           promoted = true;
         }
         if (claimed !== undefined && stat(claimed) !== null)

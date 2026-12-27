@@ -234,6 +234,32 @@ test("an output file that appears during the copy is kept", async () => {
   expect(fs.readdirSync(root)).not.toContain("raced.lock");
 }, 5000);
 
+test("a copy that cannot finish leaves no file, so a second try works", async () => {
+  const store = service();
+  const key = randomUUID();
+  await store.putFile(key, "shot.png", limits);
+  const real = fs.unlinkSync;
+  let failures = 1;
+  const unlink = spyOn(fs, "unlinkSync").mockImplementation((path) => {
+    if (path === join(root, "late.lock") && failures-- > 0)
+      throw Object.assign(new Error("input/output error"), { code: "EIO" });
+    real(path);
+  });
+  try {
+    expect(await code(() => store.getFile(key, "late", options))).not.toBe(
+      "RESOLVED",
+    );
+  } finally {
+    unlink.mockRestore();
+  }
+  expect(failures).toBeLessThan(1);
+  expect(fs.readdirSync(root)).not.toContain("late");
+  expect(fs.readdirSync(root)).not.toContain("late.lock");
+  expect(await store.getFile(key, "late", options)).toEqual({
+    size: bytes.length,
+  });
+}, 5000);
+
 test("a copy checks the digest and writes nothing when it is wrong or missing", async () => {
   const store = service();
   const key = randomUUID();
