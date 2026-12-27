@@ -300,3 +300,25 @@ test("no response is written after close, even when the callback resolves late",
   expect(closedWithoutReply).not.toBe("responded");
   expect(responded.count).toBe(0);
 });
+
+test("close called from a request's abort handler joins the shutdown in progress", async () => {
+  const entered = deferred();
+  const finish = deferred();
+  let nested: Promise<void> | undefined;
+  const listener = await listenManaged(0, async (request) => {
+    request.signal.addEventListener("abort", () => {
+      nested = listener.close();
+      finish.resolve();
+    });
+    entered.resolve();
+    await finish.promise;
+    return ok;
+  });
+  const { response } = post(listener.origin, "/work");
+  const refused = response.catch((reason: unknown) => reason);
+  await entered.promise;
+  const outer = listener.close();
+  expect(nested === outer).toBe(true);
+  await outer;
+  expect(await refused).toBeInstanceOf(Error);
+});

@@ -187,15 +187,15 @@ export const listenBoardHttpManaged: ManagedBoardHttpListener = (
       server.once("close", resolveClosed),
     );
     const close = (): Promise<void> => {
-      shutdown ??= (async () => {
-        stopping = true;
-        if (server.listening) server.close();
-        server.closeIdleConnections();
-        for (const controller of controllers.values()) controller.abort();
-        for (const socket of connections) socket.destroy();
-        await closed;
+      if (shutdown) return shutdown;
+      stopping = true;
+      shutdown = closed.then(async () => {
         while (active.size > 0) await Promise.all(active);
-      })();
+      });
+      if (server.listening) server.close();
+      server.closeIdleConnections();
+      for (const controller of controllers.values()) controller.abort();
+      for (const socket of connections) socket.destroy();
       return shutdown;
     };
     server.once("error", rejectListen);
