@@ -166,6 +166,7 @@ import {
   blockSourceMissing,
   captureShippedBlock,
   resolveBlock,
+  projectCapture,
   resolveConfiguredBlock,
   sourceFor,
 } from "./capture.ts";
@@ -1316,7 +1317,7 @@ async function assemble(
                   )
                 : captureBlock(
                     resolveConfiguredBlock(root, source),
-                    blockCapture,
+                    projectCapture(root),
                   );
             reusable?.set(key, found);
           } catch (error) {
@@ -3761,7 +3762,7 @@ async function assemble(
             const incoming =
               request.op === "block.add"
                 ? call.captured(source)
-                : captureBlock(folder, blockCapture);
+                : captureBlock(folder, projectCapture(root));
             const show = mcp ? mcpConfig(call) : call.config.show();
             if (mcp)
               requireMcpEffects(
