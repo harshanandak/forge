@@ -2038,9 +2038,10 @@ for (const [name, open] of [
                 }
               ).decisions,
             ).toHaveLength(1);
-          expect(done(await a.call(op, input))).toMatchObject({
-            id: op === "memory.add" ? `${PREFIX}/note-2` : "ADR-002",
-          });
+          const again = await a.call(op, input);
+          if (op === "memory.add")
+            expect(again).toMatchObject({ error: { code: "INPUT_INVALID" } });
+          else expect(done(again)).toMatchObject({ id: "ADR-002" });
         },
         (fetch) => async (url, init) => {
           const reply = await fetch(url, init);
@@ -2070,17 +2071,19 @@ for (const [name, open] of [
           { context: "changed" },
         ]) {
           drop = true;
-          expect((await a.call("memory.add", note)).ok).toBe(false);
+          const lost = { ...note, text: `Lost with ${JSON.stringify(change)}` };
+          expect((await a.call("memory.add", lost)).ok).toBe(false);
           const rows = JSON.parse(files.read(path)!) as object[];
           files.write(path, JSON.stringify([{ ...rows[0], ...change }]));
           const before = a.calls.length;
-          expect(await a.call("memory.add", note)).toMatchObject({
+          expect(await a.call("memory.add", lost)).toMatchObject({
             ok: false,
             error: { retry: "reconcile_first" },
           });
           expect(a.calls).toHaveLength(before);
           expect(files.read(path)).toBe("[]");
-          done(await a.call("memory.add", note));
+          const again = await a.call("memory.add", lost);
+          expect(again).toMatchObject({ error: { code: "INPUT_INVALID" } });
         }
         files.remove(path);
         mkdirSync(join(a.home, ".forge", "cloud", path));
