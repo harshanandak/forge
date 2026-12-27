@@ -1,6 +1,6 @@
 # Artifacts block
 
-The block `southbrick/artifacts` keeps copies of project files, such as screenshots, reports and logs, on this device, also in projects connected to Forge cloud. Nothing is sent anywhere. It is not installed by default. The project needs an identity first: `npx forge project init` creates one and asks the owner for approval. The package is not on npm: copy this folder into the project, or install it from the folder (`npm install <folder>`) and use its package name, `npx forge block add @southbrick/forge-block-artifacts`. Then run:
+The block `southbrick/artifacts` keeps copies of project files, such as screenshots, reports and logs, on this device, also in projects connected to Forge cloud. Nothing leaves this device unless you offer it to another of your devices. It is not installed by default. The project needs an identity first: `npx forge project init` creates one and asks the owner for approval. The package is not on npm: copy this folder into the project, or install it from the folder (`npm install <folder>`) and use its package name, `npx forge block add @southbrick/forge-block-artifacts`. Then run:
 
 ```sh
 npx forge block add ./artifacts
@@ -15,3 +15,30 @@ npx forge artifact delete <id>
 - One file can be up to 16 MiB (16,777,216 bytes). A larger one is refused and nothing is stored. Text that looks like it holds a secret, or cannot be checked, is refused too. The result says when text holds an email address or phone number, and when a file is not text and was not checked.
 - `--classification` accepts `public`, `team` or `internal` (the default). It is a label only. The same content is kept once per project: another put returns the first artifact with its first name and label.
 - `list` shows unusual characters in names as `\u{...}`. A stopped `put` is never listed; a later one clears it. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.
+
+## Copy a file to another of your devices
+
+Both devices need the same project (one `.forge/project.json` id) and this block. Device connections must be on, and each device must be in the other's settings. Grant the two extra effects by name. This form also works in PowerShell:
+
+```sh
+echo '{"digest":"<digest>","effects":["external:share-artifacts-with-devices","external:fetch-artifacts-from-devices"]}' | npx forge config grant --input -
+```
+
+On the device that has the file, here called `desktop`:
+
+```sh
+npx forge artifact put shots/login.png
+npx forge artifact offer <id> --to laptop --from desktop
+```
+
+`--from` is this device's name in the other device's settings. The result holds a `command`. Run it as printed on `laptop`:
+
+```sh
+npx forge artifact fetch sha256:<digest> desktop shots/login.png
+npx forge artifact get <new id> login.png
+```
+
+- `offer` sends nothing itself: both devices must be on when you run `fetch`. If the other device is offline, `fetch` says so and stores nothing. The offer stays, so run the same command again later.
+- The name comes only from the command. Special characters in it are printed as in a web address: `%20` is a space.
+- Fetched text is checked for secrets like in `put`. Content the device already holds is not fetched again, even under another name.
+- `npx forge artifact offers` shows what is offered to whom. `npx forge artifact withdraw <id> --device laptop` stops one device; without `--device` it stops all. A copy that was already fetched stays there. Deleting a file also withdraws it.

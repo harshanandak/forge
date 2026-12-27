@@ -2,9 +2,16 @@
   "type": "object",
   "oneOf": [
     { "required": ["artifact", "created", "scanned", "personalData"] },
+    {
+      "required": ["artifact", "created", "notice"],
+      "properties": { "created": { "const": false }, "scanned": false }
+    },
     { "required": ["artifacts", "total"] },
     { "required": ["artifact", "path"] },
-    { "required": ["id", "deleted"] }
+    { "required": ["id", "deleted"] },
+    { "required": ["id", "devices", "command"] },
+    { "required": ["offers"] },
+    { "required": ["id", "withdrawn"] }
   ],
   "properties": {
     "artifact": {
@@ -24,7 +31,22 @@
     "total": { "type": "integer", "minimum": 0 },
     "path": { "type": "string" },
     "id": { "type": "string" },
-    "deleted": { "const": true }
+    "deleted": { "const": true },
+    "devices": { "type": "array", "items": { "type": "string" } },
+    "command": { "type": "string" },
+    "withdrawn": { "type": "boolean" },
+    "offers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "digest", "size", "devices"],
+        "properties": {
+          "size": { "type": "integer", "minimum": 0 },
+          "devices": { "$ref": "#/properties/devices" }
+        },
+        "additionalProperties": { "type": "string" }
+      }
+    }
   },
   "additionalProperties": false
 }
