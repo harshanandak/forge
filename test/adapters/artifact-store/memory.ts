@@ -35,7 +35,7 @@ export function memory() {
       const body = files.get(key);
       if (!body) throw new BlobError("BLOB_MISSING");
       checkRead(body.length, options);
-      return Promise.resolve(checkedBody(Uint8Array.from(body), options));
+      return Promise.resolve(checkedBody(new Uint8Array(body), options));
     },
     async delete(key, beforeDelete) {
       checkKey(key);
