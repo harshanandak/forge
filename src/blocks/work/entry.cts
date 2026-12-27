@@ -6156,6 +6156,8 @@ const cleanup = {
     let redactDiagnostic = (text: string) =>
       redactLanePathText(text, diagnosticPath, checkout, windows);
     let releaseReservation: (() => void) | undefined;
+    let removalStopped = true;
+    let reservedUntil = "";
     const observedNext = () =>
       next.map((command) =>
         command[0] === "forge" &&
@@ -6216,6 +6218,7 @@ const cleanup = {
       const executable = github ? gh : git;
       if (executable.kind !== "resolved")
         return refuse("UNAVAILABLE", "Install gh and put it on PATH");
+      if (removing) removalStopped = false;
       const result = await executor.run(executable, args, {
         cwd,
         env: capture ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
@@ -6229,6 +6232,14 @@ const cleanup = {
         ...(removing ? { leaveDirectory: removing } : {}),
         sensitive: true,
       });
+      if (removing) {
+        removalStopped = result.supervision?.confirmed !== false;
+        if (!removalStopped && releaseReservation)
+          refuse(
+            "UNAVAILABLE",
+            `Git termination was not confirmed; the cleanup reservation expires at ${reservedUntil}. Wait until then and retry; no repair is needed`,
+          );
+      }
       if (!capture && (result.truncated || (result.timedOut && !removing)))
         refuse(
           "UNAVAILABLE",
@@ -6373,13 +6384,14 @@ const cleanup = {
               "Lane release needs the process cleanup budget",
             );
           const guarded = pinFreeze(state);
-          const { reservation } = reserveCleanup(
+          const { reservation, expiresAt } = reserveCleanup(
             guarded,
             issue,
             state.get(key(issue)),
             deadline,
             budget,
           );
+          reservedUntil = expiresAt;
           releaseReservation = () => {
             persist(
               guarded,
@@ -7319,7 +7331,7 @@ const cleanup = {
       };
     } finally {
       try {
-        releaseReservation?.();
+        if (removalStopped) releaseReservation?.();
       } finally {
         releaseLocks(runLock, lock);
       }

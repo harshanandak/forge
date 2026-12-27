@@ -77,7 +77,9 @@ async function withRelease(
         ...flags: string[]
       ) => ReturnType<Commands["cli"]>;
       refused: (reason: RegExp, path?: string) => Promise<void>;
-      failRemoval: (mode: "registered" | "unregister" | "") => void;
+      failRemoval: (
+        mode: "registered" | "unregister" | "unconfirmed" | "",
+      ) => void;
     },
   ) => Promise<void>,
   landed = true,
@@ -109,6 +111,12 @@ async function withRelease(
             git("worktree", "prune", "--expire", "now");
           }
           const result = await port.run(executable, ["--version"], options);
+          if (failure === "unconfirmed" && result.supervision)
+            return {
+              ...result,
+              exitCode: 1,
+              supervision: { ...result.supervision, confirmed: false },
+            };
           return { ...result, exitCode: 1 };
         }
         return port.run(executable, args, options);
@@ -454,3 +462,27 @@ test("release regression tells the process port to leave the target", async () =
     expect(directory?.split(sep).join("/")).toBe(worktree.split(sep).join("/"));
   });
 }, 30000);
+
+for (const stop of ["reported", "thrown"]) {
+  test(`release keeps claims fenced while Git may still be removing: ${stop}`, async () => {
+    await withRelease(
+      async ({ good, call, observe, failRemoval, repo, git, ...rest }) => {
+        const { id } = await good("issue.create", { title: "Unconfirmed" });
+        const target = join(repo, ".worktrees", String(id));
+        git("worktree", "move", rest.worktree, target);
+        if (stop === "reported") failRemoval("unconfirmed");
+        else
+          observe((arg) => {
+            if (arg === "worktree remove") throw new Error("stop unconfirmed");
+          });
+        const failed = await rest.release(target);
+        expect(failed.ok, JSON.stringify(failed)).toBe(false);
+        if (stop === "reported")
+          expect(failed.error?.message).toContain("not confirmed");
+        const claim = await call("issue.claim", { id }, "other");
+        expect(claim.ok, JSON.stringify(claim)).toBe(false);
+        expect(claim.error?.message).toContain("cleanup");
+      },
+    );
+  }, 30000);
+}
