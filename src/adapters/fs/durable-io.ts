@@ -904,5 +904,5 @@ export function createPrivateRunDirectory(root: string): string {
 }
 
 export function removePrivateTree(path: string): Promise<void> {
-  return rm(path, { recursive: true, force: true, maxRetries: 10 });
+  return rm(path, { recursive: true, force: true });
 }
