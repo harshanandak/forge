@@ -175,6 +175,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for device record permission and path checks.",
   "test/assembly/first-run/stateless.integration.test.ts":
     "Launches selected Node for stateless coverage.",
+  "test/examples/external-hello.integration.test.ts":
+    "Launches selected Node to take an external program block through the built CLI.",
   "test/examples/first-run-demo.integration.test.ts":
     "Launches selected Node to run the examples/first-run checkout demo with the built CLI.",
   "test/assembly/issue-orient-prefix.integration.test.ts":
