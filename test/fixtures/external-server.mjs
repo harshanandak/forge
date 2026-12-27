@@ -30,6 +30,7 @@ const lists = {
 };
 const requests = ["sampling/createMessage", "roots/list", "elicitation/create"];
 
+const secret = `ghp_${"a1B2c3D4e5F6".repeat(3)}`;
 const answers = {
   initialize: () => ({
     protocolVersion: mode === "old-protocol" ? "2020-01-01" : "2025-06-18",
@@ -39,6 +40,8 @@ const answers = {
   "tools/list": ({ cursor }) =>
     (cursor === undefined && lists[mode]) || { tools: [say] },
   "tools/call": ({ arguments: { name } }) => {
+    if (mode === "leaks-in-answer")
+      return { isError: true, content: [{ type: "text", text: secret }] };
     if (mode === "tool-error")
       return {
         isError: true,
@@ -58,7 +61,10 @@ const answers = {
 };
 
 if (mode === "silent") forever();
-else if (mode === "early-exit") {
+else if (mode === "leaks-in-stderr") {
+  process.stderr.write(`${"word ".repeat(78)}${secret} end`);
+  process.exitCode = 3;
+} else if (mode === "early-exit") {
   process.stderr.write(`\u001b[31mbroken\u0007 ${"y".repeat(5000)}`);
   process.exitCode = 3;
 } else {

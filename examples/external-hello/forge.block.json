@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "org.example/greeter",
+  "version": "1.0.0",
+  "profile": "external-process/v1",
+  "external": {
+    "protocol": "mcp-stdio",
+    "program": "server.mjs",
+    "args": ["--greeting", "Hello"],
+    "env": ["GREETER_REGION"],
+    "tools": { "greeter.hello": "say_hello" }
+  },
+  "docs": "docs.json",
+  "operations": {
+    "greeter.hello": {
+      "input": "input.schema.json",
+      "output": "output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  }
+}

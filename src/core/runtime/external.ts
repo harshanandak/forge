@@ -8,6 +8,7 @@ import type { ExternalProgramHost } from "../../ports/external-program.ts";
 import type { ProcessInput, ProcessResult } from "../../ports/process.ts";
 import { version } from "../../version.ts";
 import { codeFile, type CapturedBlock } from "../catalog/index.ts";
+import type { classify } from "../classify/index.ts";
 import { digest, refuse } from "../trust/index.ts";
 import type { RunIsolation, RunIsolationPort, RuntimeLimits } from "./index.ts";
 
@@ -16,15 +17,21 @@ type Fields = Readonly<Record<string, unknown>>;
 const MCP_VERSIONS = "2025-11-25 2025-06-18 2025-03-26 2024-11-05".split(" ");
 const EXIT_GRACE_MS = 2000;
 const UNTRUSTED_LIMIT = 400;
+const CHECKED_LIMIT = 16_384;
 
 const fields = (value: unknown): Fields =>
   typeof value === "object" && value !== null ? (value as Fields) : {};
 
-const untrusted = (text: string): string =>
-  escapeDisplayText(
-    redactDiagnosticPaths(text.slice(0, UNTRUSTED_LIMIT)),
-    "fragment",
-  );
+type Classify = typeof classify;
+const quoted =
+  (check: Classify) =>
+  (text: string): string => {
+    const masked = check(text.slice(0, CHECKED_LIMIT)).rendered;
+    return escapeDisplayText(
+      redactDiagnosticPaths(masked.slice(0, UNTRUSTED_LIMIT)),
+      "fragment",
+    );
+  };
 
 const refusal = (code: string) => (message: string) =>
   refuse(code, `The program ${message}`);
@@ -40,21 +47,22 @@ function sameSchema(advertised: unknown, approved: unknown): boolean {
   );
 }
 
-async function selectEnvironment(
+function selectEnvironment(
   names: readonly string[],
   host: ExternalProgramHost,
-): Promise<Record<string, string>> {
-  const selected = { ...host.systemEnvironment };
+  check: Classify,
+): Record<string, string> {
+  const selected: [string, string][] = [];
   for (const name of names) {
     const value = host.variable(name);
     const variable = `The environment variable ${name}`;
-    const { classify } = await import("../classify/index.ts");
-    if (value === undefined) refuse("UNAVAILABLE", `${variable} is not set`);
-    if (classify(`${name}=${value}`).hasNonPiiFinding)
+    if (typeof value !== "string")
+      refuse("UNAVAILABLE", `${variable} is not set`);
+    if (check(`${name}=${value}`).hasNonPiiFinding)
       refuse("UNAVAILABLE", `${variable} looks like a credential`);
-    selected[name] = value;
+    selected.push([name, value]);
   }
-  return selected;
+  return { ...host.systemEnvironment, ...Object.fromEntries(selected) };
 }
 
 function conversation(
@@ -62,6 +70,7 @@ function conversation(
   operation: string,
   { parse, maxOutputBytes }: RuntimeLimits,
   input: unknown,
+  untrusted: (text: string) => string,
   answered: () => void,
 ) {
   const tool = block.manifest.external!.tools[operation]!;
@@ -143,7 +152,7 @@ function conversation(
     },
     push(stream: "stdout" | "stderr", chunk: Uint8Array): void {
       if (stream === "stderr") {
-        if (stderr.length < UNTRUSTED_LIMIT)
+        if (stderr.length < CHECKED_LIMIT)
           stderr += Buffer.from(chunk).toString("utf8");
         return;
       }
@@ -187,7 +196,9 @@ export function externalProgram(
     async open() {
       if (node === undefined)
         return refuse("UNAVAILABLE", "No Node executable was found");
-      const env = await selectEnvironment(names, host);
+      const { classify: check } = await import("../classify/index.ts");
+      const untrusted = quoted(check);
+      const env = selectEnvironment(names, host, check);
       const copied = host.copy(codeFile(block.manifest), code);
       const { directory: cwd, path, text } = copied.value;
       let running: Promise<string> | undefined;
@@ -202,9 +213,16 @@ export function externalProgram(
       const converse = async (input: unknown, timeoutMs: number) => {
         const late = new AbortController();
         let exitTimer: ReturnType<typeof setTimeout> | undefined;
-        const talk = conversation(block, operation, limits, input, () => {
-          exitTimer = setTimeout(() => late.abort(), EXIT_GRACE_MS);
-        });
+        const talk = conversation(
+          block,
+          operation,
+          limits,
+          input,
+          untrusted,
+          () => {
+            exitTimer = setTimeout(() => late.abort(), EXIT_GRACE_MS);
+          },
+        );
         try {
           const result = await host.process.run(
             { kind: "resolved", path: node },
@@ -220,7 +238,7 @@ export function externalProgram(
               converse: (opened) => talk.start(opened),
             },
           );
-          if (late.signal.aborted)
+          if (late.signal.aborted && result.exitCode === null)
             failed("kept running after its input closed, so it was stopped");
           return talk.finish(result);
         } catch (error) {

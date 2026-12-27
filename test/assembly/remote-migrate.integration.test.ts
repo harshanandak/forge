@@ -460,6 +460,64 @@ test(
 );
 
 test(
+  "an activated source awaiting promotion is refused before any write",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = migrationInput(rig);
+      const staged = await migrateCloudToServe({
+        ...input,
+        journal: {
+          read: () => undefined,
+          write() {
+            throw new Error("stop before promotion");
+          },
+        },
+      }).catch((error: unknown) => error);
+      expect(staged).toBeInstanceOf(ForgeFailure);
+      expect((staged as ForgeFailure).error.message).toContain(
+        "target is restored but not promoted",
+      );
+      const source = input.target;
+      const target = { ...input.target, origin: "http://next.test" };
+      const writes: string[] = [];
+      const recording = (async (
+        request: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(request instanceof Request ? request.url : request);
+        if (init?.method !== "GET") writes.push(`${init?.method} ${url.href}`);
+        if (url.href === `${target.origin}/p/proj/restore/verify`)
+          return Response.json({
+            ok: true,
+            value: { activated: false, pin: null },
+          });
+        return rig.fetch(request, init);
+      }) as typeof fetch;
+      const failure = await migrateCloudToServe({
+        ...input,
+        checkout: { identity, origin: source.origin, project: source.project },
+        source,
+        target,
+        fetch: recording,
+        exportTimeoutMs: 0,
+      }).catch((error: unknown) => error);
+      expect(writes).toEqual([]);
+      expect(input.journal.read()).toBeUndefined();
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const { code, repair } = (failure as ForgeFailure).error;
+      expect(code).toBe("INPUT_CONFLICT");
+      expect(repair).toContain("Finish promoting");
+      expect(repair).not.toContain("release");
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "a non-empty target is refused before the source is held",
   async () => {
     const rig = await createRig();
@@ -854,6 +912,7 @@ test.each(["forge serve", "Forge Cloud"] as const)(
       );
       expect(rig.calls.filter((call) => !call.endsWith("/hold"))).toEqual([
         "http://target.test/proj/restore/verify",
+        "http://source.test/proj/restore/verify",
       ]);
       expect(failure).toBeInstanceOf(ForgeFailure);
       const { code, message } = (failure as ForgeFailure).error;
