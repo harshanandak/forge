@@ -307,6 +307,22 @@ for (const kind of [
     5000,
   );
 
+test("a crash between write and rename keeps the saved config", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const spy = spyOn(durableIo, "replaceDurable").mockImplementationOnce(() => {
+    throw new Error("stopped before rename");
+  });
+  try {
+    expect(() =>
+      writeMeshNodeConfig(dir, { ...config, role: "worker" }),
+    ).toThrow("INPUT_INVALID");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(readMeshNodeConfig(dir).role).toBe("hub");
+}, 5000);
+
 test("reject invalid UTF-8 inside a valid JSON string", () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);
