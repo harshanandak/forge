@@ -1,3 +1,6 @@
+import { operations as catalog } from "./operations.ts";
+import { operations as trust } from "../trust/operations.ts";
+import { operations as state } from "../state/operations.ts";
 import { Buffer } from "node:buffer";
 import type { BorrowedHandle } from "../../ports/lifetime.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -664,10 +667,18 @@ export class Catalog {
       }
       for (const provided of manifest.provides ?? []) {
         const provision = parseInterfaceVersionRef(provided.interface);
-        const document = INTERFACE_DOCUMENTS.find(
+        const supported = INTERFACE_DOCUMENTS.filter(
           (doc) => doc.id === provision?.id,
         );
-        if (document === undefined) continue;
+        if (!supported.length) continue;
+        const document = supported.find(
+          (doc) => doc.version === provided.interface.split("@")[1],
+        );
+        if (!document)
+          refuse(
+            "INTERFACE_INCOMPATIBLE",
+            `Unsupported ${provided.interface}. Supported versions: ${supported.map((doc) => doc.version).join(", ")}`,
+          );
         const nouns =
           provided.noun === undefined
             ? [
@@ -697,6 +708,7 @@ export class Catalog {
       this.config,
       new Map([...blocks].map(([name, block]) => [name, block.manifest])),
       coreProvides,
+      coreOperationGroups.flatMap((group) => Object.keys(group)),
     );
     if (!this.#composition.ok) {
       const { errors } = this.#composition;
@@ -792,6 +804,12 @@ export function addBlock(
     return { block, admitted: false };
   }
 }
+
+export const coreOperationGroups: readonly BlockManifest["operations"][] = [
+  catalog,
+  trust,
+  state,
+];
 
 /** Assemble area-owned fragments; duplicate declarations are refused. No module activation. */
 export function assembleCoreManifest(

@@ -3,6 +3,8 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
+  "test/assembly/status.integration.test.ts":
+    "Checks local project status under Node.",
   "test/assembly/laws-check-contention.integration.test.ts":
     "Runs the CLI in a separate process while the device trust store is locked.",
   "test/assembly/up.integration.test.ts":
@@ -219,6 +221,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for lane close process cleanup coverage.",
   "test/blocks/l7-work/lane-close-verified-cleanup.integration.test.ts":
     "Launches selected Node for verified lane close cleanup coverage.",
+  "test/blocks/l7-work/lane-release-worktree.integration.test.ts":
+    "Runs the built CLI and real Git worktrees under Node.",
   "test/blocks/l7-work/lane-start.integration.test.ts":
     "Launches selected Node for lane start and registry recovery coverage.",
   "test/blocks/l7-work/lane-private-ref.integration.test.ts":

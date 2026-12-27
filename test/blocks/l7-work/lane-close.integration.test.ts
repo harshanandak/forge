@@ -741,7 +741,12 @@ process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(root)} + '
   expect(existsSync(join(repo, `.git/forge-lane-close-${id}.json`))).toBe(
     false,
   );
+  const run = join(repo, ".git", "forge-lane-runs", id, "builder");
+  mkdirSync(run, { recursive: true });
+  const reply = join(run, "reply.md");
+  writeFileSync(reply, "builder report");
   const correct = close(id, { receipt: await receipt() });
+  expect(readFileSync(reply, "utf8")).toBe("builder report");
   expect(correct.ok, JSON.stringify(correct)).toBe(true);
   expect(existsSync(String(lane.worktree))).toBe(false);
 }, 30000);

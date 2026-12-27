@@ -21,8 +21,8 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
+import { projectTemp } from "../../support/project-temp.ts";
 import { readCmdShimTarget } from "../../../bin/install-native.ts";
 import { powerShellArgs } from "../../powershell.ts";
 import { nativeTarget } from "../../../tools/release/native-packages.ts";
@@ -51,14 +51,7 @@ if (!key || !platformTarball) {
 }
 const target = nativeTarget(key);
 const isWindows = process.platform === "win32";
-const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
-const work = mkdtempSync(
-  join(
-    (isWindows ? process.env[ciWindowsOsDiskFlushCostTemp] : undefined) ||
-      tmpdir(),
-    "forge-native-install-proof-",
-  ),
-);
+const work = mkdtempSync(join(projectTemp(), "forge-native-install-proof-"));
 const manifest = JSON.parse(
   readFileSync(join(process.cwd(), "package.json"), "utf8"),
 ) as { version: string };
@@ -558,6 +551,35 @@ function invoke(
     FORGE_DAEMON: "0",
   });
 }
+function assertArguments(
+  label: string,
+  invokeEntry: (args: string[]) => Result,
+): void {
+  const failure = invokeEntry(["definitely-not-a-command", "space arg"]);
+  assert(
+    !failure.error &&
+      failure.status === 3 &&
+      (JSON.parse(failure.stdout) as { error: { code: string } }).error.code ===
+        "UNKNOWN_COMMAND",
+    `${label} unknown command failed with status ${failure.status}`,
+  );
+  const search = invokeEntry([
+    "catalog",
+    "search",
+    "--query",
+    "catalog describe",
+    "--limit",
+    "1",
+  ]);
+  assert(
+    !search.error &&
+      search.status === 0 &&
+      (JSON.parse(search.stdout) as { result: { op: string }[] }).result[0]
+        ?.op === "catalog.describe",
+    `${label} did not preserve an argument with a space`,
+  );
+}
+
 function assertShells(layout: Layout): void {
   const shells = isWindows
     ? (["cmd", "ps1", "sh"] as const)
@@ -572,19 +594,8 @@ function assertShells(layout: Layout): void {
       versionResult.stdout.trim() === version,
       `${layout.name} ${shell} version output differs`,
     );
-    const failure = invoke(layout, shell, [
-      "definitely-not-a-command",
-      "space arg",
-    ]);
-    const output = `${failure.stdout}\n${failure.stderr}`;
-    assert(
-      !failure.error && failure.status === 3,
-      `${layout.name} ${shell} nonzero exit was ${failure.status}`,
-    );
-    assert(
-      output.includes("definitely-not-a-command.space arg") &&
-        !output.includes("definitely-not-a-command.space.arg"),
-      `${layout.name} ${shell} did not preserve an argument with a space`,
+    assertArguments(`${layout.name} ${shell}`, (args) =>
+      invoke(layout, shell, args),
     );
   }
   say(`${layout.name} shells pass version, spaced arguments and exit 3`);
@@ -815,20 +826,7 @@ async function bunLocalProof(
       versionResult.stdout.trim() === version,
     `bun forge.exe version failed with status ${versionResult.status}`,
   );
-  const failure = run(
-    bunExe,
-    ["definitely-not-a-command", "space arg"],
-    folder,
-    env,
-  );
-  const output = `${failure.stdout}\n${failure.stderr}`;
-  assert(
-    !failure.error &&
-      failure.status === 3 &&
-      output.includes("definitely-not-a-command.space arg") &&
-      !output.includes("definitely-not-a-command.space.arg"),
-    `bun forge.exe did not preserve spaced args and exit 3 (got ${failure.status})`,
-  );
+  assertArguments("bun forge.exe", (args) => run(bunExe, args, folder, env));
   const bunRunResult = run(
     process.execPath,
     ["run", "forge", "--version"],

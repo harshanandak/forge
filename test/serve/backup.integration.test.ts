@@ -561,13 +561,18 @@ function directoryHashes(dir: string): Record<string, string> {
   );
 }
 
-test("a registry without a minimum reader opens without changing its files", async () => {
+test("a registry without a minimum reader opens without changing persistent data", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     await invoke("serve.init", { dataDir });
-    const before = directoryHashes(dataDir);
+    const persistentFiles = () => {
+      const files = directoryHashes(dataDir);
+      delete files[`${registryFile}-shm`];
+      return files;
+    };
+    const before = persistentFiles();
     await invoke("serve.backup", { dataDir, out: join(root, "backup") });
-    expect(directoryHashes(dataDir)).toEqual(before);
+    expect(persistentFiles()).toEqual(before);
     const db = new DatabaseSync(join(dataDir, registryFile));
     try {
       expect(db.prepare(readerQuery).get()).toBeUndefined();

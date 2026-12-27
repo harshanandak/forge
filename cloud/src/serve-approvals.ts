@@ -1,0 +1,376 @@
+import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import { fail } from "../../src/serve/errors.ts";
+function same(left: string, right: string) {
+  return (
+    /^[a-f0-9]{64}$/.test(left) &&
+    timingSafeEqual(Buffer.from(left), Buffer.from(right))
+  );
+}
+
+export interface ApprovalRequest {
+  id: string;
+  device: string;
+  fingerprint: string;
+  name: string;
+  requester: string;
+  session: string;
+  agent: string | null;
+  harness: string | null;
+  ttlMs: number;
+  project: string;
+  expiresAt: number;
+}
+type Pending = ApprovalRequest & { status: "pending" };
+type Entry =
+  | (Pick<ApprovalRequest, "id" | "expiresAt"> & { status: "denied" })
+  | Pending
+  | (ApprovalRequest & {
+      status: "approved";
+      approverKind: "local-server-command";
+      approvedAt: number;
+      tokenHash: string | null;
+    });
+const table = "serve_approvals";
+const digest = (token: string) =>
+  createHash("sha256").update(token).digest("hex");
+const mac = (seal: string, data: string) =>
+  createHmac("sha256", seal)
+    .update(JSON.stringify(["forge/serve/approvals/v2", data]))
+    .digest("hex");
+function invalid(): never {
+  throw fail("UNAVAILABLE", "Invalid approval store");
+}
+function refuse(): never {
+  throw fail("INPUT_INVALID", "Device request unavailable");
+}
+function validEntry(entry: Entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const { id, expiresAt, status } = entry;
+  const size = Object.keys(entry).length;
+  if (
+    typeof id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+    !Number.isSafeInteger(expiresAt)
+  )
+    return false;
+  if (status === "denied") return size === 3;
+  const {
+    device,
+    fingerprint,
+    name,
+    requester,
+    session,
+    project,
+    agent,
+    harness,
+    ttlMs,
+  } = entry;
+  if (
+    ![device, fingerprint, name, requester, session, project].every(
+      (value) =>
+        typeof value === "string" && value.length > 0 && value.length <= 512,
+    ) ||
+    ![agent, harness].every(
+      (value) =>
+        value === null || (typeof value === "string" && value.length <= 512),
+    ) ||
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs <= 0
+  )
+    return false;
+  if (status === "pending") return size === 12;
+  return (
+    status === "approved" &&
+    size === 15 &&
+    entry.approverKind === "local-server-command" &&
+    Number.isSafeInteger(entry.approvedAt) &&
+    entry.approvedAt < expiresAt &&
+    (entry.tokenHash === null ||
+      (typeof entry.tokenHash === "string" &&
+        /^[a-f0-9]{64}$/.test(entry.tokenHash)))
+  );
+}
+function read(db: SqlDatabase, seal: string) {
+  const entries = new Map<string, Entry>();
+  const tokens = new Set<string>();
+  if (!seal) invalid();
+  const objects = db.all(
+    "SELECT type,name FROM sqlite_schema WHERE name=? COLLATE NOCASE LIMIT 2",
+    [table],
+  );
+  if (!objects.length) return entries;
+  if (
+    objects.length !== 1 ||
+    objects[0]?.type !== "table" ||
+    objects[0].name !== table
+  )
+    invalid();
+  const rows = db.all(`SELECT data,signature FROM ${table} LIMIT 2`);
+  const { data, signature } = rows[0] ?? {};
+  if (
+    rows.length !== 1 ||
+    typeof data !== "string" ||
+    typeof signature !== "string" ||
+    !same(signature, mac(seal, data))
+  )
+    invalid();
+  let document: unknown;
+  try {
+    document = JSON.parse(data);
+  } catch {
+    invalid();
+  }
+  if (!Array.isArray(document) || document.length > capacity) invalid();
+  for (const pair of document) {
+    if (!Array.isArray(pair) || pair.length !== 2) invalid();
+    const [id, entry] = pair as [unknown, Entry];
+    if (!validEntry(entry) || entry.id !== id || entries.has(id)) invalid();
+    if (entry.status === "approved" && entry.tokenHash !== null) {
+      if (tokens.has(entry.tokenHash)) invalid();
+      tokens.add(entry.tokenHash);
+    }
+    entries.set(id, entry);
+  }
+  return entries;
+}
+const capacity = 128;
+function checkTime(now: number) {
+  if (!Number.isSafeInteger(now)) refuse();
+}
+function prune(entries: Map<string, Entry>, now: number) {
+  for (const [id, e] of entries)
+    if (
+      e.expiresAt <= now &&
+      !(e.status === "approved" && e.tokenHash !== null)
+    )
+      entries.delete(id);
+}
+function write(
+  db: SqlDatabase,
+  seal: string,
+  entries: Map<string, Entry>,
+  now: number,
+  entry: Entry,
+) {
+  entries.set(entry.id, entry);
+  prune(entries, now);
+  persist(db, seal, entries);
+}
+export function forgetApprovals(
+  db: SqlDatabase,
+  seal: string,
+  tokenHashes: readonly string[],
+  now: number,
+) {
+  checkTime(now);
+  const retired = new Set(tokenHashes);
+  db.transaction(() => {
+    const entries = read(db, seal);
+    let changed = false;
+    for (const [id, entry] of entries) {
+      if (
+        entry.status !== "approved" ||
+        entry.tokenHash === null ||
+        !retired.has(entry.tokenHash)
+      )
+        continue;
+      changed = true;
+      if (entry.expiresAt <= now) entries.delete(id);
+      else
+        entries.set(id, { id, expiresAt: entry.expiresAt, status: "denied" });
+    }
+    if (changed) persist(db, seal, entries);
+  });
+}
+function persist(db: SqlDatabase, seal: string, entries: Map<string, Entry>) {
+  const data = JSON.stringify([...entries]);
+  db.run(`DELETE FROM ${table}`);
+  const result = db.run(`INSERT INTO ${table}(data,signature) VALUES(?,?)`, [
+    data,
+    mac(seal, data),
+  ]);
+  if (
+    Number(result.changes) !== 1 ||
+    Number(db.get(`SELECT count(*) AS n FROM ${table}`)?.n) !== 1
+  )
+    invalid();
+}
+const live = (entry: Entry, now: number): entry is Pending =>
+  entry.status === "pending" && entry.expiresAt > now;
+export function addPending(
+  db: SqlDatabase,
+  seal: string,
+  request: ApprovalRequest,
+  now: number,
+) {
+  checkTime(now);
+  db.transaction(() => {
+    const entries = read(db, seal);
+    prune(entries, now);
+    const {
+      id,
+      device,
+      fingerprint,
+      name,
+      requester,
+      session,
+      agent,
+      harness,
+      ttlMs,
+      project,
+      expiresAt,
+    } = request;
+    const candidate: Pending = {
+      id,
+      device,
+      fingerprint,
+      name,
+      requester,
+      session,
+      agent,
+      harness,
+      ttlMs,
+      project,
+      expiresAt,
+      status: "pending",
+    };
+    if (
+      entries.size >= capacity ||
+      !validEntry(candidate) ||
+      !(expiresAt > now) ||
+      entries.has(id) ||
+      Array.from(entries.values()).filter((entry) => live(entry, now)).length >=
+        16
+    )
+      refuse();
+    db.run(
+      `CREATE TABLE IF NOT EXISTS ${table}(data TEXT NOT NULL,signature TEXT NOT NULL)`,
+    );
+    write(db, seal, entries, now, candidate);
+  });
+}
+const safe = (s: string) =>
+  s.replace(
+    /[\p{Cs}\p{Mn}\p{Me}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (c) =>
+      c
+        .split("")
+        .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+        .join(""),
+  );
+function details(r: ApprovalRequest) {
+  return {
+    id: safe(r.id),
+    device: safe(r.device),
+    fingerprint: safe(r.fingerprint),
+    name: safe(r.name),
+    requester: safe(r.requester),
+    session: safe(r.session),
+    agent: r.agent === null ? null : safe(r.agent),
+    harness: r.harness === null ? null : safe(r.harness),
+    ttlMs: r.ttlMs,
+    project: safe(r.project),
+    expiresAt: r.expiresAt,
+  };
+}
+export function pending(db: SqlDatabase, seal: string, now: number) {
+  checkTime(now);
+  return Array.from(read(db, seal).values())
+    .filter((entry) => live(entry, now))
+    .map(details);
+}
+function decide(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+  allow: boolean,
+) {
+  checkTime(now);
+  return db.transaction(() => {
+    const entries = read(db, seal);
+    const entry = entries.get(id);
+    if (!entry || !live(entry, now)) refuse();
+    write(
+      db,
+      seal,
+      entries,
+      now,
+      allow
+        ? {
+            ...entry,
+            status: "approved",
+            approverKind: "local-server-command",
+            approvedAt: now,
+            tokenHash: null,
+          }
+        : { id, expiresAt: entry.expiresAt, status: "denied" },
+    );
+    return details(entry);
+  });
+}
+export function approve(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+) {
+  return decide(db, seal, id, now, true);
+}
+export function deny(db: SqlDatabase, seal: string, id: string, now: number) {
+  return decide(db, seal, id, now, false);
+}
+type Identity = Pick<ApprovalRequest, "device" | "fingerprint" | "project">;
+function matches(entry: Identity, expected: Identity) {
+  return (
+    entry.device === expected?.device &&
+    entry.fingerprint === expected.fingerprint &&
+    entry.project === expected.project
+  );
+}
+export function linkApproval(
+  db: SqlDatabase,
+  seal: string,
+  token: string,
+  id: string,
+  now: number,
+  expected: Identity,
+) {
+  checkTime(now);
+  db.transaction(() => {
+    const entries = read(db, seal);
+    const entry = entries.get(id);
+    const tokenHash = digest(token);
+    if (
+      !token ||
+      entry?.status !== "approved" ||
+      !matches(entry, expected) ||
+      entry.tokenHash !== null ||
+      !(now >= entry.approvedAt && now < entry.expiresAt) ||
+      Array.from(entries.values()).some(
+        (row) => row.status === "approved" && row.tokenHash === tokenHash,
+      )
+    )
+      refuse();
+    write(db, seal, entries, now, { ...entry, tokenHash });
+  });
+}
+export function hasApproval(
+  db: SqlDatabase,
+  seal: string,
+  token: string,
+  expected: Identity,
+) {
+  try {
+    const hash = digest(token);
+    return Array.from(read(db, seal).values()).some(
+      (entry) =>
+        entry.status === "approved" &&
+        entry.tokenHash === hash &&
+        matches(entry, expected),
+    );
+  } catch {
+    return false;
+  }
+}

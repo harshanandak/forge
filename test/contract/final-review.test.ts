@@ -140,6 +140,7 @@ test("a deprecation notice names the replacement under the instance's local rena
 test("a provider that contradicts the interface's idempotence does not conform", () => {
   const doc = {
     id: "forge.thing",
+    version: "1.0.0",
     operations: {
       put: {
         input: "i.json",

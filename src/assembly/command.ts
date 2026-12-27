@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Writable } from "node:stream";
 import { delivery } from "./write-delivery.ts";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -7,6 +9,14 @@ import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
+import { isStatusCommand } from "./up-command.ts";
+
+const streamContext = new AsyncLocalStorage<{ suppressed: boolean }>();
+
+export function suppressStreamedEnvelope(): void {
+  const store = streamContext.getStore();
+  if (store !== undefined) store.suppressed = true;
+}
 
 /** Keep host bootstrap and its failures inside the CLI's response boundary. */
 export async function runLocalCommand(
@@ -52,13 +62,24 @@ export function dispatchLocalCommand(
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
   const confirmations: (() => Promise<void>)[] = [];
-  return delivery.run(confirmations, () =>
-    runCommand(argv, {
+  return delivery.run(confirmations, () => {
+    const base = {
       confirmations,
       ...localCommandOptions(assembly, catalog),
       ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
-    }),
-  );
+    };
+    if (!isStatusCommand(argv)) return runCommand(argv, base);
+    const store = { suppressed: false };
+    const output = new Writable({
+      write(chunk: Buffer | string, _encoding, done) {
+        if (store.suppressed) done();
+        else process.stdout.write(chunk, done);
+      },
+    });
+    return streamContext.run(store, () =>
+      runCommand(argv, { ...base, output }),
+    );
+  });
 }
 
 export async function localCommandResult(

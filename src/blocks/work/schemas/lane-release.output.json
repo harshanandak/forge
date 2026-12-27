@@ -1,8 +1,13 @@
 {
   "type": "object",
-  "required": ["issue", "removed", "keptBranch"],
+  "required": ["removed"],
+  "oneOf": [
+    { "required": ["issue", "keptBranch"] },
+    { "required": ["worktree"] }
+  ],
   "properties": {
     "issue": { "type": "string" },
+    "worktree": { "type": "string" },
     "removed": { "type": "boolean" },
     "keptBranch": { "type": "string" }
   },

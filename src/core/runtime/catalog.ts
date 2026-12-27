@@ -104,8 +104,10 @@ export class BlockCatalog {
     return catalog.list().map((op) => {
       const { block, operation } = catalog.resolve(op);
       const entry = catalog.describe(op);
+      const rename = catalog.config.blocks[operation.instance]?.rename;
       return {
         ...entry,
+        ...(rename && operation.declaration.formerly ? { rename } : {}),
         declaredOp: operation.declaredOp,
         admitted: this.#admitted(block),
         docs: this.#docs(block)[operation.declaredOp]!,

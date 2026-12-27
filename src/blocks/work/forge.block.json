@@ -386,7 +386,7 @@
       "args": ["id"]
     },
     "lane.release": {
-      "input": "schemas/lane-ref.input.json",
+      "input": "schemas/lane-release.input.json",
       "output": "schemas/lane-release.output.json",
       "context": "project",
       "timeoutMs": 120000,
@@ -395,6 +395,7 @@
         "files:read",
         "files:write",
         "external:process",
+        "external:network",
         "environment:read"
       ],
       "idempotent": false,

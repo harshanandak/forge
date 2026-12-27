@@ -112,6 +112,7 @@ export async function runCommand(
           options.rootHelpDescription,
         );
   const text = escapeDisplayText(response.stdout);
+  if (response.stderr) errorOutput.write(escapeDisplayText(response.stderr));
   if (response.envelope.ok && options.confirmations?.length) {
     const written = await new Promise<boolean>((resolve) => {
       output.write(text, (error) => resolve(!error));
