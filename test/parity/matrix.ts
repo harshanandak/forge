@@ -559,6 +559,10 @@ export const ONLY: Readonly<
       ],
     },
     {
+      reason: "Writes a starter block into the local project folder",
+      tools: ["block_new"],
+    },
+    {
       reason: "Reports about this installation",
       tools: ["report_create"],
     },

@@ -24,6 +24,9 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  unlinkSync,
+  type FSWatcher,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -35,6 +38,7 @@ import {
   parse,
   relative,
   resolve,
+  sep,
   win32,
 } from "node:path";
 import type { ConfigFiles } from "../../core/config/files.ts";
@@ -44,7 +48,9 @@ import {
   removeConflict,
 } from "../../core/config/files.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
+import { refuse } from "../../core/trust/index.ts";
 import {
+  attempt,
   createPrivateDirectory,
   createPrivateFile,
   errorCode,
@@ -673,6 +679,166 @@ export function pathRecord(path: string, parent = false): PathRecord {
     return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "refused";
   }
 }
+
+export interface WrittenScaffold {
+  readonly directory: string;
+  readonly relativePath: string;
+  readonly files: readonly string[];
+  rollback(): void;
+}
+
+function normalizeTargetPath(
+  root: string,
+  targetPath: string,
+): { readonly realRoot: string; readonly relativePath: string } {
+  const outside = () =>
+    refuse("INPUT_INVALID", "Target path must stay inside the project root");
+  if (
+    !targetPath ||
+    targetPath.includes("\0") ||
+    targetPath.split(/[\\/]/).includes("..")
+  )
+    outside();
+  const realRoot = realpath(root);
+  const rel = relative(realRoot, resolve(realRoot, targetPath));
+  if (!rel || rel === "." || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel))
+    outside();
+  const parts = rel.split(sep);
+  if (parts.some((p) => !p || p === "." || p === ".." || p.includes(":")))
+    refuse("INPUT_INVALID", "Target path contains an invalid segment");
+  return { realRoot, relativePath: parts.join("/") };
+}
+
+function safeResolve(realRoot: string, relativePath: string): string {
+  try {
+    return resolveIn(realRoot, relativePath, "refuse-all");
+  } catch (error) {
+    refuse(
+      "INPUT_INVALID",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+type CreatedEntry = { path: string; identity: BigIntStats };
+function removeCreated(files: CreatedEntry[], dirs: CreatedEntry[]): void {
+  for (const { path, identity } of [...dirs, ...files].reverse())
+    attempt(() => {
+      if (sameFile(identity, lstatSync(path, { bigint: true }))) {
+        if (identity.isDirectory()) rmdirSync(path);
+        else unlinkSync(path);
+      }
+    });
+}
+
+export function writeNewDirectoryFiles(
+  root: string,
+  targetPath: string,
+  files: Readonly<Record<string, string>>,
+): WrittenScaffold {
+  const { realRoot, relativePath } = normalizeTargetPath(root, targetPath);
+  const target = safeResolve(realRoot, relativePath);
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  if (existing !== undefined)
+    refuse(
+      existing.isSymbolicLink() ? "INPUT_INVALID" : "INPUT_CONFLICT",
+      existing.isSymbolicLink()
+        ? `Refusing symlinked target ${relativePath}`
+        : `Target path already exists: ${relativePath}`,
+    );
+  const names = Object.keys(files);
+  for (const name of names) {
+    if (!name || name === "." || name === ".." || /[\\/:\0]/.test(name))
+      refuse("INPUT_INVALID", `Invalid scaffold file name: ${name}`);
+  }
+  const missingParents: string[] = [];
+  for (
+    let cursor = dirname(target);
+    cursor !== realRoot;
+    cursor = dirname(cursor)
+  ) {
+    const info = lstatSync(cursor, { throwIfNoEntry: false });
+    if (info !== undefined) {
+      if (info.isSymbolicLink())
+        refuse(
+          "INPUT_INVALID",
+          `Refusing symlinked parent for ${relativePath}`,
+        );
+      if (!info.isDirectory())
+        refuse(
+          "INPUT_CONFLICT",
+          `Parent path is not a directory: ${relativePath}`,
+        );
+      break;
+    }
+    missingParents.push(cursor);
+    if (dirname(cursor) === cursor) break;
+  }
+  const createdDirs: CreatedEntry[] = [];
+  const createdFiles: CreatedEntry[] = [];
+  try {
+    for (const dir of missingParents.reverse()) {
+      mkdirSync(dir, { mode: 0o755 });
+      createdDirs.push({
+        path: dir,
+        identity: lstatSync(dir, { bigint: true }),
+      });
+      syncParentDirectory(dir);
+    }
+    if (safeResolve(realRoot, relativePath) !== target)
+      refuse("INPUT_INVALID", `Refusing symlinked target ${relativePath}`);
+    try {
+      mkdirSync(target, { mode: 0o755 });
+    } catch (error) {
+      if (errorCode(error) === "EEXIST")
+        refuse("INPUT_CONFLICT", `Target path already exists: ${relativePath}`);
+      throw error;
+    }
+    createdDirs.push({
+      path: target,
+      identity: lstatSync(target, { bigint: true }),
+    });
+    syncParentDirectory(target);
+    const created = lstatSync(target);
+    if (created.isSymbolicLink() || !created.isDirectory())
+      refuse("INPUT_INVALID", `Refusing non-directory target ${relativePath}`);
+    for (const name of names) {
+      const filePath = join(target, name);
+      const fd = openSync(filePath, "wx", 0o644);
+      try {
+        createdFiles.push({
+          path: filePath,
+          identity: fstatSync(fd, { bigint: true }),
+        });
+        writeFileSync(fd, Buffer.from(files[name] ?? "", "utf8"));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      syncParentDirectory(filePath);
+    }
+  } catch (error) {
+    removeCreated(createdFiles, createdDirs);
+    throw error;
+  }
+  return {
+    directory: target,
+    relativePath,
+    files: names,
+    rollback: () => removeCreated(createdFiles, createdDirs),
+  };
+}
+
+export const watchDirectory = (path: string, change: () => void): FSWatcher =>
+  watch(path, { recursive: true }, change);
+
+export const watchFolderName = (path: string, change: () => void): FSWatcher =>
+  watch(dirname(path), (_, name) => {
+    if (!name || name === basename(path)) change();
+  });
+
+export const folderGone = (path: string): boolean =>
+  !lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
 
 export const readFileChunks = (path: string): AsyncIterable<Buffer> =>
   createReadStream(path);

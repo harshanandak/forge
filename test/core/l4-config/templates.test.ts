@@ -43,6 +43,35 @@ function starterNext(): TemplateDocument {
 }
 
 describe("template lifecycle", () => {
+  test("build identifiers survive file import and distinguish exact references", () => {
+    const p = project();
+    const doc = { ...starter(), version: "1.0.0+build.json" };
+    const template = "forge/starter@1.0.0+build.json";
+    const other = "forge/starter@1.0.0+build.1";
+    p.installed.set(doc.id, doc);
+    const file = "starter@1.0.0+build.json.yaml";
+    writeFileSync(join(p.root, file), JSON.stringify(doc));
+    const imported = p.templates.importTemplate({ template: file });
+    expect(imported.template).toBe(template);
+    expect(p.templates.show({ template }).imported?.template).toBe(template);
+    expect(
+      p.templates
+        .list()
+        .templates.find(({ imported }) => imported === template),
+    ).toMatchObject({ id: doc.id, version: doc.version, imported: template });
+    expect(failureOf(() => p.templates.show({ template: other }))?.code).toBe(
+      "INPUT_INVALID",
+    );
+    const expectRevision = imported.revision;
+    expect(
+      failureOf(() => p.templates.remove({ template: other, expectRevision }))
+        ?.code,
+    ).toBe("INPUT_INVALID");
+    expect(p.templates.remove({ template, expectRevision }).template).toBe(
+      template,
+    );
+  }, 5000);
+
   test("show refuses an unavailable exact version instead of showing the installed content", () => {
     const p = project();
     p.installed.set("forge/starter", starterNext());
