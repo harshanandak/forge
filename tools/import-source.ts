@@ -560,14 +560,11 @@ export function currentState(
   scratch: SqlDatabase,
   manifest: SourceManifest,
   limits: Limits,
-): ReturnType<typeof projectSource>["summary"] {
+) {
   return projectSource(source, scratch, manifest, limits).summary;
 }
 
-export const projectSource: typeof projectVerifiedSource =
-  projectVerifiedSource;
-
-function projectVerifiedSource(
+export function projectSource(
   source: SqlDatabase,
   scratch: SqlDatabase,
   manifest: SourceManifest,
