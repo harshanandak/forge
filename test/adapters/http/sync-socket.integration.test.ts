@@ -102,9 +102,12 @@ test.each([
   "a socket refused with 401 reports %s",
   async (_name, body, refusal) => {
     const server = createServer();
+    let attempts = 0;
     server.on("upgrade", (_request, socket) => {
+      attempts += 1;
       const head = "HTTP/1.1 401 Unauthorized\r\nContent-Length: ";
-      if (body === undefined) socket.write(`${head}100\r\n\r\n{`);
+      if (body === undefined && attempts === 1) socket.destroy();
+      else if (body === undefined) socket.write(`${head}100\r\n\r\n{`);
       else socket.end(`${head}${Buffer.byteLength(body)}\r\n\r\n${body}`);
     });
     server.listen(0, "127.0.0.1");
