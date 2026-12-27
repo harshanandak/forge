@@ -2,6 +2,7 @@ import { validateWithSchema } from "../contract/schema.ts";
 import { validateResultEnvelope } from "../generated/validators.ts";
 import inputSchema from "../core/config/schemas/doctor.input.json" with { type: "json" };
 import outputSchema from "../core/config/schemas/doctor.output.json" with { type: "json" };
+import { FORGE_PACKAGE, findForge } from "./doctor-program.ts";
 import { sshOptions } from "./ssh-options.ts";
 import { randomUUID } from "node:crypto";
 import { hostname, homedir, userInfo } from "node:os";
@@ -224,7 +225,7 @@ export async function doctor(
   if (!hosts.length) return outcome(checks);
   const local = outcome(checks);
   const limit = 65536;
-  async function remote(host: string) {
+  async function launch(host: string, command: string) {
     try {
       const system =
         platform === "win32"
@@ -249,7 +250,7 @@ export async function doctor(
           ),
           "--",
           host,
-          "forge doctor --json",
+          command,
         ],
         {
           cwd: root,
@@ -268,6 +269,15 @@ export async function doctor(
         Buffer.byteLength(r.stdout) > limit
       )
         return;
+      return r;
+    } catch {
+      return;
+    }
+  }
+  async function remote(host: string, command: string) {
+    try {
+      const r = await launch(host, command);
+      if (!r) return;
       const parsed = validateResultEnvelope(JSON.parse(r.stdout));
       if (
         !parsed.ok ||
@@ -300,7 +310,17 @@ export async function doctor(
     }
   }
   for (const host of hosts) {
-    const readings = await remote(host);
+    const program = await findForge((command) => launch(host, command));
+    if (program.kind === "missing") {
+      checks[host + "/doctor"] = { status: unfinished, detail: program.detail };
+      continue;
+    }
+    const { path, version } = program;
+    checks[host + "/program"] = {
+      status: "pass",
+      detail: `${path} is ${FORGE_PACKAGE} ${version}.`,
+    };
+    const readings = await remote(host, program.doctor);
     if (readings) {
       for (const [name, reading] of Object.entries(readings))
         checks[host + "/" + name] = reading;
@@ -308,7 +328,7 @@ export async function doctor(
       checks[host + "/doctor"] = {
         status: unfinished,
         detail:
-          "Could not read a complete report. Doctor connects without your SSH config or agent, so the host needs a known key and a key file without a passphrase. Forge with doctor must be installed there.",
+          "Could not read a complete report from that program. It may be too old to have doctor; update it there.",
       };
   }
   const combined = outcome(checks);

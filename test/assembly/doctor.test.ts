@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { doctor, outcome, shareDoctor } from "../../src/assembly/doctor.ts";
+import { POSIX_SEARCH } from "../../src/assembly/doctor-program.ts";
 import { exitCode, respond } from "../../src/surface/result.ts";
 import type { ProcessPort, SpawnOptions } from "../../src/ports/process.ts";
 const reply = JSON.stringify({
@@ -27,10 +28,22 @@ const reply = JSON.stringify({
     serverInfo: { name: "forge", version: "1" },
   },
 });
+const identity = (version = "0.0.18") =>
+  JSON.stringify({ version, commit: "a".repeat(40), dirty: false });
+const linux = (command: string) => ({
+  stdout:
+    command === "uname -s"
+      ? "Linux\n"
+      : command === POSIX_SEARCH
+        ? "/usr/bin/forge\n"
+        : identity(),
+  code: 0,
+});
 async function probe(
   options: {
     hosts?: string[];
     remote?: { stdout: string; code: number };
+    machine?: (command: string) => { stdout: string; code: number };
     launches?: (readonly string[])[];
     kills?: string;
     stopped?: boolean;
@@ -51,7 +64,12 @@ async function probe(
     resolve: (path) => ({ kind: "resolved", path }),
     run({ path }, args, opts) {
       options.launches?.push(args);
-      const remote = args.includes("--") ? options.remote : undefined;
+      const command = args.includes("--") ? args.at(-1)! : "";
+      const remote = command.endsWith(" doctor --json")
+        ? options.remote
+        : command
+          ? (options.machine ?? linux)(command)
+          : undefined;
       calls.push(opts);
       time += options.elapsed ?? 0;
       const stdout =
@@ -369,8 +387,8 @@ test("doctor reads only named hosts after local checks and discards remote prose
       },
       launches,
     });
-    expect(launches).toHaveLength(6);
-    expect(launches[5]).toEqual([
+    expect(launches).toHaveLength(9);
+    expect(launches[8]).toEqual([
       "-F",
       "none",
       ...[
@@ -390,9 +408,9 @@ test("doctor reads only named hosts after local checks and discards remote prose
       ].flatMap((flag) => ["-o", flag]),
       "--",
       "aliceuser@workunit.example",
-      "forge doctor --json",
+      `sh -c 'PATH="${"${0%/*}"}:$PATH" exec "$0" "$@"' '/usr/bin/forge' doctor --json`,
     ]);
-    expect(r.calls[5]?.timeoutMs).toBe(8000);
+    expect(r.calls[8]?.timeoutMs).toBe(8000);
     expect(r.code).toBe(remote.code);
     expect(r.value.result).toMatchObject({
       checks: { "aliceuser@workunit.example/mcp": { status: "pass" } },
@@ -415,10 +433,68 @@ test("doctor never passes missing, oversized or malformed remote reports", async
   }
   const r = await probe({
     hosts: ["one", "two", "three"],
-    elapsed: 3000,
+    elapsed: 1600,
     remote: { stdout: text, code: 0 },
   });
-  expect(r.calls.map((c) => c.timeoutMs).slice(5)).toEqual([5000, 2000]);
+  expect(r.calls.map((c) => c.timeoutMs).slice(5)).toEqual([
+    8000, 8000, 8000, 7200, 5600, 4000, 2400, 800,
+  ]);
   expect(r.text).toContain("three");
   expect(r.code).toBe(2);
 }, 5000);
+test("doctor names the remote program, its package and version, and reports an old one without using it", async () => {
+  const text = JSON.stringify((await probe()).value);
+  const used = await probe({
+    hosts: ["lab"],
+    remote: { stdout: text, code: 0 },
+  });
+  expect(used.code).toBe(0);
+  expect(used.value.result).toMatchObject({
+    checks: {
+      "lab/program": {
+        status: "pass",
+        detail: "/usr/bin/forge is @southbrick/forge 0.0.18.",
+      },
+    },
+  });
+  const launches: (readonly string[])[] = [];
+  const old = await probe({
+    hosts: ["lab"],
+    remote: { stdout: text, code: 0 },
+    machine: (command) =>
+      command.endsWith("--version --json")
+        ? { stdout: "3.1.0", code: 0 }
+        : linux(command),
+    launches,
+  });
+  expect(old.code).toBe(2);
+  expect(old.text).toContain("Found /usr/bin/forge, but");
+  expect(launches.some((args) => args.at(-1)!.endsWith(" doctor --json"))).toBe(
+    false,
+  );
+}, 5000);
+test(
+  "a shared report hides the user name in a remote program path",
+  () =>
+    sandbox((root, file) => {
+      shareDoctor(
+        outcome({
+          "lab/program": {
+            status: "pass",
+            detail: "/home/remoteperson/bin/forge",
+          },
+          "lab2/program": {
+            status: "pass",
+            detail: "C:\\Users\\otherperson\\npm\\forge-next",
+          },
+        }),
+        root,
+        file,
+        {},
+      );
+      const text = readFileSync(file, "utf8");
+      expect(text).not.toContain("remoteperson");
+      expect(text).not.toContain("otherperson");
+    }),
+  10000,
+);
