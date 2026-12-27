@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { join } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import {
@@ -16,10 +16,16 @@ import {
   fetchFromDevice,
   type DeviceConnection,
 } from "./artifact-transfer/connect.ts";
+import {
+  approvedSince,
+  offerSource,
+  type Owner as BlockProject,
+  type RunningBlock,
+} from "./artifact-transfer/approval.ts";
 import type { FetchedArtifact } from "./artifact-transfer/fetch.ts";
-import type { ArtifactRequest } from "./artifact-transfer/format.ts";
 import {
   createArtifactOffers,
+  deviceKey,
   type ArtifactOffer,
   type ArtifactOffers,
   type BlockOffers,
@@ -77,13 +83,13 @@ export interface ArtifactStoreService {
   ): Promise<FetchedArtifact>;
 }
 
-type BlockProject = Pick<ArtifactRequest, "namespace" | "project">;
 export type DeviceRecords = Pick<LocalState, "acquire">;
 interface Owner {
   readonly deviceRoot: string;
   readonly namespace: string;
   readonly project: string | undefined;
   readonly state: DeviceRecords;
+  readonly running?: RunningBlock;
   readonly connect?: DeviceConnection | undefined;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
@@ -102,19 +108,21 @@ export function deviceArtifactOffers(
   deviceRoot: string,
   state: DeviceRecords,
 ): ArtifactOffers {
-  return createArtifactOffers(state, (owner) =>
-    blockArtifactStore(deviceRoot, owner),
+  return createArtifactOffers(
+    state,
+    (owner) => blockArtifactStore(deviceRoot, owner),
+    {
+      deviceKeys: () =>
+        new Map(
+          readMeshNodeConfig(deviceRoot).peers.map((peer) => [
+            peer.nodeId,
+            deviceKey(createPublicKey(peer.publicKeyPem)),
+          ]),
+        ),
+      approvedSince: (owner, from, signal) =>
+        approvedSince(deviceRoot, SHARE_EFFECT, owner, from, signal),
+    },
   );
-}
-
-function requireKnownDevices(deviceRoot: string, devices: readonly string[]) {
-  const { peers } = readMeshNodeConfig(deviceRoot);
-  const unknown = devices.find((id) => !peers.some((p) => p.nodeId === id));
-  if (unknown !== undefined)
-    refuse(
-      "INPUT_INVALID",
-      `This device does not know a device named ${JSON.stringify(unknown)}, so nothing was offered`,
-    );
 }
 
 const shared = ({ digest, key, size, devices }: ArtifactOffer) => ({
@@ -221,7 +229,13 @@ export function createArtifactStoreService(
   ): Promise<T> => {
     const offers = deviceArtifactOffers(deviceRoot, owner.state);
     try {
-      return await use(offers.forBlock(allow(effect), scope.signal));
+      return await use(
+        offers.forBlock(
+          allow(effect),
+          scope.signal,
+          owner.running && offerSource(owner.running),
+        ),
+      );
     } catch (error) {
       if (!changed()) checkActive();
       throw error;
@@ -322,7 +336,6 @@ export function createArtifactStoreService(
     },
     async offer(key, digest, devices) {
       return await withOffers(SHARE_EFFECT, async (offers) => {
-        requireKnownDevices(deviceRoot, devices);
         return shared(await offers.offer(digest, key, devices));
       });
     },
