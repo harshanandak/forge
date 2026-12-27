@@ -4,7 +4,10 @@
 import { ForgeFailure } from "../../contract/failure.ts";
 import { compatibleConfig } from "./compatible.ts";
 import { operationTimeoutProblems } from "../../contract/operation-timeouts.ts";
-import { bindingProblems } from "../../contract/composition.ts";
+import {
+  bindingProblems,
+  resolveBindings,
+} from "../../contract/composition.ts";
 import { formatProblem as schemaDiagnostic } from "../../contract/input-error.ts";
 import type {
   BlockManifest,
@@ -405,11 +408,14 @@ export function planBytes(
   checkDocument(next, repair);
   const proposed = next as unknown as ConfigDocument;
   const manifests = new Map<string, BlockManifest>();
+  const hasBindings = Object.values(proposed.blocks).some(
+    (instance) => instance.enabled !== false && instance.bind !== undefined,
+  );
   if (env.blockManifest !== undefined)
     for (const [name, instance] of Object.entries(proposed.blocks)) {
       if (
         instance.enabled === false ||
-        !(instance.operationTimeouts || instance.bind)
+        !(instance.operationTimeouts || instance.rename || hasBindings)
       )
         continue;
       try {
@@ -420,11 +426,19 @@ export function planBytes(
     }
   const problems = operationTimeoutProblems(proposed, manifests);
   problems.push(...bindingProblems(proposed, manifests));
+  if (hasBindings)
+    problems.push(...resolveBindings(proposed, manifests).problems);
   if (problems.length > 0) {
     const first = problems[0]!;
     throw new ForgeFailure({
       ...first,
-      message: problems.map((problem) => problem.message).join("\n"),
+      message: problems
+        .map((problem) =>
+          problem.repair && !problem.message.includes(problem.repair)
+            ? `${problem.message}. Fix: ${problem.repair}`
+            : problem.message,
+        )
+        .join("\n"),
     });
   }
   // check what the block will run with, so a detected or default value counts without being saved
