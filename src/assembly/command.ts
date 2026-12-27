@@ -1,3 +1,4 @@
+import { isDoctorCommand } from "./doctor-command.ts";
 import { delivery } from "./write-delivery.ts";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -28,11 +29,12 @@ export async function runLocalCommand(
 export function localCommandOptions(
   assembly: Assembly,
   catalog: SurfaceCatalog = assembly.catalog,
+  capture = true,
 ): CommandOptions {
   return {
     catalog,
     version,
-    call: localCall(assembly),
+    call: localCall(assembly, capture),
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
@@ -51,11 +53,12 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
+  const capture = !isDoctorCommand(argv);
   const confirmations: (() => Promise<void>)[] = [];
   return delivery.run(confirmations, () =>
     runCommand(argv, {
       confirmations,
-      ...localCommandOptions(assembly, catalog),
+      ...localCommandOptions(assembly, catalog, capture),
       ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
     }),
   );
