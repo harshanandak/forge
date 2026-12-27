@@ -1,0 +1,15 @@
+{
+  "operations": {
+    "greeter.hello": {
+      "title": "Greet someone",
+      "summary": "Ask a separate program to greet someone by name.",
+      "description": "Starts the block's MCP server, calls its say_hello tool once and ends it.",
+      "examples": [
+        {
+          "input": { "name": "World" },
+          "output": { "message": "Hello, World!", "region": "eu" }
+        }
+      ]
+    }
+  }
+}

@@ -43,6 +43,7 @@ import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
   captureInstalledBlock,
+  externalNotice,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import {
@@ -52,6 +53,8 @@ import {
   type RuntimeOptions,
 } from "../core/runtime/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
+import { createExternalProgramHost } from "../adapters/fs/external-program.ts";
+import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import type * as ReportDebug from "./report-debug.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
@@ -4025,7 +4028,10 @@ async function assemble(
                     blockIds.map(format),
                     format(digest),
                     [...declared].map(format),
-                  )
+                  ) +
+                  candidates
+                    .map((block) => externalNotice(block, format))
+                    .join("")
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
             const approval = await approve(
               request,
@@ -4989,6 +4995,12 @@ async function assemble(
         let replayedIntent = false;
         const runtime = runtimeFor(runtimeCatalog, {
           isolation: nodeRunIsolation,
+          external: createExternalProgramHost({
+            process: providers.processPort,
+            node: hostNodeExecutable(env),
+            env,
+            privateRoot: join(deviceRoot, "external-programs"),
+          }),
           drainServicePreparation: true,
           observeFailure: (error) => observed?.capture(error),
           redactInput: configuring || showing || topping || promoting,
