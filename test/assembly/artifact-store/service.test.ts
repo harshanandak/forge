@@ -8,6 +8,7 @@ import {
   MAX_ARTIFACT_BYTES,
   type ArtifactStoreService,
 } from "../../../src/assembly/artifact-store-service.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 import * as classifier from "../../../src/core/classify/classify.ts";
 
 const effects = [
@@ -24,6 +25,7 @@ const options = { ...limits, expectedDigest: digestOf(bytes) };
 let base: string;
 let root: string;
 let deviceRoot: string;
+let state: LocalState;
 
 beforeEach(() => {
   base = fs.realpathSync.native(
@@ -39,8 +41,12 @@ beforeEach(() => {
   ])
     fs.mkdirSync(folder);
   fs.writeFileSync(join(root, "shot.png"), bytes);
+  state = LocalState.deviceRecords(join(base, "records"));
 });
-afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+afterEach(async () => {
+  await state.close();
+  fs.rmSync(base, { recursive: true, force: true });
+});
 
 function service(
   owner: Partial<Parameters<typeof createArtifactStoreService>[1]> = {},
@@ -60,6 +66,7 @@ function service(
       deviceRoot,
       namespace: "example.org/one",
       project: "project-one",
+      state,
       openFiles: () =>
         Promise.resolve({
           ownership: "owned" as const,
