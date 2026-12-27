@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import {
   ensurePrivateDirectory,
+  pathExists,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
@@ -205,9 +206,26 @@ function projectStores(meta: OpenMeta): Promise<ProjectStore> {
       binding.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
       return Promise.resolve(wrapBinding(binding));
     };
-    return new ProjectStore(meta.registry, meta.dataDir, open, (db) => {
-      (db as unknown as { close(): void }).close();
-    });
+    const openReadOnly = (path: string): Promise<SqlDatabase | undefined> => {
+      if (!pathExists(path)) return Promise.resolve(undefined);
+      const binding = connect(path, true);
+      try {
+        binding.exec("PRAGMA busy_timeout=5000");
+      } catch (error) {
+        binding.close();
+        throw error;
+      }
+      return Promise.resolve(wrapBinding(binding));
+    };
+    return new ProjectStore(
+      meta.registry,
+      meta.dataDir,
+      open,
+      (db) => {
+        (db as unknown as { close(): void }).close();
+      },
+      openReadOnly,
+    );
   });
 }
 

@@ -8,7 +8,9 @@ import {
   type DurableStorage,
 } from "./store.ts";
 
-const stampedMarks = new WeakMap<DurableStorage, (value: boolean) => void>();
+export type ReadableStorage = Pick<DurableStorage, "sql">;
+
+const stampedMarks = new WeakMap<ReadableStorage, (value: boolean) => void>();
 
 export const WORKER_FORMAT_VERSION = 2;
 export const STORAGE_READER_VERSION = 3;
@@ -65,7 +67,7 @@ export function checkIngressFormat(
 }
 
 export function checkStoredFormat(
-  storage: DurableStorage,
+  storage: ReadableStorage,
   supportedVersion = STORAGE_READER_VERSION,
 ): FormatGuardResult {
   const mark = stampedMarks.get(storage);
