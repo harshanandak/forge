@@ -39,6 +39,17 @@
       ],
       "description": "A label that groups notes. New device notes default to the resolved project scope; null creates an unscoped note. On an edit, leave it out to keep the stored scope, or send null to clear it."
     },
+    "validTo": {
+      "anyOf": [
+        {
+          "$ref": "defs.json#/$defs/ValidTo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "UTC ISO-8601 timestamp when this note becomes softly superseded. On an edit, leave it out to keep the stored value, or send null to clear it."
+    },
     "tags": {
       "$ref": "defs.json#/$defs/Tags",
       "description": "On an edit, leave out to keep the stored tags, or send [] to clear them."
@@ -70,14 +81,15 @@
     }
   },
   "additionalProperties": false,
-  "required": ["text"],
   "if": {
     "required": ["id"]
   },
   "then": {
-    "required": ["expectRevision"]
+    "required": ["expectRevision"],
+    "anyOf": [{ "required": ["text"] }, { "required": ["validTo"] }]
   },
   "else": {
+    "required": ["text"],
     "not": {
       "required": ["expectRevision"]
     }

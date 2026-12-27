@@ -50,6 +50,9 @@
               "scope": {
                 "$ref": "defs.json#/$defs/Scope"
               },
+              "validTo": {
+                "$ref": "defs.json#/$defs/ValidTo"
+              },
               "kind": {
                 "type": "string",
                 "enum": ["note", "brainstorm"]
@@ -140,6 +143,9 @@
               },
               "scope": {
                 "$ref": "defs.json#/$defs/Scope"
+              },
+              "validTo": {
+                "$ref": "defs.json#/$defs/ValidTo"
               },
               "kind": {
                 "type": "string",

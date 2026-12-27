@@ -7,17 +7,22 @@
     },
     "store.export": {
       "title": "Export the local store",
-      "summary": "Write a consistent read-only backup of this project's store, with a source.json and an export-info.json describing it, into an empty folder.",
+      "summary": "Back up this project's store. Writes a consistent read-only copy, with a source.json and an export-info.json describing it, into an empty folder.",
       "examples": [{ "command": "forge store export --out ./store-backup" }]
     },
     "project.init": {
       "title": "Create the project id",
-      "summary": "Write .forge/project.json with a new random project id, so every checkout of this repository shares one id. Commit the file. Needs the owner's reply. Refuses with PROJECT_MANIFEST_EXISTS when the file exists: init never overwrites it, and neither init nor config can change the id. Changing it needs the owner's approval through a later fork or migrate step.",
+      "summary": "Give this repository a shared project id. Writes .forge/project.json with a new random id, so every checkout of this repository shares one id. Commit the file. Needs the owner's reply. Refuses with PROJECT_MANIFEST_EXISTS when the file exists: init never overwrites it, and neither init nor config can change the id. Changing it needs the owner's approval through a later fork or migrate step.",
       "examples": [{ "input": {} }]
+    },
+    "project.up": {
+      "title": "Set up a project",
+      "summary": "Set up this project for Forge. Adds missing configuration, the project file and skills, and checks custom blocks. Existing configuration is kept and no background process starts.",
+      "examples": [{ "command": "forge up --check" }]
     },
     "owner.policy": {
       "title": "Set the unattended policy",
-      "summary": "List the operations scripts and CI may run with no agent session and no approval: block.admit and config.grant. Writes owner.json in the device folder and needs the owner's reply.",
+      "summary": "List the commands scripts and CI may run without approval. These are block.admit and config.grant, and they need no agent session. Writes owner.json in the device folder and needs the owner's reply.",
       "examples": [{ "input": { "unattended": ["block.admit"] } }]
     },
     "catalog.describe": {
@@ -50,10 +55,31 @@
       "summary": "Validate a block and report its digest.",
       "examples": [{ "input": { "path": "./example-block" } }]
     },
+    "block.new": {
+      "title": "Create a block scaffold",
+      "summary": "Create and check a starter block in a new directory.",
+      "examples": [{ "input": { "path": "./my-block" } }]
+    },
+    "block.dev": {
+      "title": "Develop a local block",
+      "summary": "Recheck a block on save. Running an operation requires owner approval.",
+      "examples": [{ "input": { "path": "./my-block", "watch": false } }]
+    },
     "block.reconcile": {
       "title": "Reconcile custom blocks",
-      "summary": "Show each configured custom block's readiness, missing admission or effect grants, and repair commands without modifying anything.",
+      "summary": "Show which custom blocks are ready. For the others, shows the missing admission or effect grants and the commands that fix them. Changes nothing.",
       "examples": [{ "input": {} }]
+    },
+    "block.revoke": {
+      "title": "Withdraw block trust",
+      "summary": "Remove admission and all grants for a digest on this device. Supply --effects to remove only those grants and keep admission. Shipped blocks keep their built-in trust.",
+      "examples": [
+        {
+          "input": {
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ]
     },
     "block.admit": {
       "title": "Admit a block",
@@ -126,7 +152,7 @@
     },
     "laws.check": {
       "title": "Check laws",
-      "summary": "Report each law in the config as enforced, broken or unenforced, with the resolved value and where it came from. Reads only. Exits 0 when every law is enforced, 2 when a law is unenforced (no enabled block enforces its point, its values lie outside what that block enforces, or a value is not a setting that block's config schema declares), and 1 when a law is broken or the config has an unusable part (an unreadable file, an invalid laws section or block). Broken or invalid wins over unenforced. A schema-invalid law rejects the whole laws section, so no law in it is checked."
+      "summary": "Show which laws are enforced. Reports each law in the config as enforced, broken or unenforced, with the resolved value and where it came from. Reads only. Exits 0 when every law is enforced, 2 when a law is unenforced (no enabled block enforces its point, its values lie outside what that block enforces, or a value is not a setting that block's config schema declares), and 1 when a law is broken or the config has an unusable part (an unreadable file, an invalid laws section or block). Broken or invalid wins over unenforced. A schema-invalid law rejects the whole laws section, so no law in it is checked."
     },
     "template.list": {
       "title": "List templates",

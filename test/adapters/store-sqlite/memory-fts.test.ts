@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { sanitizeFtsTerms } from "../../../src/adapters/store-sqlite/fts-query.ts";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import {
@@ -17,6 +17,33 @@ import {
   memoryFtsPath,
 } from "../../../src/adapters/store-sqlite/memory-fts.ts";
 import type { FtsIndexDoc } from "../../../src/ports/memory-search-index.ts";
+import { loadEntry, memoryState } from "../../blocks/memory/lib.ts";
+function searchStore(dbPath: string, query: string, filters: object = {}) {
+  const db = new Database(dbPath, { readonly: true });
+  const state = memoryState();
+  try {
+    for (const row of db
+      .query(
+        "SELECT key,body FROM state_records WHERE namespace='forge/memory'",
+      )
+      .all() as { key: string; body: string }[]) {
+      state.put(row.key, (JSON.parse(row.body) as { value: unknown }).value, {
+        expectRevision: 0,
+      });
+    }
+  } finally {
+    db.close();
+  }
+  const searchIndex = createMemorySearchIndex({
+    deviceRoot: dirname(dbPath),
+    storePaths: new Map([["device", dbPath]]),
+  });
+  return loadEntry("memory")["memory.search"]!({
+    input: { level: "device", query, ...filters },
+    config: {},
+    services: { state, levels: state, searchIndex },
+  });
+}
 const temps: string[] = [];
 afterEach(() => {
   for (const dir of temps.splice(0).reverse())
@@ -320,6 +347,39 @@ test("fts5 sidecar purge removes db, wal, shm, journal and rebuild files for tha
   expect(sidecarBytes(sidecar).length).toBe(0);
 }, 30_000);
 
+test("fts5 sidecar skips deleted, forgotten, previous and rejectedProposals fields during rebuild", async () => {
+  const dir = makeTempDir();
+  const dbPath = seedStore(dir, {
+    notes: [
+      {
+        number: 1,
+        text: "livecanary",
+        previousText: "previoussecret",
+        rejectedText: "rejectedsecret",
+        proposalText: "proposaltextvisible",
+        proposalTags: ["pendingtag"],
+      },
+      {
+        number: 2,
+        text: "deletedsecret",
+        deleted: true,
+        forgottenText: "forgottensecret",
+      },
+    ],
+  });
+  expect(await searchStore(dbPath, "livecanary")).toMatchObject({ matched: 1 });
+  const raw = sidecarBytes(memoryFtsPath(dir, "device")).toString("utf8");
+  expect(raw).toContain("livecanary");
+  expect(raw).toContain("proposaltextvisible");
+  for (const banned of [
+    "previoussecret",
+    "rejectedsecret",
+    "deletedsecret",
+    "forgottensecret",
+  ])
+    expect(raw).not.toContain(banned);
+}, 30_000);
+
 test("fts5 adapter degrades cleanly to unavailable when cache directory is unwritable without creating repo files", async () => {
   const dir = makeTempDir();
   const repoDir = makeTempDir("forge-fts-repo-");
@@ -565,6 +625,47 @@ test("index normalizes text and tags in both versions", async () => {
       hits: [{ number: 1 }],
     });
 }, 30000);
+test("porter and tag matches serve the matching version only within its scope and expiry", async () => {
+  const dir = makeTempDir();
+  const dbPath = seedStore(dir, {
+    notes: [
+      {
+        number: 1,
+        text: "running marathon",
+        tags: ["granite"],
+        proposalText: "pending zircon",
+        proposalTags: ["cobalt"],
+      },
+    ],
+  });
+  const db = new Database(dbPath);
+  db.exec(
+    "UPDATE state_records SET body=json_set(body,'$.value.scope','alpha','$.value.proposal.scope','beta','$.value.versionApproval.by','owner','$.value.versionApproval.quote','approved','$.value.versionApproval.at','2026-01-01T00:00:00Z')",
+  );
+  db.close();
+  for (const term of ["run", "granite"])
+    expect(await searchStore(dbPath, term)).toMatchObject({
+      hits: [{ snippet: { text: "running marathon" }, trust: "owner" }],
+    });
+  expect(await searchStore(dbPath, "zircon", { scope: "alpha" })).toMatchObject(
+    { hits: [] },
+  );
+  expect(await searchStore(dbPath, "cobalt", { scope: "beta" })).toMatchObject({
+    hits: [
+      {
+        snippet: { text: "pending zircon" },
+        trust: "unreviewed",
+        scope: "beta",
+      },
+    ],
+  });
+  const edit = new Database(dbPath);
+  edit.exec(
+    "UPDATE state_records SET body=json_set(body,'$.value.proposal.validTo','2000-01-01T00:00:00Z')",
+  );
+  edit.close();
+  expect(await searchStore(dbPath, "zircon")).toMatchObject({ hits: [] });
+}, 30000);
 test("unrelated namespace events keep the index current", async () => {
   const dir = makeTempDir();
   const docs = [{ number: 1, text: "marble", tags: ["fact"] }];
@@ -608,4 +709,12 @@ test("a second reader never sweeps an active rebuild", async () => {
   expect(await reader.query("device", { terms: ["marble"] })).toMatchObject({
     hits: [{ number: 1 }],
   });
+}, 30000);
+test("hash prefixes split like query tokens and keep C# intact", async () => {
+  const dir = makeTempDir();
+  const path = seedStore(dir, {
+    notes: [{ number: 1, text: "#marble C#", tags: ["#granite"] }],
+  });
+  for (const query of ["marble", "granite", "C#"])
+    expect(await searchStore(path, query)).toMatchObject({ matched: 1 });
 }, 30000);

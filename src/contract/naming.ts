@@ -21,6 +21,7 @@ export const CORE_NOUNS: readonly string[] = [
   "doctor",
   "host",
   "laws",
+  "project",
   "skills",
   "state",
   "store",

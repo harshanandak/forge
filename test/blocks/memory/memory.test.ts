@@ -1,4 +1,13 @@
-import { existsSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { Database } from "bun:sqlite";
+import { baseline } from "../../../src/core/state/migrations.ts";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { createAssembly } from "../../../src/assembly/index.ts";
@@ -680,3 +689,33 @@ test("an edit is a partial update: omitted metadata is kept, and clearing is exp
   expect(await found({ scope: "repo:forge" })).toBe(0);
   expect(await found({})).toBe(1);
 }, 60_000);
+
+test("diff and blame preserve an older device store and its permissions", async () => {
+  const { h, agent } = await open();
+  mkdirSync(h.deviceRoot, { recursive: true, mode: 0o700 });
+  const path = join(h.deviceRoot, "records.sqlite");
+  const db = new Database(path);
+  try {
+    db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
+    for (const sql of baseline.statements) db.exec(sql);
+    db.run("INSERT INTO state_migrations VALUES(?)", [baseline.id]);
+  } finally {
+    db.close();
+  }
+  chmodSync(path, 0o600);
+  const snapshot = () => ({
+    files: readdirSync(h.deviceRoot).sort(),
+    mode: statSync(path).mode,
+    directoryMode: statSync(h.deviceRoot).mode,
+    bytes: readFileSync(path),
+  });
+  const before = snapshot();
+  expect(
+    done(await h.call("memory.diff", { id: "device/note-1" }, agent)),
+  ).toMatchObject({ status: "not_found" });
+  expect(snapshot()).toEqual(before);
+  expect(
+    done(await h.call("memory.blame", { scope: "alpha" }, agent)),
+  ).toMatchObject({ entries: [] });
+  expect(snapshot()).toEqual(before);
+}, 30000);

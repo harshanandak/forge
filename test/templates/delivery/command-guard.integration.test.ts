@@ -81,6 +81,23 @@ const refused: [string, string[]][] = [
   [
     "secret-variable",
     [
+      ...["SESSION_COOKIE", "DATABASE_URL", "CONNECTION_STRING"].flatMap(
+        (key) => [
+          `printenv ${key}`,
+          `declare -p ${key}`,
+          `echo $${key}`,
+          `printf %s "$${key}"`,
+          `cat <<EOF\n$${key}\nEOF\n`,
+        ],
+      ),
+      "xargs printenv API_TOKEN",
+      ...[
+        ...["-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"],
+        ...["--arg-file", "--delimiter", "--max-args", "--max-chars"],
+        ...["--max-procs", "--process-slot-var"],
+      ].map((option) => `xargs ${option} 1 printenv API_TOKEN`),
+      "xargs --arg-file names --max-procs 2 printenv API_TOKEN",
+      "echo ${OTHER+$API_TOKEN}",
       "printenv GITHUB_TOKEN",
       "echo $OPENAI_API_KEY",
       'printf %s "${DB_PASSWORD}"',
@@ -163,6 +180,13 @@ const refused: [string, string[]][] = [
   ],
 ];
 const allowed = [
+  "echo $COOKIE_BANNER",
+  "echo ${DEMO_SESSION_COOKIE+present}",
+  "printenv COOKIE_DOMAIN",
+  'client --url "$DATABASE_URL"',
+  "time ls",
+  "sudo ls",
+  "xargs ls",
   "git status",
   "bun test",
   "env FOO=1 bun test",
@@ -605,7 +629,7 @@ const inputs = ["claude", "codex"]
     JSON.stringify({ tool_name: "Read", tool_input: { file_path: ".env" } }),
   ]);
 beforeAll(() => {
-  expect(inputs).toHaveLength(1201 + 2 * Number(process.platform === "win32"));
+  expect(inputs).toHaveLength(1285 + 2 * Number(process.platform === "win32"));
   const helper = pathToFileURL(join(repo, "test/script-fixture.ts")).href;
   const batch = run(JSON.stringify(inputs), node, [
     "--input-type=module",
@@ -673,7 +697,7 @@ for (const harness of ["claude", "codex"]) {
         expect(result.stderr).not.toMatch(
           /GITHUB_TOKEN|OPENAI_API_KEY|DB_PASSWORD|APP_CRED|KEYBOARD|mixedSecret|api_passwd/,
         );
-      });
+      }, 30_000);
     }
   for (const command of allowed)
     test(`${harness} allows ${command}`, () => {
@@ -683,7 +707,7 @@ for (const harness of ["claude", "codex"]) {
         "",
         "",
       ]);
-    });
+    }, 30_000);
   test(`${harness} refuses unsupported Bash payloads`, () => {
     for (const command of [42, null, {}, undefined]) {
       const result = run(payload(harness, command));

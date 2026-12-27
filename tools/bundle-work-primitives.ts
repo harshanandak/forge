@@ -78,6 +78,18 @@ if (import.meta.main) {
       specifier: "../../contract/snapshot-rev",
     },
     {
+      block: "memory",
+      entry: "index.cjs",
+      module: "blocks/memory/history.ts",
+      specifier: "./history",
+    },
+    {
+      block: "memory",
+      entry: "index.cjs",
+      module: "blocks/memory/validity.ts",
+      specifier: "./validity",
+    },
+    {
       block: "report",
       entry: "entry.cjs",
       module: "blocks/report/store.ts",
