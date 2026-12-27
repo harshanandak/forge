@@ -110,7 +110,7 @@ function pack(folder: string, args: readonly string[]): Packed {
 function importProblems(entry: string, source: string): string[] {
   const marked = entryScanner
     .transformSync(source)
-    .replace(/(?<![\w$.])import(?=\s*\()/g, IMPORT_TEXT);
+    .replace(/(?<![\w$.])import\b(?=\s*\()/g, IMPORT_TEXT);
   const code = entryScanner.transformSync(marked);
   const named = entryScanner.scan(source).imports.map(({ path }) => path);
   const loaded = [
