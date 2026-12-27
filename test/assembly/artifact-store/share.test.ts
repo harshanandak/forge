@@ -206,28 +206,93 @@ function stoppable(stop: "cancel" | "deadline") {
     scope: { signal: cancel.signal, deadline: 1, deadlineNow: () => now },
   };
 }
+function stopWhileAcquiring(stopped: ReturnType<typeof stoppable>) {
+  const acquire: typeof state.acquire = async (write, signal) => {
+    const lease = await state.acquire(write, signal);
+    stopped.now();
+    return lease;
+  };
+  return service({ state: { acquire } }, stopped.scope);
+}
 async function expectGoneAndNotSharedWhenStoredAgain() {
   expect(await store().stat(key)).toBeUndefined();
   await store().put(key, bytes, { expectedDigest: of, maxBytes: 100 });
   expect(await service().offers()).toEqual([]);
 }
 
+test("a deadline during the byte read leaves no offer before the abort timer fires", async () => {
+  const stopped = stoppable("deadline");
+  const pending = service({}, stopped.scope).offer(key, of, ["phone"]);
+  stopped.now();
+  const result = await failure(pending);
+  expect(stopped.scope.signal.aborted).toBe(false);
+  expect(await service().offers()).toEqual([]);
+  expect(result).toMatchObject({ code: stopped.code });
+}, 20_000);
+
+for (const action of ["offer", "withdraw"] as const) {
+  const change = (block: ArtifactStoreService) =>
+    action === "offer" ? block.offer(key, of, ["phone"]) : block.withdraw(of);
+
+  test(`a deadline waiting for device records prevents ${action} before the abort timer fires`, async () => {
+    const original = await service().offer(key, of, ["laptop"]);
+    const stopped = stoppable("deadline");
+    const result = await failure(change(stopWhileAcquiring(stopped)));
+    expect(stopped.scope.signal.aborted).toBe(false);
+    expect(await service().offers()).toEqual([original]);
+    expect(result).toMatchObject({ code: stopped.code });
+  }, 20_000);
+
+  test(`a deadline on a revision retry prevents ${action} from overwriting another writer`, async () => {
+    const original = await service().offer(key, of, ["laptop"]);
+    const stopped = stoppable("deadline");
+    const raced = spyOn(StateOwner.prototype, "get");
+    raced.mockImplementationOnce(function (this: StateOwner, ...args) {
+      const row = this.list(...args)[0]!;
+      const actor = { kind: "agent", id: "other" } as const;
+      this.put(...args, row.value, actor, { expectRevision: row.revision });
+      return row;
+    });
+    raced.mockImplementationOnce(function (this: StateOwner, ...args) {
+      stopped.now();
+      return this.list(...args)[0]!;
+    });
+    try {
+      const result = await failure(change(service({}, stopped.scope)));
+      expect(stopped.scope.signal.aborted).toBe(false);
+      expect(await service().offers()).toEqual([original]);
+      expect(result).toMatchObject({ code: stopped.code });
+    } finally {
+      raced.mockRestore();
+    }
+  }, 20_000);
+}
+
+test("a deadline entering the write transaction keeps both devices on a partial withdrawal", async () => {
+  const original = await service().offer(key, of, ["laptop", "phone"]);
+  const stopped = stoppable("deadline");
+  const put = Reflect.get(StateOwner.prototype, "put");
+  const write = spyOn(StateOwner.prototype, "put");
+  write.mockImplementationOnce(function (this: StateOwner, ...args) {
+    stopped.now();
+    return put.apply(this, args);
+  });
+  try {
+    const block = service({}, stopped.scope);
+    const result = await failure(block.withdraw(of, "phone"));
+    expect(stopped.scope.signal.aborted).toBe(false);
+    expect(await service().offers()).toEqual([original]);
+    expect(result).toMatchObject({ code: stopped.code });
+  } finally {
+    write.mockRestore();
+  }
+}, 20_000);
+
 for (const stop of ["cancel", "deadline"] as const) {
   test(`a ${stop} before the offers are withdrawn keeps the file and its offers`, async () => {
     await savedOffer();
     const stopped = stoppable(stop);
-    const block = service(
-      {
-        state: {
-          async acquire(write, signal) {
-            const lease = await state.acquire(write, signal);
-            stopped.now();
-            return lease;
-          },
-        },
-      },
-      stopped.scope,
-    );
+    const block = stopWhileAcquiring(stopped);
     expect(await failure(block.delete(key))).toMatchObject({
       code: stopped.code,
     });

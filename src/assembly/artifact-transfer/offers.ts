@@ -30,7 +30,11 @@ export interface BlockOffers {
   list(): Promise<readonly ArtifactOffer[]>;
 }
 export interface ArtifactOffers {
-  forBlock(owner: Owner, signal: AbortSignal): BlockOffers;
+  forBlock(
+    owner: Owner,
+    signal: AbortSignal,
+    checkActive?: () => void,
+  ): BlockOffers;
   readonly lookup: OfferLookup;
 }
 
@@ -69,18 +73,23 @@ export function createArtifactOffers(
     saved: Records,
     owner: Owner,
     digest: string,
+    checkActive: (() => void) | undefined,
     next: (now?: ArtifactOffer) => T,
   ): T {
     const records = recordsOf(owner);
+    const guard = () => {
+      checkActive?.();
+      return true;
+    };
     for (let attempt = 1; ; attempt++) {
       const row = saved.get(records, digest);
       const value = next(row?.value as ArtifactOffer | undefined);
-      const expectRevision = row?.revision ?? 0;
+      if (!value) return value;
+      const options = { expectRevision: row?.revision ?? 0, guard };
+      checkActive?.();
       try {
-        if (value === "delete")
-          saved.delete(records, digest, ACTOR, { expectRevision });
-        else if (value)
-          saved.put(records, digest, value, ACTOR, { expectRevision });
+        if (value === "delete") saved.delete(records, digest, ACTOR, options);
+        else saved.put(records, digest, value, ACTOR, options);
         return value;
       } catch (error) {
         const raced =
@@ -111,7 +120,7 @@ export function createArtifactOffers(
         (offer) => offer.key === key,
       ))
         if (
-          change(saved, owner, digest, (now) => {
+          change(saved, owner, digest, undefined, (now) => {
             if (now?.key !== key) return undefined;
             beforeChange?.();
             return "delete";
@@ -121,7 +130,7 @@ export function createArtifactOffers(
       return withdrew;
     };
   return {
-    forBlock: (owner, signal) => ({
+    forBlock: (owner, signal, checkActive) => ({
       async offer(digest, key, devices) {
         if (devices.length === 0 || devices.some((id) => !id.trim()))
           refuse(
@@ -135,9 +144,10 @@ export function createArtifactOffers(
         };
         const store = storeOf(owner);
         const { size } = await store.get(key, options).catch(unreadable);
+        checkActive?.();
         const { namespace, project } = owner;
         return await hold(signal, async (saved) => {
-          const offer = change(saved, owner, digest, (now) => {
+          const offer = change(saved, owner, digest, checkActive, (now) => {
             const all = [...new Set([...(now?.devices ?? []), ...devices])];
             if (all.length > MAX_DEVICES)
               refuse(
@@ -156,7 +166,7 @@ export function createArtifactOffers(
       },
       async withdraw(digest, device) {
         const done = await hold(signal, (saved) =>
-          change(saved, owner, digest, (now) => {
+          change(saved, owner, digest, checkActive, (now) => {
             if (!now) return undefined;
             if (device === undefined) return "delete";
             const devices = now.devices.filter((id) => id !== device);

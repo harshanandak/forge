@@ -209,7 +209,9 @@ export function createArtifactStoreService(
   ): Promise<T> => {
     const offers = deviceArtifactOffers(deviceRoot, owner.state);
     try {
-      return await use(offers.forBlock(allow(effect), scope.signal));
+      return await use(
+        offers.forBlock(allow(effect), scope.signal, checkActive),
+      );
     } catch (error) {
       if (!changed()) checkActive();
       throw error;
