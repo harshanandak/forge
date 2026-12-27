@@ -173,6 +173,7 @@ export function createDeviceFiles(
     file(path: string): void;
   },
   folder: DeviceFilesDirectory = "accounts",
+  processStartTime?: (pid: number) => string | undefined,
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
@@ -488,7 +489,7 @@ export function createDeviceFiles(
     lock() {
       if (!strict) {
         ready(true);
-        return lockDirectory(join(root, "lock"));
+        return lockDirectory(join(root, "lock"), processStartTime);
       }
       // A held lock stays INPUT_CONFLICT; any other failure to take or free it is an integrity refusal.
       const held = guarded(() => {

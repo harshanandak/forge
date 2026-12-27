@@ -719,6 +719,8 @@ export function createAssemblyProviders(
               },
             }
           : undefined,
+        "accounts",
+        processStartTime,
       );
       const requireEffect = (effect: string) => {
         active(scope);

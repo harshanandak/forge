@@ -329,7 +329,10 @@ export function checkLockHost(
     );
   }
 }
-export function lockDirectory(target: string): CloneFileLock {
+export function lockDirectory(
+  target: string,
+  startTime?: (pid: number) => string | undefined,
+): CloneFileLock {
   const pending =
     markerCleanupHosts.get(hostMarkerScheduler) ??
     new MarkerCleanup(hostMarkerScheduler);
@@ -341,7 +344,7 @@ export function lockDirectory(target: string): CloneFileLock {
       target,
       pending,
       free,
-      undefined,
+      startTime,
       undefined,
       lockHostIdentity(),
     );
