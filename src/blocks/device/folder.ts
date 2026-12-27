@@ -141,7 +141,12 @@ export async function chosen(
     return;
   const opened = await open(device, path);
   if (!opened) return;
-  if (opened.directory === record.directory)
+  const latest = stored(device.files);
+  if (
+    opened.directory === record.directory &&
+    JSON.stringify(latest) === JSON.stringify(record) &&
+    current(record.chosenAt, record.uptimeMs, device)
+  )
     return { path, folderId, folder: opened.folder };
   await opened.folder.close();
 }
