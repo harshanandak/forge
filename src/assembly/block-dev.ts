@@ -8,6 +8,7 @@ import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
   captureInstalledBlock,
+  codeFile,
   type CapturedBlock,
 } from "../core/catalog/index.ts";
 import { refuse } from "../core/trust/index.ts";
@@ -115,8 +116,8 @@ async function runOperation(
   const timeoutMs = declaration.timeoutMs ?? 5000;
   try {
     const raw = await opened.handle.value.run({
-      source: captured.text(captured.manifest.entry),
-      filename: captured.manifest.entry,
+      source: captured.text(codeFile(captured.manifest)),
+      filename: codeFile(captured.manifest),
       operation: op,
       args: {
         input,

@@ -94,6 +94,25 @@ export async function endProcessGroup(
   return state === "present" || state === "gone";
 }
 
+const LEFT_BEHIND_GRACE_MS = 500;
+
+export async function lingers(alive: () => boolean): Promise<boolean> {
+  const until = performance.now() + LEFT_BEHIND_GRACE_MS;
+  while (alive()) {
+    if (performance.now() >= until) return true;
+    await sleep(10);
+  }
+  return false;
+}
+
+export function groupLingers(pid: number): Promise<boolean> {
+  return lingers(
+    () =>
+      signalGroup((target, kind) => process.kill(target, kind), pid, 0) ===
+      "present",
+  );
+}
+
 /** Only ESRCH proves the group is gone; EPERM is a refusal, any other error a failure. */
 function signalGroup(
   kill: Kill,
@@ -214,7 +233,11 @@ export function runProcessTree(
     const child = spawn(plan.file, [...plan.args], {
       cwd: options.cwd,
       env: { ...options.env },
-      stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: [
+        options.stdin === undefined && !options.converse ? "ignore" : "pipe",
+        "pipe",
+        "pipe",
+      ],
       detached: true,
       shell: false,
     });
@@ -241,6 +264,14 @@ export function runProcessTree(
     if (options.stdin !== undefined) {
       child.stdin?.on("error", () => undefined);
       child.stdin?.end(options.stdin);
+    }
+    if (options.converse && child.stdin) {
+      const { stdin } = child;
+      stdin.on("error", () => undefined);
+      options.converse({
+        write: (text) => void stdin.write(text),
+        end: () => void stdin.end(),
+      });
     }
     const exited = new Promise<void>((resolve) =>
       child.once("exit", (code, signal) => {
@@ -270,6 +301,11 @@ export function runProcessTree(
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", cancel);
       const pid = child.pid;
+      const leftBehind =
+        options.converse &&
+        !interrupt &&
+        pid !== undefined &&
+        (await groupLingers(pid));
       const confirmed =
         pid === undefined ||
         (await endProcessGroup(
@@ -324,6 +360,7 @@ export function runProcessTree(
           stoppedPids: pid === undefined ? [] : [pid],
           ...(pid === undefined ? {} : { groupId: pid }),
           confirmed: true,
+          ...(options.converse ? { leftBehind: leftBehind === true } : {}),
           pidSnapshotComplete: false,
           supervisorResidentBytes: 0,
         },
