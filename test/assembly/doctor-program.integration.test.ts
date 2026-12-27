@@ -1,0 +1,178 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  findForge,
+  forgeVersion,
+  POSIX_SEARCH,
+  WINDOWS_SEARCH,
+} from "../../src/assembly/doctor-program.ts";
+import { buildIdentity } from "../../src/version.ts";
+
+setDefaultTimeout(20_000);
+const identity = JSON.stringify({ ...buildIdentity, version: "0.0.18" });
+const opened: string[] = [];
+afterEach(() => {
+  for (const dir of opened.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+function machine() {
+  const dir = mkdtempSync(join(tmpdir(), "forge-program-"));
+  opened.push(dir);
+  const home = join(dir, "home of one");
+  const bin = join(dir, "bin");
+  const ran = join(dir, "ran");
+  mkdirSync(home);
+  mkdirSync(bin);
+  const install = (path: string, answer: string, needs = "") => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      `#!/bin/sh\necho "$0 $*" >> '${ran}'\n${needs}\necho '${answer}'\n`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  };
+  const run = (command: string) => {
+    const result = spawnSync("/bin/sh", ["-c", command], {
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    return Promise.resolve({ exitCode: result.status, stdout: result.stdout });
+  };
+  return { home, bin, ran, install, run };
+}
+
+test("this package's own version answer is recognised, and other programs' answers are not", () => {
+  expect(forgeVersion(JSON.stringify(buildIdentity))).toBe(
+    buildIdentity.version,
+  );
+  for (const answer of [
+    "0.0.18",
+    '"0.0.18"',
+    '{"version":"3.1.0"}',
+    '{"version":"3.1.0","commit":null}',
+    '{"version":"3.1.0","dirty":false}',
+    '{"version":"1.0.0\\u001b[2J","commit":null,"dirty":false}',
+    "Unknown option --json",
+    "null",
+    "",
+  ])
+    expect(forgeVersion(answer)).toBeUndefined();
+});
+
+test.skipIf(process.platform === "win32")(
+  "the new program is used when both are installed side by side, and the old one never starts",
+  async () => {
+    const m = machine();
+    const old = m.install(join(m.bin, "forge"), "3.1.0");
+    const next = m.install(join(m.bin, "forge-next"), identity);
+    const found = await findForge(m.run);
+    expect(found).toMatchObject({
+      kind: "found",
+      path: next,
+      version: "0.0.18",
+    });
+    if (found.kind !== "found") throw new Error("expected a program");
+    await m.run(found.doctor);
+    const ran = await Bun.file(m.ran).text();
+    expect(ran).toBe(`${next} --version --json\n${next} doctor --json\n`);
+    expect(ran).not.toContain(`${old} `);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "an old program alone is named, asked only for its version and never told to run doctor",
+  async () => {
+    const m = machine();
+    const old = m.install(join(m.bin, "forge"), "3.1.0");
+    const found = await findForge(m.run);
+    expect(found.kind).toBe("missing");
+    expect(JSON.stringify(found)).toContain(old);
+    expect(await Bun.file(m.ran).text()).toBe(`${old} --version --json\n`);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a program outside the short SSH path is found, with the helper that npm keeps beside it",
+  async () => {
+    const m = machine();
+    const folder = join(m.home, ".nvm/versions/node/v24.18.0/bin");
+    m.install(join(folder, "beside"), "");
+    const path = m.install(
+      join(folder, "forge"),
+      identity,
+      "beside >/dev/null || exit 9",
+    );
+    expect(await findForge(m.run)).toMatchObject({ kind: "found", path });
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a machine with neither program runs nothing",
+  async () => {
+    const m = machine();
+    const found = await findForge(m.run);
+    expect(JSON.stringify(found)).toContain("Install @southbrick/forge");
+    expect(existsSync(m.ran)).toBe(false);
+  },
+);
+
+function scripted(answers: Record<string, string>, system = 1) {
+  const commands: string[] = [];
+  const run = (command: string) => {
+    commands.push(command);
+    const stdout = answers[command];
+    return Promise.resolve({
+      exitCode: stdout === undefined ? system : 0,
+      stdout: stdout ?? "",
+    });
+  };
+  return { commands, run };
+}
+
+test("on Windows the npm launcher runs by name and its path comes from where.exe", async () => {
+  const path = "C:\\Users\\Ann Lee\\AppData\\Roaming\\npm\\forge-next.cmd";
+  const { commands, run } = scripted({
+    [WINDOWS_SEARCH]: `C:\\old\\forge.cmd\r\n${path}\r\n`,
+    "forge-next.cmd --version --json": identity,
+    "forge.cmd --version --json": "3.1.0",
+  });
+  expect(await findForge(run)).toEqual({
+    kind: "found",
+    path,
+    version: "0.0.18",
+    doctor: "forge-next.cmd doctor --json",
+  });
+  expect(commands).toEqual([
+    "uname -s",
+    "where.exe forge-next.cmd forge.cmd",
+    "forge-next.cmd --version --json",
+  ]);
+});
+
+test("a machine that cannot be reached is not searched", async () => {
+  const { commands, run } = scripted({}, 255);
+  expect(JSON.stringify(await findForge(run))).toContain("Could not connect");
+  expect(commands).toEqual(["uname -s"]);
+});
+
+test("a listed path that could carry another command is never run", async () => {
+  const { commands, run } = scripted({
+    "uname -s": "Linux",
+    [POSIX_SEARCH]:
+      "/tmp/x'; touch y; '/forge\n/tmp/\u001b[2J/forge\nforge\n/bin/other\n",
+  });
+  expect((await findForge(run)).kind).toBe("missing");
+  expect(commands).toEqual(["uname -s", POSIX_SEARCH]);
+});
