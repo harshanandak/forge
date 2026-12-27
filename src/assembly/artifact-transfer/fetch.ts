@@ -1,0 +1,122 @@
+import { randomUUID } from "node:crypto";
+import { digest as digestOf, refuse } from "../../core/trust/index.ts";
+import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
+import {
+  ARTIFACT_BYTES,
+  readReply,
+  readRequest,
+  REFUSALS,
+  writeRequest,
+  type ArtifactRequest,
+} from "./format.ts";
+
+const DOWNLOAD_MS = 120_000;
+
+interface Inspected {
+  readonly scanned: boolean;
+  readonly personalData: boolean;
+}
+export interface ArtifactFetch extends ArtifactRequest {
+  readonly exchange: (
+    request: Uint8Array,
+    signal: AbortSignal,
+  ) => Promise<Uint8Array>;
+  readonly store: Pick<ArtifactStore, "put" | "delete">;
+  readonly refuseSecrets: (
+    bytes: Uint8Array,
+    checkActive: () => void,
+  ) => Promise<Inspected>;
+  readonly timeoutMs?: number;
+}
+export interface FetchedArtifact extends Inspected {
+  readonly key: string;
+  readonly digest: string;
+  readonly size: number;
+}
+
+const fail = (code: string, what: string): never =>
+  refuse(code, `${what} Nothing was stored.`);
+
+async function download(asked: ArtifactFetch, signal: AbortSignal) {
+  const pieces: Uint8Array[] = [];
+  let at = 0;
+  for (;;) {
+    const bytes = await asked
+      .exchange(writeRequest(asked, at), signal)
+      .catch(() =>
+        fail(
+          "UNAVAILABLE",
+          at === 0
+            ? "The other device did not answer. It may be offline."
+            : "The connection to the other device was lost during the download.",
+        ),
+      );
+    const reply =
+      readReply(bytes) ??
+      fail(
+        "VERIFY_FAILED",
+        "The other device sent an answer Forge cannot read.",
+      );
+    if (reply.refused)
+      return fail("UNAVAILABLE", `The other device ${REFUSALS[reply.refused]}`);
+    const { digest, size, piece } = reply;
+    if (size > ARTIFACT_BYTES)
+      fail("LIMIT_EXCEEDED", `The other device ${REFUSALS["too-large"]}`);
+    if (digest !== asked.digest)
+      fail("VERIFY_FAILED", "The other device sent a different artifact.");
+    at += piece.length;
+    if (at > size)
+      fail(
+        "VERIFY_FAILED",
+        "The other device sent more bytes than it announced.",
+      );
+    if (piece.length === 0 && at < size)
+      fail("VERIFY_FAILED", "The other device stopped sending partway.");
+    pieces.push(piece);
+    if (at < size) continue;
+    const body = Buffer.concat(pieces);
+    if (digestOf(body) !== asked.digest)
+      fail("VERIFY_FAILED", "The bytes received do not match their digest.");
+    return body;
+  }
+}
+
+export async function fetchArtifact(
+  asked: ArtifactFetch,
+  signal: AbortSignal,
+): Promise<FetchedArtifact> {
+  if (!readRequest(writeRequest(asked, 0)))
+    refuse(
+      "INPUT_INVALID",
+      "A download needs a block namespace, a project id and a sha256 digest",
+    );
+  const { store, digest, timeoutMs = DOWNLOAD_MS } = asked;
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  const key = randomUUID();
+  try {
+    const body = await download(asked, limit);
+    const inspected = await asked.refuseSecrets(body, () =>
+      limit.throwIfAborted(),
+    );
+    const options = {
+      expectedDigest: digest,
+      maxBytes: ARTIFACT_BYTES,
+      signal: limit,
+    };
+    const { size } = await store
+      .put(key, body, options)
+      .catch(async (error) => {
+        await store.delete(key).catch(() => false);
+        throw error;
+      });
+    return { key, digest, size, ...inspected };
+  } catch (error) {
+    if (signal.aborted)
+      fail("INVOCATION_CANCELLED", "The download was cancelled.");
+    if (limit.aborted)
+      fail("INVOCATION_TIMEOUT", "The download took too long.");
+    if (error instanceof BlobError)
+      fail("UNAVAILABLE", "This device could not store the artifact.");
+    throw error;
+  }
+}
