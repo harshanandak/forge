@@ -2375,7 +2375,13 @@ async function assemble(
     }
     return result;
   }
-  function deviceHold(call: CallScope, show: ShowResult, required: boolean) {
+  const deviceRemote = new Set([
+    "cloud.remote-hold",
+    "cloud.remote-provision",
+    "cloud.remote-revoke",
+  ]);
+  const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
+  function deviceRemotes(call: CallScope, show: ShowResult, required: boolean) {
     const source = { builtin: "forge/cloud" };
     const isolated = {
       ...show,
@@ -2384,13 +2390,10 @@ async function assemble(
       effective: { blocks: { cloud: { source } } },
     };
     const cloud = buildSnapshot(call, false, false, isolated, "configured");
-    if (
-      required &&
-      !cloud.candidates.some(({ op }) => op === "cloud.remote-hold")
-    )
+    if (required && !cloud.candidates.some(({ op }) => deviceRemote.has(op)))
       refuse(
         "PROVIDER_MISSING",
-        "Remote hold requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
+        "Remote administration requires the shipped forge/cloud block, which could not be loaded. Reinstall Forge.",
       );
     return cloud;
   }
@@ -2710,20 +2713,24 @@ async function assemble(
       }
       const current = snapshot(call, true);
       const candidates = [...current.candidates];
-      if (
-        !candidates.some(
-          (entry) =>
-            entry.op === "cloud.remote-hold" ||
-            cliOperation(entry) === "remote.hold",
-        ) &&
-        !current.fallback
-      ) {
-        const required = requestedOp === "remote.hold";
-        const cloud = deviceHold(call, current.show, required);
-        const hold = cloud.candidates.find(
-          ({ op }) => op === "cloud.remote-hold",
+      if (!current.fallback) {
+        const missing = [...deviceRemote].filter(
+          (op) =>
+            !candidates.some(
+              (entry) =>
+                entry.op === op || cliOperation(entry) === remoteCli(op),
+            ),
         );
-        if (hold) candidates.push(hold);
+        if (missing.length) {
+          const cloud = deviceRemotes(
+            call,
+            current.show,
+            missing.some((op) => requestedOp === remoteCli(op)),
+          );
+          candidates.push(
+            ...cloud.candidates.filter((entry) => missing.includes(entry.op)),
+          );
+        }
       }
       if (
         call.warnings.some(
@@ -3890,16 +3897,16 @@ async function assemble(
           !current.show.configured &&
           request.op.startsWith("cloud.")
         ) {
-          if (request.op !== "cloud.remote-hold")
+          if (!deviceRemote.has(request.op))
             refuse("INPUT_INVALID", "This operation requires a Forge project.");
         }
         if (
           !mcp &&
-          request.op === "cloud.remote-hold" &&
+          deviceRemote.has(request.op) &&
           !current.fallback &&
           !current.candidates.some(({ op }) => op === request.op)
         ) {
-          current = deviceHold(call, current.show, true);
+          current = deviceRemotes(call, current.show, true);
         }
         let target = current.candidates.find(
           (candidate) => candidate.op === request.op,

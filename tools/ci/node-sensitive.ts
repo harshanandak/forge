@@ -169,6 +169,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for project init coverage.",
   "test/assembly/read-modules.integration.test.ts":
     "Launches selected Node for read modules coverage.",
+  "test/assembly/remote-admin.integration.test.ts":
+    "Runs the built remote admin commands against a loopback server.",
   "test/assembly/remote-hold.integration.test.ts":
     "Launches selected Node to run the built remote hold command outside a checkout.",
   "test/assembly/remote-ssh.integration.test.ts":
