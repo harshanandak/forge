@@ -198,3 +198,46 @@ test("a dry run neither burns a valid relayed approval nor writes a request", as
     await trust.close();
   }
 }, 30_000);
+
+import { requireSignature } from "../fixtures/require-signature.ts";
+
+test("signed memory and decision approvals keep a signed audit reference", async () => {
+  h = await openHarness(["memory"], {
+    "memory.decisions": { idPattern: "ADR-NNN" },
+  });
+  const sign = requireSignature(h.deviceRoot, h.root);
+  const note = done(
+    await h.call("memory.add", {
+      level: "device",
+      text: "Remember the owner",
+      scope: "general",
+    }),
+  ) as { id: string };
+  done(
+    await h.call("decision.propose", {
+      title: "Signed decision",
+      text: "Adopt this",
+    }),
+  );
+  const mcp = createMcpHandlers(h.assembly.catalog, {}, localCall(h.assembly));
+  for (const [op, id] of [
+    ["memory_forget", note.id],
+    ["decision_adopt", "ADR-001"],
+  ] as const) {
+    const first = await mcp.callTool(op, {
+      id,
+      approval: { by: "owner", quote: "asking" },
+    });
+    if (!first) throw Error(op);
+    const approval = await sign(first);
+    expect(await mcp.callTool(op, { id, approval })).toMatchObject({
+      ok: true,
+    });
+  }
+  expect(done(await h.call("memory.show", { id: note.id }))).toMatchObject({
+    approval: {
+      by: "owner",
+      quote: { text: expect.stringContaining("Signed owner request") },
+    },
+  });
+}, 30000);
