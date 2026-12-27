@@ -74,6 +74,7 @@ function parse(text: string) {
 
 export function groupFailures(logs: Log[], main?: ReadonlySet<string>) {
   const groups = new Map<string, Group>();
+  const seen = new Set<string>();
   const unknown: Group[] = [];
   for (const { text, name, link } of logs) {
     const job = { name: short(name), link: clean(link) };
@@ -85,6 +86,9 @@ export function groupFailures(logs: Log[], main?: ReadonlySet<string>) {
         jobs: [job],
       });
     for (const key of result.names) {
+      const reference = JSON.stringify([key, name, link]);
+      if (seen.has(reference)) continue;
+      seen.add(reference);
       const status = main ? (main.has(key) ? "also on main" : "new") : "";
       const group: Group = groups.get(key) ?? { name: key, status, jobs: [] };
       group.jobs.push(job);
