@@ -5,7 +5,7 @@ import {
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
 import { createMemorySearchIndex } from "../adapters/store-sqlite/memory-fts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import {
   existsSync,
@@ -1140,7 +1140,22 @@ async function assemble(
       ...files,
       read(path, limits) {
         recordProjectPath(path);
-        return files.read(path, limits);
+        try {
+          return files.read(path, limits);
+        } catch (error) {
+          if (
+            path !== ".forge/config.yaml" ||
+            !(error instanceof Error) ||
+            !("syscall" in error) ||
+            !("code" in error)
+          )
+            throw error;
+          throw new ForgeFailure(
+            configError([
+              `${path}: cannot read configuration (${String(error.code)})`,
+            ]),
+          );
+        }
       },
       list(directory, limits) {
         recordProjectPath(directory);
@@ -1543,7 +1558,7 @@ async function assemble(
     if (excluded !== undefined || (!show.valid && show.excluded.length === 0))
       refuse(
         "INPUT_INVALID",
-        (excluded?.problems ?? show.problems).join("\n"),
+        configError(excluded?.problems ?? show.problems).message,
         repair,
       );
     return show;
@@ -2419,7 +2434,7 @@ async function assemble(
       message: problems
         .map((problem) =>
           problem.startsWith(".forge/config.yaml")
-            ? `Project ${root}: ${problem}`
+            ? `Project ${basename(root)}: ${problem}`
             : problem,
         )
         .join("\n"),
