@@ -52,6 +52,7 @@ export interface DeviceTokenIssuer {
     project?: string,
   ): Promise<DeviceIdentity>;
   wellFormed(presented: string): boolean;
+  checkFormat?(db: SqlDatabase): void;
 }
 
 export const ensureTokenTable = (db: SqlDatabase): void => {

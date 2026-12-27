@@ -4,6 +4,7 @@ import {
 } from "node:crypto";
 import {
   checkStoredFormat,
+  type ReadableStorage,
   stampFormat,
   WORKER_FORMAT_VERSION,
 } from "./format-guard.ts";
@@ -545,7 +546,7 @@ export function serveStorageFor(db: SqlDatabase): DurableStorage {
   return storageState(db).storage;
 }
 
-export function checkServeFormat(storage: DurableStorage, version?: number) {
+export function checkServeFormat(storage: ReadableStorage, version?: number) {
   const format = checkStoredFormat(storage, version);
   if (!format.ok)
     throw new ForgeFailure({
@@ -1170,6 +1171,15 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         );
       }
       return { id };
+    },
+    checkFormat(db) {
+      checkServeFormat({
+        sql: {
+          exec: (sql, ...bindings) => ({
+            toArray: () => eagerExec(db, sql, bindings),
+          }),
+        },
+      });
     },
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);

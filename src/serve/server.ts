@@ -702,15 +702,23 @@ export function createServeServer(options: ServeOptions): ServeServer {
     try {
       options.projects.assertOpen();
       if (!admin && route.kind === "project") {
+        let formatFault: Error | undefined;
         const accepted = await hideStorageFault(
           async () =>
             (await options.projects.opened(route.project)) ??
-            (await options.projects.inspect(route.project, (db, seal) =>
-              checkToken(route, db, seal, presented),
-            )),
+            (await options.projects.inspect(route.project, async (db, seal) => {
+              const identity = await checkToken(route, db, seal, presented);
+              try {
+                tokens.checkFormat?.(db);
+              } catch (error) {
+                formatFault = error as Error;
+              }
+              return identity;
+            })),
         );
         if (accepted === undefined)
           throw fail("AUTH_INVALID", "Token is not valid");
+        if (formatFault !== undefined) throw formatFault;
       }
       const handle = await options.projects.open(route.project);
       knownHandles.set(route.project, handle);

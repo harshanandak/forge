@@ -25,6 +25,7 @@ export class ProjectStore {
   readonly #openReadOnly: OpenProjectReadOnly | undefined;
   readonly #dataDir: string;
   readonly #handles = new Map<string, Promise<ProjectHandle>>();
+  readonly #checks = new Set<Promise<unknown>>();
   #closing = false;
   #closePromise: Promise<void> | undefined;
 
@@ -69,6 +70,19 @@ export class ProjectStore {
   }
 
   async inspect<T>(
+    projectId: string,
+    read: (db: SqlDatabase, seal: string) => Promise<T>,
+  ): Promise<T | undefined> {
+    const check = this.#inspect(projectId, read);
+    this.#checks.add(check);
+    try {
+      return await check;
+    } finally {
+      this.#checks.delete(check);
+    }
+  }
+
+  async #inspect<T>(
     projectId: string,
     read: (db: SqlDatabase, seal: string) => Promise<T>,
   ): Promise<T | undefined> {
@@ -134,6 +148,7 @@ export class ProjectStore {
 
   async #closeAll(): Promise<void> {
     this.#closing = true;
+    await Promise.allSettled(this.#checks);
     const pending = [...this.#handles.entries()];
     const handles = await Promise.allSettled(
       pending.map(([, promise]) => promise),
