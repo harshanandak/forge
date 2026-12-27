@@ -7,6 +7,7 @@ import {
   validateLeaseRecord,
 } from "../../generated/validators.ts";
 import { redactDiagnosticPaths } from "../../contract/rooted-paths.ts";
+import { NO_DRY_RUN } from "../../contract/failure.ts";
 import type { LeaseConflict } from "../../generated/types.ts";
 import { storageDetailsOf } from "./storage-refusal.ts";
 
@@ -189,6 +190,12 @@ export function refusalDetails(
       NOTE_REFUSALS.some((shape) => shape.test(message))
     )
       details = { noteMessage: message };
+  } else if (
+    code === "UNAVAILABLE" &&
+    call.op === "memory.add" &&
+    error.message === NO_DRY_RUN
+  ) {
+    details = { noteMessage: NO_DRY_RUN };
   } else if (code === "INPUT_CONFLICT" && call.op === "issue.close") {
     const repair =
       suffix === undefined ? undefined : closeRepair(error.repair, suffix);

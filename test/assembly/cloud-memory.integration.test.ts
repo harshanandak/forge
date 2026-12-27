@@ -583,6 +583,7 @@ const sent = (m: Machine) =>
       ({ body }) =>
         JSON.parse(body) as {
           requestId: string;
+          dryRun?: boolean;
           input: Record<string, unknown>;
         },
     );
@@ -760,6 +761,192 @@ test("a timed out shared note is not sent again", async () => {
     await m.close();
   }
 });
+
+const previewCli = (m: Machine, input: object) =>
+  memoryCli(m, "add", "--input", JSON.stringify(input), "--dry-run");
+const pendingWrites = (m: Machine) =>
+  openCloudFiles(m.home).read("pending-writes.json");
+const dryFlags = (m: Machine) => sent(m).map(({ dryRun }) => dryRun);
+
+for (const [name, open] of [
+  ["Forge Cloud", cloudHost],
+  ["forge serve", serveHost],
+] as const) {
+  test(`a preview through ${name} runs the server's checks and saves nothing`, () =>
+    pair(open, async (a) => {
+      const input = { text: tier, level: "project" };
+      const preview = await previewCli(a, input);
+      expect(done(preview)).toEqual({
+        connected: true,
+        status: "preview",
+        notice:
+          "Preview only: the server accepts this note and nothing was saved. Run the command without --dry-run to save it.",
+      });
+      expect(JSON.stringify(preview)).not.toContain("note-");
+      expect(pendingWrites(a)).toBeUndefined();
+      expect((await search(a, "tier")).hits).toEqual([]);
+
+      const keyed = { ...input, intent_id: "keep-1" };
+      done(await previewCli(a, keyed));
+      const saved = done(await a.call("memory.add", keyed));
+      expect(saved).toMatchObject({ id: `${PREFIX}/note-1` });
+      const repeat = {
+        error: {
+          code: "INPUT_INVALID",
+          message: `Note ${PREFIX}/note-1 says the same thing. Nothing was saved.`,
+        },
+      };
+      expect(await previewCli(a, input)).toMatchObject(repeat);
+      expect(await previewCli(a, keyed)).toMatchObject(repeat);
+      expect(
+        await previewCli(a, { text: newTier, level: "project" }),
+      ).toMatchObject({
+        error: {
+          code: "INPUT_INVALID",
+          message: `Notes ${PREFIX}/note-1 cover the same topic. Pass coexistsWith to keep both, with a nonblank single-line reason.`,
+        },
+      });
+      expect(done(await previewCli(a, keepBoth))).toMatchObject({
+        status: "preview",
+      });
+      expect(dryFlags(a)).toEqual([
+        true,
+        true,
+        undefined,
+        true,
+        true,
+        true,
+        true,
+      ]);
+      expect((await search(a, "tier")).hits).toHaveLength(1);
+    }));
+
+  test(`${name} without note previews gets one dry run and no write`, () =>
+    pair(
+      open,
+      async (a) => {
+        expect(await previewCli(a, keepBoth)).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            retry: "never",
+            message: "This server cannot preview notes. Nothing was saved.",
+          },
+        });
+        expect(dryFlags(a)).toEqual([true]);
+        expect(pendingWrites(a)).toBeUndefined();
+        expect((await search(a, "tier")).hits).toEqual([]);
+      },
+      (fetch) => (url, init) =>
+        fetch(url, {
+          ...init,
+          ...(init.body?.includes('"dryRun":true')
+            ? { body: init.body.replace("memory.add", "memory.propose-forget") }
+            : {}),
+        }),
+    ));
+}
+
+test("a preview is never sent again without the check fields", () =>
+  lone(
+    () => Promise.resolve(refusal(MEMORY_ADD_INVALID)),
+    async (m) => {
+      expect(await previewCli(m, keepBoth)).toMatchObject({
+        error: {
+          message: "This server cannot preview notes. Nothing was saved.",
+        },
+      });
+      expect(dryFlags(m)).toEqual([true]);
+    },
+  ));
+
+test("a preview with a lost reply leaves the pending record of a real add alone", () => {
+  let drop = true;
+  return pair(
+    cloudHost,
+    async (a) => {
+      const input = { text: tier, level: "project" };
+      expect(await previewCli(a, input)).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          retry: "safe",
+          repair: "This was only a preview, so nothing was saved. Try again.",
+        },
+      });
+      expect(dryFlags(a)).toEqual([true]);
+      expect(pendingWrites(a)).toBeUndefined();
+
+      expect((await a.call("memory.add", input)).ok).toBe(false);
+      const record = pendingWrites(a);
+      expect(record).toContain(sent(a)[1]!.requestId);
+      expect((await previewCli(a, input)).ok).toBe(false);
+      drop = false;
+      expect(await previewCli(a, input)).toMatchObject({
+        error: { code: "INPUT_INVALID" },
+      });
+      expect(pendingWrites(a)).toBe(record);
+
+      const recovered = await a.call("memory.add", input);
+      expect(done(recovered)).toMatchObject({ id: `${PREFIX}/note-1` });
+      expect(recovered.warnings.map(({ code }) => code)).toContain(
+        "WRITE_RECOVERED",
+      );
+      expect(dryFlags(a)).toEqual([true, undefined, true, true, undefined]);
+      const ids = sent(a).map(({ requestId }) => requestId);
+      expect(ids[4]).toBe(ids[1]);
+      expect(new Set(ids).size).toBe(4);
+    },
+    (fetch) => async (url, init) => {
+      const reply = await fetch(url, init);
+      if (drop) throw new Error("reply lost");
+      return reply;
+    },
+  );
+});
+
+test("a timed out preview says nothing was saved", async () => {
+  const m = await machine(
+    "laptop",
+    { project: "a", fetch: () => new Promise<never>(() => undefined) },
+    fx.entry(Date.now()),
+    undefined,
+    undefined,
+    500,
+  );
+  try {
+    await m.bind();
+    const reply = await previewCli(m, keepBoth);
+    expect(reply).toMatchObject({
+      error: {
+        code: "INVOCATION_TIMEOUT",
+        repair: "This was only a preview, so nothing was saved. Try again.",
+      },
+    });
+    expect(JSON.stringify(reply)).not.toContain("outcome is unknown");
+    expect(dryFlags(m)).toEqual([true]);
+  } finally {
+    await m.close();
+  }
+});
+
+test("other memory dry runs on a connected project stay refused before any request", () =>
+  lone(never, async (m) => {
+    const id = `${PREFIX}/note-1`;
+    for (const [verb, input] of [
+      ["add", { text: "x", level: "device" }],
+      ["search", { query: "x", level: "project" }],
+      ["propose-forget", { id, source: "shared" }],
+    ] as const)
+      expect(
+        await memoryCli(m, verb, "--input", JSON.stringify(input), "--dry-run"),
+      ).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message: "this profile has no dry-run execution contract",
+        },
+      });
+    expect(m.calls).toEqual([]);
+  }));
 
 test("a device note keeps its own check on a connected project", () =>
   lone(never, async (m) => {

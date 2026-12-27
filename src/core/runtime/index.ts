@@ -6,7 +6,11 @@ import {
 import type { ClockPort } from "../../ports/clock.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
 import { bindContext } from "../../contract/context.ts";
-import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
+import {
+  ForgeFailure,
+  foregroundRequired,
+  NO_DRY_RUN,
+} from "../../contract/failure.ts";
 import { inputError, formatConfigProblem } from "../../contract/input-error.ts";
 import {
   parseUntrustedJson,
@@ -42,7 +46,7 @@ export type ServiceHandle = Handle<unknown> & {
 
 /** The one refusal of a dry run: this profile has no dry-run execution contract. */
 export function refuseDryRun(): never {
-  refuse("UNAVAILABLE", "this profile has no dry-run execution contract");
+  refuse("UNAVAILABLE", NO_DRY_RUN);
 }
 
 /** What the request checks resolved: the values `invoke` goes on to use. */

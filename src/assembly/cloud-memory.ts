@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
-import { ForgeFailure } from "../contract/failure.ts";
+import { ForgeFailure, NO_DRY_RUN } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import type {
@@ -57,6 +57,11 @@ const NOTE_FIELDS = [
   "updatedAt",
   "score",
 ];
+const UNCONFIRMED = [
+  "UNAVAILABLE",
+  "INVOCATION_CANCELLED",
+  "INVOCATION_TIMEOUT",
+];
 const MAX_REASON_LENGTH = 1000;
 const OLDER_SERVER_REFUSAL =
   "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note";
@@ -70,6 +75,12 @@ export const isOlderNoteServer = (declared: string, error: unknown): boolean =>
   error instanceof ForgeFailure &&
   error.error.code === "INPUT_INVALID" &&
   error.error.message === OLDER_SERVER_REFUSAL;
+export const NOTE_PREVIEW = {
+  connected: true,
+  status: "preview",
+  notice:
+    "Preview only: the server accepts this note and nothing was saved. Run the command without --dry-run to save it.",
+};
 const OWNER_TAGS = ["rule", "preference", "decision"];
 
 const refused = (message: string, code = "INPUT_INVALID") =>
@@ -190,6 +201,7 @@ export function memoryCall(
   config: unknown,
   { identity, project: name }: Pick<BoundProject, "identity" | "project">,
   checked = true,
+  preview = false,
 ): {
   readonly input: unknown;
   readonly emptyDecisionPage?: boolean;
@@ -344,6 +356,22 @@ export function memoryCall(
       return { connected: true, status: "added", id: added.id, note: added };
     },
     failed(error: unknown): unknown {
+      if (preview && error instanceof ForgeFailure) {
+        if (
+          error.error.message === NO_DRY_RUN ||
+          isOlderNoteServer(declared, error)
+        )
+          return refused(
+            "This server cannot preview notes. Nothing was saved.",
+            "UNAVAILABLE",
+          );
+        if (UNCONFIRMED.includes(error.error.code))
+          return new ForgeFailure({
+            ...error.error,
+            retry: "safe",
+            repair: "This was only a preview, so nothing was saved. Try again.",
+          });
+      }
       if (
         declared === "memory.add" &&
         error instanceof ForgeFailure &&
@@ -385,9 +413,7 @@ export function memoryCall(
       if (
         declared !== "memory.add" ||
         !(error instanceof ForgeFailure) ||
-        !["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(
-          error.error.code,
-        ) ||
+        !UNCONFIRMED.includes(error.error.code) ||
         error.error.repair !== undefined
       )
         return error;

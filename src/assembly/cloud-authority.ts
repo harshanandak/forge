@@ -37,6 +37,7 @@ import {
   isOlderNoteServer,
   memoryCall,
   memoryRoute,
+  NOTE_PREVIEW,
   NOTE_UNCHECKED,
   readsProjectNotes,
   type OpenLocalState,
@@ -267,7 +268,16 @@ function admitPrClose(
     );
 }
 
-/** Bound requests refuse unsupported operations, input and dry runs except stop; unbound requests stay local. */
+const servesDryRun = (
+  blockId: string | undefined,
+  declared: string | undefined,
+  input: unknown,
+) =>
+  declared === "lane.stop" ||
+  (blockId === MEMORY_BLOCK &&
+    declared === "memory.add" &&
+    memoryRoute(declared, input) === "cloud");
+
 export function admitCloud(
   deps: ProjectAuthority,
   blockId: string,
@@ -279,7 +289,7 @@ export function admitCloud(
   if (isDispatch(blockId, declared) && projectBinding(deps).kind === "unbound")
     throw noDispatchBinding();
   const route = cloudRoute(blockId, declared, input);
-  const dryRefused = dryRun === true && declared !== "lane.stop";
+  const dryRefused = dryRun === true && !servesDryRun(blockId, declared, input);
   const remote = route === "cloud" || route === "coordinator";
   const refusal = remote && !dryRefused ? unserved(declared, input) : undefined;
   if (route === "local" || (remote && !dryRefused && !refusal)) return;
@@ -349,13 +359,12 @@ export async function selectCloud(
   let flight: ReturnType<Runtime["preflight"]>;
   let accepted: InvocationRequest | undefined;
   try {
-    // Stop has a cloud dry-run contract; the local runtime has none. All other checks still run.
-    const dryStop =
+    const cloudDryRun =
       request.dryRun === true &&
-      declaredOp === "lane.stop" &&
+      servesDryRun(blockId, declaredOp, request.input) &&
       binding().kind === "bound";
     flight = runtime.preflight(
-      dryStop ? { ...request, dryRun: false } : request,
+      cloudDryRun ? { ...request, dryRun: false } : request,
       (valid) => (accepted = valid),
     );
   } catch (refused) {
@@ -393,11 +402,15 @@ export async function selectCloud(
     return { ok: true, op: request.op, status: "OK", result, warnings: [] };
   }
   if (route !== "cloud") throw route;
-  // Only stop may forward a dry run, and its original flag must reach the cloud.
-  if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
+  if (
+    request.dryRun === true &&
+    !servesDryRun(block.manifest.id, declared, request.input)
+  )
+    refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
   const isMemory = block.manifest.id === MEMORY_BLOCK;
+  const preview = isMemory && request.dryRun === true;
   if (isMemory && !block.shipped) throw notServed(declared);
   const memory = isMemory
     ? memoryCall(
@@ -406,6 +419,7 @@ export async function selectCloud(
         flight.config,
         bound,
         unchecked === undefined,
+        preview,
       )
     : undefined;
   if (memory?.emptyDecisionPage)
@@ -676,7 +690,9 @@ export async function selectCloud(
             ...(issueWrite && pending?.recovered
               ? { replayOnly: true as const }
               : {}),
-            requestId: pending?.requestId ?? request.requestId,
+            requestId: preview
+              ? randomUUID()
+              : (pending?.requestId ?? request.requestId),
             op: declared,
             ...(ranked ? { labelOrder } : {}),
             input: memory ? memory.input : request.input,
@@ -737,7 +753,7 @@ export async function selectCloud(
         )
       )
         throw error;
-      const retry = sent ? unknownCloudRetry(declared) : "never";
+      const retry = sent && !preview ? unknownCloudRetry(declared) : "never";
       const timeout = new ForgeFailure({
         code: "INVOCATION_TIMEOUT",
         retry,
@@ -783,7 +799,7 @@ export async function selectCloud(
       ok: true,
       op: request.op,
       status: "OK",
-      result: memory ? memory.answer(result) : result,
+      result: preview ? NOTE_PREVIEW : memory ? memory.answer(result) : result,
       warnings:
         memory && !declared.startsWith("decision.")
           ? declared === "memory.show"
@@ -810,7 +826,7 @@ export async function selectCloud(
           : cacheWarnings,
     };
   } catch (error) {
-    if (started && !unchecked && isOlderNoteServer(declared, error))
+    if (started && !unchecked && !preview && isOlderNoteServer(declared, error))
       return selectCloud(
         deps,
         runtime,
