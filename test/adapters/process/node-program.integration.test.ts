@@ -196,6 +196,8 @@ test.each([
       },
       leftAlive: false,
       refused: "the caller refused this output",
+      unopened: "the caller could not start",
+      deaf: 0,
       both: expect.stringContaining(
         "converse and stdin cannot be combined",
       ) as string,

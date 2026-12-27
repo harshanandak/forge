@@ -110,14 +110,26 @@ export async function runBunProcessTree(
     }),
   );
   const { stdin } = child;
-  if (options.converse && stdin && typeof stdin === "object")
-    options.converse({
-      write(text) {
-        void stdin.write(text);
-        void stdin.flush();
-      },
-      end: () => void stdin.end(),
-    });
+  if (options.converse && stdin && typeof stdin === "object") {
+    const send = async (step: () => unknown): Promise<void> => {
+      try {
+        await step();
+      } catch {
+        return;
+      }
+    };
+    try {
+      options.converse({
+        write(text) {
+          void send(() => stdin.write(text));
+          void send(() => stdin.flush());
+        },
+        end: () => void send(() => stdin.end()),
+      });
+    } catch (cause) {
+      fail(cause);
+    }
+  }
   const reaped = child.exited.then(
     () => {
       timeline.exit = now();
@@ -134,7 +146,7 @@ export async function runBunProcessTree(
   clearTimeout(timer);
   options.signal?.removeEventListener("abort", cancel);
   const leftBehind =
-    options.converse && !interrupted && (await groupLingers(pid));
+    options.converse && !interrupted && (await groupLingers(pid, supervision));
   const confirmed = await endProcessGroup(
     pid,
     supervision,
