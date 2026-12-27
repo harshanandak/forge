@@ -2978,6 +2978,23 @@ test("the cloud issue.show agrees with the local handler on aliases, case, histo
   }
 }, 30_000);
 
+function pageWithoutLocalCursor(
+  handler: Handler,
+  input: unknown,
+  config: object,
+  state: ReturnType<typeof createStateClient>,
+) {
+  const crypto = {
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const { next: _next, ...page } = handler({
+    input,
+    config,
+    services: { state, crypto },
+  }) as { next?: string };
+  return page;
+}
+
 test("the cloud issue.list agrees with the local handler on order, limit, truncation and live leases", async () => {
   const hadFail = "fail" in globals,
     previous = globals.fail;
@@ -3006,11 +3023,12 @@ test("the cloud issue.list agrees with the local handler on order, limit, trunca
       );
       const local = (() => {
         try {
-          return handlers["issue.list"]!({
+          return pageWithoutLocalCursor(
+            handlers["issue.list"]!,
             input,
             config,
-            services: { state },
-          });
+            state,
+          );
         } catch (error) {
           return { code: String(error).split(":")[1]!.trim() };
         }
@@ -3850,17 +3868,7 @@ async function withLocal(
         requestId: "oracle",
       });
       try {
-        const crypto = {
-          sha256: (text: string) =>
-            createHash("sha256").update(text).digest("hex"),
-        };
-        const page = handlers[op]!({
-          input,
-          config,
-          services: { state, crypto },
-        }) as { next?: string };
-        const { next: _onlyLocalPagesHaveACursor, ...hosted } = page;
-        return hosted;
+        return pageWithoutLocalCursor(handlers[op]!, input, config, state);
       } catch (error) {
         return { code: String(error).split(":")[1]!.trim() };
       } finally {
