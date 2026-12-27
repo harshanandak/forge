@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { mergeCounterLog, topIo } from "./read-trace.ts";
 
 const [mode, trace = `${process.env.RUNNER_TEMP}/windows-trace.jsonl`] =
-  process.argv.slice(2);
+  import.meta.main ? process.argv.slice(2) : [];
 const names = ["bun", "node", "powershell", "pwsh", "git", "cmd", "conhost"];
 const system = `${process.env.SystemRoot ?? "C:/Windows"}/System32/`;
 const read = (suffix: string) =>
@@ -35,32 +35,12 @@ try {
       await Bun.sleep(100);
     if ((await read(".done")) !== identity)
       throw new Error("Sampler did not stop");
-    const conversionStarted = performance.now();
-    await promisify(execFile)(
-      system + "relog.exe",
-      [trace + ".blg", "-f", "CSV", "-o", trace + ".csv", "-y"],
-      { windowsHide: true, timeout: 30000 },
-    );
-    const bytes = Buffer.from(await Bun.file(trace + ".csv").arrayBuffer());
-    const converted = mergeCounterLog(
-      await Bun.file(trace).text(),
-      bytes.toString(bytes[0] === 255 && bytes[1] === 254 ? "utf16le" : "utf8"),
-    );
-    await Bun.write(trace + ".converted", converted.jsonl);
-    renameSync(trace + ".converted", trace);
-    const summary = {
-      ...JSON.parse((await read(".summary"))!),
-      collectorCpuPercent: converted.collectorCpuPercent,
-      counterSamples: converted.samples,
-      topIo: topIo(converted.jsonl.split("\n").filter(Boolean)),
-      conversionMs: performance.now() - conversionStarted,
-    } as Record<string, unknown>;
-    await Bun.write(trace + ".summary", JSON.stringify(summary));
-    console.log(`Runner trace: ${await read(".summary")}`);
+    const summary = await finishCounters(trace);
+    console.log(`Runner trace: ${summary}`);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(
         process.env.GITHUB_STEP_SUMMARY,
-        `Windows sampler cost: ${await read(".summary")}\n`,
+        `Windows sampler cost: ${summary}\n`,
       );
   } else if (mode === "sample") {
     const identity = JSON.stringify({
@@ -68,37 +48,9 @@ try {
       started: performance.timeOrigin,
     });
     await Bun.write(trace + ".pid", identity);
-    const counter = spawn(
-      system + "typeperf.exe",
-      [
-        "\\Processor(_Total)\\% Processor Time",
-        "\\Memory\\Available MBytes",
-        "\\PhysicalDisk(_Total)\\% Disk Time",
-        "\\PhysicalDisk(_Total)\\Avg. Disk Queue Length",
-        "\\PhysicalDisk(*)\\Disk Write Bytes/sec",
-        ...["System", "svchost*", "_Total"].map(
-          (name) => `\\Process(${name})\\IO Write Bytes/sec`,
-        ),
-        ...["Avg. Disk sec/Read", "Avg. Disk sec/Write", "Disk Bytes/sec"].map(
-          (c) => `\\LogicalDisk(*)\\${c}`,
-        ),
-        ...["IO Data Bytes/sec", "% Processor Time", "ID Process"].map(
-          (c) => `\\Process(*)\\${c}`,
-        ),
-        "-f",
-        "BIN",
-        "-o",
-        trace + ".blg",
-        "-y",
-        "-si",
-        "1",
-      ],
-      { windowsHide: true, stdio: "ignore" },
-    );
-    const closed = new Promise<void>((resolve) =>
-      counter.on("close", () => resolve()).on("error", () => resolve()),
-    );
+    const stopCollector = startCollector(trace);
     const summary = {
+      collectorFailure: undefined as CollectorFailure | undefined,
       samples: 0,
       maxGapMs: 0,
       at: "",
@@ -186,8 +138,7 @@ try {
         await Bun.sleep(Math.max(1, 1000 - (performance.now() - at)));
       }
     } finally {
-      counter.kill();
-      await closed;
+      summary.collectorFailure = await stopCollector();
     }
     summary.samplerCpuPercent =
       (100 * cpuTotal) / Math.max(1, performance.now() - began);
@@ -203,4 +154,130 @@ try {
     // A full or unwritable temp directory must stay nonfatal.
   }
   console.log("Runner trace: no trace (sampler unavailable or failed)");
+}
+
+type CollectorFailure = "spawn-error" | "early-exit";
+
+interface Collector {
+  once(event: "exit" | "close" | "error", listener: () => void): void;
+  kill(): boolean;
+}
+
+export function startCollector(
+  trace: string,
+  launch: (
+    file: string,
+    args: string[],
+    options: { windowsHide: boolean; stdio: "ignore" },
+  ) => Collector = spawn,
+): () => Promise<CollectorFailure | undefined> {
+  let counter: Collector;
+  try {
+    counter = launch(
+      system + "typeperf.exe",
+      [
+        "\\Processor(_Total)\\% Processor Time",
+        "\\Memory\\Available MBytes",
+        "\\PhysicalDisk(_Total)\\% Disk Time",
+        "\\PhysicalDisk(_Total)\\Avg. Disk Queue Length",
+        "\\PhysicalDisk(*)\\Disk Write Bytes/sec",
+        ...["System", "svchost*", "_Total"].map(
+          (name) => `\\Process(${name})\\IO Write Bytes/sec`,
+        ),
+        ...["Avg. Disk sec/Read", "Avg. Disk sec/Write", "Disk Bytes/sec"].map(
+          (c) => `\\LogicalDisk(*)\\${c}`,
+        ),
+        ...["IO Data Bytes/sec", "% Processor Time", "ID Process"].map(
+          (c) => `\\Process(*)\\${c}`,
+        ),
+        "-f",
+        "BIN",
+        "-o",
+        trace + ".blg",
+        "-y",
+        "-si",
+        "1",
+      ],
+      { windowsHide: true, stdio: "ignore" },
+    );
+  } catch {
+    return () => Promise.resolve("spawn-error");
+  }
+  let stopping = false;
+  let failure: CollectorFailure | undefined;
+  const closed = new Promise<void>((resolve) => {
+    const exited = () => {
+      if (!stopping) failure ??= "early-exit";
+    };
+    counter.once("exit", exited);
+    counter.once("close", () => {
+      exited();
+      resolve();
+    });
+    counter.once("error", () => {
+      if (!stopping) failure ??= "spawn-error";
+      resolve();
+    });
+  });
+  return async () => {
+    stopping = true;
+    if (!failure) counter.kill();
+    await closed;
+    return failure;
+  };
+}
+
+async function relog(trace: string) {
+  await promisify(execFile)(
+    system + "relog.exe",
+    [trace + ".blg", "-f", "CSV", "-o", trace + ".csv", "-y"],
+    { windowsHide: true, timeout: 30000 },
+  );
+  const bytes = Buffer.from(await Bun.file(trace + ".csv").arrayBuffer());
+  return bytes.toString(
+    bytes[0] === 255 && bytes[1] === 254 ? "utf16le" : "utf8",
+  );
+}
+
+function hasCounters(line: string) {
+  const row = JSON.parse(line) as Record<string, unknown> & {
+    performanceCounters: Record<string, number | null> | null;
+  };
+  return [
+    row.cpuPercent,
+    row.availableMemoryMB,
+    row.diskTimePercent,
+    row.diskQueueLength,
+    ...Object.values(row.performanceCounters ?? {}),
+  ].some((value) => typeof value === "number");
+}
+
+export async function finishCounters(trace: string, convert = relog) {
+  const conversionStarted = performance.now();
+  const summary = (await Bun.file(trace + ".summary").json()) as Record<
+    string,
+    unknown
+  >;
+  const csv =
+    summary.collectorFailure === "spawn-error" || summary.samples === 0
+      ? null
+      : await convert(trace).catch(() => null);
+  const converted =
+    csv === null ? null : mergeCounterLog(await Bun.file(trace).text(), csv);
+  const lines = converted?.jsonl.split("\n").filter(Boolean) ?? [];
+  if (!lines.some(hasCounters))
+    summary.collectorFailure ??= "no-usable-counters";
+  if (converted) {
+    await Bun.write(trace + ".converted", converted.jsonl);
+    renameSync(trace + ".converted", trace);
+  }
+  const result = JSON.stringify({
+    ...summary,
+    collectorCpuPercent: converted?.collectorCpuPercent ?? null,
+    counterSamples: converted?.samples ?? 0,
+    topIo: topIo(lines),
+    conversionMs: performance.now() - conversionStarted,
+  });
+  await Bun.write(trace + ".summary", result);
+  return result;
 }

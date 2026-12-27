@@ -437,6 +437,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node and real Bun tests to refuse missing, failed and skipped release journeys.",
   "test/tools/source-selection.test.ts":
     "Conservatively retains synthetic Node-launch guard fixtures.",
+  "test/tools/windows-trace.test.ts":
+    "Imports the Windows trace sampler, which counts node.exe processes.",
   "test/version/lazy-assembly.integration.test.ts":
     "Launches selected Node for lazy assembly coverage.",
 };
