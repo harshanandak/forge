@@ -142,6 +142,21 @@ files, excludes nothing implicitly, and rejects duplicate paths. It checks exact
 before and after capture and refuses drift or missing HEAD. The digest covers the
 selected bytes, not an atomic repository-wide snapshot; callers recheck before acting.
 
+## Artifact store
+
+`forge.artifact-store@1` keeps a block's binary bytes on this device. Its methods are `put(key, data, limits)`,
+`get(key, limits)`, `stat(key)` and `delete(key)`. `key` is a lowercase version 4 UUID and `data` is base64 text,
+because byte arrays do not cross the captured VM boundary. `put` and `delete` require `artifact-store:write`; `get` and
+`stat` require `artifact-store:read`. The owner grants both with `forge config grant`.
+
+`limits` is `{ expectedDigest, maxBytes }` and is always required. `expectedDigest` is `sha256:` plus lowercase hex and is
+checked on every write and read. `maxBytes` can lower the 32 MiB cap but not raise it. `put` with an existing key returns
+`created: false` when the bytes match and refuses different bytes.
+
+Each block id sees only its own bytes in the current project. A missing key and a key that belongs to another block or
+project look the same. The store refuses cloud-bound projects and Windows. Hosted and self-hosted servers run no
+installed blocks, so they cannot reach it. The service scans nothing for secrets and records no names: the block owns those rules.
+
 ## Verified receipts
 
 `forge.receipts@1` exposes only `get(id)` and `supersededBy(id)`, returning verified `{ id, status, subject, checked }` evidence (`checked` lists each check name with its status), or `undefined` when absent. `supersededBy(id)` returns the newest verified receipt that supersedes the given one for the same subject and a shared check (the check gate's newest-applicable rule), or `undefined` when none does. Damaged receipts are refused; the backing namespace and writes are never exposed.
