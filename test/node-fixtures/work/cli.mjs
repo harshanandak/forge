@@ -1,5 +1,6 @@
 import {
   unattendedEnv,
+  withCliOwnerApproval,
   writeOwnerPolicy,
 } from "../../fixtures/owner-approval.mjs";
 import assert from "node:assert/strict";
@@ -159,6 +160,7 @@ function selectWork(source) {
   const input = JSON.stringify({ expectRevision: revision, patch });
   cli(["config", "apply", "--input", input]);
 }
+withCliOwnerApproval(cli)(["project", "init"]);
 selectWork({ path: "./work-bytes" });
 const added = cli(["block", "add", "./work-bytes"]);
 assert.equal(added.result.admitted, false);
@@ -175,7 +177,10 @@ cli([
   "--input",
   JSON.stringify({ digest, effects: ["issue:write"] }),
 ]);
+assert.deepEqual(call("list").result.items, []);
 const copied = call("create", { title: "Copy issue" }).result;
+assert.equal(copied.id, created.id);
+assert.equal(copied.title, "Copy issue");
 assert.deepEqual(call("show", { id: copied.id }).result, copied);
 selectWork({ builtin: "forge/work" });
 assert.deepEqual(call("show", { id: created.id }).result, closed);
