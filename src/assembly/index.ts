@@ -212,6 +212,8 @@ import {
   laneResumeClaim,
   laneResumeOp,
   POLICY_OPS,
+  admissionAsk,
+  approvedAdmissions,
   requestBoundTo,
   requestSpent,
   unattendedOps,
@@ -370,6 +372,7 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   if (expiresAt - now <= 2 * advisoryMs) return "claim lease is too short";
 }
 
+const APPROVALS_NAMESPACE = "forge/core-approvals";
 const DEVICE_MEMORY: BlockInstance = {
   source: { builtin: "forge/memory" },
   config: { levels: { human: "nearest", agent: "required" } },
@@ -956,7 +959,7 @@ async function assemble(
     return {
       input,
       direct: {
-        state: owner.client("forge/core-approvals", request.context.actor!),
+        state: owner.client(APPROVALS_NAMESPACE, request.context.actor!),
         op: request.op,
         input,
         deviceRoot,
@@ -3704,6 +3707,11 @@ async function assemble(
               unavailable: current.unavailable,
               sourceMissing: (source) => blockSourceMissing(root, source),
               readTrust,
+              approvedDigests: approvedAdmissions(
+                trustState.currentReader?.list(APPROVALS_NAMESPACE) ?? [],
+                deviceRoot,
+                [root, stateRoot],
+              ),
               cloudBound,
               storageApproved,
             });
@@ -4013,7 +4021,11 @@ async function assemble(
             const blockIds = candidates.map((block) => block.manifest.id);
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
-                ? `Admit block ${blockIds.map(format).join(", ")} at ${format(digest)} so its captured code can run. Declared effects: ${[...declared].map(format).join(", ") || "none"}.`
+                ? admissionAsk(
+                    blockIds.map(format),
+                    format(digest),
+                    [...declared].map(format),
+                  )
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
             const approval = await approve(
               request,
