@@ -514,6 +514,13 @@ test("forge up --check exits incomplete until setup is done, and writes nothing"
     expect(invokeUp(repo.root, "--dry-run").code).toBe(0);
 
     initProjectManifest(repo.root);
+    writeFileSync(
+      join(repo.root, "package.json"),
+      JSON.stringify({
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node --test" },
+      }),
+    );
     invokeUp(repo.root);
     const skill = join(repo.root, ".agents/skills/forge-loop/SKILL.md");
     const synced = readFileSync(skill, "utf8");
