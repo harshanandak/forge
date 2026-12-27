@@ -255,7 +255,7 @@ if (process.argv[2] === "report") {
     project: string,
   ) {
     const page = await ownerCall(approval.url, undefined, undefined, project);
-    assert.equal(page.status, 200, page.text.slice(0, 200));
+    assert.equal(page.status, 200);
     const csrf = /^__Host-forge_promote=([^;]+)/.exec(
       page.headers.get("set-cookie") ?? "",
     )?.[1];
@@ -267,7 +267,7 @@ if (process.argv[2] === "report") {
       cookie,
       project,
     );
-    assert.equal(preview.status, 200, preview.text.slice(0, 200));
+    assert.equal(preview.status, 200);
     const ticket =
       /action="\/promote-approval\/approve">[^]*?name="ticket" value="([^"]+)"/.exec(
         preview.text,
@@ -279,7 +279,7 @@ if (process.argv[2] === "report") {
       cookie,
       project,
     );
-    assert.equal(decision.status, 302, decision.text.slice(0, 200));
+    assert.equal(decision.status, 302);
     const location = decision.headers.get("location") ?? "";
     const state = new URL(location).searchParams.get("s") ?? "";
     assert.notEqual(state, "");
@@ -291,7 +291,7 @@ if (process.argv[2] === "report") {
       bind,
       project,
     );
-    assert.equal(callback.status, 200, callback.text.slice(0, 200));
+    assert.equal(callback.status, 200);
   }
 
   const created = Array.from(

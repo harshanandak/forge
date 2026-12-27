@@ -10,7 +10,7 @@ import type {
 } from "../generated/types.ts";
 import { nounCollisions, parseOperationName } from "./naming.ts";
 import { operationTimeoutProblems } from "./operation-timeouts.ts";
-import { escapePointer } from "./schema.ts";
+import { closestNames, escapePointer } from "./schema.ts";
 import { formatConfigProblem } from "./input-error.ts";
 import {
   interfaceSatisfies,
@@ -57,7 +57,7 @@ export function bindingProblems(
     const manifest = manifests.get(name);
     if (instance.enabled === false || manifest === undefined) return [];
     const slots = (manifest.requires ?? []).map((required) => required.slot);
-    return Object.keys(instance.bind ?? {})
+    const errors: ForgeError[] = Object.keys(instance.bind ?? {})
       .filter((key) => !slots.includes(key))
       .map((key) => ({
         code: "INPUT_INVALID",
@@ -69,6 +69,26 @@ export function bindingProblems(
         ),
         retry: "never",
       }));
+    const declaredNouns = [
+      ...new Set(
+        Object.keys(manifest.operations)
+          .map((o) => parseOperationName(o)?.noun)
+          .filter((n) => n !== undefined),
+      ),
+    ];
+    for (const key of Object.keys(instance.rename ?? {})) {
+      if (!declaredNouns.includes(key)) {
+        const nearest = closestNames(key, declaredNouns);
+        errors.push({
+          pointer: `/blocks/${escapePointer(name)}/rename/${escapePointer(key)}`,
+          code: "INPUT_INVALID",
+          message: `blocks.${name}.rename names the noun "${key}", which block "${manifest.id}" does not declare`,
+          retry: "never",
+          repair: `rename one of: ${(nearest.length ? nearest : declaredNouns).join(", ")}`,
+        });
+      }
+    }
+    return errors;
   });
 }
 
@@ -104,19 +124,6 @@ export function resolveComposition(
   for (const [name, instance] of enabled) {
     const manifest = manifests.get(name);
     if (manifest === undefined) continue;
-    const declaredNouns = new Set(
-      Object.keys(manifest.operations).map((o) => parseOperationName(o)?.noun),
-    );
-    for (const key of Object.keys(instance.rename ?? {})) {
-      if (!declaredNouns.has(key)) {
-        errors.push({
-          code: "INPUT_INVALID",
-          message: `blocks.${name}.rename names the noun "${key}", which block "${manifest.id}" does not declare`,
-          retry: "never",
-          repair: `rename one of: ${[...declaredNouns].filter((n) => n !== undefined).join(", ")}`,
-        });
-      }
-    }
     // projected noun -> the noun this instance declared under it, to catch renames that land together
     const projected = new Map<string, string>();
     for (const [declaredOp, declaration] of Object.entries(
@@ -166,13 +173,33 @@ export function resolveComposition(
     });
   }
 
+  const { bindings, problems } = resolveBindings(
+    config,
+    manifests,
+    coreProvides,
+  );
+  errors.push(...problems);
+  return errors.length === 0
+    ? { ok: true, composition: { operations, bindings } }
+    : { ok: false, errors };
+}
+
+export function resolveBindings(
+  config: ConfigDocument,
+  manifests: ReadonlyMap<string, BlockManifest>,
+  coreProvides?: readonly string[],
+): { bindings: SlotBinding[]; problems: ForgeError[] } {
+  const errors: ForgeError[] = [];
+  const enabled = Object.entries(config.blocks).filter(
+    ([, instance]) => instance.enabled !== false,
+  );
   const bindings: SlotBinding[] = [];
   for (const [name, instance] of enabled) {
     const manifest = manifests.get(name);
     for (const required of manifest?.requires ?? []) {
       const providers = (target: string): readonly string[] =>
         target === CORE_TARGET
-          ? coreProvides
+          ? (coreProvides ?? [])
           : (manifests.get(target)?.provides ?? []).map((p) => p.interface);
       const compatible = (target: string): boolean =>
         providers(target).some((p) =>
@@ -184,13 +211,20 @@ export function resolveComposition(
           ...enabled.map(([n]) => n).filter((n) => n !== name),
         ].filter(compatible);
       const explicit = instance.bind?.[required.slot];
+      if (
+        coreProvides === undefined &&
+        (explicit === undefined ||
+          explicit === CORE_TARGET ||
+          (enabled.some(([n]) => n === explicit) && !manifests.has(explicit)))
+      )
+        continue;
       if (explicit !== undefined) {
         if (explicit === name && explicit !== CORE_TARGET) {
           errors.push({
             code: "INPUT_INVALID",
             message: `${name}.${required.slot} is bound to itself ("${name}"); a block cannot be its own provider`,
             retry: "never",
-            repair: `bind ${name}.${required.slot} to another instance or to ${CORE_TARGET}, or remove the binding`,
+            repair: `bind ${name}.${required.slot} to ${listCandidates().join(" or ") || "another provider"}, or remove the binding`,
           });
         } else if (
           explicit !== CORE_TARGET &&
@@ -286,9 +320,7 @@ export function resolveComposition(
 
   errors.push(...bindingCircleErrors(bindings));
 
-  return errors.length === 0
-    ? { ok: true, composition: { operations, bindings } }
-    : { ok: false, errors };
+  return { bindings, problems: errors };
 }
 
 const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

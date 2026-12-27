@@ -59,7 +59,7 @@
       "description": "Public operation address <noun>.<verb>, for example semver.bump.",
       "type": "string",
       "maxLength": 43,
-      "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+      "pattern": "^(?=.{2,21}\\..{2,21}$)[a-z](?:-?[a-z0-9])*\\.[a-z](?:-?[a-z0-9])*$"
     },
     "McpToolName": {
       "description": "MCP tool name <noun>_<verb>, at most 48 characters so a host prefix stays within 64.",

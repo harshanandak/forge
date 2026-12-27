@@ -30,7 +30,6 @@ const IDENTITY_KEY = "identity";
 const REGISTRY_NAMESPACE = "forge/core-projects";
 const REGISTRY_PREFIX = "project/";
 const REGISTRY_END = "project/\u{10FFFF}";
-/** Safety ceilings, not policy: a name lookup reads one page; one call opens few other stores. */
 const REGISTRY_PAGE = 1000;
 const MAX_PEERS = 8;
 
@@ -524,42 +523,36 @@ export function openLevels(options: {
     | { status: "registered"; identity: ProjectIdentity; root: string }
   > {
     const device = await deviceOwner();
-    if (PROJECT_ID.test(ref)) {
-      const entry = registered(
-        device?.get(REGISTRY_NAMESPACE, `${REGISTRY_PREFIX}${ref}`)?.value,
-      );
-      return entry
-        ? {
-            status: "registered",
-            identity: { id: ref, name: entry.name },
-            root: entry.root,
-          }
-        : { status: "not_found", ref };
-    }
-    const matches = (
-      device?.listRange(REGISTRY_NAMESPACE, {
-        from: REGISTRY_PREFIX,
+    const matches: { id: string; name: string; root: string }[] = [];
+    const byId = PROJECT_ID.test(ref);
+    let from = REGISTRY_PREFIX;
+    while (device) {
+      const page = device.listRange(REGISTRY_NAMESPACE, {
+        from,
         to: REGISTRY_END,
         limit: REGISTRY_PAGE,
-      }) ?? []
-    )
-      .map((record) => ({
-        id: record.key.slice(REGISTRY_PREFIX.length),
-        entry: registered(record.value),
-      }))
-      .filter((match) => match.entry?.name === ref);
+      });
+      for (const record of page) {
+        const entry = registered(record.value);
+        const id = record.key.slice(REGISTRY_PREFIX.length);
+        if (entry && (entry.name === ref || (byId && id === ref)))
+          matches.push({ id, ...entry });
+      }
+      if (page.length < REGISTRY_PAGE) break;
+      from = `${page.at(-1)!.key}\0`;
+    }
     if (matches.length === 0) return { status: "not_found", ref };
     if (matches.length > 1)
       return {
         status: "ambiguous",
         ref,
-        candidates: matches.map((match) => ({ id: match.id, name: ref })),
+        candidates: matches.map(({ id, name }) => ({ id, name })),
       };
     const [match] = matches;
     return {
       status: "registered",
-      identity: { id: match!.id, name: ref },
-      root: match!.entry!.root,
+      identity: { id: match!.id, name: match!.name },
+      root: match!.root,
     };
   }
 

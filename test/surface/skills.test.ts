@@ -606,10 +606,11 @@ test("sync replaces its own files whatever their size and never touches hand-wri
     const dir = join(root, ".agents/skills");
     mkdirSync(join(dir, "issue"), { recursive: true });
     mkdirSync(join(dir, "memory"), { recursive: true });
-    // A stale generated file past the 16 KiB read cap the first version used.
-    const stale = `${GENERATED_MARKER}\n${"OLD LINE\n".repeat(3000)}`;
+    const stale = `${GENERATED_MARKER}\n${"OLD LINE\n".repeat(130000)}`;
     writeFileSync(join(dir, "issue/SKILL.md"), stale);
-    const mine = "---\nname: memory\ndescription: mine\n---\n# mine\n";
+    const mine =
+      "---\nname: memory\ndescription: mine\n---\n# mine\n" +
+      "x".repeat(1048576);
     writeFileSync(join(dir, "memory/SKILL.md"), mine);
     expect(await forge(assembly, ["skills", "sync"])).toMatchObject({
       ok: true,

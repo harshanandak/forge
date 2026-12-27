@@ -47,7 +47,10 @@ export interface BlockDevHooks {
   readonly catalog?: SurfaceCatalog;
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: BlockDevEvent) => void;
-  readonly onWatcher?: (watcher: ReturnType<typeof watchDirectory>) => void;
+  readonly onWatcher?: (
+    watcher: ReturnType<typeof watchDirectory>,
+    parent: ReturnType<typeof watchFolderName>,
+  ) => void;
   readonly approve?: (
     folder: string,
     ask: string,
@@ -173,6 +176,7 @@ export async function runBlockDev(
   let watcher: ReturnType<typeof watchDirectory> | undefined;
   let parent: typeof watcher;
   let reattach = false;
+  let presence: ReturnType<typeof setInterval> | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
 
   let inflightController: AbortController | undefined;
@@ -181,6 +185,7 @@ export async function runBlockDev(
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    clearInterval(presence);
     if (debounce !== undefined) clearTimeout(debounce);
     debounce = undefined;
     parent?.close();
@@ -205,6 +210,22 @@ export async function runBlockDev(
     const startedAt = Date.now();
     let captured: CapturedBlock | undefined;
     try {
+      if (watcher && debounce === undefined && folderGone(folder)) {
+        stop();
+        reloads += 1;
+        emit({
+          event: "reload",
+          reload: reloads,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "Watched block folder was removed. Dev session ended.",
+            retry: "never",
+          },
+          elapsedMs: 0,
+        });
+        return;
+      }
       if (reattach && !folderGone(folder)) {
         watcher?.close();
         watcher = watchDirectory(folder, changed).on("error", folderChanged);
@@ -248,8 +269,6 @@ export async function runBlockDev(
         error.message === "Dev session stopped"
       )
         return;
-      const gone = watcher && debounce === undefined && folderGone(folder);
-      if (gone) stop();
       lastFailed = true;
       reloads += 1;
       emit({
@@ -257,13 +276,7 @@ export async function runBlockDev(
         reload: reloads,
         ok: false,
         ...(captured === undefined ? {} : { digest: captured.digest }),
-        error: gone
-          ? {
-              code: "UNAVAILABLE",
-              message: "Watched block folder was removed. Dev session ended.",
-              retry: "never",
-            }
-          : toForgeError(error, folder, input.path),
+        error: toForgeError(error, folder, input.path),
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
     }
@@ -277,6 +290,7 @@ export async function runBlockDev(
   process.once("SIGTERM", onStop);
   function changed() {
     if (stopped) return;
+    if (debounce !== undefined && folderGone(folder)) return;
     clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = undefined;
@@ -289,12 +303,15 @@ export async function runBlockDev(
   }
   try {
     if (input.watch !== false && !stopped) {
+      presence = setInterval(() => {
+        if (debounce === undefined && folderGone(folder)) folderChanged();
+      }, 250);
       parent = watchFolderName(folder, folderChanged).on("error", onStop);
       watcher = watchDirectory(folder, changed).on("error", folderChanged);
     }
     await queueCycle(false);
     if (!watcher || stopped) return buildResult();
-    hooks.onWatcher?.(watcher);
+    hooks.onWatcher?.(watcher, parent!);
     await donePromise;
   } finally {
     stop();
