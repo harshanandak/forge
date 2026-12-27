@@ -10,6 +10,7 @@ import {
   type Harness,
 } from "../blocks/memory/lib.ts";
 import { relay } from "../fixtures/owner-approval.ts";
+import { forgetNotes } from "./block-source-note.fixture.ts";
 
 setDefaultTimeout(30_000);
 
@@ -136,6 +137,10 @@ for (const version of [1, 2])
       try {
         stage(other.root, version);
         expect(await add(other, true)).toBe(digest);
+        expect(
+          await other.call("inspect.list", {}, { caller: "agent" }),
+        ).toHaveProperty("error.code", "BLOCK_SOURCE_CHANGED");
+        await forgetNotes(h.deviceRoot);
         expect(await inspect(other)).toEqual(visible("first device"));
         expect(await inspect(other, { peer })).toEqual(projectMarker);
         stage(other.root, version, "second");
