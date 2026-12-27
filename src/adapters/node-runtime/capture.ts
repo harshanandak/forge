@@ -49,7 +49,7 @@ export function createNodeFileCapture(
 ): FileCapturePort {
   let chosen: ((path: string) => string) | undefined;
   return {
-    open(rootPath, shipped = false) {
+    open(rootPath, shipped = false, shownAs = rootPath) {
       if (shipped)
         return { ownership: "borrowed", value: shippedFiles(rootPath) };
       let root: string;
@@ -65,12 +65,22 @@ export function createNodeFileCapture(
       } else root = chosen(rootPath);
       const realpath = chosen;
       const rootIdentity = statSync(root, { bigint: true });
+      const folder = shownAs.replaceAll("\\", "/");
       if (!rootIdentity.isDirectory())
-        refuse("INPUT_INVALID", "capture root must be a directory");
+        refuse(
+          "INPUT_INVALID",
+          `Block folder ${JSON.stringify(folder)} is not a folder. Check the block's path.`,
+        );
       return {
         ownership: "borrowed",
         value: {
           read(name, maxBytes) {
+            const file = `Block file ${JSON.stringify(`${folder}/${name}`)}`;
+            const changed = () =>
+              refuse(
+                "INPUT_CONFLICT",
+                `${file} or its folder changed while it was read. Check that nothing is still writing to it, then run the command again.`,
+              );
             const path = realpath(resolve(root, name));
             const rel = relative(root, path);
             if (
@@ -80,13 +90,22 @@ export function createNodeFileCapture(
               rel.startsWith(`..${sep}`) ||
               isAbsolute(rel)
             )
-              refuse("INPUT_INVALID", "capture path leaves its root");
+              refuse(
+                "INPUT_INVALID",
+                `${file} is outside its block folder. Check for an absolute path, "..", or a link that points elsewhere.`,
+              );
             const stat = statSync(path, { bigint: true });
             if (!stat.isFile())
-              refuse("INPUT_INVALID", "capture requires regular files");
+              refuse(
+                "INPUT_INVALID",
+                `${file} cannot be read: blocks may hold only regular files. Check that no folder or device has its name.`,
+              );
             const bytes = stat.size;
             if (bytes > BigInt(maxBytes))
-              refuse("LIMIT_EXCEEDED", `capture exceeds maxBytes ${maxBytes}`);
+              refuse(
+                "LIMIT_EXCEEDED",
+                `${file} is too large: ${bytes} bytes, over the maxBytes ${maxBytes} left for the block. Check for generated or unrelated files.`,
+              );
             beforeOpen?.();
             const descriptor = openSync(
               path,
@@ -110,17 +129,14 @@ export function createNodeFileCapture(
                 currentFile.dev !== opened.dev ||
                 currentFile.ino !== opened.ino
               )
-                refuse(
-                  "INPUT_CONFLICT",
-                  "capture root or file changed during open",
-                );
+                changed();
               if (
                 !opened.isFile() ||
                 opened.dev !== stat.dev ||
                 opened.ino !== stat.ino ||
                 opened.size !== stat.size
               )
-                refuse("INPUT_CONFLICT", "file changed during capture");
+                changed();
               data = Buffer.alloc(Number(stat.size));
               let offset = 0;
               while (offset < data.length) {
@@ -131,12 +147,11 @@ export function createNodeFileCapture(
                   data.length - offset,
                   offset,
                 );
-                if (count === 0)
-                  refuse("INPUT_CONFLICT", "file changed during capture");
+                if (count === 0) changed();
                 offset += count;
               }
               if (readSync(descriptor, Buffer.alloc(1), 0, 1, offset) !== 0)
-                refuse("INPUT_CONFLICT", "file grew during capture");
+                changed();
             } finally {
               closeSync(descriptor);
             }
