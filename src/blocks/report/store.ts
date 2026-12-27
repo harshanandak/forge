@@ -120,15 +120,18 @@ function privateFields(
     return fields;
   }
   let total = 0;
+  let rawTotal = 0;
   for (const key of detailKeys) {
     const raw = input[key];
     if (raw === undefined) continue;
     if (!raw.isWellFormed() || Array.from(raw).length > 8192)
       throw new DetailLimit();
     const masked = redactReport(raw, state.host.labels, true);
-    const size = Math.max(Array.from(raw).length, Array.from(masked).length);
+    rawTotal += Array.from(raw).length;
+    const size = Array.from(masked).length;
     total += size;
-    if (size > 8192 || total > 16384) throw new DetailLimit();
+    if (size > 8192 || rawTotal > 16384 || total > 16384)
+      throw new DetailLimit();
     fields[key] = masked;
   }
   if (total) {

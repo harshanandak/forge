@@ -124,10 +124,18 @@ test("summary repeats keep detail until a replacement is supplied", async () => 
     expect(await read()).not.toHaveProperty("workaround");
   });
 }, 30000);
-test("private key blocks are masked through their footer or end of detail", async () => {
+test("private keys including DSA are masked through their footer or end of detail", async () => {
   using f = reportFixture();
   await f.withAssembly(async ({ call }) => {
-    for (const prefix of ["", "RSA", "EC", "OPENSSH", "ENCRYPTED", "PGP"]) {
+    for (const prefix of [
+      "",
+      "RSA",
+      "DSA",
+      "EC",
+      "OPENSSH",
+      "ENCRYPTED",
+      "PGP",
+    ]) {
       const label = [prefix, "PRIVATE", "KEY", prefix === "PGP" ? "BLOCK" : ""]
         .filter(Boolean)
         .join(" ");
@@ -147,5 +155,19 @@ test("private key blocks are masked through their footer or end of detail", asyn
         friction: "[redacted]",
       });
     }
+  });
+}, 30000);
+
+test("raw and masked detail totals have independent limits", async () => {
+  using f = reportFixture();
+  await f.withAssembly(async ({ call }) => {
+    ok(
+      await call("report.create", {
+        message: summary,
+        intent: '"' + "x".repeat(8190) + '"',
+        friction: "y".repeat(8190),
+        workaround: '""',
+      }),
+    );
   });
 }, 30000);

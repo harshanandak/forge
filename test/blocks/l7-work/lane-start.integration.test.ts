@@ -81,7 +81,7 @@ test("lane CLI starts and shows a recorded worktree and deduplicates the issue",
   expect(helper(["list"]).lanes.map((lane) => lane.issue)).toEqual([id]);
 }, 30000);
 
-test("legacy start rejects aliases of another lane even before creation", async () => {
+test("legacy start resolves symlinks before parent segments and rejects aliases before creation", async () => {
   const id = await issue();
   const registry = join(repo, ".git/forge-lanes.json");
   const saved = existsSync(registry) ? readFileSync(registry, "utf8") : "[]";
@@ -90,6 +90,8 @@ test("legacy start rejects aliases of another lane even before creation", async 
   const root = join(repo, ".worktrees");
   symlinkSync(root, link, process.platform === "win32" ? "junction" : "dir");
   try {
+    if (process.platform !== "win32")
+      symlinkSync(repo, join(root, "jump"), "dir");
     const aliases = [join(link, id), root + "/briefs/../" + id];
     if (process.platform === "win32")
       aliases.push(join(root, id).toUpperCase());
@@ -99,7 +101,19 @@ test("legacy start rejects aliases of another lane even before creation", async 
     }
     writeFileSync(
       registry,
-      JSON.stringify([{ ...lane, worktree: join(link, "other") }]),
+      JSON.stringify([
+        { ...lane, worktree: join(link, "other") },
+        ...(process.platform === "win32"
+          ? []
+          : [
+              {
+                ...lane,
+                issue: "work-99998",
+                branch: "feat/another",
+                worktree: join(root, "jump") + "/../" + id,
+              },
+            ]),
+      ]),
     );
     expect((await start(id)).ok).toBe(true);
     writeFileSync(
@@ -108,6 +122,7 @@ test("legacy start rejects aliases of another lane even before creation", async 
     );
     expect((await start(id)).error?.code).toBe("INPUT_CONFLICT");
   } finally {
+    if (process.platform !== "win32") unlinkSync(join(root, "jump"));
     unlinkSync(link);
     writeFileSync(registry, saved);
   }

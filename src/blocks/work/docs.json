@@ -246,8 +246,8 @@
     },
     "issue.list": {
       "title": "List",
-      "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches, pass next as after.",
-      "description": "AND filters: ready=open+deps closed+no live lease, stored order (labelOrder applies to issue.ready only); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches, pass next as after."
+      "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive RFC 3339 timestamp, before limit; truncated: more matches; local: next as after.",
+      "description": "AND filters: ready=open+deps closed+no live lease, stored order (labelOrder applies to issue.ready only); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive RFC 3339 timestamp, before limit; truncated: more matches; local: next as after."
     },
     "issue.update": {
       "title": "Update",

@@ -612,7 +612,7 @@ function sameCapturedFile(
 function canonicalLockPath(path: string): string {
   if (!isAbsolute(path))
     failure("INPUT_INVALID", "Clone lock path belongs to another platform");
-  const absolute = resolve(path);
+  const absolute = process.platform === "win32" ? resolve(path) : path;
   const suffix = [basename(absolute)];
   let ancestor = dirname(absolute);
   for (;;) {
@@ -1269,7 +1269,7 @@ function createCloneFilesAccess(
           "EFFECT_UNDECLARED",
           "Directory resolution requires files:read",
         );
-      return dirname(canonicalLockPath(join(path, ".forge-probe")));
+      return dirname(canonicalLockPath(path + "/.forge-probe"));
     },
     get root(): string {
       checkActive();

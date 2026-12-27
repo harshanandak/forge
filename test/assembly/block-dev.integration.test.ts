@@ -301,11 +301,19 @@ test("block.dev refuses declared effects and reports handler crash errors", asyn
   });
 }, 30_000);
 
-test("block.dev refuses MCP and non-foreground calls and bypasses the daemon", async () => {
+test("block.dev refuses MCP and non-foreground calls and both CLI spellings bypass the daemon", async () => {
   await withTempProject(async (root, deviceRoot) => {
     createBlockScaffold(root, { path: "./untrusted" });
     const entry = discoveryOperations.find((item) => item.op === "block.dev");
     expect(entry?.declaration.foregroundOnly).toBe(true);
+    for (const args of [[], ["--project", root]])
+      expect(
+        await daemonCliCall(
+          [...args, "block.dev", "./untrusted"],
+          { FORGE_DEVICE_ROOT: deviceRoot },
+          root,
+        ),
+      ).toEqual({ kind: "failed" });
     expect(entry?.declaration.callers).toEqual(["human"]);
     expect(
       await daemonCliCall(

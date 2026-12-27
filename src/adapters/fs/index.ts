@@ -712,11 +712,8 @@ function normalizeTargetPath(
 function safeResolve(realRoot: string, relativePath: string): string {
   try {
     return resolveIn(realRoot, relativePath, "refuse-all");
-  } catch (error) {
-    refuse(
-      "INPUT_INVALID",
-      error instanceof Error ? error.message : String(error),
-    );
+  } catch {
+    refuse("INPUT_INVALID", "Cannot resolve target " + relativePath);
   }
 }
 
@@ -819,6 +816,8 @@ export function writeNewDirectoryFiles(
     }
   } catch (error) {
     removeCreated(createdFiles, createdDirs);
+    if (!(error instanceof ForgeFailure) && errorCode(error))
+      refuse("INPUT_INVALID", "Cannot create target " + relativePath);
     throw error;
   }
   return {

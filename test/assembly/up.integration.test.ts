@@ -161,7 +161,7 @@ test("forge up asks approval before writing anything so refusal leaves no files"
   }
 }, 30_000);
 
-test("forge up reports a busy or unreadable store error without suggesting reinit", async () => {
+test("forge up hides project paths in template import and storage errors", async () => {
   const repo = tempRepo();
   try {
     mkdirSync(join(repo.root, ".forge"), { recursive: true });
@@ -170,21 +170,33 @@ test("forge up reports a busy or unreadable store error without suggesting reini
       stateRoot: repo.root,
       runOp: (op) =>
         Promise.resolve(
-          op === "config.show"
+          op === "template.import"
             ? {
-                ok: true,
+                ok: false,
                 op,
-                status: "OK",
-                result: { configured: true, valid: true, problems: [] },
+                status: "FAIL",
                 warnings: [],
+                error: {
+                  code: "INPUT_INVALID",
+                  message: "Invalid " + repo.root + "/template.yaml",
+                  retry: "never",
+                },
               }
-            : {
-                ok: true,
-                op,
-                status: "OK",
-                result: { ready: true, blocks: [] },
-                warnings: [],
-              },
+            : op === "config.show"
+              ? {
+                  ok: true,
+                  op,
+                  status: "OK",
+                  result: { configured: true, valid: true, problems: [] },
+                  warnings: [],
+                }
+              : {
+                  ok: true,
+                  op,
+                  status: "OK",
+                  result: { ready: true, blocks: [] },
+                  warnings: [],
+                },
         ),
       approve: () => Promise.resolve(),
       isCloudBound: () => false,
@@ -201,6 +213,9 @@ test("forge up reports a busy or unreadable store error without suggesting reini
       checkCancelled: () => {},
     });
     initProjectManifest(repo.root);
+    await expect(deps.importTemplate("broken")).rejects.toThrow(
+      "Invalid [project]/template.yaml",
+    );
     const result = await runUp(deps, {});
     expect(result.ready).toBe(false);
     expect(result.steps.find((s) => s.id === "storage")).toEqual({

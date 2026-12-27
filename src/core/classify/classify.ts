@@ -35,6 +35,7 @@ export const REDACTED: string = "[redacted]";
 const INVISIBLE_CHARS =
   /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\uFE00-\uFE0F]/g;
 const ESCAPE_DECODE = /(?:%[a-f\d]{2})+|\\(?:u([a-f\d]{4})|x([a-f\d]{2}))/gi;
+const HAS_ESCAPE = new RegExp(ESCAPE_DECODE.source, "i");
 const BASE64_BLOB = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
 const BASE64_FRAGMENT = /[A-Za-z0-9+/_-]+={0,2}/g;
 const HEX_DIGEST = /^[0-9a-fA-F]{32,}$/;
@@ -71,7 +72,12 @@ export function normalizeForClassification(text: string): string {
   return normalize(text, { remaining: DECODE_FACTOR * text.length });
 }
 
-function normalize(text: string, budget: Budget): string {
+function normalize(
+  text: string,
+  budget: Budget,
+  prior?: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): string {
   let result = text.normalize("NFKC").replace(INVISIBLE_CHARS, "");
   while ((budget.remaining -= result.length) >= 0) {
     const decoded = result.replace(
@@ -87,8 +93,22 @@ function normalize(text: string, budget: Budget): string {
           : String.fromCharCode(Number.parseInt(unicode ?? hex ?? "", 16)),
     );
     if (decoded === result) break;
+    if (prior) {
+      const matches: RawFinding[] = [];
+      collectRuleFindings(result, COMPILED_RULES, matches);
+      const affected = matches.filter(
+        ({ start, end, floor }) =>
+          floor === "secret-denied" &&
+          HAS_ESCAPE.test(result.slice(start, end)),
+      );
+      capture(result, affected, values);
+      prior.push(...affected);
+    }
     result = decoded.normalize("NFKC").replace(INVISIBLE_CHARS, "");
   }
+  if (prior)
+    for (const [index, finding] of prior.entries())
+      prior[index] = { ...finding, start: 0, end: result.length };
   return result;
 }
 
@@ -287,11 +307,13 @@ function scanDecodedText(
   budget: Budget,
   values?: (rule: string, value: string) => void,
 ): ClassificationLabel | undefined {
-  const normalizedDecoded = normalize(decoded, budget);
+  const prior: RawFinding[] = [];
   const inner: RawFinding[] = [];
+  const normalizedDecoded = normalize(decoded, budget, prior, values);
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
   capture(normalizedDecoded, inner, values);
+  inner.push(...prior);
   if (budget.remaining >= 0)
     collectEncodedFindings(normalizedDecoded, denylist, inner, budget, values);
   return joinFloors(inner);
@@ -451,11 +473,13 @@ export function classify(
   }
   const denylist = terms.map(normalizeForClassification);
   const budget = { remaining: DECODE_FACTOR * text.length };
-  const normalized = normalize(text, budget);
+  const prior: RawFinding[] = [];
   const raw: RawFinding[] = [];
+  const normalized = normalize(text, budget, prior, values);
   collectRuleFindings(normalized, COMPILED_RULES, raw);
   collectDenylistFindings(normalized, denylist, raw);
   capture(normalized, raw, values);
+  raw.push(...prior);
   collectEncodedFindings(normalized, denylist, raw, budget, values);
   if (budget.remaining < 0) {
     return {

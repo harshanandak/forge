@@ -1277,7 +1277,7 @@ test("integration: existing project identity keeps registration, manifest confli
   }
 }, 60_000);
 
-test("integration: a hexadecimal project name resolves by name or id and reports collisions", async () => {
+test("integration: qualified notes use IDs only while searches retain hexadecimal names and report collisions", async () => {
   const name = "abcdef0123456789";
   const first = await openHarness(["memory"], POLICY, { project: name });
   const on = { deviceRoot: first.deviceRoot };
@@ -1288,6 +1288,15 @@ test("integration: a hexadecimal project name resolves by name or id and reports
   try {
     const note = await add(first, "hexadecimal albatross", "project");
     const id = projectOf(note.id);
+    expect(
+      done(
+        await reader.call(
+          "memory.show",
+          { id: note.id.replace(id, name) },
+          agent,
+        ),
+      ),
+    ).toMatchObject({ status: "not_found" });
     const find = (ref: string) =>
       search(reader, { query: "albatross", projects: [ref] });
     for (const ref of [id, name]) {

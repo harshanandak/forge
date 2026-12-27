@@ -476,3 +476,10 @@ test("forge-1997 keeps masking past a secret flag with no value", () => {
   expect(redactReport("token=a,--pat b", [])).toBe("[redacted],[redacted]");
   expect(redactReport("token=a,--pat=b", [])).toBe("[redacted],[redacted]");
 }, 30_000);
+
+test("private detail preserves paths but masks complete network credentials", () => {
+  const url = ["postgres://dbuser", "made", "up@db.internal/app"].join(":");
+  expect(redactReport("/tmp/example " + url, [], true)).toBe(
+    "/tmp/example [redacted]",
+  );
+});

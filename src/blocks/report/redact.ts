@@ -106,7 +106,9 @@ export function redactReport(
     BEARER,
     QUOTED,
     EMAIL,
-    ...(privateDetail ? [] : [...ROOTED_PATHS, UNROOTED_PATH, URI_PATH]),
+    ...(privateDetail
+      ? [/\b[a-z][a-z\d+.-]*:\/\/[^\s/:]*:[^\s]*@[^\s]*/giu]
+      : [...ROOTED_PATHS, UNROOTED_PATH, URI_PATH]),
   ];
   for (const label of labels) {
     const literal = normalizeReportText(label);
@@ -123,7 +125,7 @@ export function redactReport(
   const spans: [start: number, end: number][] = [];
   if (privateDetail) {
     const block =
-      /-----BEGIN ((?:(?:RSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END \1-----|$)/g;
+      /-----BEGIN ((?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END \1-----|$)/g;
     for (const match of text.matchAll(block))
       spans.push([match.index, match.index + match[0].length]);
     for (const line of text.matchAll(/[^\r\n\u0085\u2028\u2029]+/gu)) {

@@ -784,8 +784,9 @@ type Unreached =
 async function pulled(
   services: Services,
   ref: string,
+  idOnly = false,
 ): Promise<Source | Unreached> {
-  const found: PeerLookup = await services.levels.peer(ref);
+  const found: PeerLookup = await services.levels.peer(ref, false, idOnly);
   switch (found.status) {
     case "found":
       return projectSource(found.identity, found.state, true);
@@ -829,7 +830,7 @@ async function sourceFor(
     own.origin.project.id === ref.project
   )
     return { source: own, number: ref.number };
-  const other = await pulled(services, ref.project!);
+  const other = await pulled(services, ref.project!, true);
   return isSource(other) ? { source: other, number: ref.number } : other;
 }
 function unreached(found: object): found is Unreached {

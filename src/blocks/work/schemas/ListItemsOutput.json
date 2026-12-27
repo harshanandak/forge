@@ -15,7 +15,7 @@
     },
     "truncated": {
       "type": "boolean",
-      "description": "More items matched; pass next as after with the same filters."
+      "description": "More items matched; local: next as after, same filters."
     }
   },
   "required": ["items", "truncated"],

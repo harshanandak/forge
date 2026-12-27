@@ -659,3 +659,17 @@ test("slowly shrinking escapes exhaust a linear character budget", () => {
     normalize.mockRestore();
   }
 }, 5000);
+
+test("decoded delimiters cannot erase direct or wrapped URL credentials", () => {
+  for (const slash of ["%EF%BC%8F", "\\uff0f"]) {
+    const url = [
+      "https://user",
+      ["made", slash, "up"].join("") + "@localhost",
+    ].join(":");
+    for (const input of [url, Buffer.from(url).toString("base64")]) {
+      const result = classify(input);
+      expect(result.label).toBe("secret-denied");
+      expect(result.rendered).toBe("[redacted]");
+    }
+  }
+});
