@@ -75,7 +75,7 @@
     "stability": { "$ref": "common.json#/$defs/Stability" },
     "deprecated": { "$ref": "#/$defs/Deprecation" },
     "formerly": {
-      "description": "Earlier names that resolve with a warning for one minor version, then stop.",
+      "description": "Earlier names that resolve with a deprecation warning while declared.",
       "type": "array",
       "maxItems": 4,
       "uniqueItems": true,

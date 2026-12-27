@@ -1,4 +1,4 @@
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import { dispatch, type CallOptions } from "./dispatch.ts";
 import { failure, respond, type SurfaceResponse } from "./result.ts";
 import { INPUT_STDIN_MAX_BYTES, readBoundedUtf8 } from "./stdin-input.ts";
@@ -18,8 +18,15 @@ export async function runHook(
         failure("LIMIT_EXCEEDED", `Hook stdin exceeds ${maxBytes} bytes.`),
       );
     const value: unknown = JSON.parse(read.text);
+    const former = formerTarget(catalog.list(op), op);
     return respond(
-      await dispatch(catalog, op, value, { ...options, caller: "agent" }),
+      warnFormer(
+        await dispatch(catalog, former?.op ?? op, value, {
+          ...options,
+          caller: "agent",
+        }),
+        former,
+      ),
     );
   } catch {
     return respond(
