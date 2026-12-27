@@ -17,6 +17,10 @@ function describe(report: ReturnType<typeof compare>): string {
       ({ name, hints }) =>
         `Hints from the tool: ${quote(name)}: ${JSON.stringify(hints)}`,
     ),
+    ...report.dropped.map(
+      ({ name, rules }) =>
+        `Rules Forge does not check: ${quote(name)}: ${names(rules)}`,
+    ),
     ...report.changed.map(
       ({ name, parts, fingerprint }) =>
         `${parts.join() === "tool" ? "Only the tool's version or integrity changed" : "Changed"}: ${quote(name)}: ${parts.join(", ")}. Fingerprint now: ${fingerprint}`,

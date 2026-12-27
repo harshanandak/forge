@@ -83,6 +83,7 @@ test("an approved tool that did not change is usable", () => {
     quarantined: [],
     descriptionsChanged: [],
     hints: [],
+    dropped: [],
     usable: [...adapter().endpoints],
   });
 });

@@ -27,6 +27,8 @@ export interface Found {
 }
 export interface Offered extends Found {
   readonly hints?: Readonly<Record<string, boolean>>;
+  readonly dropped?: readonly string[];
+  readonly unusable?: string;
 }
 export interface Endpoint extends Found {
   readonly effects: readonly string[];
@@ -64,12 +66,14 @@ const found = {
   upstreamDigest: ref("common.json#/$defs/Digest"),
 };
 const boolean = { type: "boolean" };
-const hint = "^(?:readOnly|destructive|idempotent|openWorld)Hint$";
+export const HINT = "^(?:readOnly|destructive|idempotent|openWorld)Hint$";
 const hints = {
   type: "object",
-  propertyNames: { pattern: hint },
+  propertyNames: { pattern: HINT },
   additionalProperties: boolean,
 };
+const dropped = { type: "array", items: { type: "string" } };
+const unusable = { type: "string", minLength: 1 };
 const approved = {
   ...found,
   effects: ref("operation.json#/properties/effects"),
@@ -103,39 +107,58 @@ const file = (version: string, endpoint: SchemaObject) => ({
     endpoints: {
       type: "array",
       maxItems: MAX_ENDPOINTS,
-      items: closed(endpoint, ["description", "args", "hints"]),
+      items: closed(endpoint, [
+        "description",
+        "args",
+        "hints",
+        "dropped",
+        "unusable",
+      ]),
     },
   }),
 });
 const registry = new SchemaRegistry([
   ...SCHEMA_DOCUMENTS,
   file("forge.adapter/1", approved),
-  file("forge.adapter-inventory/1", { ...found, hints }),
+  file("forge.adapter-inventory/1", { ...found, hints, dropped, unusable }),
 ]);
 
 const LISTS = new Set(["allOf", "anyOf", "oneOf"]);
+const MAPS = new Set(["properties", "$defs", "definitions"]);
 const NOT_HASHED = new Set(["$schema", "$id", "$defs", "description"]);
 
-function resolved(root: SchemaObject | "unknown"): unknown {
+export function below(
+  key: string,
+  value: unknown,
+  visit: (child: unknown, name: string | number) => unknown,
+): unknown {
+  if (DIRECT_SUBSCHEMAS.has(key)) return visit(value, "");
+  if (LISTS.has(key) && Array.isArray(value))
+    return value.map((child, index) => visit(child, index));
+  if (!MAPS.has(key) || !isSchemaObject(value)) return value;
+  const fields = Object.entries(value);
+  return Object.fromEntries(fields.map(([name, c]) => [name, visit(c, name)]));
+}
+
+export function resolved(root: SchemaObject | "unknown"): unknown {
   if (root === "unknown") return root;
   const own = new SchemaRegistry([root]);
   const base = typeof root.$id === "string" ? root.$id : own.base;
   const spend = schemaBudget();
+  const open = new Set<unknown>();
   const visit = (node: unknown, depth: number): unknown => {
     spend(depth, 1 + Math.ceil(canonicalJson(node).length / 64));
     if (!isSchemaObject(node)) return node;
-    const below = (value: unknown) => visit(value, depth + 1);
+    const next = (child: unknown) => visit(child, depth + 1);
     const parts = Object.entries(node)
       .filter(([key]) => !NOT_HASHED.has(key))
       .map(([key, value]): [string, unknown] => {
-        if (key === "$ref")
-          return [key, below(own.lookup(value as string, base))];
-        if (DIRECT_SUBSCHEMAS.has(key)) return [key, below(value)];
-        if (LISTS.has(key)) return [key, (value as unknown[]).map(below)];
-        if (key !== "properties") return [key, value];
-        const fields = Object.entries(value as SchemaObject);
-        const seen = fields.map(([name, field]) => [name, below(field)]);
-        return [key, Object.fromEntries(seen)];
+        if (key !== "$ref") return [key, below(key, value, next)];
+        if (open.has(value)) refuse(`${String(value)} refers to itself`);
+        open.add(value);
+        const target = next(own.lookup(value as string, base));
+        open.delete(value);
+        return [key, target];
       });
     return parts.length === 1 && parts[0]![0] === "$ref"
       ? parts[0]![1]
@@ -171,16 +194,20 @@ function contradictions(effects: readonly string[], hints: Offered["hints"]) {
 
 const differs = (a: unknown, b: unknown) =>
   canonicalJson(a) !== canonicalJson(b);
-export function load<T>(path: string, parse: (bytes: Uint8Array) => T): T {
+export function load<T>(
+  path: string,
+  parse: (bytes: Uint8Array) => T,
+  maxBytes = DEFAULT_PARSE_LIMITS.maxBytes,
+): T {
   try {
     const files = nodeProjectFiles(dirname(resolve(path)));
-    return parse(files.read(basename(path), DEFAULT_PARSE_LIMITS.maxBytes));
+    return parse(files.read(basename(path), maxBytes));
   } catch (cause) {
     const why = redactDiagnosticPaths((cause as Error).message);
     throw new Error(`${path} is refused: ${why}`, { cause });
   }
 }
-const refuse = (message: string): never => {
+export const refuse = (message: string): never => {
   throw new Error(message);
 };
 function unique<T extends Found>(endpoints: readonly T[], key: keyof T): void {
@@ -190,13 +217,17 @@ function unique<T extends Found>(endpoints: readonly T[], key: keyof T): void {
     refuse(`the ${String(key)} ${String(twice)} is used twice`);
 }
 
-function parse<T extends Found>(bytes: Uint8Array, version: string): Tool<T> {
+export function json(bytes: Uint8Array): unknown {
   const parsed = parseUntrustedJson(bytes);
   if (!parsed.ok) return refuse(parsed.error.message);
-  parseJsonWithUniqueNames(new TextDecoder().decode(bytes));
-  const [problem] = registry.validate(`forge:${version}`, parsed.value);
+  return parseJsonWithUniqueNames(new TextDecoder().decode(bytes));
+}
+
+function parse<T extends Found>(bytes: Uint8Array, version: string): Tool<T> {
+  const value = json(bytes);
+  const [problem] = registry.validate(`forge:${version}`, value);
   if (problem) refuse(`${problem.pointer || "/"}: ${problem.message}`);
-  const tool = parsed.value as Tool<T>;
+  const tool = value as Tool<T>;
   unique(tool.endpoints, "name");
   return tool;
 }
@@ -233,6 +264,9 @@ export function compare(adapter: Tool<Endpoint>, inventory: Tool<Offered>) {
     hints: inventory.endpoints.flatMap(({ name, hints }) =>
       hints ? [{ name, hints }] : [],
     ),
+    dropped: inventory.endpoints.flatMap(({ name, dropped }) =>
+      dropped?.length ? [{ name, rules: dropped }] : [],
+    ),
     usable: [] as Endpoint[],
   };
   for (const endpoint of adapter.endpoints) {
@@ -247,6 +281,7 @@ export function compare(adapter: Tool<Endpoint>, inventory: Tool<Offered>) {
     if (!endpoint.effectsComplete)
       reasons.push("its reviewed effects are incomplete");
     try {
+      if (now.unusable !== undefined) refuse(now.unusable);
       const before = reviewed(adapter, endpoint);
       const after = reviewed(inventory, { ...endpoint, ...now });
       const parts: string[] = (
@@ -271,9 +306,11 @@ export function compare(adapter: Tool<Endpoint>, inventory: Tool<Offered>) {
     if (reasons.length === 0) report.usable.push(endpoint);
     else report.quarantined.push({ name, reasons });
   }
-  for (const name of found.keys()) {
+  for (const [name, { unusable }] of found) {
+    const reasons = ["it is new and not approved"];
+    if (unusable) reasons.push(`its schema is not usable: ${unusable}`);
     report.added.push(name);
-    report.quarantined.push({ name, reasons: ["it is new and not approved"] });
+    report.quarantined.push({ name, reasons });
   }
   return report;
 }
