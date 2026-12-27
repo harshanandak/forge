@@ -60,6 +60,7 @@ async function outcome(
   const fetched = await fetchArtifact(
     {
       ...asked,
+      key: randomUUID(),
       exchange,
       store: own.store,
       refuseSecrets: unscanned,

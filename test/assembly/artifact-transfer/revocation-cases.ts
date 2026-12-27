@@ -42,7 +42,7 @@ async function sharing(namespace: string) {
     shared,
     offers: () => sharer.offers(),
     offer: () => sharer.offer(key, of, ["laptop"]),
-    fetch: () => reader.fetch(of, "hub", limits),
+    fetch: () => reader.fetch(randomUUID(), of, "hub", limits),
   };
 }
 const stored = () =>

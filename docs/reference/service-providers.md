@@ -166,7 +166,7 @@ Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
 | `offer(key, digest, devices)`                      | `{ digest, key, size, devices }`                   | `external:share-artifacts-with-devices`                         |
 | `withdraw(digest, device?)`                        | whether an offer changed                           | `external:share-artifacts-with-devices`                         |
 | `offers()`                                         | the block's own offers                             | `external:share-artifacts-with-devices`                         |
-| `fetch(digest, device, { maxBytes })`              | `{ key, digest, size, scanned, personalData }`     | `external:fetch-artifacts-from-devices`, `artifact-store:write` |
+| `fetch(key, digest, device, { maxBytes })`         | `{ key, digest, size, scanned, personalData }`     | `external:fetch-artifacts-from-devices`, `artifact-store:write` |
 
 `key` is a lowercase version 4 UUID. `path` follows the `forge.files@1` rules: relative to the project, a regular file,
 no `..` and no links. Git's and Forge's own folders are refused. `getFile` only creates a new file, and a failed or
@@ -189,9 +189,9 @@ all when none is named. A block can offer, list and withdraw only its own artifa
 artifact withdraws its offers. A cancelled delete changes nothing or does both. If the disk fails after the offers are
 withdrawn, the error says that sharing ended. This effect is separate because it lets bytes leave the device.
 
-`fetch` downloads an artifact that the same block offered on another device, in the same project, and stores it under a
-new key. `maxBytes` can lower the 16 MiB cap. The bytes must match `digest` and pass the same secret check as `putFile`.
-A failed download stores nothing. While device connections are off, `fetch` is refused.
+`fetch` downloads an artifact that the same block offered on another device, in the same project, and stores it under
+`key`, a new key the block chose and recorded first, so it can clear up after a stopped download. `maxBytes` can lower the 16 MiB cap. The bytes must match `digest` and pass the same secret check as `putFile`.
+A failed download stores nothing. Without a trusted device and a route to it, `fetch` is refused.
 
 ## Verified receipts
 

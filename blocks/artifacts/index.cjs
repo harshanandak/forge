@@ -171,19 +171,17 @@ async function put(call) {
 
 async function fetch(call) {
   const { input, services } = call;
-  const { store } = services;
+  const { store, crypto } = services;
   const name = projectPath(input.name);
+  const device = typed(input.device);
+  const key = crypto.randomUUID();
   await sweep(services, name);
   const { twin } = await held(services, input.digest);
   if (twin) return { artifact: shown(twin), created: false, notice: HELD };
   const limits = { maxBytes: MAX_BYTES };
-  const stored = await store.fetch(input.digest, typed(input.device), limits);
-  try {
-    return await keep(call, name, stored.key, () => stored);
-  } catch (error) {
-    await store.delete(stored.key).catch(() => undefined);
-    throw error;
-  }
+  return await keep(call, name, key, () =>
+    store.fetch(key, input.digest, device, limits),
+  );
 }
 
 async function offer({ input, services: { state, store } }) {

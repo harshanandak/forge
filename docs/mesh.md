@@ -2,7 +2,8 @@
 
 One of your devices can ask another whether it is up, which Forge build it
 runs and how loaded it is. They talk directly, with no cloud. The commands
-work in any folder.
+work in any folder. A trusted device can also copy the files you offer it: see
+[the artifacts block](../blocks/artifacts/README.md#copy-a-file-to-another-of-your-devices).
 
 ## Name this device
 
@@ -14,7 +15,7 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 
 `forge mesh listen --port 4820` answers the devices you trust until you press
 Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only. After
-you trust another device, stop it and start it again.
+you trust or remove a device, stop it and start it again.
 
 ## Two devices over SSH
 

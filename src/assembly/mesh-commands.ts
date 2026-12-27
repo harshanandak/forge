@@ -10,21 +10,25 @@ import {
   type MeshNodeConfig,
   validateMeshNodeConfig,
 } from "../contract/mesh-config.ts";
-import { meshStatusRequest } from "../contract/mesh-status.ts";
+import { meshStatusBytes, meshStatusRequest } from "../contract/mesh-status.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { Warning } from "../generated/types.ts";
 import { agentSession, consumeOwnerApproval } from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
+import type { DeviceConnection } from "./artifact-transfer/connect.ts";
+import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import { readMeshNodeConfig, writeMeshNodeConfig } from "./mesh-config.ts";
+import type { MeshLimits } from "./mesh-exchange.ts";
 import { meshIdentity, type MeshKey, withMeshLock } from "./mesh-identity.ts";
-import { listenMesh, type MeshNodeDeps, peerRoutes } from "./mesh-node.ts";
 import {
-  answerMeshStatus,
-  askMeshStatus,
-  meshStatusLimits,
-} from "./mesh-status.ts";
+  listenMesh,
+  type MeshListener,
+  type MeshNodeDeps,
+  peerRoutes,
+} from "./mesh-node.ts";
+import { answerMeshStatus, askMeshStatus, askPeer } from "./mesh-status.ts";
 import { pickFreePort } from "./remote-connect.ts";
 
 const helperStop = {
@@ -190,7 +194,7 @@ const trust: Run = async (args, { request, paths }) => {
       `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
     );
   const ask = (format: (text: string) => string) =>
-    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status while this device listens.`;
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens.`;
   const approval = await paths.attendedApproval?.(
     ask(String),
     ask(quoteDisplayText),
@@ -239,12 +243,85 @@ async function untilStopped<T>(
 function trustedSettings(deviceRoot: string) {
   const config = readMeshNodeConfig(deviceRoot);
   const own = meshIdentity(deviceRoot).read();
-  if (!config.enabled || !config.peers.length || !own)
+  if (!config.peers.length || !own)
+    refuse("INPUT_INVALID", "This device trusts no other device yet.", {
+      repair:
+        "Use forge mesh trust first, with the key that forge mesh key shows on the other device.",
+    });
+  if (!config.enabled)
+    refuse("INPUT_INVALID", "Device connections are off on this device.", {
+      repair: `In ${join(deviceRoot, "mesh-node.json")}, set "enabled" to true and "role" to "worker" or "hub".`,
+    });
+  return { config, privateKey: own.privateKey };
+}
+function trustedDevice(deviceRoot: string, name: string) {
+  const settings = trustedSettings(deviceRoot);
+  const names = settings.config.peers.map(({ nodeId }) => nodeId);
+  if (!names.includes(name))
     refuse(
       "INPUT_INVALID",
-      "This device trusts no other device yet. Use forge mesh trust first.",
+      `No trusted device is named ${JSON.stringify(name)}. Trusted: ${names.join(", ")}.`,
+      { repair: "Use one of these names, or forge mesh trust to add it." },
     );
-  return { config, privateKey: own.privateKey };
+  return settings;
+}
+
+const pieceLimits = {
+  messageBytes: MESSAGE_BYTES,
+  idleMs: PIECE_MS,
+  exchangeMs: PIECE_MS,
+};
+export const listenLimits: MeshLimits = {
+  ...pieceLimits,
+  requestBytes: meshStatusBytes,
+};
+export const connectTrusted =
+  (
+    deviceRoot: string,
+    onCloseError?: (error: Error) => void,
+  ): DeviceConnection =>
+  async (device, signal, use) => {
+    const { config, privateKey } = trustedDevice(deviceRoot, device);
+    const deps = {
+      ...meshDeps(deviceRoot, await pickFreePort()),
+      limits: pieceLimits,
+      ...(onCloseError && { onCloseError }),
+    };
+    return askPeer(config, device, { privateKey }, deps, signal, use);
+  };
+
+export async function answerDevices(
+  deviceRoot: string,
+  port: number,
+  signal: AbortSignal,
+): Promise<MeshListener & { names: readonly string[] }> {
+  const { config, privateKey } = trustedSettings(deviceRoot);
+  const { openArtifactRequests } = await import("./artifact-requests.ts");
+  const { LocalState } = await import("./state.ts");
+  const records = LocalState.deviceRecords(deviceRoot);
+  const artifacts = openArtifactRequests(deviceRoot, records);
+  async function release() {
+    artifacts.close();
+    await records.close();
+  }
+  const handle = answerByStart({
+    [meshStatusRequest]: answerMeshStatus(deviceRoot),
+    [FORMAT]: artifacts.handle,
+  });
+  try {
+    const listener = await listenMesh(
+      config,
+      { privateKey, handle },
+      { port, limits: listenLimits },
+      signal,
+    );
+    const closed = listener.closed.finally(release);
+    const names = config.peers.map(({ nodeId }) => nodeId);
+    return { ...listener, closed, names };
+  } catch (error) {
+    await release();
+    throw error;
+  }
 }
 
 const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
@@ -254,15 +331,10 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
       "HUMAN_REQUIRED",
       "Only a person can start listening. Run this command yourself, outside an agent session.",
     );
-  const { config, privateKey } = trustedSettings(deviceRoot);
-  const handle = answerByStart({
-    [meshStatusRequest]: answerMeshStatus(deviceRoot),
-  });
   return untilStopped(parent, async (signal) => {
-    const listener = await listenMesh(
-      config,
-      { privateKey, handle },
-      { port: Number(port), limits: meshStatusLimits },
+    const listener = await answerDevices(
+      deviceRoot,
+      Number(port),
       signal,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE") throw error;
@@ -272,7 +344,7 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
       );
     });
     process.stderr.write(
-      `Listening on 127.0.0.1 port ${listener.port} for: ${config.peers.map(({ nodeId }) => nodeId).join(", ")}. Press Ctrl-C to stop.\n`,
+      `Listening on 127.0.0.1 port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
     );
     await listener.closed;
     if (!signal.aborted)
@@ -284,13 +356,7 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
   const name = String(args.name);
-  const { config, privateKey } = trustedSettings(deviceRoot);
-  const names = config.peers.map(({ nodeId }) => nodeId);
-  if (!names.includes(name))
-    refuse(
-      "INPUT_INVALID",
-      `No trusted device is named ${name}. Trusted: ${names.join(", ")}.`,
-    );
+  const { config, privateKey } = trustedDevice(deviceRoot, name);
   const deps = {
     ...meshDeps(deviceRoot, await pickFreePort()),
     onCloseError: ({ message }: Error) =>
