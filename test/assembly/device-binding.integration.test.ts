@@ -333,6 +333,7 @@ test("a linked worktree shares its main checkout's address and disconnects it", 
     status: "logged-out",
     origin: LAN,
   });
+  expect(d.lines.join("\n")).toContain("still names a server");
   expect(existsSync(d.at("local.json"))).toBe(false);
 });
 

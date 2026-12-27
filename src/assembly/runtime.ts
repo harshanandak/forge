@@ -24,6 +24,12 @@ export type {
   FileSnapshotInput,
   ProviderOptions,
 } from "./providers.ts";
+export type {
+  ArtifactLimits,
+  ArtifactReadLimits,
+  ArtifactStoreService,
+  StoredArtifact,
+} from "./artifact-store-service.ts";
 export { createNodeBlockCatalog } from "../adapters/node-runtime/catalog.ts";
 
 export {

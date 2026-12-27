@@ -31,8 +31,18 @@ if (role === "parent") {
     timeoutMs: 20000,
     maxOutputBytes: 1024,
   });
+  void port.run(executable, [file, "tunnel", root], {
+    ...options,
+    tunnel: true,
+    timeoutMs: 20000,
+    maxOutputBytes: 1024,
+  });
   const timer = setInterval(() => {
-    if (!["daemon", "grandchild"].every((name) => existsSync(join(root, name))))
+    if (
+      !["daemon", "grandchild", "tunnel"].every((name) =>
+        existsSync(join(root, name)),
+      )
+    )
       return;
     clearInterval(timer);
     if (mode === "exit") process.exit(23);

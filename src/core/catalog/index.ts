@@ -52,7 +52,11 @@ export interface CaptureFiles {
 }
 
 export interface FileCapturePort {
-  open(root: string, shipped?: boolean): BorrowedHandle<CaptureFiles>;
+  open(
+    root: string,
+    shipped?: boolean,
+    shownAs?: string,
+  ): BorrowedHandle<CaptureFiles>;
 }
 
 export interface CaptureLimits {

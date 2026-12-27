@@ -64,6 +64,7 @@ import {
   writeTunnelBinding,
 } from "./cloud-profile.ts";
 import { attendedSession, type TerminalSession } from "./approval.ts";
+import { recordCheckout, usedByOtherCheckout } from "./connected-checkouts.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
 import { migrationLocalSwitchFailure } from "./remote-migrate-local.ts";
@@ -1211,7 +1212,10 @@ async function stopTunnels(
   };
 }
 
-function reportProgress(deps: RemoteDeps, line: string): void {
+function reportProgress(
+  deps: Pick<RemoteDeps, "progress">,
+  line: string,
+): void {
   if (deps.progress === undefined) process.stderr.write(`${line}\n`);
   else deps.progress(line);
 }
@@ -1356,6 +1360,16 @@ export async function keepAddressPrivate(
       `This device uses ${file}. The shared ${BINDING_PATH} names another device's address or an earlier server; to remove it for the whole team, run \`git rm ${BINDING_PATH}\`, then commit.`,
     );
   return notes;
+}
+
+export function reportSharedBinding(
+  deps: Pick<RemoteDeps, "root" | "progress">,
+): void {
+  if (entryKind(deps.root, BINDING_PATH) !== "missing")
+    reportProgress(
+      deps,
+      `${BINDING_PATH} still names a server for this project, so this checkout does not use the local store.`,
+    );
 }
 
 export function connectionRoot(root: string): string {
@@ -1569,12 +1583,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
             device: wireDeviceId(local),
             expiresAt,
           },
-          () =>
-            writeTunnelBinding(deps.root, {
+          () => {
+            recordCheckout(files, deps.root);
+            return writeTunnelBinding(deps.root, {
               schema: 1,
               identity: manifest.id,
               ...target,
-            }),
+            });
+          },
           () =>
             authority.enter(() => {
               if (deps.signal.aborted) throw cancelled();
@@ -1755,13 +1771,19 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         if (deps.signal.aborted) throw cancelled();
         if (snapshot !== undefined)
           checkBindingBytes(deps.root, snapshot.bytes);
-        const store = cloudCredentialStoreFor(
-          openCloudFiles(remoteLocation(deps), deps.security),
-          deps,
-        );
+        const files = openCloudFiles(remoteLocation(deps), deps.security);
+        const store = cloudCredentialStoreFor(files, deps);
+        const usedElsewhere = (origin: string, bound?: string) =>
+          heldElsewhere(deps, origin, bound) ||
+          usedByOtherCheckout(files, deps.root, { origin, identity });
+        const checkActive = (): void => {
+          if (deps.signal.aborted) throw cancelled();
+        };
         if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(identity, (origin) =>
-            heldElsewhere(deps, origin),
+          const tokenId = await store.removeByIdentity(
+            identity,
+            (origin) => usedElsewhere(origin),
+            checkActive,
           );
           return {
             status: "not-connected",
@@ -1770,9 +1792,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           };
         }
         const { binding, bytes } = snapshot;
-        const checkActive = (): void => {
-          if (deps.signal.aborted) throw cancelled();
-        };
         const step = (tokenId: string | undefined, run: () => void): void => {
           try {
             run();
@@ -1784,18 +1803,13 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         };
         const tokenId = await store.remove(binding, {
           checkActive,
-          usedElsewhere: () =>
-            heldElsewhere(deps, binding.origin, binding.origin),
+          usedElsewhere: () => usedElsewhere(binding.origin, binding.origin),
           checkBinding: (id) =>
             step(id, () => checkBindingBytes(deps.root, bytes)),
           removeBinding: (id) =>
             step(id, () => removeBinding(deps.root, bytes)),
         });
-        if (entryKind(deps.root, BINDING_PATH) !== "missing")
-          reportProgress(
-            deps,
-            `${BINDING_PATH} still names a server for this project, so this checkout does not use the local store.`,
-          );
+        reportSharedBinding(deps);
         return {
           status: "disconnected",
           origin: binding.origin,

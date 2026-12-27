@@ -26,6 +26,12 @@ export interface SpawnOptions {
   /** Cancellation stops the supervised scope before run settles. */
   readonly signal?: AbortSignal;
   readonly containment?: "supervised" | "strict";
+  readonly tunnel?: boolean;
+}
+
+export interface ProcessInput {
+  write(text: string): void;
+  end(): void;
 }
 
 export interface ProcessInput {
