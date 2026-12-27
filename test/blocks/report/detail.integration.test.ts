@@ -112,3 +112,40 @@ test("device detail budget refuses new detail without breaking summary filing", 
     expect(ok(await call("report.create", { message: summary })).count).toBe(1);
   });
 }, 30000);
+test("summary repeats keep detail until a replacement is supplied", async () => {
+  using f = reportFixture();
+  await f.withAssembly(async ({ call }) => {
+    ok(await call("report.create", { message: summary, ...detail }));
+    ok(await call("report.create", { message: summary }));
+    const read = async () =>
+      ok(await call("report.show", { fingerprint })).report;
+    expect(await read()).toMatchObject({ ...detail, count: 2 });
+    ok(await call("report.create", { message: summary, intent: "changed" }));
+    expect(await read()).not.toHaveProperty("workaround");
+  });
+}, 30000);
+test("private key blocks are masked through their footer or end of detail", async () => {
+  using f = reportFixture();
+  await f.withAssembly(async ({ call }) => {
+    for (const prefix of ["", "RSA", "EC", "OPENSSH", "ENCRYPTED", "PGP"]) {
+      const label = [prefix, "PRIVATE", "KEY", prefix === "PGP" ? "BLOCK" : ""]
+        .filter(Boolean)
+        .join(" ");
+      const marker = (side: string) =>
+        ["-----", side, " ", label, "-----"].join("");
+      const body = marker("BEGIN") + "\r\nMadeUpBody\r\n";
+      ok(
+        await call("report.create", {
+          message: summary,
+          intent: body + marker("END") + "\r\nafter",
+          friction: body + "tail",
+        }),
+      );
+      const { report } = ok(await call("report.show", { fingerprint }));
+      expect(report).toMatchObject({
+        intent: "[redacted]\r\nafter",
+        friction: "[redacted]",
+      });
+    }
+  });
+}, 30000);

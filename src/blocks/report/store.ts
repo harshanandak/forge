@@ -109,8 +109,16 @@ function privateFields(
   input: ReportInput,
   state: ReportServices["state"],
   fingerprint: string,
+  saved: unknown,
 ) {
   const fields: ReportDetail = {};
+  if (!detailKeys.some((key) => input[key] !== undefined)) {
+    for (const key of detailKeys) {
+      const value = (saved as ReportDetail | null)?.[key];
+      if (typeof value === "string") fields[key] = value;
+    }
+    return fields;
+  }
   let total = 0;
   for (const key of detailKeys) {
     const raw = input[key];
@@ -182,7 +190,7 @@ function prepareOccurrence(
       kind,
       op,
       code,
-      ...privateFields(input, state, fingerprint),
+      ...privateFields(input, state, fingerprint, validated && previous?.value),
       summary: Array.from(redacted).slice(0, SUMMARY_LIMIT).join(""),
       context: {
         forgeVersion: VERSION.test(forgeVersion) ? forgeVersion : UNKNOWN,

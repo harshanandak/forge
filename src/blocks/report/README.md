@@ -34,12 +34,14 @@ For the summary, other masks cover quoted and pasted text, authorization forms, 
 paths, JWT shapes, and known prefixes such as `fct_`, `gh[p,s,o,u,r]_`,
 `github_pat_`, `sk-`, `xox[a,b,c,p,r,s]-`, `rk_live_`, `AKIA`, and `AIza`.
 Arbitrary unlabeled strings, recursive percent encoding, and base64-encoded
-content are outside this contract. Do not include multiline key material.
+content are outside this contract. Keep key material out of reports.
 
 Optional `intent`, `friction`, `workaround` and `operation` accept multiline
 detail. Only `report show` returns these fields. Paths may remain in detail.
-Secret and host label masks still apply. A repeat replaces the detail without
-changing how the summary is fingerprinted. Limits are 8,192 Unicode code points
+Secret and host label masks still apply. Private key blocks in detail are masked
+through the matching end marker or the end of the field. A summary-only repeat
+keeps saved detail. Supplying any detail field replaces the entire set.
+Detail never changes the summary fingerprint. Limits are 8,192 Unicode code points
 per field and 16,384 combined, checked before and after masking. Filing with
 detail also checks a shared device budget of 1,048,576 code points across
 current report details. History and bundles are separate from that budget.

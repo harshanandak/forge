@@ -122,6 +122,10 @@ export function redactReport(
   }
   const spans: [start: number, end: number][] = [];
   if (privateDetail) {
+    const block =
+      /-----BEGIN ((?:(?:RSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END \1-----|$)/g;
+    for (const match of text.matchAll(block))
+      spans.push([match.index, match.index + match[0].length]);
     for (const line of text.matchAll(/[^\r\n\u0085\u2028\u2029]+/gu)) {
       if (PASTED.test(line[0]))
         spans.push([line.index, line.index + line[0].length]);
