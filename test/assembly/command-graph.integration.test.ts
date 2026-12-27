@@ -218,7 +218,7 @@ test("root JSON help preserves the full catalog contract apart from block code d
     expect(
       sha(help.replace(digest, '"sha256:block"')),
       "Full JSON help contract",
-    ).toBe("495e4f7cd9ef09b7258c442b936f8421f6524ba67c2ba8f80074412d25f34d70");
+    ).toBe("4b6a54ce08f511d845b8db5e01389e42b770044dab9150e3c02b1fd8d88f6e0e");
   } finally {
     removeQuietly(root);
   }
