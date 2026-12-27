@@ -1891,7 +1891,7 @@ async function listProjects({
   for (let i = start; i < Math.min(end, all.length); i++) {
     const { id, name, current } = all[i]!;
     const duplicate = all[i - 1]?.name === name || all[i + 1]?.name === name;
-    const peer = await levels.peer(id, true);
+    const peer = await levels.peer(id, true, true);
     projects.push({
       id,
       name,

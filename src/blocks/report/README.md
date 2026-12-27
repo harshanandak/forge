@@ -44,7 +44,8 @@ keeps saved detail. Supplying any detail field replaces the entire set.
 Detail never changes the summary fingerprint. Limits are 8,192 Unicode code points
 per field and 16,384 combined, checked before and after masking. Filing with
 detail also checks a shared device budget of 1,048,576 code points across
-current report details. History and bundles are separate from that budget.
+current report details. Reports filed at the same moment can each pass that check
+once, so the total can end slightly above it. History and bundles are separate from that budget.
 
 Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves

@@ -68,6 +68,24 @@ interface MergedFinding {
   ruleLength: number;
 }
 
+const unescapeText = (text: string): string =>
+  text.replace(
+    ESCAPE_DECODE,
+    (match, unicode: string | undefined, hex: string | undefined) =>
+      match.startsWith("%")
+        ? bytesToLossyString(
+            match
+              .slice(1)
+              .split("%")
+              .map((byte: string) => Number.parseInt(byte, 16)),
+          )
+        : String.fromCharCode(Number.parseInt(unicode ?? hex ?? "", 16)),
+  );
+
+const digitEscapeAt = (text: string, at: number): boolean =>
+  /^[%\\]/.test(text.slice(at, at + 1)) &&
+  /^\d/.test(unescapeText(text.slice(at, at + 12)).normalize("NFKC"));
+
 export function normalizeForClassification(text: string): string {
   return normalize(text, { remaining: DECODE_FACTOR * text.length });
 }
@@ -80,26 +98,16 @@ function normalize(
 ): string {
   let result = text.normalize("NFKC").replace(INVISIBLE_CHARS, "");
   while ((budget.remaining -= result.length) >= 0) {
-    const decoded = result.replace(
-      ESCAPE_DECODE,
-      (match, unicode: string | undefined, hex: string | undefined) =>
-        match.startsWith("%")
-          ? bytesToLossyString(
-              match
-                .slice(1)
-                .split("%")
-                .map((byte: string) => Number.parseInt(byte, 16)),
-            )
-          : String.fromCharCode(Number.parseInt(unicode ?? hex ?? "", 16)),
-    );
+    const decoded = unescapeText(result);
     if (decoded === result) break;
     if (prior) {
       const matches: RawFinding[] = [];
       collectRuleFindings(result, COMPILED_RULES, matches);
       const affected = matches.filter(
-        ({ start, end, floor }) =>
-          floor === "secret-denied" &&
-          HAS_ESCAPE.test(result.slice(start, end)),
+        ({ rule, start, end, floor }) =>
+          (floor === "secret-denied" &&
+            HAS_ESCAPE.test(result.slice(start, end))) ||
+          (rule === "pii/PHONE_NUMBER" && digitEscapeAt(result, end)),
       );
       capture(result, affected, values);
       prior.push(...affected);

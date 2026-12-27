@@ -673,3 +673,13 @@ test("decoded delimiters cannot erase direct or wrapped URL credentials", () => 
     }
   }
 }, 5000);
+
+test("an escaped digit after a phone number cannot hide the number", () => {
+  for (const digit of ["\\uff11", "\\u0031", "%31", "%EF%BC%91"]) {
+    const result = classify(fakePhone + digit);
+    expect(result.findings.map(({ rule }) => rule)).toEqual([
+      "pii/PHONE_NUMBER",
+    ]);
+  }
+  expect(classify(`call%20${fakePhone}%20now`).rendered).toContain("now");
+}, 5000);

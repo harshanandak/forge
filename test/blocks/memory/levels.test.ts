@@ -1331,6 +1331,37 @@ test("integration: qualified notes use IDs only while searches retain hexadecima
   }
 }, 60_000);
 
+test("integration: a project named like another project's id does not hide that project", async () => {
+  const here = await openHarness(["memory"], POLICY, { project: "zeta" });
+  const { deviceRoot } = here;
+  const first = await openHarness(["memory"], POLICY, {
+    deviceRoot,
+    project: "app",
+  });
+  try {
+    const { id } = await add(first, "app note", "project");
+    const project = id.split("/")[1]!;
+    const namesake = await openHarness(["memory"], POLICY, {
+      deviceRoot,
+      project,
+    });
+    try {
+      await add(namesake, "namesake note", "project");
+      const { projects } = done(
+        await here.call("memory.projects", {}, agent),
+      ) as { projects: { id: string; reachable: boolean }[] };
+      expect(projects.find((item) => item.id === project)?.reachable).toBe(
+        true,
+      );
+    } finally {
+      await namesake.close();
+    }
+  } finally {
+    await first.close();
+    await here.close();
+  }
+}, 60_000);
+
 test("integration: projects pages expose only identities and reachability without updating the registry", async () => {
   const here = await openHarness(["memory"], POLICY, { project: "zeta" });
   const on = { deviceRoot: here.deviceRoot, project: "app" };
