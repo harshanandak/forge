@@ -38,12 +38,45 @@ import { collectStableDecisions } from "../project-preflight.ts";
 
 const loadCloudBinding = lazy(() => import("../cloud-binding.ts"));
 
-async function connectionOf(target: string): Promise<string | undefined> {
+function connectionKey(binding?: {
+  origin: string;
+  identity: string;
+  project: string;
+}) {
+  return (
+    binding &&
+    JSON.stringify([binding.origin, binding.identity, binding.project])
+  );
+}
+
+async function connectionOf(target: string) {
   const { cloudBinding } = await loadCloudBinding();
-  const binding = cloudBinding(target, undefined);
-  return binding.kind === "bound"
-    ? JSON.stringify([binding.origin, binding.identity, binding.project])
-    : undefined;
+  const { readRemovableBinding } = await import("../cloud-profile.ts");
+  let shared = target;
+  const binding = cloudBinding(
+    target,
+    undefined,
+    undefined,
+    undefined,
+    (root) => {
+      shared = root;
+    },
+  );
+  const connection = connectionKey(
+    binding.kind === "bound" ? binding : undefined,
+  );
+  return {
+    connection,
+    unchanged: () => {
+      try {
+        return (
+          connectionKey(readRemovableBinding(shared)?.binding) === connection
+        );
+      } catch {
+        return false;
+      }
+    },
+  };
 }
 
 function stamp(device: string, root: string, session: string): string {
@@ -423,7 +456,10 @@ async function orient(
   session: string,
   connection: string | undefined,
   signal?: AbortSignal,
-) {
+): Promise<{
+  body: string;
+  preflight: Awaited<ReturnType<typeof readPreflight>>;
+}> {
   const command = createCliRunner(root, session, 10000, signal, {
     daemon: "existing",
     device,
@@ -538,6 +574,16 @@ export async function sessionStart(
   _approve: unknown,
   signal?: AbortSignal,
 ): Promise<object> {
+  return startWithOrientation(root, device, input, orient, signal);
+}
+
+export async function startWithOrientation(
+  root: string,
+  device: string,
+  input: HookInput,
+  readOrientation: typeof orient,
+  signal?: AbortSignal,
+): Promise<object> {
   try {
     const session = sessionId(input);
     const target = project(input.cwd ?? root);
@@ -553,8 +599,8 @@ export async function sessionStart(
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
     if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
     if (entryIdentity(shownFile)) removeDurable(shownFile);
-    const connection = await connectionOf(target);
-    const { body, preflight } = await orient(
+    const { connection, unchanged } = await connectionOf(target);
+    const { body, preflight: read } = await readOrientation(
       target,
       device,
       session,
@@ -562,6 +608,12 @@ export async function sessionStart(
       signal,
     );
     signal?.throwIfAborted();
+    const preflight =
+      read && !unchanged()
+        ? {
+            text: "Project preflight unavailable because the project connection changed. Retry hook.session-start.",
+          }
+        : read;
     ensurePrivateDirectory(dirname(file));
     if (preflight?.snapshotRev) {
       writePrivateTextAtomic(preflightFile, preflight.snapshotRev);
@@ -928,7 +980,7 @@ export async function recheckStop(
   let baseline: DecisionBaseline | undefined;
   let result: Matched | StopCatalog;
   try {
-    const connection = await connectionOf(at.target);
+    const { connection, unchanged } = await connectionOf(at.target);
     baseline = readBaseline(base + ".decisions", connection);
     result = await reader(
       at.target,
@@ -937,6 +989,7 @@ export async function recheckStop(
       signal,
       connection,
     );
+    if (!unchanged()) return RECHECK_UNAVAILABLE;
   } catch {
     return RECHECK_UNAVAILABLE;
   }
