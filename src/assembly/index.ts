@@ -6530,6 +6530,16 @@ function terminalReply(
 function localHarness(): string {
   return harnessIdentity(process.env);
 }
+export const localDevices =
+  (deviceRoot: string): DeviceConnection =>
+  async (...asked) => {
+    const { connectTrusted } = await import("./mesh-commands.ts");
+    const warn = ({ message }: Error) =>
+      void process.stderr.write(
+        `Warning: ${message}: a helper program may still be running.\n`,
+      );
+    return await connectTrusted(deviceRoot, warn)(...asked);
+  };
 export async function withLocalCommandAssembly<T>(
   singleFlight: boolean,
   run: (assembly: Assembly) => Promise<T>,
@@ -6538,6 +6548,7 @@ export async function withLocalCommandAssembly<T>(
   const assembly = await createAssembly({
     root,
     deviceRoot: deviceRootOverride(process.env) ?? join(homedir(), ".forge"),
+    connectDevice: (...asked) => localDevices(assembly.deviceRoot)(...asked),
     singleFlight,
   });
   try {
