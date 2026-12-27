@@ -15,12 +15,16 @@ node canary.ts run \
   --expect-sha256 <SHA-256 of the approved tarball> \
   --commit <full commit the tarball was built from> \
   --previous-tarball previous-forge.tgz \
+  --with-person \
   --machine windows-1 \
   --out windows-1.json
 ```
 
 - `--forge` is the installed launcher: a command name or a path. The script only
   asks it for its version. It never installs, updates or switches it.
+- Use `--with-person` in your own terminal. Read Forge's questions. Type each
+  confirmation into Forge itself. Without the flag or a terminal, the script
+  checks refusal and removal but marks `external-block` as not executed.
 - `--previous-tarball` is optional. Without it, `rollback` is not executed.
 - `--machine` is the label shown in results. Don't use the real host name.
 - `--work-dir` is optional: an existing folder to work in, instead of the system
@@ -48,7 +52,14 @@ node canary.ts offer --forge forge-next --project . --to laptop --machine window
 ```
 
 `--to` is the other device's Forge name. `offer` prints the `pair` command to
-type on the machine that asks. Press Enter in `offer` when `pair` is done.
+type on the machine that asks. Keep the listener and `offer` running in
+separate terminals. When `pair` asks, open another terminal on the answering
+machine. Type the `mesh untrust` command it shows and confirm it there.
+
+`pair` waits up to five minutes. A timeout leaves the proof unexecuted.
+An unreachable device fails the proof. When `pair` finishes, press Enter in
+`offer` to clean up. Run the printed `mesh trust` command on the answering
+machine. Add the original route flags if it also needs to call back.
 
 Both use the real Forge device folder and remove their own files, named
 `forge-canary-…`, and offers at the end or on Ctrl-C.
@@ -70,8 +81,6 @@ Given every result, this prints proofs by machine and direction, and one answer:
 `run` uses the same answers for one machine. Exit code 2 also means the command
 could not start; the reason is printed.
 
-Today the answer is never `PASS`, because some proofs below can't run yet.
-
 ## What each proof means
 
 | Proof                 | What passed means                                                                                                                                                                     |
@@ -79,19 +88,18 @@ Today the answer is never `PASS`, because some proofs below can't run yet.
 | `approved-digest`     | The tarball has the approved SHA-256, installs, and was built from the given commit with no local changes. Also records a digest of the installed files, so machines can be compared. |
 | `update-identity`     | The machine's live launcher reports that same commit. Not executed if the launcher can't say.                                                                                         |
 | `lease-contention`    | Three times, six processes claimed one issue at once. One won, five were told it was taken, and one of those could claim it after release.                                            |
-| `external-block`      | Always not executed for now, see below.                                                                                                                                               |
+| `external-block`      | The greeter answered correctly. A change blocked it until fresh approval. Removing it removed the command.                                                                            |
 | `rollback`            | Records written by the previous build, then opened by the new one, are all readable by the previous build after restoring the backup. Also says whether it can read them without it.  |
 | `no-cloud`            | The project has no Forge server or saved login. Can't see network traffic, other projects or reports.                                                                                 |
 | `device-status`       | The other device answered directly and runs the given commit.                                                                                                                         |
 | `artifact-round-trip` | A text file, a binary file and one of exactly 16 MiB arrived with the same bytes.                                                                                                     |
 | `revocation`          | A file never offered and a withdrawn one were refused. A 16 MiB copy killed halfway left no bytes or entry.                                                                           |
-| `trust-removal`       | Always not executed: removing trust needs a person. The result says what to do.                                                                                                       |
+| `trust-removal`       | The running listener refused both status and a file still on offer with `AUTH_FORBIDDEN`.                                                                                             |
 
-`external-block` adds a block from another publisher, checks that Forge refuses
-to run it before approval and refuses to approve it without a person, then
-removes it and checks its command is gone. If any of that goes wrong it fails.
-Approving the block needs a person's reply, so calling it, and refusing it again
-after its files change, are not tried. The script does not get around that.
+The script copies `examples/external-hello` from the package. Forge asks you
+to admit it and grant its effects. The script adds a newline to `server.mjs`
+and checks that the command is blocked. Forge asks again for the new digest.
+Only Forge reads your replies.
 
 ## Add a proof
 

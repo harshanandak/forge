@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
 import type { Report } from "../../../tools/e2e/internal-canary/canary.ts";
 
 const TIMEOUT = 30_000;
@@ -45,6 +46,7 @@ function start(out: string, workDir: string, build = tarball) {
     [
       script,
       "run",
+      "--with-person",
       ...Object.entries(options).flatMap(([name, value]) => [
         `--${name}`,
         value,
@@ -141,9 +143,20 @@ function command(action: string, device: string, fault = "", args = {}) {
   const options = { forge: fake, project, machine: `${action} box`, commit };
   const all = Object.entries({ ...options, ...args });
   const env = { ...process.env, FORGE_DEVICE_ROOT: root, FAKE_FAULT: fault };
+  const clock =
+    "const timeout = AbortSignal.timeout; AbortSignal.timeout = ms => timeout(ms === 300000 ? 800 : ms)";
+  const preload =
+    device === "timeout"
+      ? ["--import", `data:text/javascript,${encodeURIComponent(clock)}`]
+      : [];
   const child = spawn(
     node,
-    [script, action, ...all.flatMap(([name, value]) => [`--${name}`, value])],
+    [
+      ...preload,
+      script,
+      action,
+      ...all.flatMap(([name, value]) => [`--${name}`, value]),
+    ],
     { env, windowsHide: true },
   );
   const seen = { text: "" };
@@ -180,7 +193,21 @@ test(
     expect(offer.seen.text).toContain('--peer desk --peer-machine "offer box"');
 
     const good = asking("laptop", "", code);
+    const timed = asking("timeout", "waiting", code);
+    const stopped =
+      process.platform === "win32"
+        ? undefined
+        : asking("interrupt", "waiting", code);
+    const interrupted =
+      stopped &&
+      until(
+        () =>
+          stopped.seen.text.includes("mesh untrust") ||
+          stopped.child.exitCode !== null,
+      ).then(() => stopped.child.kill("SIGINT"));
     const expected = {
+      offline: ["trust-removal", "TRANSPORT_UNREACHABLE"],
+      "still-allowed": ["trust-removal", "answered OK, not AUTH_FORBIDDEN"],
       "changed-bytes": ["artifact-round-trip", "small.txt arrived changed"],
       "never-offered": ["revocation", "answered OK, not NOT_OFFERED"],
       withdrawn: ["revocation", "not first sent, then refused"],
@@ -192,7 +219,20 @@ test(
     const bad = Object.keys(expected).map((fault) =>
       asking(`laptop-${fault}`, fault, code),
     );
-    expect(await good.ended, good.seen.text).toBe(2);
+    expect(await good.ended, good.seen.text).toBe(0);
+    expect(good.seen.text).toContain("forge-next mesh untrust laptop");
+    expect(good.seen.text).toContain("mesh trust laptop --key KEY");
+    expect(await timed.ended, timed.seen.text).toBe(2);
+    expect(timed.result().proofs.at(-1)).toMatchObject({
+      id: "trust-removal",
+      status: "NOT_EXECUTED",
+    });
+    if (stopped) {
+      await interrupted;
+      expect(await stopped.ended).toBe(2);
+      expect(stopped.left()).toEqual([]);
+      expect(existsSync(stopped.out)).toBe(false);
+    }
     const { proofs: passed, ...report } = good.result();
     expect<unknown>(report).toEqual({
       schemaVersion: "forge.canary-check/1",
@@ -205,7 +245,7 @@ test(
       ["device-status", "PASS"],
       ["artifact-round-trip", "PASS"],
       ["revocation", "PASS"],
-      ["trust-removal", "NOT_EXECUTED"],
+      ["trust-removal", "PASS"],
     ]);
     expect(good.left()).toEqual([]);
     const helpers = readFileSync(join(good.root, "helpers"), "utf8");
@@ -246,7 +286,10 @@ test(
       ],
       grants_required: ['"effects":["files:read"]', "config grant --input -"],
       INPUT_INVALID: ["mesh key", "mesh trust laptop --key KEY", "--ssh"],
-      AUTH_FORBIDDEN: ["mesh trust laptop --key KEY", "start it again"],
+      AUTH_FORBIDDEN: [
+        "mesh trust laptop --key KEY",
+        "Keep mesh listen running",
+      ],
       TRANSPORT_UNREACHABLE: ["mesh listen --port 4820", "mesh status desk"],
     };
     for (const [fault, words] of Object.entries(cases)) {
@@ -270,4 +313,61 @@ test.if(process.platform !== "win32")(
     expect(offer.left()).toEqual([]);
   },
   PAIR_TIMEOUT,
+);
+
+async function example(fault: string, terminal: boolean, person = true) {
+  const root = mkdtempSync(join(folder, "example-"));
+  mkdirSync(join(root, "home"));
+  const current = {
+    bin: fake,
+    folder: resolve(import.meta.dirname, "../../.."),
+    digest: "",
+  };
+  const context = {
+    root,
+    current,
+    options: person ? { "with-person": "yes" } : {},
+  };
+  const out = join(root, "result.json");
+  const source = `
+    import { proofs, runProofs } from ${JSON.stringify(pathToFileURL(script).href)};
+    import { writeFileSync } from "node:fs";
+    const proof = proofs.find(([id]) => id === "external-block");
+    const [answer] = await runProofs([proof], ${JSON.stringify(context)});
+    writeFileSync(${JSON.stringify(out)}, JSON.stringify(answer));
+  `;
+  const child = Bun.spawn([node, "--input-type=module", "-e", source], {
+    env: { ...process.env, FAKE_FAULT: fault },
+    ...(terminal && { terminal: { data() {} } }),
+  });
+  expect(await child.exited).toBe(0);
+  child.terminal?.close();
+  return JSON.parse(readFileSync(out, "utf8")) as Report["proofs"][number];
+}
+
+test(
+  "--with-person needs an actual terminal",
+  async () => {
+    expect((await example("", false)).status).toBe("NOT_EXECUTED");
+  },
+  TIMEOUT,
+);
+
+test.if(process.platform !== "win32")(
+  "the external example needs both admissions, correct answers and removal",
+  async () => {
+    expect((await example("", true, false)).status).toBe("NOT_EXECUTED");
+    expect(await example("", true)).toMatchObject({ status: "PASS" });
+    expect(await example("still-callable", true)).toMatchObject({
+      status: "FAIL",
+      sentence: expect.stringContaining(
+        "answered OK, not ADMISSION_REQUIRED",
+      ) as string,
+    });
+    expect(await example("wrong", true)).toMatchObject({
+      status: "FAIL",
+      sentence: expect.stringContaining("wrong greeting") as string,
+    });
+  },
+  TIMEOUT,
 );

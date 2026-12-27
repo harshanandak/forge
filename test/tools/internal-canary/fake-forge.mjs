@@ -42,7 +42,50 @@ function keep(name, bytes) {
   return { artifact: row, created: true };
 }
 
+const polls = join(device, "polls.json");
+const example = "external-hello/server.mjs";
+const source = () => digestOf(fs.readFileSync(example));
+const admitted = "admitted.json";
+const granted = "granted.json";
 const operations = {
+  "block.add": () => ({ blockId: "org.example/greeter", digest: source() }),
+  "block.check": () => ({ digest: source() }),
+  "block.admit": ({ digest }) => {
+    if (!process.stdin.isTTY || !process.stderr.isTTY)
+      refuse("APPROVAL_REQUIRED");
+    if (digest !== source()) refuse("INPUT_INVALID");
+    write(admitted, digest);
+    return {};
+  },
+  "config.grant": ({ digest, effects }) => {
+    if (
+      !process.stdin.isTTY ||
+      !process.stderr.isTTY ||
+      digest !== read(admitted) ||
+      effects.join() !== "external:process,environment:read"
+    )
+      refuse("APPROVAL_REQUIRED");
+    write(granted, digest);
+    return {};
+  },
+  "greeter.hello": ({ name }) => {
+    if (fs.existsSync("removed")) refuse("UNKNOWN_COMMAND");
+    if (
+      read(admitted) !== source() &&
+      !(fault === "still-callable" && fs.existsSync(granted))
+    )
+      refuse("ADMISSION_REQUIRED");
+    if (read(granted) !== read(admitted)) refuse("GRANT_REQUIRED");
+    return {
+      message: fault === "wrong" ? "Bye" : `Hello, ${name}!`,
+      region: process.env.GREETER_REGION,
+    };
+  },
+  "block.remove": ({ name }) => {
+    if (name !== "greeter") refuse("INPUT_INVALID");
+    write("removed", true);
+    return {};
+  },
   "project.status": () => ({
     initialized: { manifest: fault !== "no-project" },
     storage: { mode: fault === "cloud" ? "cloud" : "uninitialized" },
@@ -63,6 +106,10 @@ const operations = {
   },
   "mesh.status": () => {
     if (/^[A-Z_]+$/.test(fault)) refuse(fault);
+    const count = Number(read(polls)) + 1;
+    write(polls, count);
+    if (count > 2 && fault === "offline") refuse("TRANSPORT_UNREACHABLE");
+    if (count > 3 && fault !== "waiting") refuse("AUTH_FORBIDDEN");
     const commit = fault === "other-build" ? "b".repeat(40) : COMMIT;
     return { forge: { commit, modified: fault === "changed-build" } };
   },
@@ -98,6 +145,8 @@ const operations = {
     return {};
   },
   "artifact.fetch": async ({ digest, name }) => {
+    if (Number(read(polls)) > 3 && fault !== "still-allowed")
+      refuse("AUTH_FORBIDDEN");
     const held = read(rows(desk)).find((row) => row.digest === digest);
     const offered = read(offers).some((each) => each.digest === digest);
     const open =
@@ -137,7 +186,15 @@ if (noun === "--version")
   process.stdout.write(JSON.stringify({ commit: COMMIT, dirty: false }));
 else
   try {
-    const input = JSON.parse(await text(process.stdin));
+    const arg = process.argv[4];
+    const input =
+      arg === "--input"
+        ? JSON.parse(
+            process.argv[5] === "-"
+              ? await text(process.stdin)
+              : process.argv[5],
+          )
+        : { digest: arg, effects: JSON.parse(process.argv[6] ?? "[]") };
     const result = await operations[`${noun}.${verb}`](input);
     reply(true, { result });
   } catch ({ code, message }) {
