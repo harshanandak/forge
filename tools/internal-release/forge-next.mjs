@@ -12,13 +12,22 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, relative, resolve } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const windows = process.platform === "win32";
@@ -210,15 +219,142 @@ function placeLaunchers(root, bin) {
   return kept;
 }
 
+let held;
 function lock(root) {
   mkdirSync(join(root, "versions"), { recursive: true, mode: 0o700 });
-  const held = new DatabaseSync(join(root, "lock"), { timeout: 0 });
+  held = new DatabaseSync(join(root, "lock"), { timeout: 0 });
   try {
     held.exec("BEGIN EXCLUSIVE");
   } catch {
     fail("Another forge-next install or rollback is running; try again later");
   }
-  return held;
+}
+
+function readStore(file, read) {
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5_000 });
+  try {
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+const ledger = (file) =>
+  readStore(file, (db) => {
+    if (db.prepare("PRAGMA user_version").get().user_version !== 0)
+      fail(`${file} has a schema this installer does not know`);
+    const rows = db.prepare("SELECT id FROM state_migrations ORDER BY id");
+    return rows.all().map(({ id }) => id);
+  });
+
+function deviceStores() {
+  const { FORGE_DEVICE_ROOT, HOME, USERPROFILE } = process.env;
+  const folder = FORGE_DEVICE_ROOT?.trim()
+    ? resolve(FORGE_DEVICE_ROOT)
+    : join(HOME ?? USERPROFILE ?? homedir(), ".forge");
+  return ["records.sqlite", "trust.sqlite"]
+    .map((name) => ({ name, folder, file: join(folder, name) }))
+    .filter(({ file }) => existsSync(file))
+    .map((store) => ({ ...store, ids: ledger(store.file) }));
+}
+
+function knownUpgrades(folder) {
+  const module = join(
+    folder,
+    dirname(entry),
+    "../src/core/state/migrations.js",
+  );
+  const show =
+    "const m = await import(process.argv[1]); console.log(JSON.stringify(m.stateMigrations.map((step) => step.id)))";
+  const args = ["--input-type=module", "-e", show, pathToFileURL(module).href];
+  return JSON.parse(run(process.execPath, args));
+}
+
+function backUpBeforeUpgrade(root, build, stores) {
+  if (!stores.length) return;
+  const known = knownUpgrades(join(root, "versions", build));
+  for (const { name, file, ids } of stores) {
+    const newer = ids.filter((id) => !known.includes(id));
+    if (newer.length)
+      fail(
+        `${file} is newer than this package (${newer}), which could not write to it; install a newer package`,
+      );
+    if (known.every((id) => ids.includes(id))) continue;
+    const backup = join(
+      root,
+      "backups",
+      `${name}.before-${build}-${Date.now()}`,
+    );
+    mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+    readStore(file, (db) =>
+      db.exec(`VACUUM INTO '${`${backup}.new`.replaceAll("'", "''")}'`),
+    );
+    const check = readStore(`${backup}.new`, (db) =>
+      db.prepare("PRAGMA integrity_check").get(),
+    );
+    if (
+      check.integrity_check !== "ok" ||
+      `${ledger(`${backup}.new`)}` !== `${ids}`
+    )
+      fail(`The backup of ${file} is not usable`);
+    renameSync(`${backup}.new`, backup);
+    console.log(
+      `This build will upgrade ${file}; older builds then refuse to write to it.\nVerified backup: ${backup}`,
+    );
+  }
+}
+
+const pointerText = (active, previous, stores) =>
+  `${active}\n${previous}\n${JSON.stringify(Object.fromEntries(stores.map(({ name, ids }) => [name, ids])))}\n`;
+
+function describeUpgrade(root, { name, folder, file }, base) {
+  const lastEvent = (path) =>
+    readStore(path, (db) =>
+      db.prepare("SELECT max(sequence) AS last FROM state_events").get(),
+    ).last ?? 0;
+  const [backup] = [join(root, "backups"), folder]
+    .filter(existsSync)
+    .flatMap((place) => readdirSync(place).map((item) => join(place, item)))
+    .filter((path) => basename(path).startsWith(`${name}.before-`))
+    .filter((path) => !/\.new$|-(?:journal|shm|wal)$/.test(path))
+    .filter((path) => ledger(path).every((id) => base.includes(id)))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  console.log(
+    `${file} was upgraded since; the previous build will refuse to write to it.`,
+  );
+  console.log(
+    backup
+      ? `Backup: ${backup}\nRestoring it would lose everything saved since ${statSync(backup).mtime.toISOString()}: ${lastEvent(file) - lastEvent(backup)} events. This command never restores it.`
+      : "No backup that the previous build can use was found.",
+  );
+}
+
+function rollback(root, despiteUpgrade) {
+  lock(root);
+  const pointer = join(root, "active");
+  const [active, previous, seen] = lines(pointer);
+  if (!previous) fail("There is no previous version to go back to");
+  const folder = join(root, "versions", previous);
+  if (previous !== oldLauncher) {
+    if (changedFiles(folder).length)
+      fail(`${folder} was changed after its install; nothing was switched`);
+    checkBuild(root, folder, json(join(folder, "install.json")).version);
+  }
+  const stores = deviceStores();
+  const known = previous === oldLauncher ? undefined : knownUpgrades(folder);
+  let upgraded = false;
+  for (const store of stores) {
+    const base = known ?? JSON.parse(seen || "{}")[store.name] ?? [];
+    if (store.ids.every((id) => base.includes(id))) continue;
+    upgraded = true;
+    describeUpgrade(root, store, base);
+  }
+  if (upgraded && !despiteUpgrade)
+    fail("Nothing was switched. Pass --despite-upgrade to switch anyway");
+  replace(pointer, pointerText(previous, active, stores));
+  console.log(
+    `forge-next is now ${previous}. Project stores were not checked; an upgraded one has its backup in .forge/state-backups.`,
+  );
 }
 
 function install(root, bin, tarball, expected = "") {
@@ -232,7 +368,7 @@ function install(root, bin, tarball, expected = "") {
   const name = `${version}-${digest.slice(0, 16)}`;
   const folder = join(root, "versions", name);
   const record = join(folder, "install.json");
-  using _held = lock(root);
+  lock(root);
   if (existsSync(record)) {
     if (changedFiles(folder).length)
       fail(`${folder} was changed after its install; move it away first`);
@@ -250,9 +386,11 @@ function install(root, bin, tarball, expected = "") {
   }
   const pointer = join(root, "active");
   const [active] = lines(pointer);
-  const kept = placeLaunchers(root, bin);
+  const stores = deviceStores();
+  if (active !== name) backUpBeforeUpgrade(root, name, stores);
+  const previous = placeLaunchers(root, bin) ? oldLauncher : "";
   if (active !== name)
-    replace(pointer, `${name}\n${active ?? (kept ? oldLauncher : "")}\n`);
+    replace(pointer, pointerText(name, active ?? previous, stores));
   console.log(`forge-next is now ${name}`);
   const [first] = launchersOnPath();
   if (!first || realpathSync(dirname(first)) !== realpathSync(bin))
@@ -296,7 +434,13 @@ function main() {
   const text = { type: "string" };
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { root: text, bin: text, sha256: text, json: { type: "boolean" } },
+    options: {
+      root: text,
+      bin: text,
+      sha256: text,
+      json: { type: "boolean" },
+      "despite-upgrade": { type: "boolean" },
+    },
   });
   const [command, input] = positionals;
   const root = resolve(values.root ?? join(homedir(), ".forge-next"));
@@ -308,7 +452,11 @@ function main() {
     fail("cmd cannot run a launcher from a path with accented letters");
   if (command === "install") install(root, bin, input, values.sha256);
   else if (command === "status") status(root, values.json);
-  else fail("Usage: install <tgz> --sha256 <digest> | status [--json]");
+  else if (command === "rollback") rollback(root, values["despite-upgrade"]);
+  else
+    fail(
+      "Usage: install <tgz> --sha256 <digest> | status [--json] | rollback [--despite-upgrade]",
+    );
 }
 
 try {

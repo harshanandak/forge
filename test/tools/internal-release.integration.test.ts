@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,12 +10,14 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { addPackedManifest } from "../../tools/release/packed-manifest.ts";
+import { findPackage } from "../../tools/internal-release/package.ts";
 import { powerShellArgs } from "../powershell.ts";
 import {
   digest,
@@ -27,10 +30,12 @@ import {
 
 setDefaultTimeout(180_000);
 
-const stopBefore = (step: number) => [
+const preload = (file: string) => [
   "--import",
-  `${pathToFileURL(resolve("test/fixtures/stop-installer.mjs")).href}?before=${step}`,
+  pathToFileURL(resolve("test/fixtures")).href + "/" + file,
 ];
+const stopBefore = (step: number) =>
+  preload(`stop-installer.mjs?before=${step}`);
 const argsOf = (reply: Reply) =>
   (JSON.parse(reply.out) as { args: string[] }).args;
 const versions = (root: string) =>
@@ -166,9 +171,10 @@ for (const first of [true, false])
     using f = fixture();
     f.handWritten();
     if (!first) expect((await f.install(await f.pack("1.0.0"))).code).toBe(0);
+    f.store(["INSERT INTO state_migrations VALUES ('001')"]);
     const working = (await f.forge(["hello"])).out;
     expect(working).toContain(first ? "hand-written" : "1.0.0");
-    const tgz = await f.pack("2.0.0");
+    const tgz = await f.pack("2.0.0", "", "2.0.0", ["001", "002"]);
     const record = () =>
       versions(f.root).some(
         (name) =>
@@ -237,6 +243,150 @@ test("status names changed files, and install never overwrites a finished versio
   expect(readFileSync(path)).toEqual(changed);
 });
 
+const upgrade = [
+  "INSERT INTO state_migrations VALUES ('002')",
+  "INSERT INTO state_events VALUES (2), (3)",
+];
+const start = [
+  "INSERT INTO state_migrations VALUES ('001')",
+  "INSERT INTO state_events VALUES (1)",
+];
+const backups = (root: string) =>
+  existsSync(join(root, "backups")) ? readdirSync(join(root, "backups")) : [];
+
+test("rollback returns to the previous version, and again to the newer one", async () => {
+  using f = fixture();
+  expect((await f.installer(["rollback"])).err).toContain("no previous");
+  f.store(start);
+  await f.install(await f.pack("1.0.0"));
+  await f.install(await f.pack("2.0.0"));
+  expect(backups(f.root)).toEqual([]);
+  expect(await f.installer(["rollback"])).toMatchObject({ code: 0, err: "" });
+  expect((await f.forge(["x"])).out).toContain('"1.0.0"');
+  expect(await f.installer(["rollback"])).toMatchObject({ code: 0 });
+  expect((await f.forge(["x"])).out).toContain('"2.0.0"');
+  const { previous } = await f.status();
+  appendFileSync(join(f.root, "versions", previous!, "package.json"), "\n");
+  expect((await f.installer(["rollback"])).err).toContain("was changed");
+  expect((await f.forge(["x"])).out).toContain('"2.0.0"');
+});
+
+test("rollback restores the hand-written launcher, unless the store was upgraded meanwhile", async () => {
+  using f = fixture();
+  f.handWritten();
+  f.store(start);
+  await f.install(await f.pack("1.0.0", "", "1.0.0", ["001", "002"]));
+  expect(await f.installer(["rollback"])).toMatchObject({ code: 0 });
+  expect((await f.forge(["x"])).out).toContain("hand-written");
+  expect((await f.status()).code).toBe(0);
+  expect(await f.installer(["rollback"])).toMatchObject({ code: 0 });
+  f.store(upgrade);
+  expect(await f.installer(["rollback"])).toMatchObject({ code: 1 });
+  expect((await f.forge(["x"])).out).toContain('"1.0.0"');
+});
+
+for (const name of ["records.sqlite", "trust.sqlite"])
+  test(`an upgrade of ${name} is backed up first, and rollback then needs an explicit option`, async () => {
+    using f = fixture();
+    const file = f.store(start, name);
+    using open = new Database(file);
+    open.run("PRAGMA journal_mode=WAL");
+    open.run("INSERT INTO state_events VALUES (1)");
+    expect((await f.install(await f.pack("1.0.0"))).out).not.toContain(
+      "backup",
+    );
+    const newer = await f.pack("2.0.0", "", "2.0.0", ["001", "002"]);
+    const installed = await f.install(newer);
+    const [saved, ...others] = backups(f.root);
+    expect(others).toEqual([]);
+    const backup = join(f.root, "backups", saved!);
+    expect(installed.out).toContain(`Verified backup: ${backup}`);
+    {
+      using copy = new Database(backup);
+      expect(
+        copy.query("SELECT count(*) AS n FROM state_events").get(),
+      ).toEqual({ n: 2 });
+    }
+    f.store(upgrade, name);
+    const bytes = readFileSync(backup);
+    const refused = await f.installer(["rollback"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("--despite-upgrade");
+    expect(refused.out).toContain(backup);
+    expect(refused.out).toContain("2 events");
+    expect((await f.forge(["x"])).out).toContain('"2.0.0"');
+    const forced = await f.installer(["rollback", "--despite-upgrade"]);
+    expect(forced.code).toBe(0);
+    expect((await f.forge(["x"])).out).toContain('"1.0.0"');
+    expect(readFileSync(backup)).toEqual(bytes);
+    expect(
+      open.query("SELECT max(sequence) AS n FROM state_events").get(),
+    ).toEqual({ n: 3 });
+  });
+
+test("install does not switch when the store is newer, unreadable or cannot be backed up", async () => {
+  using f = fixture();
+  await f.install(await f.pack("1.0.0"));
+  const file = f.store([...start, ...upgrade]);
+  const older = await f.pack("1.1.0");
+  expect((await f.install(older)).err).toContain("newer than this package");
+  const silent = await f.pack("1.2.0", "", "1.2.0", []);
+  expect((await f.install(silent)).err).toContain("migrations.js");
+  const newer = await f.pack("2.0.0", "", "2.0.0", ["001", "002", "003"]);
+  for (const spoiled of ["ledger", "pages"])
+    expect(
+      (await f.install(newer, preload(`spoil-installer-backup.mjs?${spoiled}`)))
+        .err,
+    ).toContain("is not usable");
+  rmSync(join(f.root, "backups"), { recursive: true });
+  writeFileSync(join(f.root, "backups"), "in the way");
+  expect((await f.install(newer)).err).toContain("backups");
+  f.store(["PRAGMA user_version=1"]);
+  expect((await f.install(newer)).err).toContain("does not know");
+  writeFileSync(file, "not a database, but long enough to be read as one");
+  expect((await f.install(newer)).err).toContain("not a database");
+  expect((await f.status()).version).toBe("1.0.0");
+});
+
+test("the package helper accepts only a successful main run that packed the commit", () => {
+  const commit = "a".repeat(40);
+  const good = {
+    databaseId: 7,
+    headSha: commit,
+    headBranch: "main",
+    event: "workflow_dispatch",
+    status: "completed",
+    conclusion: "success",
+  };
+  const sum = "b".repeat(64);
+  const find = (run: object, pack = "success", log = sum) =>
+    findPackage(commit, (args: string[]) =>
+      args[1] === "list"
+        ? JSON.stringify([run])
+        : args.includes("--log")
+          ? `x\t${log}  southbrick-forge.tgz\n`
+          : JSON.stringify({
+              jobs: [
+                { name: "Pack artifact", conclusion: pack, databaseId: 8 },
+              ],
+            }),
+    );
+  expect(find(good)).toBe(
+    `gh run download 7 -R harshanandak/forge -n packed-package -D forge-package\nsha256 ${sum}`,
+  );
+  for (const bad of [
+    { headSha: "c".repeat(40) },
+    { headBranch: "topic" },
+    { event: "pull_request" },
+    { status: "in_progress" },
+    { conclusion: "failure" },
+  ])
+    expect(() => find({ ...good, ...bad })).toThrow("No completed");
+  expect(() => find(good, "skipped")).toThrow("No completed");
+  expect(() => find(good, "success", "none")).toThrow("one digest");
+  expect(() => findPackage("main", () => "[]")).toThrow("full commit");
+});
+
 test("the package made from this checkout installs without scripts and saves a note", async () => {
   using f = fixture();
   const source = join(f.work, "source");
@@ -248,7 +398,8 @@ test("the package made from this checkout installs without scripts and saves a n
     cpSync(name, join(source, name), { recursive: true });
   copyFileSync("package.json", join(source, "package.json"));
   addPackedManifest(join(source, "package.json"));
-  const installed = await f.install(await packFolder(source, f.env));
+  const tgz = await packFolder(source, f.env);
+  const installed = await f.install(tgz);
   expect(installed).toMatchObject({ code: 0, err: "" });
   expect(await f.status()).toMatchObject({ code: 0, changed: [] });
   mkdirSync(join(f.caller, ".forge"));
@@ -262,7 +413,21 @@ test("the package made from this checkout installs without scripts and saves a n
   );
   expect(note).toMatchObject({ code: 0 });
   expect(note.out).toContain("two words & more!");
-  expect(existsSync(join(f.env.FORGE_DEVICE_ROOT!, "records.sqlite"))).toBe(
-    true,
+  const file = join(f.env.FORGE_DEVICE_ROOT!, "records.sqlite");
+  {
+    using db = new Database(file);
+    db.run("DROP TABLE state_store_generation");
+    db.run("DELETE FROM state_migrations WHERE id='013_store_generation'");
+  }
+  rmSync(join(f.root, "active"));
+  const again = await f.install(tgz);
+  expect(again.out).toContain(`This build will upgrade ${file}`);
+  expect(backups(f.root)).toHaveLength(1);
+  const upgraded = await f.forge(
+    ["memory", "add", "more", "--level", "device"],
+    {
+      FORGE_DAEMON: "0",
+    },
   );
-});
+  expect(upgraded.out).toContain("STORE_UPGRADED");
+}, 300_000);
