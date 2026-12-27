@@ -21,7 +21,7 @@ import type {
   ParseLimits,
   DocsRecords,
 } from "../../generated/types.ts";
-import { Catalog, type CapturedBlock } from "../catalog/index.ts";
+import { Catalog, codeFile, type CapturedBlock } from "../catalog/index.ts";
 import { NewerStoreError } from "../state/migrations.ts";
 import { TrustStore, refuse } from "../trust/index.ts";
 import type { Handle, LifetimeProvider } from "../../ports/lifetime.ts";
@@ -521,6 +521,11 @@ export class Runtime {
         refuse("INPUT_INVALID", "Invocation deadline must be finite");
       const { block, operation, config } = flight;
       const declaration = operation.declaration;
+      if (block.manifest.external !== undefined)
+        refuse(
+          "PROVIDER_MISSING",
+          "this host cannot run blocks that are separate programs",
+        );
       if (
         this.#catalog.bindings(operation.instance).length > 0 &&
         this.#options.services === undefined
@@ -639,8 +644,8 @@ export class Runtime {
         encoded = await scope.wait(
           Promise.resolve(
             opened.handle.value.run({
-              source: block.text(block.manifest.entry),
-              filename: block.manifest.entry,
+              source: block.text(codeFile(block.manifest)),
+              filename: codeFile(block.manifest),
               operation: checking
                 ? `${operation.declaredOp}#check`
                 : operation.declaredOp,

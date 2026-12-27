@@ -3,7 +3,12 @@ import { constants } from "node:os";
 import { captureStreams } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
-import { endProcessGroup, watchGroupAbort, within } from "./process-tree.ts";
+import {
+  endProcessGroup,
+  groupLingers,
+  watchGroupAbort,
+  within,
+} from "./process-tree.ts";
 import { cleanupRemaining, type SupervisionOptions } from "./supervision.ts";
 
 /** Native completion and readers avoid Bun's lost child_process events (forge-828). */
@@ -25,7 +30,11 @@ export async function runBunProcessTree(
       cwd: options.cwd,
       env: { ...options.env },
       stdio: [
-        options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        options.converse
+          ? "pipe"
+          : options.stdin === undefined
+            ? "ignore"
+            : Buffer.from(options.stdin),
         "pipe",
         "pipe",
       ],
@@ -100,6 +109,27 @@ export async function runBunProcessTree(
       }
     }),
   );
+  const { stdin } = child;
+  if (options.converse && stdin && typeof stdin === "object") {
+    const send = async (step: () => unknown): Promise<void> => {
+      try {
+        await step();
+      } catch {
+        return;
+      }
+    };
+    try {
+      options.converse({
+        write(text) {
+          void send(() => stdin.write(text));
+          void send(() => stdin.flush());
+        },
+        end: () => void send(() => stdin.end()),
+      });
+    } catch (cause) {
+      fail(cause);
+    }
+  }
   const reaped = child.exited.then(
     () => {
       timeline.exit = now();
@@ -115,6 +145,8 @@ export async function runBunProcessTree(
   ]);
   clearTimeout(timer);
   options.signal?.removeEventListener("abort", cancel);
+  const leftBehind =
+    options.converse && !interrupted && (await groupLingers(pid, supervision));
   const confirmed = await endProcessGroup(
     pid,
     supervision,
@@ -178,6 +210,7 @@ export async function runBunProcessTree(
       stoppedPids: [child.pid],
       groupId: child.pid,
       confirmed: true,
+      ...(options.converse ? { leftBehind: leftBehind === true } : {}),
       pidSnapshotComplete: false,
       supervisorResidentBytes: 0,
     },
