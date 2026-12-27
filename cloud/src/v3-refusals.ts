@@ -17,6 +17,7 @@ import {
   fail,
   INVALID_ID,
   QUALIFIED,
+  gone,
   storedId,
 } from "./issue-read.ts";
 import { UPDATE_GRAPH, UPDATE_SCHEMA } from "./issue-update.ts";
@@ -244,8 +245,7 @@ export function updateDecision(
     const key = `r${id.slice(5)}`;
     const current = image.load("record", key);
     const prior = image.entries.record.get(key)?.revision;
-    if (current === undefined || prior === undefined)
-      throw fail("NOT_FOUND", "Issue was not found");
+    if (current === undefined || prior === undefined) throw gone(given);
     if (!isObject(current)) throw fail("INTERNAL", "Invalid issue");
     const subject = `issue:${id}`;
     const lease = image.load("lease", subject) as Frame["lease"];
@@ -273,7 +273,7 @@ export function commentDecision(image: V3Image, basis: CommentBasis) {
   return decided(COMMENT_REFUSALS, () => {
     const id = storedId(given, prefix, minted(image));
     if (image.load("record", `r${id.slice(5)}`) === undefined)
-      throw fail("NOT_FOUND", "Issue was not found");
+      throw gone(given);
     return {};
   });
 }
@@ -430,6 +430,12 @@ const sameError = ({ result, resultDigest }: Outcome, error: ForgeError) =>
     ? canonicalJson(result) === canonicalJson(error)
     : resultDigest === digestValue(error);
 
+function legacyMissing(outcome: Outcome, rebuilt?: ForgeError) {
+  if (rebuilt?.code !== "NOT_FOUND" || outcome.status !== rebuilt.code) return;
+  const old = fail("NOT_FOUND", "Issue was not found").error;
+  return sameError(outcome, old) ? old : undefined;
+}
+
 export function refusalOf(
   image: V3Image,
   frame: Frame,
@@ -473,7 +479,7 @@ export function refusalOf(
         outcome.status === rebuilt.code &&
         sameError(outcome, rebuilt)
         ? rebuilt
-        : undefined;
+        : legacyMissing(outcome, rebuilt);
     }
     const found = !state
       ? listed.find((error) => sameError(outcome, error))
@@ -509,7 +515,9 @@ export function refusalOf(
       outcome.status === rebuilt.code &&
       sameError(outcome, rebuilt)
       ? rebuilt
-      : undefined;
+      : operation === "issue.update" && rebuilt && "code" in rebuilt
+        ? legacyMissing(outcome, rebuilt)
+        : undefined;
   } catch {
     return undefined;
   }

@@ -2130,7 +2130,7 @@ for (const [layer, via] of [
       3,
       ["p"],
     ]);
-    expect(ok.json.error?.message).toBe("Issue was not found");
+    expect(ok.json.error?.message).toBe("Issue forge-1 was not found");
     expect(readCalls(ok.touched)).toEqual([]);
     expect(ok.probes).toEqual([PRAGMA_TABLE, TOKENS, "state_records"]);
     expect(f.snapshot()).toBe(before);
@@ -2512,7 +2512,7 @@ test("an exposed op missing from the manifest fails closed as UNKNOWN_COMMAND", 
     "NOT_FOUND",
     3,
   ]);
-  expect(restored.json.error?.message).toBe("Issue was not found");
+  expect(restored.json.error?.message).toBe("Issue forge-1 was not found");
   expect(readCalls(restored.touched)).toEqual([]);
 }, 30_000);
 
@@ -3167,7 +3167,7 @@ test("a lease stored inside the issue is never shown: only a live state_leases r
   }
 }, 30_000);
 
-const gone = "Issue was not found";
+const gone = "Issue forge-1 was not found";
 const notValid = "Stored issue is not valid";
 const unproven =
   "Competing and collaborative issues are not yet supported in cloud";
@@ -7170,7 +7170,14 @@ const heldServices = (
   }),
 });
 function localLease(
-  op: "issue.renew" | "issue.release" | "issue.dep" | "issue.link",
+  op:
+    | "issue.renew"
+    | "issue.release"
+    | "issue.dep"
+    | "issue.link"
+    | "issue.update"
+    | "issue.comment"
+    | "issue.show",
   twin: Database,
   f: F,
   requestId: string,
@@ -13077,3 +13084,26 @@ test("whole restore preserves committed rows without a provisioning flag", async
   expect(await target.storage.get("restore:next")).toBeUndefined();
   expect(await target.storage.get("provisioned")).not.toBe(true);
 }, 60_000);
+
+test("missing issues return the complete local error with the supplied alias", async () => {
+  const { f, token } = await updateRows();
+  const twin = Database.deserialize(f.db.serialize());
+  try {
+    const id = "OLD-99";
+    for (const [op, input, request] of [
+      ["issue.show", { id }, { ...call, input: { id } }],
+      [
+        "issue.comment",
+        { id, body: "x" },
+        note("missing-note", { id, body: "x" }),
+      ],
+      ["issue.update", patch({ id }), revise("missing-update", patch({ id }))],
+    ] as const) {
+      const got = await f.send(request, { token });
+      expect(got.status).toBe(404);
+      expect(localLease(op, twin, f, op, input).error).toEqual(got.json.error);
+    }
+  } finally {
+    twin.close();
+  }
+}, 30_000);
