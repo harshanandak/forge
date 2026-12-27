@@ -27,7 +27,7 @@ test("doctor routing skips input values and recognizes only the command", () => 
   expect(isDoctorCommand(["--input", "{}", "doctor"])).toBe(true);
   expect(isDoctorCommand(["--input={}", "doctor"])).toBe(true);
   expect(isDoctorCommand(["--json", "doctor"])).toBe(true);
-  expect(isDoctorCommand(["doctor.check"])).toBe(true);
+  expect(isDoctorCommand(["doctor.run"])).toBe(true);
   expect(isDoctorCommand(["--input", "doctor", "issue"])).toBe(false);
 }, 5000);
 
@@ -56,7 +56,7 @@ test("doctor exits after its MCP probe without writing project or device state",
     expect(child.error).toBeUndefined();
     expect(readdirSync(root, { recursive: true })).toEqual(before);
     expect(JSON.parse(child.stdout)).toMatchObject({
-      op: "doctor.check",
+      op: "doctor.run",
       result: { checks: { mcp: { status: "pass" } } },
     });
   } finally {
@@ -124,7 +124,7 @@ test("doctor preserves every initialized project and device file byte for byte",
       expect(existsSync(keyPath)).toBe(false);
       expect(snapshot()).toEqual(before);
       expect(result).toMatchObject({
-        op: "doctor.check",
+        op: "doctor.run",
         result: { checks: { mcp: { status: "pass" } } },
       });
     }

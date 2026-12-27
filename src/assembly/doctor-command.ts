@@ -3,7 +3,7 @@ export function isDoctorCommand(argv: readonly string[]): boolean {
     const word = argv[i]!;
     if (word === "--input") i++;
     else if (!word.startsWith("-"))
-      return word === "doctor" || word === "doctor.check";
+      return word === "doctor" || word === "doctor.run";
   }
   return false;
 }

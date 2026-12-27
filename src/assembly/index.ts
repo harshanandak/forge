@@ -2810,7 +2810,7 @@ async function assemble(
       const call = callScope(derived);
       try {
         checkCancellation(signal);
-        if (request.op === "doctor.check")
+        if (request.op === "doctor.run")
           return await direct.invoke(
             call,
             request,
@@ -3115,7 +3115,7 @@ async function assemble(
           )
             refuse("UNAVAILABLE", "This operation has no dry-run contract");
           const input = request.input as Record<string, unknown>;
-          if (request.op === "doctor.check") {
+          if (request.op === "doctor.run") {
             if (mcp) refuse("UNKNOWN_COMMAND", "Use the foreground CLI.");
             const { doctor } = await import("./doctor.ts");
             return await doctor(

@@ -46,7 +46,7 @@ test("every operation is a valid declaration under a core noun, and read-only on
     "config.explain",
     "config.preview",
     "config.show",
-    "doctor.check",
+    "doctor.run",
     "laws.check",
     "project.status",
     "project.up",
@@ -58,13 +58,9 @@ test("every operation is a valid declaration under a core noun, and read-only on
   for (const [name, declaration] of Object.entries(fragment.operations)) {
     expect(validateOperationDeclaration(declaration).ok).toBe(true);
     expect(CORE_NOUNS).toContain(parseOperationName(name)?.noun ?? "");
-    if (name === "doctor.check") {
-      expect(declaration.effects).toEqual(["external:process"]);
-    } else {
-      const reads =
-        /\.(show|explain|detect|preview|list|compare|check|status)$/.test(name);
-      expect(declaration.effects.length === 0).toBe(reads);
-    }
+    const reads =
+      /\.(show|explain|detect|preview|list|compare|check|status)$/.test(name);
+    expect(declaration.effects.length === 0).toBe(reads);
     expect(registry.lookup(`${BASE}${declaration.input}`)).toBeDefined();
     expect(registry.lookup(`${BASE}${declaration.output}`)).toBeDefined();
   }
@@ -74,7 +70,7 @@ test("each handler's real input and output match its declared schemas", () => {
   const p = makeProject({ detections: npmDetections });
   open.push(p);
   const handlers = createConfigOperations(p.env);
-  const assemblyOperations = ["doctor.check", "project.status", "project.up"];
+  const assemblyOperations = ["doctor.run", "project.status", "project.up"];
   expect([...Object.keys(handlers), ...assemblyOperations].sort()).toEqual(
     Object.keys(fragment.operations).sort(),
   );

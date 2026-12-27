@@ -16,7 +16,7 @@ export function outcome(checks: Record<string, Reading>): ResultEnvelope {
     otherMcpServers: "Other MCP servers were not checked.",
   };
   const values = Object.values(checks).map((c) => c.status);
-  const base = { op: "doctor.check", warnings: [], result };
+  const base = { op: "doctor.run", warnings: [], result };
   if (values.includes("failed"))
     return {
       ...base,

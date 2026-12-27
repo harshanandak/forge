@@ -78,9 +78,9 @@ for (const value of [
   "build.company.co.uk",
   "machine.corp.ai",
   "例子.公司",
-  "host.doctor.check",
+  "host.doctor.run",
   "check.runtime.version.internal",
-  "see doctor.check here",
+  "see doctor.run here",
   "１９２.１６８.２.４",
   "ｆｅ８０：：１",
   "ｍａｃｈｉｎｅ．ａｉ",
@@ -90,7 +90,7 @@ for (const value of [
     expect(share(value)).toBe('"[hidden-1]"'));
 }
 test("exact Forge names survive the finished scan", () =>
-  expect(share("doctor.check")).toBe('"doctor.check"'));
+  expect(share("doctor.run")).toBe('"doctor.run"'));
 test("credential objects hide nested keys through arrays", () =>
   expect(share({ credentials: [{ "short-private-value": true }] })).toBe(
     '{"credentials":[{"[hidden-1]":"[hidden-2]"}]}',

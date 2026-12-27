@@ -1,6 +1,6 @@
 {
   "operations": {
-    "doctor.check": {
+    "doctor.run": {
       "title": "Check this machine",
       "summary": "Check Forge on this machine. Covers MCP, file systems, disk space, memory kills and processes, without writing local state.",
       "examples": [{ "command": "forge doctor" }]

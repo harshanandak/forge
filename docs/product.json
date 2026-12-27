@@ -100,7 +100,7 @@
         },
         {
           "blockId": "forge/core",
-          "declaredOp": "doctor.check",
+          "declaredOp": "doctor.run",
           "cli": "forge doctor",
           "mcp": { "exposure": "human-only" }
         },

@@ -1,6 +1,6 @@
 {
   "operations": {
-    "doctor.check": {
+    "doctor.run": {
       "cli": "doctor",
       "foregroundOnly": true,
       "input": "schemas/empty.input.json",
