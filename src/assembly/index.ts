@@ -5080,6 +5080,10 @@ async function assemble(
                     context,
                     "The artifact store requires project context",
                   );
+                  if (scope.processContainment === "strict") {
+                    const found = await providers.processPort.containment?.();
+                    strictFilesVerified ||= found?.available === true;
+                  }
                   const { createArtifactStoreService } =
                     await loadArtifactStoreService();
                   clients[binding.slot] = createArtifactStoreService(scope, {

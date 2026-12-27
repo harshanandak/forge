@@ -14,8 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseCommand } from "../../../cloud/src/issue-commands.ts";
+import { createProcessPort } from "../../../src/adapters/process/index.ts";
 import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
 import { createAssembly, localContext } from "../../../src/assembly/index.ts";
+import type { ProcessPort } from "../../../src/ports/process.ts";
 import { relay } from "../../fixtures/owner-approval.ts";
 
 const effects = [
@@ -28,7 +30,7 @@ const bytes = Buffer.from([0, 255, 137, 80, 78, 71]);
 const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const input = { key: randomUUID(), output: "first.png" };
 
-function writeBlock(root: string, name: string) {
+function writeBlock(root: string, name: string, strict: boolean) {
   const folder = join(root, name);
   mkdirSync(folder);
   const write = (file: string, value: unknown) =>
@@ -53,6 +55,7 @@ function writeBlock(root: string, name: string) {
         callers: ["human", "agent"],
         stability: "experimental",
         timeoutMs: 10_000,
+        ...(strict && { processContainment: "strict" }),
       },
     },
   });
@@ -74,7 +77,7 @@ function writeBlock(root: string, name: string) {
   );
 }
 
-async function project(bound = false) {
+async function project(bound = false, contained?: boolean) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "artifact-block-")));
   const id = randomUUID();
   execFileSync("git", ["init", "-q", root]);
@@ -84,8 +87,27 @@ async function project(bound = false) {
     join(root, ".forge/project.json"),
     JSON.stringify({ schema: 1, id }),
   );
-  writeBlock(root, "first");
-  writeBlock(root, "second");
+  writeBlock(root, "first", contained !== undefined);
+  writeBlock(root, "second", false);
+  const port = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 1000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 1000,
+      maxConcurrent: 1,
+    },
+  });
+  const processPort: ProcessPort = {
+    ...port,
+    containment: () =>
+      Promise.resolve(
+        contained
+          ? { available: true, backend: "windows-job" }
+          : { available: false, reason: "fixture" },
+      ),
+    run: (executable, args, options) =>
+      port.run(executable, args, { ...options, containment: "supervised" }),
+  };
   const deviceRoot = join(root, "device");
   const requests: string[] = [];
   const fetch = Object.assign(
@@ -98,7 +120,10 @@ async function project(bound = false) {
   const assembly = await createAssembly({
     root,
     deviceRoot,
-    providers: { cloudLogin: { fetch } },
+    providers: {
+      cloudLogin: { fetch },
+      ...(contained !== undefined && { processPort }),
+    },
   });
   const network = spyOn(globalThis, "fetch").mockImplementation(fetch);
   let sequence = 0;
@@ -185,6 +210,20 @@ test("an installed block needs the grant, then stores only its own bytes", async
   expect(await f.invoke("second.trip", other)).toMatchObject(trip);
   expect(f.stored()).toHaveLength(2);
 }, 30_000);
+
+for (const contained of [true, false])
+  test(`a strict operation ${contained ? "runs" : "is refused"} when containment is ${contained ? "" : "un"}available`, async () => {
+    await using f = await project(false, contained);
+    await (
+      await f.install("first")
+    )();
+    expect(await f.invoke("first.trip", input)).toMatchObject(
+      contained
+        ? { ok: true, result: { got: { size: bytes.length } } }
+        : { ok: false, error: { code: "CONTAINMENT_UNAVAILABLE" } },
+    );
+    expect(f.stored()).toHaveLength(contained ? 1 : 0);
+  }, 30_000);
 
 test("a cloud-connected project stores bytes on this device and sends nothing", async () => {
   await using f = await project(true);
