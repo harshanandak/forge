@@ -34,11 +34,6 @@ export interface ProcessInput {
   end(): void;
 }
 
-export interface ProcessInput {
-  write(text: string): void;
-  end(): void;
-}
-
 export interface OutputObserver {
   push(stream: "stdout" | "stderr", chunk: Uint8Array): void;
 }
