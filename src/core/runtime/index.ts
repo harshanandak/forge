@@ -74,7 +74,11 @@ function onlyPendingLockCleanup(error: unknown, depth = 0): boolean {
   );
 }
 
+type CleanupWarning = { readonly code: string; readonly message: string };
+type ServiceCleanup = () => Promise<CleanupWarning | undefined>;
+
 export interface ServiceScope {
+  readonly onCleanup?: (cleanup: ServiceCleanup) => () => void;
   readonly authorizeFinalizer?: (state: FinalizerState, key: string) => void;
   readonly op: string;
   readonly effects: readonly string[];
@@ -487,6 +491,7 @@ export class Runtime {
     } = {},
   ): Promise<ResultEnvelope> {
     const checking = options.check === true;
+    const cleanups = new Set<ServiceCleanup>();
     let invocation: InvocationServices | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancel: (() => void) | undefined;
@@ -585,6 +590,12 @@ export class Runtime {
             operation.instance,
             flight.context,
             Object.freeze({
+              onCleanup: (cleanup: ServiceCleanup) => {
+                cleanups.add(cleanup);
+                return () => {
+                  cleanups.delete(cleanup);
+                };
+              },
               authorizeFinalizer: (state: FinalizerState, key: string) =>
                 scope.authorizeFinalizer(state, key),
               op: request.op,
@@ -730,6 +741,18 @@ export class Runtime {
       failure = error;
       processCleanupFailed = true;
     }
+    const cleanupWarnings = await Promise.all(
+      Array.from(cleanups, async (cleanup) => {
+        try {
+          return await cleanup();
+        } catch {
+          return {
+            code: "SERVICE_CLEANUP_FAILED",
+            message: "owned service cleanup failed",
+          };
+        }
+      }),
+    );
     let serviceCleanupFailed = false;
     let lockCleanupPending = false;
     try {
@@ -777,6 +800,7 @@ export class Runtime {
               },
             ]
           : []),
+        ...cleanupWarnings.filter((warning) => warning !== undefined),
         ...(invocation?.warnings() ?? []),
       ],
     };

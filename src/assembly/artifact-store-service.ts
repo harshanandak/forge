@@ -12,6 +12,11 @@ import { refuse } from "../core/trust/index.ts";
 import { BlobError, type ArtifactStore } from "../ports/artifact-store.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import { privateArtifactStore } from "./artifact-folder.ts";
+import {
+  fetchFromDevice,
+  type DeviceConnection,
+} from "./artifact-transfer/connect.ts";
+import type { FetchedArtifact } from "./artifact-transfer/fetch.ts";
 import type { ArtifactRequest } from "./artifact-transfer/format.ts";
 import {
   createArtifactOffers,
@@ -26,6 +31,7 @@ import type { LocalState } from "./state.ts";
 
 export const MAX_ARTIFACT_BYTES: number = MAX_PROJECT_FILE_BYTES;
 export const SHARE_EFFECT = "external:share-artifacts-with-devices";
+export const FETCH_EFFECT = "external:fetch-artifacts-from-devices";
 
 export interface ArtifactLimits {
   readonly maxBytes: number;
@@ -64,15 +70,21 @@ export interface ArtifactStoreService {
   ): Promise<SharedArtifact>;
   withdraw(digest: string, device?: string): Promise<boolean>;
   offers(): Promise<readonly SharedArtifact[]>;
+  fetch(
+    digest: string,
+    device: string,
+    limits: ArtifactLimits,
+  ): Promise<FetchedArtifact>;
 }
 
 type BlockProject = Pick<ArtifactRequest, "namespace" | "project">;
-type DeviceRecords = Pick<LocalState, "acquire">;
+export type DeviceRecords = Pick<LocalState, "acquire">;
 interface Owner {
   readonly deviceRoot: string;
   readonly namespace: string;
   readonly project: string | undefined;
   readonly state: DeviceRecords;
+  readonly connect?: DeviceConnection | undefined;
   openFiles(): Promise<OwnedHandle<Pick<FilesService, "roots">>>;
 }
 
@@ -324,6 +336,34 @@ export function createArtifactStoreService(
     async offers() {
       return await withOffers(SHARE_EFFECT, async (offers) =>
         (await offers.list()).map(shared),
+      );
+    },
+    async fetch(digest, device, { maxBytes }) {
+      const { connect } = owner;
+      const asked = allow(FETCH_EFFECT);
+      const store = open("write");
+      if (!connect)
+        refuse(
+          "UNAVAILABLE",
+          "Device connections are off on this device, so nothing was fetched",
+        );
+      return await fetchFromDevice(
+        connect,
+        device,
+        {
+          ...asked,
+          digest,
+          maxBytes,
+          store: {
+            put: (key, body, options) =>
+              store.put(key, body, { ...options, beforePublish: checkActive }),
+            delete: (key) => store.delete(key),
+          },
+          refuseSecrets,
+        },
+        scope.signal,
+        checkActive,
+        scope.onCleanup,
       );
     },
   };

@@ -117,9 +117,11 @@ const operations = {
       for (const name of fs.readdirSync(store(device)))
         if (name.startsWith(".stage-") && fault !== "leaves-bytes")
           fs.rmSync(join(store(device), name));
-      const wait = `setTimeout(() => {}, 60_000)`;
+      const deadline = 60_000;
+      const wait = `setTimeout(() => {}, ${deadline})`;
       const options = { detached: true, stdio: "ignore", windowsHide: true };
       const helper = spawn(process.execPath, ["-e", wait], options);
+      const exited = once(helper, "exit");
       const helpers = join(device, "helpers");
       fs.appendFileSync(helpers, `${helper.pid}\n`);
       const attempts = fs.readFileSync(helpers, "utf8").trim().split("\n");
@@ -138,14 +140,17 @@ const operations = {
         fs.rmSync(unrelated);
         fs.rmSync(partial);
         helper.kill("SIGKILL");
+        await exited;
         return keep(name, fs.readFileSync(source));
       }
       fs.writeFileSync(partial, fs.readFileSync(source).subarray(0, LARGE / 2));
-      if (interrupt) await once(helper, "exit");
-      else {
-        await delay(COPY_MS);
-        helper.kill("SIGKILL");
+      if (interrupt) {
+        await delay(deadline);
+        refuse("INTERRUPTION_TIMEOUT");
       }
+      await delay(COPY_MS);
+      helper.kill("SIGKILL");
+      await exited;
       fs.rmSync(partial);
     }
     return keep(name, fs.readFileSync(source));

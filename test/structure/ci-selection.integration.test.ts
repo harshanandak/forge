@@ -8,6 +8,16 @@ import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
 import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { importHistory } from "../support/git-history.ts";
 
+const agentRunnerVariables = ["CLAUDECODE", "REPL_ID"];
+
+function withoutAgentRunnerVariables(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !agentRunnerVariables.includes(name),
+    ),
+  );
+}
+
 const workValue = "src/blocks/work/value.ts";
 const oldValue = "src/blocks/work/old.ts";
 const checkValue = "src/blocks/check/value.ts";
@@ -482,7 +492,13 @@ test("runs a selected cross-block test and keeps a consumer removed by the teste
     const execution = spawnSync(
       process.execPath,
       ["test", ...result.tests.map((file) => "./" + file)],
-      { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true },
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutAgentRunnerVariables(),
+        timeout: 10_000,
+        windowsHide: true,
+      },
     );
     expect(execution.status, execution.stderr).toBe(0);
     expect(execution.stderr).toContain("memory observes the tested work value");
