@@ -16,6 +16,7 @@ const empty: Buffer = Buffer.alloc(0);
 const error = new Error("Mesh session failed");
 export interface MeshLimits {
   messageBytes?: number;
+  requestBytes?: number;
   idleMs?: number;
   exchangeMs?: number;
 }
@@ -39,11 +40,13 @@ export interface MeshAnswer extends Identity {
 
 function checkedLimits(limits: MeshLimits, timeoutMs: number) {
   const messageBytes = limits.messageBytes ?? 1024 * 1024;
-  if (messageBytes !== messageBytes >>> 0)
+  const requestBytes = limits.requestBytes ?? messageBytes;
+  if ([messageBytes, requestBytes].some((bytes) => bytes !== bytes >>> 0))
     throw new Error("Invalid mesh message limit");
   const exchangeMs = clampMs(limits.exchangeMs ?? 30_000);
   return {
     messageBytes,
+    requestBytes,
     callerMs: Math.min(exchangeMs, unprovenCallerMs),
     closeMs: clampMs(timeoutMs),
     idleMs: clampMs(limits.idleMs ?? 30_000),
@@ -276,7 +279,7 @@ export async function acceptMeshExchange(
     let reply: Uint8Array = empty;
     for (;;) {
       const [request] = await Promise.all([
-        link.read(limits.messageBytes),
+        link.read(limits.requestBytes),
         link.reply(reply, limits.messageBytes),
       ]);
       link.over.throwIfAborted();

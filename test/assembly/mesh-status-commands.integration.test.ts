@@ -120,9 +120,14 @@ test.if(posix)(
   async () => {
     await desk.run("mesh", "key", "--name", "desk");
     const before = settings();
-    expect(await desk.typed(trust(), "refuse")).toMatchObject({
-      error: { code: "APPROVAL_REQUIRED" },
+    let question = "";
+    const refused = await desk.typed(trust(), "refuse", (output) => {
+      question = output;
     });
+    expect(refused).toMatchObject({ error: { code: "APPROVAL_REQUIRED" } });
+    expect(question).toContain(
+      "It can ask this device for its status and copy the files you offer it while this device listens.",
+    );
     expect(settings()).toBe(before);
     const ssh = ["--ssh", "me@host", "--port", "4820"];
     expect(await desk.typed(trust(...ssh))).toMatchObject({
