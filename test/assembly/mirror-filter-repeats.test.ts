@@ -12,6 +12,7 @@ test("views returns raw, unescaped and normalized forms without duplicates", () 
   expect(views("plain")).toEqual(["plain"]);
   expect(views('a\\"b\\/c')).toEqual(['a\\"b\\/c', 'a"b/c']);
   expect(views("a%20b")).toEqual(["a%20b", "a b"]);
+  expect(views("a\u034fb")).toEqual(["a\u034fb", "ab"]);
 }, 5000);
 
 test("extractRepeatValues extracts runs, skips safe identifiers and decodes Basic passwords", () => {

@@ -1,6 +1,7 @@
 import {
   MAX_CLASSIFY_INPUT_LENGTH,
   normalizeForClassification,
+  removeInvisible,
 } from "../core/classify/classify.ts";
 import { isObject } from "../core/config/pointer.ts";
 
@@ -25,9 +26,11 @@ export function views(text: string): string[] {
     (_, ch: string) => BACKSLASH_ESCAPES[ch]!,
   );
   const normalized = normalizeForClassification(unescaped);
+  const matched = removeInvisible(normalized);
   const out = [text];
   if (unescaped !== text) out.push(unescaped);
   if (normalized !== unescaped && normalized !== text) out.push(normalized);
+  if (matched !== normalized) out.push(matched);
   return out;
 }
 

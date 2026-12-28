@@ -683,3 +683,90 @@ test("an escaped digit after a phone number cannot hide the number", () => {
   }
   expect(classify(`call%20${fakePhone}%20now`).rendered).toContain("now");
 }, 5000);
+
+const invisibleRanges: Array<[string, string]> = [];
+for (let code = 0, previous = -2; code <= 0x10ffff; code++) {
+  const character = String.fromCodePoint(code);
+  if (!/[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(character)) continue;
+  if (code !== previous + 1)
+    invisibleRanges.push([`U+${code.toString(16)}`, character]);
+  previous = code;
+}
+
+test.each(invisibleRanges)(
+  "%s cannot split a token",
+  (_name, mark) => {
+    const split = fakeGithubToken.replace("Ab3d", `Ab${mark}3d`);
+    const captured: string[] = [];
+    const result = classify(`before ${split} after`, {}, (_rule, value) =>
+      captured.push(value),
+    );
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).toBe("before [redacted] after");
+    expect(captured).toContain(fakeGithubToken);
+    for (const wrapped of [
+      Buffer.from(split).toString("base64"),
+      encodeURIComponent(split),
+    ])
+      expect(classify(wrapped).rendered).toBe("[redacted]");
+    expect(classify(split.replace("_", `%5${mark}f`)).rendered).toBe(
+      "[redacted]",
+    );
+  },
+  5000,
+);
+
+const englandFlag =
+  "\u{1f3f4}" +
+  String.fromCodePoint(0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f);
+const verseMark = "\u06dd\u0661\u0662";
+
+test.each([
+  ["Arabic with a verse mark", `\u0633\u0644\u0627\u0645 ${verseMark}`],
+  ["Arabic with a letter mark", "\u0633\u0644\u0627\u0645\u061c 12"],
+  ["Hebrew", "\u05e9\u05b8\u05c1\u05dc\u05d5\u05b9\u05dd"],
+  ["Hindi", "\u0928\u092e\u0938\u094d\u0924\u0947"],
+  ["Mongolian with a variation selector", "\u182d\u180b\u1820"],
+  ["country and England flags", `\u{1f1ee}\u{1f1f3} ${englandFlag}`],
+])(
+  "%s is shown unchanged",
+  (_name, text) => {
+    const result = classify(text);
+    expect(result.findings).toEqual([]);
+    expect(result.rendered).toBe(text);
+  },
+  5000,
+);
+
+test("joined emoji keep their existing normalized form", () => {
+  const result = classify("\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f");
+  expect(result.findings).toEqual([]);
+  expect(result.rendered).toBe("\u{1f469}\u{1f4bb} \u2764");
+}, 5000);
+
+test("a finding beside flags and verse marks redacts only its own span", () => {
+  const text = (value: string) => `${englandFlag} ${value} ${verseMark}`;
+  const result = classify(text(fakeGithubToken));
+  expect(result.rendered).toBe(text("[redacted]"));
+  const at = englandFlag.length + 1;
+  expect(result.findings.map(({ start, end }) => [start, end])).toEqual([
+    [at, at + fakeGithubToken.length],
+  ]);
+}, 5000);
+
+test("an invisible character beside a token still leaves it a separate word", () => {
+  expect(classify(`word\u3164${fakeGithubToken}`).rendered).toBe(
+    "word\u1160[redacted]",
+  );
+}, 5000);
+
+test("an invisible character cannot split a denylist term", () => {
+  const split = fakeDenylistTerm.replace("P", "\u034fP");
+  for (const [text, term] of [
+    [split, fakeDenylistTerm],
+    [split, split],
+  ] as const)
+    expect(
+      classify(text, { projectDenylist: [term], sink: "public" }).findings,
+    ).toEqual([{ rule: "project-denylist", start: 0, end: split.length }]);
+}, 5000);

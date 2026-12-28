@@ -34,6 +34,8 @@ export const REDACTED: string = "[redacted]";
 
 const INVISIBLE_CHARS =
   /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\uFE00-\uFE0F]/g;
+const MATCH_ONLY_REMOVALS = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const KEPT_CHARS = /[^\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const ESCAPE_DECODE = /(?:%[a-f\d]{2})+|\\(?:u([a-f\d]{4})|x([a-f\d]{2}))/gi;
 const HAS_ESCAPE = new RegExp(ESCAPE_DECODE.source, "i");
 const BASE64_BLOB = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
@@ -41,7 +43,7 @@ const BASE64_FRAGMENT = /[A-Za-z0-9+/_-]+={0,2}/g;
 const HEX_DIGEST = /^[0-9a-fA-F]{32,}$/;
 const HEX_RUN = /[0-9a-fA-F]{20,}/g;
 const DECODE_FACTOR = 64;
-type Budget = { remaining: number };
+type Budget = { remaining: number; removals?: RegExp; rescan?: boolean };
 const MIN_ENCODED_LENGTH: number = 20;
 const HEX_ALIGNMENTS: number = 2;
 const BASE64_ALIGNMENTS: number = 4;
@@ -90,13 +92,18 @@ export function normalizeForClassification(text: string): string {
   return normalize(text, { remaining: DECODE_FACTOR * text.length });
 }
 
+export function removeInvisible(text: string): string {
+  return text.replace(MATCH_ONLY_REMOVALS, "");
+}
+
 function normalize(
   text: string,
   budget: Budget,
   prior?: RawFinding[],
   values?: (rule: string, value: string) => void,
 ): string {
-  let result = text.normalize("NFKC").replace(INVISIBLE_CHARS, "");
+  const removals = budget.removals ?? INVISIBLE_CHARS;
+  let result = text.normalize("NFKC").replace(removals, "");
   while ((budget.remaining -= result.length) >= 0) {
     const decoded = unescapeText(result);
     if (decoded === result) break;
@@ -112,8 +119,9 @@ function normalize(
       capture(result, affected, values);
       prior.push(...affected);
     }
-    result = decoded.normalize("NFKC").replace(INVISIBLE_CHARS, "");
+    result = decoded.normalize("NFKC").replace(removals, "");
   }
+  budget.rescan ||= result.search(MATCH_ONLY_REMOVALS) >= 0;
   if (prior)
     for (const [index, finding] of prior.entries())
       prior[index] = { ...finding, start: 0, end: result.length };
@@ -309,12 +317,12 @@ function joinFloors(
   return floor;
 }
 
-function scanDecodedText(
+function scanText(
   decoded: string,
   denylist: readonly string[],
   budget: Budget,
   values?: (rule: string, value: string) => void,
-): ClassificationLabel | undefined {
+): { normalized: string; raw: RawFinding[] } {
   const prior: RawFinding[] = [];
   const inner: RawFinding[] = [];
   const normalizedDecoded = normalize(decoded, budget, prior, values);
@@ -324,7 +332,23 @@ function scanDecodedText(
   inner.push(...prior);
   if (budget.remaining >= 0)
     collectEncodedFindings(normalizedDecoded, denylist, inner, budget, values);
-  return joinFloors(inner);
+  return { normalized: normalizedDecoded, raw: inner };
+}
+
+function locateInShown(
+  { normalized, raw }: ReturnType<typeof scanText>,
+  shown: string,
+): RawFinding[] {
+  if (raw.length === 0) return raw;
+  const aligned = removeInvisible(shown) === normalized;
+  const offsets = [...shown.matchAll(KEPT_CHARS)].flatMap(
+    ({ 0: kept, index }) => (kept.length === 1 ? [index] : [index, index + 1]),
+  );
+  return raw.map((found) => ({
+    ...found,
+    start: aligned ? offsets[found.start]! : 0,
+    end: aligned ? offsets[found.end - 1]! + 1 : shown.length,
+  }));
 }
 
 function scanAlignments(
@@ -340,7 +364,7 @@ function scanAlignments(
     if ((budget.remaining -= encoded.length) < 0) return "secret-denied";
     const decoded = decode(encoded.slice(skipped));
     if (decoded === undefined) continue;
-    const found = scanDecodedText(decoded, denylist, budget, values);
+    const found = joinFloors(scanText(decoded, denylist, budget, values).raw);
     if (found === undefined) continue;
     floor = floor === undefined ? found : joinClassifications(floor, found);
   }
@@ -480,15 +504,15 @@ export function classify(
     );
   }
   const denylist = terms.map(normalizeForClassification);
-  const budget = { remaining: DECODE_FACTOR * text.length };
-  const prior: RawFinding[] = [];
-  const raw: RawFinding[] = [];
-  const normalized = normalize(text, budget, prior, values);
-  collectRuleFindings(normalized, COMPILED_RULES, raw);
-  collectDenylistFindings(normalized, denylist, raw);
-  capture(normalized, raw, values);
-  raw.push(...prior);
-  collectEncodedFindings(normalized, denylist, raw, budget, values);
+  const budget: Budget = { remaining: DECODE_FACTOR * text.length };
+  const { normalized, raw } = scanText(text, denylist, budget, values);
+  if (budget.remaining >= 0 && budget.rescan) {
+    budget.remaining = DECODE_FACTOR * text.length;
+    budget.removals = MATCH_ONLY_REMOVALS;
+    const matchTerms = denylist.map(removeInvisible);
+    const matched = scanText(text, matchTerms, budget, values);
+    raw.push(...locateInShown(matched, normalized));
+  }
   if (budget.remaining < 0) {
     return {
       label: "secret-denied",
