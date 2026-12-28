@@ -30,6 +30,10 @@ With no flag it prints one snapshot of open pull requests: `CI Gate` and the Cod
 
 `--cancel-stale` cancels unfinished `ci.yml` and `cloud.yml` runs whose commit is no longer the branch head. The branch defaults to the current one. On the default branch only push runs are cancelled. Release and deploy runs are never touched. Cancelling a run on `main` leaves that commit unverified, so use `--dry-run` first. Undo with `gh run rerun <id>`.
 
+## CI timings
+
+Run `bun tools/ci/ci-report.ts --branch main --event push --limit 100` to sample the latest 100 CI pushes to `main`. Without flags the report includes pull requests and main runs. Slow files are ranked by the longest recorded duration for each path.
+
 ## Failed CI logs: `ci-failures`
 
 ```sh
