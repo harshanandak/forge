@@ -96,31 +96,34 @@ test("the same content is kept once", async () => {
   expect(await p.rows()).toHaveLength(1);
 });
 
-test.each(["a.txt", "b.txt"])("another process keeping the same content from %s first wins", async (theirs) => {
-  const p = project();
-  await p.install();
-  for (const name of ["a.txt", "b.txt"]) p.write(name, "same words");
-  const putMany = Reflect.get(StateOwner.prototype, "putMany");
-  let other: Shared | undefined;
-  StateOwner.prototype.putMany = function (namespace, entries, ...rest) {
-    if (other === undefined && entries[1]?.key.startsWith("digest:")) {
-      const child = childPut(p, theirs);
-      expect(child.stderr).toBe("");
-      other = (JSON.parse(child.stdout) as { result: Shared }).result;
+test.each(["a.txt", "b.txt"])(
+  "another process keeping the same content from %s first wins",
+  async (theirs) => {
+    const p = project();
+    await p.install();
+    for (const name of ["a.txt", "b.txt"]) p.write(name, "same words");
+    const putMany = Reflect.get(StateOwner.prototype, "putMany");
+    let other: Shared | undefined;
+    StateOwner.prototype.putMany = function (namespace, entries, ...rest) {
+      if (other === undefined && entries[1]?.key.startsWith("digest:")) {
+        const child = childPut(p, theirs);
+        expect(child.stderr).toBe("");
+        other = (JSON.parse(child.stdout) as { result: Shared }).result;
+      }
+      return putMany.call(this, namespace, entries, ...rest);
+    };
+    try {
+      const mine = await p.ok("artifact", "put", "a.txt");
+      expect(other?.created).toBe(true);
+      expect(mine.created).toBe(false);
+      expect(mine.artifact).toEqual(other!.artifact);
+    } finally {
+      StateOwner.prototype.putMany = putMany;
     }
-    return putMany.call(this, namespace, entries, ...rest);
-  };
-  try {
-    const mine = await p.ok("artifact", "put", "a.txt");
-    expect(other?.created).toBe(true);
-    expect(mine.created).toBe(false);
-    expect(mine.artifact).toEqual(other!.artifact);
-  } finally {
-    StateOwner.prototype.putMany = putMany;
-  }
-  expect(p.stored()).toHaveLength(1);
-  expect(await p.rows()).toHaveLength(1);
-});
+    expect(p.stored()).toHaveLength(1);
+    expect(await p.rows()).toHaveLength(1);
+  },
+);
 
 test("a put keeps its own copy when the matching artifact is deleted meanwhile", async () => {
   const p = project();
@@ -131,7 +134,10 @@ test("a put keeps its own copy when the matching artifact is deleted meanwhile",
   let deleted = false;
   StateOwner.prototype.putMany = function (namespace, entries, actor, options) {
     const [entry] = entries;
-    if (!deleted && (entry?.value as { state?: string }).state === "gc-pending") {
+    if (
+      !deleted &&
+      (entry?.value as { state?: string }).state === "gc-pending"
+    ) {
       deleted = true;
       const row = this.get(namespace, `artifact:${first.artifact.id}`)!;
       const index = this.get(namespace, `digest:${first.artifact.digest}`)!;
