@@ -97,6 +97,6 @@ test("the caller's order decides what is kept, and a total without a number stay
   ];
   const bounded = boundWarnings(rows);
   expect(bounded).toHaveLength(32);
-  expect(bounded[0]).toEqual(rows[0]!);
+  expect(bounded[0]).toEqual(rows[0]);
   expect(bounded.at(-1)).toEqual(omitted(15));
 }, 5000);
