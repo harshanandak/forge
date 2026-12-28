@@ -73,13 +73,16 @@ export async function setGrant(
   deviceRoot: string,
   digest: string,
   record?: { admitted: boolean; effects: readonly string[] },
+  times = 1,
 ) {
   const state = LocalState.deviceTrust(deviceRoot);
   try {
     const trust = (await state.open(true))!;
-    const expectRevision = trust.get(TRUST, digest)?.revision ?? 0;
-    if (record) trust.put(TRUST, digest, record, actor, { expectRevision });
-    else trust.delete(TRUST, digest, actor, { expectRevision });
+    for (let count = 0; count < times; count++) {
+      const expectRevision = trust.get(TRUST, digest)?.revision ?? 0;
+      if (record) trust.put(TRUST, digest, record, actor, { expectRevision });
+      else trust.delete(TRUST, digest, actor, { expectRevision });
+    }
   } finally {
     await state.close();
   }
