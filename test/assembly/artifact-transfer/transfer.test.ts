@@ -404,7 +404,7 @@ test("runtime cancellation reports a failed local cleanup without waiting for di
   expect(own.names()).toHaveLength(1);
   expect(result.warnings).toEqual([
     {
-      code: "ARTIFACT_CLEANUP_FAILED",
+      code: "SERVICE_CLEANUP_FAILED",
       message: `An unused copy may remain on this device under the key ${own.names()[0]}.`,
     },
   ]);
