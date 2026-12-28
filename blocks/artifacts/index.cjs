@@ -76,13 +76,14 @@ const leaveForLater = (run) =>
     if (!RETRYABLE.includes(codeOf(error))) throw error;
   });
 
-async function discard({ state, store }, row, forget = true) {
+async function discard({ state, store }, row, forget = true, twin) {
   const { value } = row;
   if (value.state !== "gc-pending") {
     const index = state.get(`digest:${value.digest}`);
     [row] = state.putManyRemoving(
       [{ ...unchanged(row), value: { ...value, state: "gc-pending" } }],
       index?.value.id === value.id ? [unchanged(index)] : [],
+      { readSet: twin ? [unchanged(twin)] : [] },
     );
   }
   await store.delete(value.key);
@@ -90,12 +91,11 @@ async function discard({ state, store }, row, forget = true) {
     await leaveForLater(() => state.putManyRemoving([], [unchanged(row)]));
 }
 
-async function sweep(services, path) {
+async function sweep(services) {
   for (const row of services.state.list(ROWS)) {
-    const { state, name, expiresAt } = row.value;
+    const { state, expiresAt } = row.value;
     const stopped = !(expiresAt > Date.now());
-    const left = state === "pending" && (stopped || name === path);
-    if (left || state === "gc-pending")
+    if ((stopped && state === "pending") || state === "gc-pending")
       await leaveForLater(() => discard(services, row, stopped));
   }
 }
@@ -111,7 +111,7 @@ async function settle(services, pending, { digest, size }) {
   const { state } = services;
   const { index, twin } = await held(services, digest);
   if (twin) {
-    await discard(services, pending);
+    await discard(services, pending, true, twin);
     return { artifact: shown(twin), created: false };
   }
   const { expiresAt: _expiresAt, ...rest } = pending.value;
@@ -164,7 +164,7 @@ async function put(call) {
   const name = local(call.input.path);
   const key = crypto.randomUUID();
   await store.stat(key);
-  await sweep(call.services, name);
+  await sweep(call.services);
   return await keep(call, name, key, () =>
     store
       .putFile(key, name, { maxBytes: MAX_BYTES })
@@ -176,7 +176,7 @@ async function fetch(call) {
   const { input, services } = call;
   const name = projectPath(input.name);
   const device = typed(input.device);
-  await sweep(services, name);
+  await sweep(services);
   const { twin } = await held(services, input.digest);
   if (twin) return { artifact: shown(twin), created: false, notice: HELD };
   const limits = { maxBytes: MAX_BYTES };

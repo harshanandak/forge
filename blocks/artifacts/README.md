@@ -14,7 +14,7 @@ npx forge artifact delete <id>
 
 - One file can be up to 16 MiB (16,777,216 bytes). A larger one is refused and nothing is stored. Text that looks like it holds a secret, or cannot be checked, is refused too. The result says when text holds an email address or phone number, and when a file is not text and was not checked.
 - `--classification` accepts `public`, `team` or `internal` (the default). It is a label only. The same content is kept once per project: another put returns the first artifact with its first name and label.
-- `list` shows unusual characters in names as `\u{...}`. A stopped `put` or `fetch` is never listed. A later `put` or `fetch` clears a stopped `put`. If Forge is killed at the very end of a `fetch`, an unlisted copy can stay on disk. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.
+- `list` shows unusual characters in names as `\u{...}`. A stopped `put` or `fetch` is never listed. A later `put` or `fetch` clears a stopped `put` once its time limit has passed. If Forge is killed at the very end of a `fetch`, an unlisted copy can stay on disk. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.
 
 ## Copy a file to another of your devices
 

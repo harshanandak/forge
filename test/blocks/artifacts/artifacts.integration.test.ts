@@ -96,7 +96,7 @@ test("the same content is kept once", async () => {
   expect(await p.rows()).toHaveLength(1);
 });
 
-test("another process keeping the same content first wins", async () => {
+test.each(["a.txt", "b.txt"])("another process keeping the same content from %s first wins", async (theirs) => {
   const p = project();
   await p.install();
   for (const name of ["a.txt", "b.txt"]) p.write(name, "same words");
@@ -104,7 +104,7 @@ test("another process keeping the same content first wins", async () => {
   let other: Shared | undefined;
   StateOwner.prototype.putMany = function (namespace, entries, ...rest) {
     if (other === undefined && entries[1]?.key.startsWith("digest:")) {
-      const child = childPut(p, "b.txt");
+      const child = childPut(p, theirs);
       expect(child.stderr).toBe("");
       other = (JSON.parse(child.stdout) as { result: Shared }).result;
     }
@@ -120,6 +120,47 @@ test("another process keeping the same content first wins", async () => {
   }
   expect(p.stored()).toHaveLength(1);
   expect(await p.rows()).toHaveLength(1);
+});
+
+test("a put keeps its own copy when the matching artifact is deleted meanwhile", async () => {
+  const p = project();
+  await p.install();
+  for (const name of ["a.txt", "b.txt"]) p.write(name, "same words");
+  const first = await p.ok("artifact", "put", "a.txt");
+  const putMany = Reflect.get(StateOwner.prototype, "putMany");
+  let deleted = false;
+  StateOwner.prototype.putMany = function (namespace, entries, actor, options) {
+    const [entry] = entries;
+    if (!deleted && (entry?.value as { state?: string }).state === "gc-pending") {
+      deleted = true;
+      const row = this.get(namespace, `artifact:${first.artifact.id}`)!;
+      const index = this.get(namespace, `digest:${first.artifact.digest}`)!;
+      putMany.call(
+        this,
+        namespace,
+        [
+          {
+            key: row.key,
+            value: { ...(row.value as object), state: "gc-pending" },
+            expectRevision: row.revision,
+          },
+        ],
+        actor,
+        { removals: [{ key: index.key, expectRevision: index.revision }] },
+      );
+    }
+    return putMany.call(this, namespace, entries, actor, options);
+  };
+  try {
+    const second = await p.ok("artifact", "put", "b.txt");
+    expect(deleted).toBe(true);
+    expect(second.created).toBe(true);
+    expect(second.artifact.id).not.toBe(first.artifact.id);
+    await p.ok("artifact", "get", second.artifact.id, "copy.txt");
+  } finally {
+    StateOwner.prototype.putMany = putMany;
+  }
+  expect(await p.ok("artifact", "list")).toMatchObject({ total: 1 });
 });
 
 test("content whose stored bytes are gone can be kept again", async () => {
@@ -204,15 +245,15 @@ for (const when of ["before", "after"] as const)
     await notFound(p, left!.id as string);
     p.write("other.txt", "other words");
     await p.ok("artifact", "put", "other.txt");
-    expect((await p.rows()).map((row) => row.state)).toContain("pending");
-
     const again = await p.ok("artifact", "put", "shot.png");
     expect(again.created).toBe(true);
     expect(await p.ok("artifact", "list")).toMatchObject({ total: 2 });
+    expect((await p.rows()).map((row) => row.state)).toContain("pending");
+
     if (windows && when === "after") return;
-    expect(p.stored()).not.toContain(left!.key as string);
     await p.edit(left!.id as string, (value) => ({ ...value, expiresAt: 1 }));
     await p.ok("artifact", "delete", again.artifact.id);
+    expect(p.stored()).not.toContain(left!.key as string);
     expect(await p.rows()).toMatchObject([
       { name: "other.txt", state: "verified" },
     ]);
