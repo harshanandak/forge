@@ -439,6 +439,86 @@ test("a listener refuses a private file that is no longer the current settings",
   }
 }, 5000);
 
+test("a listener waits out a save that has unlinked the opened settings", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const realFstat = fs.fstatSync;
+  let unlinked = true;
+  const fstat = spyOn(fs, "fstatSync").mockImplementation(((
+    fd: number,
+    options?: fs.StatOptions,
+  ) => {
+    const stat = realFstat(fd, options);
+    if (unlinked) Object.assign(stat, { nlink: 0n });
+    return stat;
+  }) as typeof realFstat);
+  const waits: (number | undefined)[] = [];
+  const wait = spyOn(Atomics, "wait").mockImplementation(
+    (_view, _index, _value, timeout) => {
+      waits.push(timeout);
+      unlinked = false;
+      writeMeshNodeConfig(dir, { ...config, peers: [] });
+      return "timed-out";
+    },
+  );
+  try {
+    expect(readLiveMeshNodeConfig(dir)).toEqual(
+      validateMeshNodeConfig({ ...config, peers: [] }),
+    );
+    expect(waits).toEqual([5]);
+  } finally {
+    wait.mockRestore();
+    fstat.mockRestore();
+  }
+}, 5000);
+
+test("a listener refuses settings that stay unlinked after three waits", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const realFstat = fs.fstatSync;
+  const fstat = spyOn(fs, "fstatSync").mockImplementation(((
+    fd: number,
+    options?: fs.StatOptions,
+  ) => {
+    const stat = realFstat(fd, options);
+    Object.assign(stat, { nlink: 0n });
+    return stat;
+  }) as typeof realFstat);
+  const waits: (number | undefined)[] = [];
+  const wait = spyOn(Atomics, "wait").mockImplementation(
+    (_view, _index, _value, timeout) => {
+      waits.push(timeout);
+      return "timed-out";
+    },
+  );
+  try {
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+    expect(waits).toEqual([5, 5, 5]);
+  } finally {
+    wait.mockRestore();
+    fstat.mockRestore();
+  }
+}, 5000);
+
+test("a malformed or hard-linked settings file is refused without any wait", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const path = join(dir, "mesh-node.json");
+  const wait = spyOn(Atomics, "wait");
+  try {
+    durableIo.writePrivateTextAtomic(path, "{");
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+    if (process.platform !== "win32") {
+      writeMeshNodeConfig(dir, config);
+      linkSync(path, join(dir, "second-name.json"));
+      expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+    }
+    expect(wait).not.toHaveBeenCalled();
+  } finally {
+    wait.mockRestore();
+  }
+}, 5000);
+
 test("a running listener keeps its settings while they are being replaced", async () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);

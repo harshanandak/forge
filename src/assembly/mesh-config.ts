@@ -3,6 +3,7 @@ import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
   inspect as pathInfo,
+  PrivateFileReplaced,
   readPrivateText,
   sameFile,
   writePrivateTextAtomic,
@@ -111,6 +112,7 @@ function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
       return readSnapshot(deviceRoot, path, held, live);
     } catch (error) {
       if (!live) throw error;
+      if (error instanceof PrivateFileReplaced) pause(5);
       const replacement = inspect(path);
       if (!replacement || sameFile(held, replacement)) throw error;
       return readSnapshot(deviceRoot, path, replacement, live);
@@ -132,6 +134,9 @@ export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     }
 }
 const openElsewhere = new Set(["EPERM", "EACCES", "EBUSY"]);
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 function replaceOpenFile(path: string, text: string): void {
   for (let retries = 20; ; retries--)
     try {
@@ -144,7 +149,7 @@ function replaceOpenFile(path: string, text: string): void {
         !openElsewhere.has(errorCode(error) ?? "")
       )
         throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      pause(10);
     }
 }
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
