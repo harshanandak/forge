@@ -583,7 +583,9 @@ test("assembled close verifies stored receipts and exposes no write capability",
   );
   const failed = await call("check.run", { checks: ["fail"] });
   expect(failed).toMatchObject({ ok: false, status: "FAIL" });
-  const failedReceipt = failed.result as { id: string };
+  const failedReceipt = failed.result as { id?: unknown } | undefined;
+  if (typeof failedReceipt?.id !== "string")
+    throw new Error(`check.run returned no receipt: ${JSON.stringify(failed)}`);
   done(
     await call("proof.store", {
       ...pass,

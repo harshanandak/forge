@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { parseCommand } from "../../../cloud/src/issue-commands.ts";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
 import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
+import type { DeviceConnection } from "../../../src/assembly/artifact-transfer/connect.ts";
 import { createAssembly, localContext } from "../../../src/assembly/index.ts";
 import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
@@ -28,6 +29,10 @@ const effects = [
   "files:write",
 ];
 const sharing = "external:share-artifacts-with-devices";
+const fetching = [
+  "artifact-store:write",
+  "external:fetch-artifacts-from-devices",
+];
 const bytes = Buffer.from([0, 255, 137, 80, 78, 71]);
 const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const input = { key: randomUUID(), output: "first.png" };
@@ -39,6 +44,7 @@ function writeBlock(root: string, name: string, strict: boolean) {
     writeFileSync(join(folder, file), JSON.stringify(value));
   const op = `${name}.trip`;
   const share = `${name}.share`;
+  const fetch = `${name}.fetch`;
   const rules = {
     input: "any.json",
     output: "any.json",
@@ -64,12 +70,14 @@ function writeBlock(root: string, name: string, strict: boolean) {
         ...(strict && { processContainment: "strict" }),
       },
       [share]: { ...rules, effects: [sharing] },
+      [fetch]: { ...rules, effects: fetching },
     },
   });
   write("docs.json", {
     operations: {
       [op]: { title: "Trip", summary: "Store and read bytes." },
       [share]: { title: "Share", summary: "Offer bytes to a device." },
+      [fetch]: { title: "Fetch", summary: "Fetch bytes from a device." },
     },
   });
   write("any.json", { type: "object" });
@@ -86,11 +94,17 @@ function writeBlock(root: string, name: string, strict: boolean) {
     }, "${share}": async ({ input, services: { store } }) => {
       if (input.key) await store.offer(input.key, input.digest, ["laptop"]);
       return { offers: await store.offers() };
-    } };`,
+    }, "${fetch}": ({ input, services: { store } }) =>
+      store.fetch(input.digest, "hub", { maxBytes: 100 })
+    };`,
   );
 }
 
-async function project(bound = false, contained?: boolean) {
+async function project(
+  bound = false,
+  contained?: boolean,
+  connectDevice?: DeviceConnection,
+) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "artifact-block-")));
   const root = join(base, "project");
   const id = randomUUID();
@@ -138,6 +152,7 @@ async function project(bound = false, contained?: boolean) {
       cloudLogin: { fetch },
       ...(contained !== undefined && { processPort }),
     },
+    ...(connectDevice && { connectDevice }),
   });
   const network = spyOn(globalThis, "fetch").mockImplementation(fetch);
   let sequence = 0;
@@ -281,6 +296,33 @@ test("sharing is approved by name, and only the block that stored the bytes can 
     result: { offers: [] },
   });
   expect(await f.invoke("second.share", wanted)).toMatchObject({ ok: false });
+}, 30_000);
+
+test("an installed block fetches through the host's device connection, and is refused without one", async () => {
+  const asked: string[] = [];
+  const connect: DeviceConnection = (device, _signal, use) => {
+    asked.push(device);
+    const reply = `forge-artifact/1 ${digest} ${bytes.length}\n`;
+    return use({
+      exchange: () =>
+        Promise.resolve(Buffer.concat([Buffer.from(reply), bytes])),
+    });
+  };
+  await using off = await project();
+  await using on = await project(false, undefined, connect);
+  for (const f of [off, on]) await (await f.install("first"))(fetching);
+  expect(await off.invoke("first.fetch", { digest })).toMatchObject({
+    ok: false,
+    error: {
+      message:
+        "Device connections are off on this device, so nothing was fetched",
+    },
+  });
+  expect(await on.invoke("first.fetch", { digest })).toMatchObject({
+    ok: true,
+    result: { digest, size: bytes.length, scanned: false },
+  });
+  expect(asked).toEqual(["hub"]);
 }, 30_000);
 
 test("a cloud-connected project stores bytes on this device and sends nothing", async () => {
