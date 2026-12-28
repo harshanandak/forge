@@ -165,6 +165,24 @@ test.each(cases)("B4/B6/B7 refuses %s", async (fault, inject) => {
   expect(await f.snapshot()).toEqual(before);
 });
 
+test("lane CLI reports child metadata without exposing stderr when stdout is empty", () => {
+  for (const stderr of ["", "private-marker"]) {
+    const script =
+      "process.stderr.write(process.argv[2]); process.exitCode = 1";
+    let message = "";
+    try {
+      laneCli(root, f.cli.repo, [stderr], session, {}, ["-e", script]);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      message = error.message;
+    }
+    expect(message).toMatch(
+      /lane CLI produced no stdout \(exit 1, signal null, pid [1-9]\d*, elapsed \d+ ms\)/,
+    );
+    expect(message).not.toContain("private-marker");
+  }
+});
+
 test("B6 native evidence rejects a mismatched registered branch", async () => {
   const before = await f.snapshot();
   refuses(f.evidence({ branch: "feat/other" }), 4, "INPUT_CONFLICT");
