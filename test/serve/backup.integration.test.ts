@@ -35,6 +35,7 @@ import approveInput from "../../src/blocks/serve/schemas/device-approve-input.js
 import denyInput from "../../src/blocks/serve/schemas/device-deny-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
+import { withoutAgentEnv } from "../support/agent-env.ts";
 import { freePort } from "./support.ts";
 
 const { foreground } = (await import(
@@ -90,7 +91,10 @@ const invoke = async (
     context: {},
   };
   const paths = { root: "", stateRoot: "", manifestRoot: "", deviceRoot: "" };
-  return handler(request, targetFor(op), paths, options?.signal);
+  const run = () => handler(request, targetFor(op), paths, options?.signal);
+  return op === "serve.device-approve" || op === "serve.device-deny"
+    ? withoutAgentEnv(run)
+    : run();
 };
 
 const codeOf = async (run: () => Promise<unknown>): Promise<string> => {

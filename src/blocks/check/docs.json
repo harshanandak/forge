@@ -12,7 +12,7 @@
     },
     "check.gate": {
       "title": "Check merge evidence",
-      "summary": "Check fresh GitHub pull request evidence. Require a verified current-head PASS receipt, successful required checks, zero unresolved threads, no door paths, base tip in the branch, and a head review by each gate.headReviewers login. PASS exits 0; REFUSED exits 1 with reasons in result."
+      "summary": "Require a verified current-head PASS receipt, green required checks, no unresolved threads or door paths, and all gate.headReviewers reviews. Require the base tip unless CLEAN and MERGEABLE behind/diverged with verified non-strict classic checks and no effective rules. PASS exits 0, REFUSED exits 1."
     },
     "check.run": {
       "title": "Run declared checks",

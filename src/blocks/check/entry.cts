@@ -1009,7 +1009,7 @@ async function gate(
         String(input.pr),
         ...(hostedHead ? ["--repo", repo] : []),
         "--json",
-        "headRefOid,headRefName,baseRefOid,state,mergeStateStatus,url,changedFiles" +
+        "headRefOid,headRefName,baseRefOid,state,mergeStateStatus,url,changedFiles,baseRefName,mergeable" +
           (requiredReviews.length ? ",author" : ""),
       ]),
     );
@@ -1033,6 +1033,8 @@ async function gate(
       headRefOid: string;
       headRefName: string;
       baseRefOid: string;
+      baseRefName?: unknown;
+      mergeable?: unknown;
       state: string;
       mergeStateStatus: string;
       url: string;
@@ -1405,6 +1407,47 @@ async function gate(
       .filter((line) => line.length > 0)
       .map((line) => JSON.parse(line) as unknown);
     if (!Array.isArray(filePages) || filePages.length === 0) invalid();
+    const allowsStaleBase = async (name: unknown) => {
+      if (
+        typeof name !== "string" ||
+        !/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) ||
+        name.endsWith(".") ||
+        name.includes("..") ||
+        name
+          .split("/")
+          .some(
+            (part) => !part || part.startsWith(".") || part.endsWith(".lock"),
+          )
+      )
+        return false;
+      const branch = encodeURIComponent(name);
+      const path = `repos/${repository[2]}/${repository[3]}`;
+      const host = ["--hostname", repository[1]!];
+      const protection: unknown = JSON.parse(
+        await gh([
+          "api",
+          `${path}/branches/${branch}/protection/required_status_checks`,
+          ...host,
+        ]),
+      );
+      if (!isRecord(protection) || protection.strict !== false) return false;
+      const rules: unknown = JSON.parse(
+        await gh([
+          "api",
+          `${path}/rules/branches/${branch}`,
+          "--paginate",
+          "--slurp",
+          ...host,
+        ]),
+      );
+      return (
+        Array.isArray(rules) &&
+        rules.length === 1 &&
+        Array.isArray(rules[0]) &&
+        rules[0].length === 0
+      );
+    };
+    let nonStrictStatus: string | undefined;
     const filenames = new Set<string>();
     for (const [index, page] of filePages.entries()) {
       if (
@@ -1415,16 +1458,27 @@ async function gate(
         invalid();
       // Compare returns all files on page one, capped at 300; later pages contain commits only.
       if (index > 0) {
-        if (page.files !== undefined) invalid();
+        if (
+          page.files !== undefined ||
+          (nonStrictStatus && page.status !== nonStrictStatus)
+        )
+          invalid();
         continue;
       }
       if (typeof page.status !== "string") invalid();
-      // The compare base is the current tip of the base branch; only "ahead" or "identical" means it is an ancestor of the head.
-      if (page.status !== "ahead" && page.status !== "identical")
-        refuse(
-          "BASE_NOT_UPDATED",
-          `branch does not contain the current base branch tip (compare status: ${page.status})`,
-        );
+      if (page.status !== "ahead" && page.status !== "identical") {
+        const nonStrict =
+          (page.status === "behind" || page.status === "diverged") &&
+          pr.mergeable === "MERGEABLE" &&
+          pr.mergeStateStatus === "CLEAN" &&
+          (await allowsStaleBase(pr.baseRefName));
+        if (nonStrict) nonStrictStatus = page.status;
+        else
+          refuse(
+            "BASE_NOT_UPDATED",
+            `branch does not contain the current base branch tip (compare status: ${page.status})`,
+          );
+      }
       if (!Array.isArray(page.files) || page.files.length > 300) invalid();
       for (const file of page.files) {
         if (
@@ -1555,18 +1609,28 @@ async function gate(
         );
       }
     }
+    if (nonStrictStatus && !(await allowsStaleBase(pr.baseRefName)))
+      refuse("BASE_NOT_UPDATED", "Base branch policy changed during the gate");
     const after = await view();
+    if (nonStrictStatus && after.url !== pr.url) invalid();
     if (after.headRefOid !== head)
       refuse(
         "HEAD_MOVED",
         "Pull request head changed while the gate read evidence",
       );
-    if (after.baseRefOid !== pr.baseRefOid)
+    if (
+      after.baseRefOid !== pr.baseRefOid ||
+      (nonStrictStatus && after.baseRefName !== pr.baseRefName)
+    )
       refuse(
         "BASE_MOVED",
         "Pull request base changed while the gate read evidence",
       );
-    if (after.state !== "OPEN" || after.mergeStateStatus !== "CLEAN")
+    if (
+      after.state !== "OPEN" ||
+      after.mergeStateStatus !== "CLEAN" ||
+      (nonStrictStatus && after.mergeable !== "MERGEABLE")
+    )
       refuse("PR_NOT_MERGEABLE", "Pull request is no longer OPEN and CLEAN");
   } catch {
     if (timedOut || services.clock.now() >= deadline)

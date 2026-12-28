@@ -82,7 +82,19 @@ const config: CheckConfig = {
   maxInputBytes: 1048576,
   environment: [],
 };
-function fixture(headRefName: unknown = "feat/x") {
+function fixture(
+  headRefName: unknown = "feat/x",
+  policy: {
+    mergeable?: string;
+    laterMergeable?: string;
+    laterName?: string;
+    strict?: unknown;
+    laterStrict?: boolean;
+    rules?: unknown;
+    failRead?: boolean;
+  } = {},
+) {
+  let policyReads = 0;
   const records = new Map<string, StateRecord>();
   let receiptHead = head;
   let receiptExit = 0;
@@ -175,6 +187,10 @@ function fixture(headRefName: unknown = "feat/x") {
             headRefOid: ++views === 1 ? head : laterHead,
             headRefName,
             baseRefOid: views === 1 ? base : laterBase,
+            baseRefName: views === 1 ? "main" : (policy.laterName ?? "main"),
+            mergeable:
+              (views === 1 ? policy.mergeable : policy.laterMergeable) ??
+              "MERGEABLE",
             state,
             mergeStateStatus,
             url: "https://github.com/org/repo/pull/7",
@@ -188,6 +204,21 @@ function fixture(headRefName: unknown = "feat/x") {
             stdout = JSON.stringify(
               ciPages ?? [ciPage(pinnedChecks ?? checks)],
             );
+          } else if (
+            args[1] ===
+            "repos/org/repo/branches/main/protection/required_status_checks"
+          ) {
+            if (policy.failRead) throw new Error("unavailable");
+            stdout = JSON.stringify({
+              strict:
+                ++policyReads === 1
+                  ? (policy.strict ?? false)
+                  : (policy.laterStrict ?? false),
+            });
+          } else if (args[1] === "repos/org/repo/rules/branches/main") {
+            expect(args).toContain("--paginate");
+            expect(args).toContain("--slurp");
+            stdout = JSON.stringify(policy.rules ?? [[]]);
           } else if (args[1]?.includes("/compare/")) {
             expect(args[1]).toContain(`${base}...${head}`);
             if (args.includes("--slurp") && args.includes("--jq"))
@@ -772,6 +803,46 @@ test("gate passes when compare patches exceed the output limit", async () => {
   const compare = f.calls.find((a) => a[1]?.includes("/compare/"));
   expect(compare).toContain("--jq");
   expect(compare).not.toContain("--slurp");
+}, 1000);
+
+test("divergence needs fresh non-strict policy and a stable mergeable base", async () => {
+  for (const [policy, code] of [
+    [{ mergeable: "CONFLICTING" }, "BASE_NOT_UPDATED"],
+    [{ mergeable: "UNKNOWN" }, "BASE_NOT_UPDATED"],
+    [{ strict: "false" }, "BASE_NOT_UPDATED"],
+    [{ rules: [] }, "BASE_NOT_UPDATED"],
+    [{ rules: [[{ type: "merge_queue" }]] }, "BASE_NOT_UPDATED"],
+    [
+      {
+        rules: [
+          [
+            {
+              type: "required_status_checks",
+              parameters: { strict_required_status_checks_policy: true },
+            },
+          ],
+        ],
+      },
+      "BASE_NOT_UPDATED",
+    ],
+    [{ laterStrict: true }, "BASE_NOT_UPDATED"],
+    [{ laterName: "release" }, "BASE_MOVED"],
+    [{ laterMergeable: "UNKNOWN" }, "PR_NOT_MERGEABLE"],
+    [{ failRead: true }, "GITHUB_EVIDENCE_INVALID"],
+  ] as const) {
+    const f = fixture("feat/x", policy);
+    await f.receipt();
+    f.alter({
+      comparePages: [
+        {
+          status: "diverged",
+          base_commit: { sha: base },
+          files: [{ filename: "src/main.ts", status: "modified" }],
+        },
+      ],
+    });
+    await refuses(f, code);
+  }
 }, 1000);
 
 test("gate refuses malformed or incomplete compare output", async () => {

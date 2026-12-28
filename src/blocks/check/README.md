@@ -90,8 +90,12 @@ It reads the base and head again after collecting evidence and refuses if either
 REFUSED exits 1 with the complete result and refusal reasons retained. Missing, malformed,
 truncated or failed CLI evidence refuses. The operation writes no state.
 
-The gate also refuses when the branch does not contain the current tip of its base branch (`BASE_NOT_UPDATED`: the
-compare status of the base tip against the head is not `ahead` or `identical`) and when a
+The gate requires the base tip in the head (`ahead` or `identical`, otherwise
+`BASE_NOT_UPDATED`). For `behind` or `diverged` only, it also accepts an OPEN, CLEAN,
+MERGEABLE PR when live classic required status checks have `strict: false` and the
+effective branch rules are empty. It rechecks both policies and pins the PR URL,
+base name, base SHA and head SHA through the final read. Missing policy access blocks
+this exception. The gate also refuses when a
 configured head reviewer has no completed review on the exact head (`HEAD_REVIEW_MISSING`,
 detail `head review missing: <login>`). `gate.headReviewers` defaults to
 `["chatgpt-codex-connector[bot]"]`; for each login the gate reads every
