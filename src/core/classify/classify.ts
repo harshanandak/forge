@@ -340,14 +340,15 @@ function locateInShown(
   shown: string,
 ): RawFinding[] {
   if (raw.length === 0) return raw;
-  const aligned = removeInvisible(shown) === normalized;
+  if (removeInvisible(shown) !== normalized)
+    return raw.map((found) => ({ ...found, start: 0, end: shown.length }));
   const offsets = [...shown.matchAll(KEPT_CHARS)].flatMap(
     ({ 0: kept, index }) => (kept.length === 1 ? [index] : [index, index + 1]),
   );
   return raw.map((found) => ({
     ...found,
-    start: aligned ? offsets[found.start]! : 0,
-    end: aligned ? offsets[found.end - 1]! + 1 : shown.length,
+    start: offsets[found.start]!,
+    end: offsets[found.end - 1]! + 1,
   }));
 }
 
@@ -511,7 +512,7 @@ export function classify(
     budget.removals = MATCH_ONLY_REMOVALS;
     const matchTerms = denylist.map(removeInvisible);
     const matched = scanText(text, matchTerms, budget, values);
-    raw.push(...locateInShown(matched, normalized));
+    for (const found of locateInShown(matched, normalized)) raw.push(found);
   }
   if (budget.remaining < 0) {
     return {

@@ -63,3 +63,15 @@ test("decoded short symbolic values survive without alphanumeric runs", () => {
 test("adjacent labels supply both compact and spaced forms", () => {
   expect(joinedLabels(["Ab", "Cd7Q"])).toEqual(["AbCd7Q", "Ab Cd7Q"]);
 }, 5000);
+
+test("an invisible character cannot hide a repeated value on either side", () => {
+  expect(views("xk9mP%3\u034f2qR7vL4")).toContain("xk9mP2qR7vL4");
+  const split = "ab12\u034fcd34";
+  expect(extractRepeatValues("forge/named-secret", split)).toContain(
+    "ab12cd34",
+  );
+  const basic = Buffer.from(`user:${split}`).toString("base64");
+  expect(extractRepeatValues("forge/basic-credentials", basic)).toContain(
+    "ab12cd34",
+  );
+}, 5000);

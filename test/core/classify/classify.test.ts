@@ -770,3 +770,10 @@ test("an invisible character cannot split a denylist term", () => {
       classify(text, { projectDenylist: [term], sink: "public" }).findings,
     ).toEqual([{ rule: "project-denylist", start: 0, end: split.length }]);
 }, 5000);
+
+test("many denylist matches beside an invisible character are all reported", () => {
+  const text = `${"ab ".repeat(33_333)}\u034f`;
+  const projectDenylist = Array<string>(24).fill("ab");
+  const result = classify(text, { projectDenylist, sink: "public" });
+  expect(result.findings).toHaveLength(33_333);
+}, 5000);
