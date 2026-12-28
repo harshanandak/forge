@@ -1,3 +1,5 @@
+import { fixture } from "../../core/async-handlers/fixture.ts";
+import { fetchFromDevice } from "../../../src/assembly/artifact-transfer/connect.ts";
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
@@ -318,4 +320,124 @@ test("a secret, a failed store and a request without a digest store nothing", as
   const vague = await outcome(pieces(body), { digest: "latest" });
   expect(vague.fetched).toMatchObject({ code: "INPUT_INVALID" });
   expect([...secret.names, ...broken.names(), ...vague.names]).toEqual([]);
+}, 5000);
+
+for (const code of ["SERVICE_EXPIRED", "INVOCATION_TIMEOUT"])
+  test(`${code} while the connector closes removes the finished download`, async () => {
+    let expired = false;
+    const cancel = new AbortController();
+    const own = memory();
+    const result = fetchFromDevice(
+      async (_, _signal, use) => {
+        const saved = await use({ exchange: pieces(body) });
+        expect(own.names()).toHaveLength(1);
+        await Promise.resolve();
+        if (code === "SERVICE_EXPIRED") cancel.abort();
+        else expired = true;
+        return saved;
+      },
+      "laptop",
+      { ...asked, store: own.store, refuseSecrets: unscanned },
+      cancel.signal,
+      () => {
+        if (cancel.signal.aborted || expired) refuse(code, "Stopped");
+      },
+    );
+    await expect(result).rejects.toMatchObject({
+      error: { code },
+    });
+    expect(own.names()).toEqual([]);
+  }, 5000);
+
+test("runtime cancellation reports a failed local cleanup without waiting for disconnect", async () => {
+  const cancel = new AbortController();
+  const own = memory();
+  let attempts = 0;
+  const f = fixture("async ({services}) => (await services.fetch()).key");
+  const result = await f
+    .runtime({
+      services: (_instance, _context, scope) =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            fetch: () =>
+              fetchFromDevice(
+                async (_, _signal, use) => {
+                  try {
+                    return await use({ exchange: pieces(body) });
+                  } finally {
+                    await new Promise(() => {});
+                  }
+                },
+                "laptop",
+                {
+                  ...asked,
+                  refuseSecrets: unscanned,
+                  store: {
+                    async put(...args) {
+                      await own.store.put(...args);
+                      cancel.abort();
+                      throw new Error("private write details");
+                    },
+                    async delete() {
+                      attempts++;
+                      await Promise.resolve();
+                      throw new Error("private delete details");
+                    },
+                  },
+                },
+                scope.signal,
+                () => {
+                  if (scope.signal.aborted)
+                    refuse("SERVICE_EXPIRED", "Cancelled");
+                },
+                scope.onCleanup,
+              ),
+          },
+        }),
+    })
+    .invoke(f.request, { signal: cancel.signal });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INVOCATION_CANCELLED" },
+  });
+  expect(own.names()).toHaveLength(1);
+  expect(result.warnings).toEqual([
+    {
+      code: "ARTIFACT_CLEANUP_FAILED",
+      message: `An unused copy may remain on this device under the key ${own.names()[0]}.`,
+    },
+  ]);
+  expect(attempts).toBe(1);
+  expect(JSON.stringify(result)).not.toContain("private");
+}, 5000);
+
+test("runtime cleanup leaves a delivered download intact", async () => {
+  const own = memory();
+  const f = fixture("async ({services}) => (await services.fetch()).key");
+  const result = await f
+    .runtime({
+      services: (_instance, _context, scope) =>
+        Promise.resolve({
+          ownership: "borrowed",
+          value: {
+            fetch: () =>
+              fetchFromDevice(
+                (_, _signal, use) => use({ exchange: pieces(body) }),
+                "laptop",
+                { ...asked, store: own.store, refuseSecrets: unscanned },
+                scope.signal,
+                () => scope.signal.throwIfAborted(),
+                scope.onCleanup,
+              ),
+          },
+        }),
+    })
+    .invoke(f.request);
+  expect(own.names()).toHaveLength(1);
+  expect(result).toMatchObject({
+    ok: true,
+    result: own.names()[0],
+    warnings: [],
+  });
 }, 5000);
