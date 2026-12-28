@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import {
   appendFileSync,
   cpSync,
@@ -11,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { PROJECT_ID_PATTERN } from "../../../src/assembly/project-manifest.ts";
 import { runBlockPackage } from "../../../tools/check-block-package.ts";
 import { packedConsumer } from "../packed-consumer.ts";
@@ -71,3 +74,52 @@ for (const name of existsSync(blocks) ? readdirSync(blocks) : [])
   test(`the packed ${name} block installs and runs`, () => {
     runBlockPackage(join(blocks, name), forgeBin());
   }, 90_000);
+
+test("the packed artifacts block keeps, offers and withdraws a file, and explains each refusal", () => {
+  runBlockPackage(join(blocks, "artifacts"), forgeBin(), (block) => {
+    const project = resolve(block.installed, "../../..");
+    execFileSync("git", ["init", "-q", project]);
+    const publicKeyPem = generateKeyPairSync("ed25519").publicKey.export({
+      format: "pem",
+      type: "spki",
+    });
+    writeMeshNodeConfig(resolve(project, "../device"), {
+      v: 1,
+      peers: [{ nodeId: "laptop", role: "worker", publicKeyPem }],
+    });
+    const artifact = (name: string, input: object = {}) =>
+      block.forge("artifact", name, "--input", JSON.stringify(input));
+    writeFileSync(join(project, "a.txt"), "plain words");
+    const put = artifact("put", { path: "a.txt" });
+    expect(put.error).toBeUndefined();
+    const { id, digest } = (
+      put.result as { artifact: { id: string; digest: string } }
+    ).artifact;
+    expect(artifact("get", { id, output: "copy.txt" }).ok).toBe(true);
+    expect(readFileSync(join(project, "copy.txt"), "utf8")).toBe("plain words");
+    const offer = (to: string) =>
+      artifact("offer", { id, to: [to], from: "desktop" });
+    expect(offer("tablet").error?.message).toContain(
+      'does not know a device named "tablet"',
+    );
+    expect(offer("laptop").ok).toBe(true);
+    expect(artifact("offers").result).toMatchObject({
+      offers: [{ id, devices: ["laptop"] }],
+    });
+    expect(artifact("withdraw", { id }).result).toEqual({
+      id,
+      withdrawn: true,
+    });
+    expect(artifact("offers").result).toEqual({ offers: [] });
+    expect(artifact("delete", { id }).ok).toBe(true);
+    expect(
+      artifact("fetch", { digest, device: "laptop", name: "b.txt" }).error
+        ?.message,
+    ).toContain("Device connections are off");
+    writeFileSync(join(project, "big.bin"), Buffer.alloc(16_777_217));
+    expect(artifact("put", { path: "big.bin" }).error?.message).toBe(
+      "An artifact can be at most 16 MiB",
+    );
+    expect(artifact("list").result).toEqual({ artifacts: [], total: 0 });
+  });
+}, 90_000);

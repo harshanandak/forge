@@ -1,0 +1,57 @@
+{
+  "operations": {
+    "artifact.put": {
+      "title": "Keep a file",
+      "summary": "Store a copy of a project file on this device.",
+      "description": "The path is relative to the project. A file can be up to 16 MiB. Text is checked for secrets first. Storing the same content again returns the existing artifact unchanged."
+    },
+    "artifact.list": {
+      "title": "List kept files",
+      "summary": "List the files kept for this project, newest first (100 by default).",
+      "examples": [
+        {
+          "input": {},
+          "output": {
+            "artifacts": [],
+            "total": 0
+          }
+        }
+      ]
+    },
+    "artifact.get": {
+      "title": "Copy a file out",
+      "summary": "Copy a kept file to a new file in the project. An existing file is never replaced."
+    },
+    "artifact.delete": {
+      "title": "Delete a kept file",
+      "summary": "Delete a kept file from this device."
+    },
+    "artifact.offer": {
+      "title": "Offer a file to your devices",
+      "summary": "Let named devices of yours fetch a kept file, and print the command to run there.",
+      "description": "Each device must be in this device's settings. Nothing is sent until the other device runs the printed command. Offering again adds devices."
+    },
+    "artifact.offers": {
+      "title": "List offered files",
+      "summary": "List the kept files other devices may fetch, and which devices.",
+      "examples": [
+        {
+          "input": {},
+          "output": {
+            "offers": []
+          }
+        }
+      ]
+    },
+    "artifact.withdraw": {
+      "title": "Stop offering a file",
+      "summary": "Stop one device, or every device, from fetching a kept file.",
+      "description": "A copy that was already fetched stays on the other device."
+    },
+    "artifact.fetch": {
+      "title": "Fetch a file from another device",
+      "summary": "Copy a file another device of yours offers, with the command that device printed.",
+      "description": "Both devices must be on and connected. Text is checked for secrets before it is stored. In the device and the name, %20 stands for a space, as in a web address. Content this device already holds is not fetched again."
+    }
+  }
+}
