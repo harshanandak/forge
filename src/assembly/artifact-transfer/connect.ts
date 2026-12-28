@@ -56,7 +56,7 @@ export async function fetchFromDevice(
           return undefined;
         } catch {
           return {
-            code: "ARTIFACT_CLEANUP_FAILED",
+            code: "SERVICE_CLEANUP_FAILED",
             message: `An unused copy may remain on this device under the key ${key}.`,
           };
         }
