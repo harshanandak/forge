@@ -14,6 +14,11 @@ import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import { StateOwner } from "../../../src/core/state/index.ts";
 import { digest } from "../../../src/core/trust/index.ts";
+import {
+  setGrant,
+  sharingGrant,
+  sharingProject,
+} from "../../fixtures/sharing-project.ts";
 
 const effects = [SHARE_EFFECT, "artifact-store:write"];
 const mine = { namespace: "example.org/one", project: randomUUID() };
@@ -29,6 +34,7 @@ const key = randomUUID();
 let base: string;
 let deviceRoot: string;
 let state: LocalState;
+let running: ReturnType<typeof sharingProject>["running"];
 
 beforeEach(async () => {
   base = fs.realpathSync.native(
@@ -44,6 +50,9 @@ beforeEach(async () => {
     })),
   });
   state = LocalState.deviceRecords(deviceRoot);
+  const shared = sharingProject(join(base, "project"), mine);
+  await setGrant(deviceRoot, shared.digest(), sharingGrant);
+  running = shared.running;
   await store().put(key, bytes, { expectedDigest: of, maxBytes: 100 });
 });
 afterEach(async () => {
@@ -68,6 +77,7 @@ function service(
       deviceRoot,
       ...mine,
       state,
+      running,
       openFiles: () => Promise.reject(new Error("no project files here")),
       ...owner,
     },
@@ -107,8 +117,10 @@ test("offering, withdrawing and listing each need the sharing effect", async () 
 
 test("another block or project cannot offer, list or withdraw the artifact", async () => {
   await service().offer(key, of, ["laptop"]);
-  for (const other of others) {
-    const block = service(other);
+  for (const [index, other] of others.entries()) {
+    const own = sharingProject(join(base, `other-${index}`), other);
+    await setGrant(deviceRoot, own.digest(), sharingGrant);
+    const block = service({ ...other, running: own.running });
     expect(await failure(block.offer(key, of, ["phone"]))).toMatchObject({
       code: "UNAVAILABLE",
     });

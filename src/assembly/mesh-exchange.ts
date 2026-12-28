@@ -10,6 +10,7 @@ import {
 import { clampMs, session, type Identity } from "./mesh-session.ts";
 
 const callerBytes = 1024;
+const unprovenCallerMs = 5000;
 const signatureBytes = 64;
 const empty: Buffer = Buffer.alloc(0);
 const error = new Error("Mesh session failed");
@@ -28,9 +29,10 @@ export interface MeshExchangeChannel extends MeshChannel {
 }
 export interface MeshAnswer extends Identity {
   lookup(nodeId: string): Peer | undefined;
+  admit?(nodeId: string, connection: AbortSignal): void;
   handle(
     request: Uint8Array,
-    peer: Readonly<{ nodeId: string; role: Peer["role"] }>,
+    peer: Readonly<Peer & { nodeId: string }>,
     signal: AbortSignal,
   ): Uint8Array | Promise<Uint8Array>;
 }
@@ -39,11 +41,13 @@ function checkedLimits(limits: MeshLimits, timeoutMs: number) {
   const messageBytes = limits.messageBytes ?? 1024 * 1024;
   if (messageBytes !== messageBytes >>> 0)
     throw new Error("Invalid mesh message limit");
+  const exchangeMs = clampMs(limits.exchangeMs ?? 30_000);
   return {
     messageBytes,
+    callerMs: Math.min(exchangeMs, unprovenCallerMs),
     closeMs: clampMs(timeoutMs),
     idleMs: clampMs(limits.idleMs ?? 30_000),
-    exchangeMs: clampMs(limits.exchangeMs ?? 30_000),
+    exchangeMs,
   };
 }
 
@@ -252,7 +256,8 @@ function verifyCaller(
   );
   const signature = message.subarray(0, signatureBytes);
   if (!verify(null, claim, pinned.publicKey, signature)) throw error;
-  return Object.freeze({ nodeId, role: pinned.role });
+  const { role, publicKey } = pinned;
+  return Object.freeze({ nodeId, role, publicKey });
 }
 
 export async function acceptMeshExchange(
@@ -264,9 +269,10 @@ export async function acceptMeshExchange(
 ): Promise<void> {
   const limits = checkedLimits(options, timeoutMs);
   async function serve(link: Link, binding: string, nonce: Buffer) {
-    link.arm(false);
+    link.arm(false, limits.callerMs);
     const message = await link.read(callerBytes);
     const peer = verifyCaller(message, answer, binding, nonce);
+    answer.admit?.(peer.nodeId, link.over);
     let reply: Uint8Array = empty;
     for (;;) {
       const [request] = await Promise.all([
