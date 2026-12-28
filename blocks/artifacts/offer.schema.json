@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "required": ["id", "to", "from"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "to": {
+      "description": "A device that may fetch the file. Repeat --to for more.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "type": "string", "minLength": 1 },
+      "x-cli-repeat": true
+    },
+    "from": {
+      "description": "This device's name in the other device's settings.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}

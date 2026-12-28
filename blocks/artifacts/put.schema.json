@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "required": ["path"],
+  "properties": {
+    "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "classification": { "enum": ["public", "team", "internal"] }
+  },
+  "additionalProperties": false
+}

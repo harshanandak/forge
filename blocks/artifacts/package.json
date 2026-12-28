@@ -1,0 +1,9 @@
+{
+  "name": "@southbrick/forge-block-artifacts",
+  "version": "0.2.0",
+  "private": true,
+  "files": [
+    "index.cjs",
+    "*.json"
+  ]
+}
