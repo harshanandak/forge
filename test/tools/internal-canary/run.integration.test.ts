@@ -136,6 +136,73 @@ const fake = join(pairRoot, "fake-forge.mjs");
 copyFileSync(join(import.meta.dirname, "fake-forge.mjs"), fake);
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
+test(
+  "helper exit before interruption leaves the second copy staged through its deadline",
+  () => {
+    const root = mkdtempSync(join(sandbox, "helper-first-"));
+    const desk = join(root, "desk");
+    const laptop = join(root, "laptop");
+    const store = join(laptop, "artifact-store-1");
+    mkdirSync(store, { recursive: true });
+    mkdirSync(join(desk, "artifact-store-1"), { recursive: true });
+    copyFileSync(fake, join(root, "fake-forge.mjs"));
+    const row = { id: "large", digest: "offered", name: "large.bin" };
+    for (const file of ["rows.json", "offers.json"])
+      writeFileSync(join(desk, file), JSON.stringify([row]));
+    writeFileSync(
+      join(desk, "artifact-store-1", row.id),
+      Buffer.alloc(16 << 20),
+    );
+    writeFileSync(join(laptop, "helpers"), "1\n");
+    const simulate = `
+      const { EventEmitter } = require("node:events");
+      let exited = false;
+      require("node:child_process").spawn = () => {
+        const helper = Object.assign(new EventEmitter(), { pid: 2 });
+        queueMicrotask(() => {
+          exited = true;
+          helper.emit("exit", 0);
+        });
+        return helper;
+      };
+      require("node:timers/promises").setTimeout = async (ms) => {
+        await Promise.resolve();
+        if (exited && ms > 0 && Number.isFinite(ms)) process.stderr.write("deadline");
+      };
+      require("node:module").syncBuiltinESMExports();
+      import("./fake-forge.mjs");
+    `;
+    const result = spawnSync(
+      node,
+      ["-e", simulate, "fake", "artifact", "fetch"],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          FORGE_DEVICE_ROOT: laptop,
+          FAKE_FAULT: "leaves-bytes",
+        },
+        input: JSON.stringify(row),
+        encoding: "utf8",
+        timeout: TIMEOUT,
+        windowsHide: true,
+      },
+    );
+    expect(result.status, result.stderr).toBe(6);
+    expect(result.stderr).toContain("deadline");
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "INTERRUPTION_TIMEOUT" },
+    });
+    expect(existsSync(join(laptop, "rows.json"))).toBe(false);
+    const files = readdirSync(store);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^\.stage-/);
+    expect(readFileSync(join(store, files[0]!))).toHaveLength(8 << 20);
+  },
+  TIMEOUT,
+);
+
 function command(action: string, device: string, fault = "", args = {}) {
   const root = join(pairRoot, device);
   const project = join(root, "someone-project");
@@ -214,74 +281,101 @@ test(
   "a pair passes only when every copy, refusal and cleanup holds, and leaves nothing on either device",
   async () => {
     const offer = command("offer", "desk", "", { to: "laptop" });
-    await until(
-      () => offer.seen.text.includes("press Enter") || !!offer.child.exitCode,
-    );
-    const code = /--code ([0-9a-f]{12}) /.exec(offer.seen.text)![1]!;
-    expect(offer.seen.text).toContain('--peer desk --peer-machine "offer box"');
+    const pending: Promise<number | null>[] = [];
+    try {
+      await until(
+        () =>
+          offer.seen.text.includes("press Enter") ||
+          offer.child.exitCode !== null ||
+          offer.child.signalCode !== null,
+      );
+      const code = /--code ([0-9a-f]{12}) /.exec(offer.seen.text)![1]!;
+      expect(offer.seen.text).toContain(
+        '--peer desk --peer-machine "offer box"',
+      );
 
-    const good = asking("laptop", "", code);
-    const slow = asking("laptop-slow", "slow-start", code);
-    const expected = {
-      "changed-bytes": ["artifact-round-trip", "small.txt arrived changed"],
-      "never-offered": ["revocation", "answered OK, not NOT_OFFERED"],
-      withdrawn: ["revocation", "not first sent, then refused"],
-      "leaves-bytes": ["revocation", "large.bin"],
-      "other-build": ["device-status", "different build"],
-      "changed-build": ["device-status", "different build"],
-      cloud: ["no-cloud", "connected to a Forge server"],
-    } as const;
-    const bad = Object.keys(expected).map((fault) =>
-      asking(`laptop-${fault}`, fault, code),
-    );
-    expect(await good.ended, good.seen.text).toBe(2);
-    const { proofs: passed, ...report } = good.result();
-    expect<unknown>(report).toEqual({
-      schemaVersion: "forge.canary-check/1",
-      machine: "pair box",
-      peer: "offer box",
-      commit,
-    });
-    expect(passed.map(({ id, status }) => [id, status])).toEqual([
-      ["no-cloud", "PASS"],
-      ["device-status", "PASS"],
-      ["artifact-round-trip", "PASS"],
-      ["revocation", "PASS"],
-      ["trust-removal", "NOT_EXECUTED"],
-    ]);
-    expect(good.left()).toEqual([]);
-    const helpers = readFileSync(join(good.root, "helpers"), "utf8");
-    expect(helpers.trim().split("\n")).toHaveLength(3);
-    for (const pid of helpers.trim().split("\n"))
-      expect(helperRunning(Number(pid))).toBe(false);
-
-    for (const [at, [id, sentence]] of Object.values(expected).entries()) {
-      const { ended, result, seen } = bad[at]!;
-      expect(await ended, seen.text).toBe(1);
-      const failed = result().proofs.find((proof) => proof.id === id);
-      expect(failed).toMatchObject({
-        status: "FAIL",
-        sentence: expect.stringContaining(sentence) as string,
+      const launch = (device: string, fault = "") => {
+        const pair = asking(device, fault, code);
+        pending.push(pair.ended);
+        return pair;
+      };
+      const good = launch("laptop");
+      const slow = launch("laptop-slow", "slow-start");
+      const expected = {
+        "changed-bytes": ["artifact-round-trip", "small.txt arrived changed"],
+        "never-offered": ["revocation", "answered OK, not NOT_OFFERED"],
+        withdrawn: ["revocation", "not first sent, then refused"],
+        "leaves-bytes": ["revocation", "large.bin"],
+        "other-build": ["device-status", "different build"],
+        "changed-build": ["device-status", "different build"],
+        cloud: ["no-cloud", "connected to a Forge server"],
+      } as const;
+      const bad = Object.entries(expected).map(([fault, [id, sentence]]) => ({
+        fault,
+        id,
+        sentence,
+        pair: launch(`laptop-${fault}`, fault),
+      }));
+      expect(await good.ended, good.seen.text).toBe(2);
+      const { proofs: passed, ...report } = good.result();
+      expect<unknown>(report).toEqual({
+        schemaVersion: "forge.canary-check/1",
+        machine: "pair box",
+        peer: "offer box",
+        commit,
       });
-      expect(JSON.stringify(result())).not.toMatch(/someone|desk|laptop/);
+      expect(passed.map(({ id, status }) => [id, status])).toEqual([
+        ["no-cloud", "PASS"],
+        ["device-status", "PASS"],
+        ["artifact-round-trip", "PASS"],
+        ["revocation", "PASS"],
+        ["trust-removal", "NOT_EXECUTED"],
+      ]);
+      expect(good.left()).toEqual([]);
+      const helpers = readFileSync(join(good.root, "helpers"), "utf8");
+      expect(helpers.trim().split("\n")).toHaveLength(3);
+      for (const pid of helpers.trim().split("\n"))
+        expect(helperRunning(Number(pid)), `good helper PID ${pid}`).toBe(
+          false,
+        );
+
+      for (const { fault, id, sentence, pair } of bad) {
+        const { ended, result, seen } = pair;
+        expect(await ended, `${fault}: ${seen.text}`).toBe(1);
+        const failed = result().proofs.find((proof) => proof.id === id);
+        expect(failed, fault).toMatchObject({
+          status: "FAIL",
+          sentence: expect.stringContaining(sentence) as string,
+        });
+        expect(JSON.stringify(result()), fault).not.toMatch(
+          /someone|desk|laptop/,
+        );
+      }
+      const exit = await slow.ended;
+      expect(exit, `slow-start: ${slow.seen.text}`).toBe(2);
+      expect(
+        slow.result().proofs.find(({ id }) => id === "revocation"),
+      ).toMatchObject({
+        status: "NOT_EXECUTED",
+      });
+      const attempts = readFileSync(join(slow.root, "helpers"), "utf8")
+        .trim()
+        .split("\n");
+      expect(attempts).toHaveLength(2);
+      for (const pid of attempts)
+        expect(helperRunning(Number(pid)), `slow-start helper PID ${pid}`).toBe(
+          false,
+        );
+      expect(slow.left()).toEqual([]);
+    } finally {
+      await Promise.allSettled(pending);
+      if (offer.child.exitCode === null && offer.child.signalCode === null)
+        offer.child.stdin.end("\n");
+      await offer.ended;
     }
-    const exit = await slow.ended;
-    offer.child.stdin.write("\n");
     expect(await offer.ended, offer.seen.text).toBe(0);
     expect(offer.left()).toEqual([]);
     expect(readFileSync(join(offer.root, "offers.json"), "utf8")).toBe("[]");
-    expect(exit, slow.seen.text).toBe(2);
-    expect(
-      slow.result().proofs.find(({ id }) => id === "revocation"),
-    ).toMatchObject({
-      status: "NOT_EXECUTED",
-    });
-    const attempts = readFileSync(join(slow.root, "helpers"), "utf8")
-      .trim()
-      .split("\n");
-    expect(attempts).toHaveLength(2);
-    for (const pid of attempts) expect(helperRunning(Number(pid))).toBe(false);
-    expect(slow.left()).toEqual([]);
     expect(offer.seen.text).not.toMatch(
       /private launcher 493|nested install|fake-forge/,
     );
