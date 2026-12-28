@@ -191,7 +191,9 @@ withdrawn, the error says that sharing ended. This effect is separate because it
 
 `fetch` downloads an artifact that the same block offered on another device, in the same project, and stores it under a
 new key. `maxBytes` can lower the 16 MiB cap. The bytes must match `digest` and pass the same secret check as `putFile`.
-A failed download stores nothing. While device connections are off, `fetch` is refused.
+If a download fails or is cancelled, Forge tries to remove any unused copy. If the error or cleanup warning reports a
+key, use `stat(key)` to check for the copy and `delete(key)` to remove it in the same block and project.
+While device connections are off, `fetch` is refused.
 
 ## Verified receipts
 

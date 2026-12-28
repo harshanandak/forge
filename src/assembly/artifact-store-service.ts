@@ -363,6 +363,7 @@ export function createArtifactStoreService(
         },
         scope.signal,
         checkActive,
+        scope.onCleanup,
       );
     },
   };

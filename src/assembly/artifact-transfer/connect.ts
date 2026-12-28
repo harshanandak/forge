@@ -1,4 +1,5 @@
 import { ForgeFailure } from "../../contract/failure.ts";
+import type { ServiceScope } from "../../core/runtime/index.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { MeshExchangeChannel } from "../mesh-exchange.ts";
 import {
@@ -36,12 +37,40 @@ export async function fetchFromDevice(
   asked: Omit<ArtifactFetch, "exchange">,
   signal: AbortSignal,
   checkActive: () => void,
+  onCleanup?: ServiceScope["onCleanup"],
 ): Promise<FetchedArtifact> {
+  let release: (() => void) | undefined;
+  let removal: Promise<boolean> | undefined;
+  const remove = (key: string) =>
+    (removal ??= Promise.resolve().then(() => asked.store.delete(key)));
+  const store: ArtifactFetch["store"] = {
+    put(key, body, options) {
+      checkActive();
+      const write = Promise.resolve().then(() =>
+        asked.store.put(key, body, options),
+      );
+      release = onCleanup?.(async () => {
+        await write.catch(() => undefined);
+        try {
+          await remove(key);
+          return undefined;
+        } catch {
+          return {
+            code: "ARTIFACT_CLEANUP_FAILED",
+            message: `An unused copy may remain on this device under the key ${key}.`,
+          };
+        }
+      });
+      return write;
+    },
+    delete: remove,
+  };
   const downloads: Promise<FetchedArtifact>[] = [];
   const failed: unknown = await connect(device, signal, (channel) => {
     const download = fetchArtifact(
       {
         ...asked,
+        store,
         exchange: (request, over) => channel.exchange(request, over),
       },
       signal,
@@ -52,8 +81,9 @@ export async function fetchFromDevice(
     () => undefined,
     (error: unknown) => error,
   );
+  let saved: FetchedArtifact;
   try {
-    return await (downloads[0] ?? notConnected(failed));
+    saved = await (downloads[0] ?? notConnected(failed));
   } catch (error) {
     try {
       checkActive();
@@ -64,4 +94,16 @@ export async function fetchFromDevice(
     }
     throw error;
   }
+  try {
+    checkActive();
+  } catch (stop) {
+    try {
+      await remove(saved.key);
+    } catch {
+      refuseStoppedFetch(stop, saved.key);
+    }
+    throw stop;
+  }
+  release?.();
+  return saved;
 }
