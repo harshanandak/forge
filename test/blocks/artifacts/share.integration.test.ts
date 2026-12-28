@@ -169,14 +169,14 @@ test("an artifact is offered to several devices, listed, and withdrawn from one 
 });
 
 test("the printed command needs no quotes in any shell and keeps the exact name and label", async () => {
-  const name = "-it's 100% (ok)!~ ü$x&.txt";
+  const name = "-it's 100% (ok)!~ a+b ü\u0340$x&.txt";
   const p = await holder();
   p.write(name, "plain words");
   const put = ["artifact", "put", `./${name}`, "--classification", "team"];
   const { artifact } = await p.ok(...put);
   const offer = ["artifact", "offer", artifact.id, "--to", "laptop"];
   const { command } = await p.ok(...offer, "--from", "my desktop");
-  expect(command).toMatch(/^[\w.:%/ -]+$/);
+  expect(command).toMatch(/^[\w.:+/ -]+$/);
   const other = await receiver("plain words");
   expect(await other.ok(...printed(command))).toMatchObject({
     created: true,
@@ -188,7 +188,7 @@ test("the printed command needs no quotes in any shell and keeps the exact name 
 test("a name that put would refuse is refused before connecting", async () => {
   const p = await receiver("plain words");
   for (const name of [
-    ...["../a.txt", "/a.txt", "a//b", "a/./b", "C:a.txt", "a%5Cb", "%00", "%"],
+    ...["../a.txt", "/a.txt", "a//b", "a/./b", "C:a.txt", "a+5Cb", "+00", "+"],
     ...["nul.txt", "a.", ".git/config", "a/.Forge/x", "./", "a".repeat(4097)],
   ])
     expect(

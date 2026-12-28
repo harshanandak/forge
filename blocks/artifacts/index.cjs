@@ -30,10 +30,11 @@ const local = (path) => path.replace(/^(?:\.\/)+/, "");
 const printable = (name) =>
   encodeURIComponent(name.toWellFormed())
     .replaceAll("%2F", "/")
-    .replace(/^-|[!'()*~]/g, (found) => `%${found.charCodeAt(0).toString(16)}`);
+    .replace(/^-|[!'()*~]/g, (found) => `%${found.charCodeAt(0).toString(16)}`)
+    .replaceAll("%", "+");
 const typed = (text) => {
   try {
-    return decodeURIComponent(text);
+    return decodeURIComponent(text.replaceAll("%", "%25").replaceAll("+", "%"));
   } catch {
     return badName();
   }

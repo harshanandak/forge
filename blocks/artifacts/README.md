@@ -14,7 +14,7 @@ npx forge artifact delete <id>
 
 - One file can be up to 16 MiB (16,777,216 bytes). A larger one is refused and nothing is stored. Text that looks like it holds a secret, or cannot be checked, is refused too. The result says when text holds an email address or phone number, and when a file is not text and was not checked.
 - `--classification` accepts `public`, `team` or `internal` (the default). It is a label only. The same content is kept once per project: another put returns the first artifact with its first name and label.
-- `list` shows unusual characters in names as `\u{...}`. A stopped `put` or `fetch` is never listed. A later `put` or `fetch` clears a stopped `put` once its time limit has passed. If Forge is killed at the very end of a `fetch`, an unlisted copy can stay on disk. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.
+- `list` shows unusual characters in names as `\u{...}`. A stopped `put` or `fetch` is never listed. A later `put` or `fetch` clears a stopped `put` once its time limit has passed. If a `fetch` is killed or runs out of time at the very end, an unlisted copy can stay on disk. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.
 
 ## Copy a file to another of your devices
 
@@ -41,6 +41,6 @@ npx forge artifact get <new id> login.png
 ```
 
 - `offer` sends nothing itself: the other device must be listening when you run `fetch`. An offer or withdrawal counts at once, without a restart. If the other device is offline, `fetch` says so and stores nothing. The offer stays, so run the same command again later.
-- The name comes only from the command. Special characters in it are printed as in a web address: `%20` is a space.
+- The name comes only from the command. Special characters in it are printed as `+` and a code: `+20` is a space and `+2B` is a plus sign.
 - Fetched text is checked for secrets like in `put`. Content the device already holds is not fetched again, even under another name.
 - `npx forge artifact offers` shows what is offered to whom. `npx forge artifact withdraw <id> --device laptop` stops one device; without `--device` it stops all. A copy that was already fetched stays there. Deleting a file also withdraws it.

@@ -51,7 +51,7 @@
     "artifact.fetch": {
       "title": "Fetch a file from another device",
       "summary": "Copy a file another device of yours offers, with the command that device printed.",
-      "description": "Both devices must be on and connected. Text is checked for secrets before it is stored. In the device and the name, %20 stands for a space, as in a web address. Content this device already holds is not fetched again."
+      "description": "Both devices must be on and connected. Text is checked for secrets before it is stored. In the device and the name, +20 stands for a space and +2B for a plus sign. Content this device already holds is not fetched again."
     }
   }
 }

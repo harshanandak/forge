@@ -410,7 +410,7 @@ async function offer(options: Options) {
 type Asking = Device & { peer: string; copiedLarge?: boolean };
 const wish = ({ code, label, peer }: Asking, file: string) => ({
   digest: `sha256:${sha256(content(code, file))}`,
-  device: encodeURIComponent(peer),
+  device: encodeURIComponent(peer).replaceAll("%", "+"),
   name: label(file),
 });
 const deviceRoot = () =>
