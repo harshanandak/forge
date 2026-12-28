@@ -113,6 +113,8 @@ export function unattendedEnv(env) {
     Object.entries(env).filter(([key]) => !agentMarkers.includes(key)),
   );
 }
+const LOCAL_SYSTEM_SID = "S-1-5-18";
+const ADMINISTRATORS_SID = "S-1-5-32-544";
 /** Writes the owner's device policy that lets those scripts admit and grant without a relayed reply. */
 export function writeOwnerPolicy(
   deviceRoot,
@@ -140,6 +142,9 @@ export function writeOwnerPolicy(
         "/inheritance:r",
         "/grant:r",
         `*${sid}:F`,
+        "/remove:g",
+        `*${LOCAL_SYSTEM_SID}`,
+        `*${ADMINISTRATORS_SID}`,
       ],
       options,
     );

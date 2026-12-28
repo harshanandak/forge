@@ -15,6 +15,8 @@ import { blockCapture } from "../src/assembly/capture.ts";
 import { initProjectManifest } from "../src/assembly/project-manifest.ts";
 import { codeFile, packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
+import { windowsPrivateFiles } from "../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../src/adapters/store-sqlite/private-files.ts";
 
 interface PackageJson {
   readonly name?: string;
@@ -232,6 +234,10 @@ export function runBlockPackage(
     const device = join(work, "device");
     mkdirSync(project);
     mkdirSync(device, { mode: 0o700 });
+    if (process.platform === "win32")
+      privateFileGuard(windowsPrivateFiles(), {
+        requireOwner: "device",
+      }).directory(device, true);
     writeFileSync(
       join(device, "owner.json"),
       JSON.stringify({ unattended: ["block.admit", "config.grant"] }),
