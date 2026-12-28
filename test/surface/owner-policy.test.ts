@@ -486,6 +486,29 @@ test.skipIf(process.platform !== "win32")(
 );
 
 test.skipIf(process.platform !== "win32")(
+  "Windows accepts an owner policy written in a folder with system and admin entries once it is secured",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "owner-acl-"));
+    try {
+      const native = windowsPrivateFiles();
+      native.protect(
+        root,
+        `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${native.sid})`,
+      );
+      writeOwnerPolicy(root);
+      privateFileGuard(native, { requireOwner: "device" }).directory(
+        root,
+        true,
+      );
+      expect((await ownerPolicy(root)).ops.has("block.admit")).toBe(true);
+    } finally {
+      removeWork(root);
+    }
+  },
+  30000,
+);
+
+test.skipIf(process.platform !== "win32")(
   "Windows requires approval until owner.policy replaces a writable file",
   async () => {
     const h = await open(false);
