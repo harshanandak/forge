@@ -8,6 +8,7 @@ import { attends, spendAttendance, type Attendance } from "./attendance.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
+import { boundWarnings } from "../../contract/warnings.ts";
 import { inputError, formatConfigProblem } from "../../contract/input-error.ts";
 import {
   parseUntrustedJson,
@@ -790,7 +791,7 @@ export class Runtime {
     replyBuilt = true;
     result = {
       ...result,
-      warnings: [
+      warnings: boundWarnings([
         ...result.warnings,
         ...(lockCleanupPending || lateCleanupFailed
           ? [
@@ -802,7 +803,7 @@ export class Runtime {
           : []),
         ...cleanupWarnings.filter((warning) => warning !== undefined),
         ...(invocation?.warnings() ?? []),
-      ],
+      ]),
     };
     const processes = result.ok ? undefined : invocation?.diagnostics();
     if (processes && !result.ok) {

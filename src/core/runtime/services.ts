@@ -1,3 +1,4 @@
+import { boundWarnings, MAX_WARNINGS } from "../../contract/warnings.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
 import type { ParseLimits } from "../../generated/types.ts";
 import type { ClockPort } from "../../ports/clock.ts";
@@ -98,6 +99,7 @@ export class InvocationServices {
   readonly #authorize: () => void;
   readonly #strict: boolean;
   readonly #reports: ProcessSupervisionReport[] = [];
+  #omittedReports = 0;
   readonly #results: string[] = [];
   // Reserve room for the array, field names and the saturated omission counter.
   #resultBytes = 128;
@@ -264,7 +266,7 @@ export class InvocationServices {
     }
   }
   warnings(): readonly { readonly code: string; readonly message: string }[] {
-    return this.#reports.map((report) => ({
+    const rows = this.#reports.map((report) => ({
       code: "PROCESS_SUPERVISION",
       message: JSON.stringify({
         ...report,
@@ -272,6 +274,7 @@ export class InvocationServices {
         stoppedPids: report.stoppedPids.slice(0, 32),
       }),
     }));
+    return boundWarnings(rows, this.#omittedReports);
   }
   diagnostics():
     | { readonly results: readonly unknown[]; readonly omittedResults: number }
@@ -532,8 +535,11 @@ export class InvocationServices {
                 if (result.supervision?.confirmed !== false)
                   this.#unconfirmedProcesses--;
                 this.#capture(result, options);
-                if (result.supervision && this.#reports.length < 32)
-                  this.#reports.push(result.supervision);
+                if (result.supervision) {
+                  if (this.#reports.length < MAX_WARNINGS)
+                    this.#reports.push(result.supervision);
+                  else this.#omittedReports++;
+                }
               },
               (error: unknown) => {
                 this.#pending.delete(pending);

@@ -1,6 +1,10 @@
 import { resolveFileOverlap } from "../blocks/work/file-overlap.ts";
 import { normalizeFileDeclarations } from "../blocks/work/file-declarations.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
+import {
+  boundWarnings,
+  MAX_WARNINGS as maxWarnings,
+} from "../contract/warnings.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import { readWorkMap, WORK_MAP_LIMITS } from "./work-map-read.ts";
 
@@ -10,7 +14,6 @@ type Issue = Holder["issue"];
 type Warning = ResultEnvelope["warnings"][number];
 type Scan = { warnings: Warning[]; omitted: number };
 type Branch = (id: string) => string | undefined;
-const maxWarnings = 32;
 const maxMessage = 2000;
 const maxIssueId = 200;
 const incompleteCode = "WORK_FILE_MAP_INCOMPLETE";
@@ -206,14 +209,7 @@ export function appendWorkMapWarnings(
     ...supervision,
     ...rest.filter((warning) => !supervision.includes(warning)),
   ];
-  const omitted = scan.omitted + Math.max(0, total - (maxWarnings - 1));
-  return [
-    ...ordered.slice(0, maxWarnings - 1),
-    {
-      code: "WORK_FILE_MAP_TRUNCATED",
-      message: `${omitted} warning rows omitted at the envelope limit.`,
-    },
-  ];
+  return boundWarnings(ordered, scan.omitted, "WORK_FILE_MAP_TRUNCATED");
 }
 
 export async function readWorkWarnings(
