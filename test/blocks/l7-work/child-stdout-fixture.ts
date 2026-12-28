@@ -18,6 +18,8 @@ export interface ChildStdoutOptions {
 
 export interface ChildStdoutResult {
   readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly pid: number;
   readonly stdout: string;
   readonly stderr: string;
   readonly error: Error | undefined;
@@ -48,6 +50,8 @@ export function childStdoutSync(
   try {
     return {
       status: result.status,
+      signal: result.signal,
+      pid: result.pid,
       stdout: readFileSync(stdoutPath, "utf8"),
       stderr:
         typeof result.stderr === "string"

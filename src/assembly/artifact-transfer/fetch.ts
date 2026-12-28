@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ForgeFailure } from "../../contract/failure.ts";
 import { digest as digestOf, refuse } from "../../core/trust/index.ts";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import {
@@ -26,6 +27,7 @@ export interface ArtifactFetch extends ArtifactRequest {
     bytes: Uint8Array,
     checkActive: () => void,
   ) => Promise<Inspected>;
+  readonly maxBytes?: number;
   readonly timeoutMs?: number;
 }
 export interface FetchedArtifact extends Inspected {
@@ -34,13 +36,41 @@ export interface FetchedArtifact extends Inspected {
   readonly size: number;
 }
 
-const fail = (
-  code: string,
-  what: string,
-  left = "Nothing was stored.",
-): never => refuse(code, `${what} ${left}`);
+export class ArtifactCleanupFailure extends ForgeFailure {
+  readonly key: string;
+
+  constructor(code: string, what: string, key: string) {
+    super({
+      code,
+      message: `${what} An unused copy may remain on this device under the key ${key}.`,
+      retry: "never",
+    });
+    this.key = key;
+  }
+}
+
+function fail(code: string, what: string, recoveryKey?: string): never {
+  if (recoveryKey !== undefined)
+    throw new ArtifactCleanupFailure(code, what, recoveryKey);
+  return refuse(code, `${what} Nothing was stored.`);
+}
+
+export function refuseStoppedFetch(error: unknown, recoveryKey?: string): void {
+  if (!(error instanceof ForgeFailure)) return;
+  const { code } = error.error;
+  if (code !== "SERVICE_EXPIRED" && code !== "INVOCATION_TIMEOUT") return;
+  const message =
+    code === "SERVICE_EXPIRED"
+      ? "Invocation was cancelled"
+      : "Invocation deadline exceeded";
+  if (recoveryKey !== undefined)
+    throw new ArtifactCleanupFailure(code, `${message}.`, recoveryKey);
+  refuse(code, message);
+}
 
 async function download(asked: ArtifactFetch, signal: AbortSignal) {
+  const { maxBytes = ARTIFACT_BYTES } = asked;
+  const most = Math.min(maxBytes, ARTIFACT_BYTES);
   const pieces: Uint8Array[] = [];
   let at = 0;
   for (;;) {
@@ -63,7 +93,7 @@ async function download(asked: ArtifactFetch, signal: AbortSignal) {
     if (reply.refused)
       return fail("UNAVAILABLE", `The other device ${REFUSALS[reply.refused]}`);
     const { digest, size, piece } = reply;
-    if (size > ARTIFACT_BYTES)
+    if (!(size <= most))
       fail("LIMIT_EXCEEDED", `The other device ${REFUSALS["too-large"]}`);
     if (digest !== asked.digest)
       fail("VERIFY_FAILED", "The other device sent a different artifact.");
@@ -95,8 +125,7 @@ export async function fetchArtifact(
     );
   const { store, digest, timeoutMs = DOWNLOAD_MS } = asked;
   const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-  const key = randomUUID();
-  let left: string | undefined;
+  let key: string | undefined;
   try {
     const body = await download(asked, limit);
     const inspected = await asked.refuseSecrets(body, () =>
@@ -107,22 +136,29 @@ export async function fetchArtifact(
       maxBytes: ARTIFACT_BYTES,
       signal: limit,
     };
-    const { size } = await store
-      .put(key, body, options)
-      .catch(async (error) => {
-        await store.delete(key).catch(() => {
-          left = `An unused copy may remain on this device under the key ${key}.`;
-        });
-        throw error;
-      });
+    key = randomUUID();
+    const { size } = await store.put(key, body, options);
     return { key, digest, size, ...inspected };
   } catch (error) {
+    let recoveryKey: string | undefined;
+    if (key !== undefined) {
+      try {
+        await store.delete(key);
+      } catch {
+        recoveryKey = key;
+      }
+    }
     if (signal.aborted)
-      fail("INVOCATION_CANCELLED", "The download was cancelled.", left);
+      fail("INVOCATION_CANCELLED", "The download was cancelled.", recoveryKey);
     if (limit.aborted)
-      fail("INVOCATION_TIMEOUT", "The download took too long.", left);
-    if (error instanceof BlobError)
-      fail("UNAVAILABLE", "This device could not store the artifact.", left);
+      fail("INVOCATION_TIMEOUT", "The download took too long.", recoveryKey);
+    if (key !== undefined) refuseStoppedFetch(error, recoveryKey);
+    if (key !== undefined || error instanceof BlobError)
+      fail(
+        "UNAVAILABLE",
+        "This device could not store the artifact.",
+        recoveryKey,
+      );
     throw error;
   }
 }
