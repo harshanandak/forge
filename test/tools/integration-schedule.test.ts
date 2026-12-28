@@ -77,6 +77,7 @@ test.each(["test:integration", "test:changed"])(
       ["tools", "lane"],
       ["tools", "cli-speed"],
       ["structure", "team-boundary"],
+      ["assembly/agent-config", "orientation-speed"],
     ];
     const paths = files.map(
       ([folder, name]) => `test/${folder}/${name}.integration.test.ts`,

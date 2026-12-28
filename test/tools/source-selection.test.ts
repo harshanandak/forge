@@ -76,3 +76,15 @@ test("the Node inventory guard rejects an unlisted launch, configured path and i
     nodeReferences(synthetic).filter((file) => !(file in nodeSensitive)),
   ).toEqual(synthetic.slice(0, 3).map(({ path }) => path));
 });
+
+test("both orientation timing siblings run on every Node 24 and Node 26 leg", () => {
+  const siblings = [
+    "test/assembly/agent-config/orientation-speed.integration.test.ts",
+    "test/assembly/agent-config/orientation.integration.test.ts",
+  ];
+  for (const major of ["24", "26"]) {
+    expect(selectSourceFiles(siblings, major), `Node ${major}`).toEqual(
+      siblings,
+    );
+  }
+});
