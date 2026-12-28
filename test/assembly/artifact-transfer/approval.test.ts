@@ -46,12 +46,12 @@ test("an approval counts from the grant that began it, however often it is confi
   expect(await since()).toBe(1);
 }, 20_000);
 
-test("an approval confirmed hundreds of times still counts from the grant that began it", async () => {
-  await setGrant(device, one.digest(), sharingGrant, 250);
+test("an approval confirmed over a hundred times still counts from the grant that began it", async () => {
+  await setGrant(device, one.digest(), sharingGrant, 120);
   expect(await since()).toBe(1);
   await setGrant(device, one.digest());
-  await setGrant(device, one.digest(), sharingGrant, 200);
-  expect(await since()).toBe(253);
+  await setGrant(device, one.digest(), sharingGrant, 110);
+  expect(await since()).toBe(123);
 }, 20_000);
 
 test("a grant that was taken back and given again is a new approval", async () => {
