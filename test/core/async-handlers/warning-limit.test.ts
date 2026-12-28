@@ -77,13 +77,26 @@ test("cleanup warnings survive when the block already made 32", async () => {
   expect(warnings.at(-1)).toEqual(omitted(3));
 }, 5000);
 
-test("a notice added to a full reply keeps cleanup warnings and one exact total", async () => {
+test("a notice added to a full reply stays first, before cleanup warnings, with one exact total", async () => {
   const result = warnFormer(await supervised(40, 1), {
     op: "sample.run",
   } as Parameters<typeof warnFormer>[1]);
   expect(validateResultEnvelope(result)).toMatchObject({ ok: true });
-  expect(result.warnings).toContainEqual(cleanup);
+  expect(result.warnings[0]?.code).toBe("OPERATION_DEPRECATED");
+  expect(result.warnings[1]).toEqual(cleanup);
   expect(result.warnings).toHaveLength(32);
   expect(result.warnings.at(-1)).toEqual(omitted(11));
   expect(boundWarnings(result.warnings)).toEqual([...result.warnings]);
+}, 5000);
+
+test("the caller's order decides what is kept, and a total without a number stays a row", () => {
+  const rows = [
+    { code: "WARNINGS_OMITTED", message: "truncated" },
+    ...Array<typeof cleanup>(40).fill(cleanup),
+    { code: "WORK_FILE_MAP_TRUNCATED", message: "5 rows" },
+  ];
+  const bounded = boundWarnings(rows);
+  expect(bounded).toHaveLength(32);
+  expect(bounded[0]).toEqual(rows[0]!);
+  expect(bounded.at(-1)).toEqual(omitted(15));
 }, 5000);
