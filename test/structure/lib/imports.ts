@@ -1,4 +1,4 @@
-import { builtinModules } from "node:module";
+import { builtinModules, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { FILESYSTEM_OWNERS } from "./filesystem-owners.ts";
 import { maskSource } from "./platform.ts";
@@ -468,7 +468,8 @@ export function findDependencyViolations(
       }
 
       const bare = specifier.replace(/^node:/, "");
-      const builtin = BUILTINS.has(bare.split("/")[0] ?? bare);
+      const builtin =
+        isBuiltin(specifier) || BUILTINS.has(bare.split("/")[0] ?? bare);
       if (builtin) {
         if (unownedFilesystem && bare.split("/")[0] === "fs") {
           fail(FILESYSTEM_REMEDY);

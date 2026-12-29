@@ -1,5 +1,7 @@
 import { lookup } from "node:dns/promises";
-import { homedir } from "node:os";
+import { isIPv4 } from "node:net";
+import { tailSelf } from "./mesh-tailscale.ts";
+import { homedir, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createProcessPort } from "../adapters/process/index.ts";
@@ -352,10 +354,74 @@ export const connectTrusted =
     return askPeer(config, device, { privateKey }, deps, signal, use);
   };
 
+const meshPort = 4820;
+export function listenAddresses(
+  on: string[],
+  address: string | undefined,
+  tail: () => Promise<string | undefined>,
+  interfaces: () => Record<
+    string,
+    { address: string; internal: boolean }[] | undefined
+  > = networkInterfaces,
+): () => Promise<string[]> {
+  let selected: string | undefined;
+  let first = true;
+  return async () => {
+    const result: string[] = [];
+    if (on.includes("lan")) {
+      const candidates = Object.entries(interfaces()).flatMap(
+        ([name, entries]) =>
+          (entries ?? [])
+            .filter(
+              (e) =>
+                !e.internal &&
+                isIPv4(e.address) &&
+                /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(e.address),
+            )
+            .map((e) => ({ name, ip: e.address })),
+      );
+      if (first) {
+        if (!address && candidates.length > 1)
+          refuse(
+            "INPUT_INVALID",
+            `Choose --address <ip>: ${candidates.map((c) => quoteDisplayText(c.name) + " " + c.ip).join(", ")}`,
+          );
+        selected = candidates.find(
+          (c) => address === undefined || address === c.ip,
+        )?.ip;
+        if (!selected)
+          refuse(
+            "INPUT_INVALID",
+            "Choose a private IPv4 address on this device with --address.",
+          );
+      }
+      if (selected && candidates.some((c) => c.ip === selected))
+        result.push(selected);
+    }
+    if (on.includes("tailscale")) {
+      const ip = await tail().catch(() => undefined);
+      if (first && !ip)
+        refuse(
+          "UNAVAILABLE",
+          "Tailscale is not running or has no IPv4 address. Start Tailscale, sign in and try again.",
+        );
+      if (ip && (address === undefined || on.includes("lan") || address === ip))
+        result.push(ip);
+    }
+    if (first && address !== undefined && !result.includes(address))
+      refuse(
+        "INPUT_INVALID",
+        "Choose an address on the requested network of this device.",
+      );
+    first = false;
+    return result;
+  };
+}
 export async function answerDevices(
   deviceRoot: string,
   port: number,
   signal: AbortSignal,
+  addresses?: () => Promise<string[]>,
 ): Promise<MeshListener & { names: readonly string[] }> {
   const { config, privateKey } = trustedSettings(deviceRoot);
   const { openArtifactRequests } = await import("./artifact-requests.ts");
@@ -377,6 +443,7 @@ export async function answerDevices(
       { privateKey, handle },
       {
         port,
+        ...(addresses && { addresses }),
         limits: listenLimits,
         current: () => readLiveMeshNodeConfig(deviceRoot),
       },
@@ -395,7 +462,12 @@ export async function answerDevices(
   }
 }
 
-const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
+const listen: Run = async (
+  { port, on = [], address },
+  { paths, signal: parent },
+) => {
+  const kinds = on as string[];
+  const chosen = Number(port ?? (kinds.length ? meshPort : 0));
   const { deviceRoot } = paths;
   if (agentSession(process.env))
     refuse(
@@ -405,22 +477,30 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
   return untilStopped(parent, async (signal) => {
     const listener = await answerDevices(
       deviceRoot,
-      Number(port),
+      chosen,
       signal,
+      kinds.length || address !== undefined
+        ? listenAddresses(kinds, address as string | undefined, () =>
+            tailSelf(meshDeps(deviceRoot, 0), signal),
+          )
+        : undefined,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE") throw error;
       refuse(
         "UNAVAILABLE",
-        `Port ${String(port)} on 127.0.0.1 is already in use. Choose another --port.`,
+        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use. Choose another --port.`,
       );
     });
     process.stderr.write(
-      `Listening on 127.0.0.1 port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
+      `Listening on ${listener.hosts.join(", ")} port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
     );
     await listener.closed;
     if (!signal.aborted)
       refuse("UNAVAILABLE", "The listener stopped by itself. Start it again.");
-    return { host: "127.0.0.1", port: listener.port };
+    return {
+      host: kinds.length ? listener.hosts : "127.0.0.1",
+      port: listener.port,
+    };
   });
 };
 

@@ -137,7 +137,7 @@ test("local pointers and boolean schemas resolve while unsafe branches widen", a
       cycle: { $ref: "#" },
       external: { $ref: "file:///missing" },
       inherited: { $ref: "#/constructor" },
-      unsupported: { allOf: [{ type: "string" }] },
+      intersection: { allOf: [{ type: "string" }] },
       mixed: { anyOf: [{ type: "string" }, true] },
       no: false,
     },
@@ -148,19 +148,19 @@ test("local pointers and boolean schemas resolve while unsafe branches widen", a
   );
   expect(result.stdout).toContain('"good"?: boolean');
   expect(result.stdout).toContain('"no"?: never');
+  expect(result.stdout).toContain('"intersection"?: (string)');
   for (const name of [
     "bad",
     "missing",
     "cycle",
     "external",
     "inherited",
-    "unsupported",
     "mixed",
   ])
     expect(result.stdout).toContain(`"${name}"?: unknown`);
 });
 
-test("depth and work limits are independent of the output budget", async () => {
+test("depth and work limits leave the output type intact", async () => {
   let deep: Record<string, unknown> = { type: "string" };
   for (let i = 0; i < 66; i++) deep = { type: "array", items: deep };
   for (const inputSchema of [
@@ -215,7 +215,42 @@ test("ordinary catalog flags and literal arguments keep their meaning", async ()
     expect(result.code).toBe(0);
     expect(result.stdout.length).toBeGreaterThan(0);
   }
+  expect((await pipe(["catalog", "--help"])).stdout).toContain("--dts");
   const result = await pipe(["catalog", "search", "--", "--dts"]);
   expect(result.code).toBe(0);
   expect(result.stdout).not.toContain("ForgeCatalog");
 });
+
+test("typed siblings survive conditional rules and alternatives with untyped branches", async () => {
+  const inputSchema = {
+    type: "object",
+    properties: {
+      value: { type: "string", not: { const: "" } },
+      flag: { type: "boolean", anyOf: [true, { const: false }] },
+      data: {
+        type: "object",
+        properties: { count: { type: "integer" } },
+        if: { required: ["count"] },
+        then: { required: ["other"] },
+      },
+      pair: {
+        type: "array",
+        prefixItems: [{ type: "integer" }, { type: "boolean" }],
+        items: false,
+      },
+      settings: {
+        type: "object",
+        patternProperties: { "^x": { type: "string" } },
+      },
+    },
+  };
+  const result = await pipe(
+    args,
+    fakeCatalog([{ ...candidate(), inputSchema }]),
+  );
+  expect(result.stdout).toContain('"value"?: string');
+  expect(result.stdout).toContain('"flag"?: boolean');
+  expect(result.stdout).toContain('"count"?: number');
+  expect(result.stdout).toContain('"pair"?: Array<number | boolean | never>');
+  expect(result.stdout).toContain('"settings"?: Record<string, unknown>');
+}, 5000);

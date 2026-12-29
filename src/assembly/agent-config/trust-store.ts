@@ -1,3 +1,4 @@
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../adapters/fs/clone-files.ts";
 import {
@@ -251,4 +252,45 @@ export async function withAgentConfigLock<T>(
   } finally {
     lock.release();
   }
+}
+
+export function upstreamRecord(
+  deviceRoot: string,
+  key: string,
+): { previous: string | undefined; accept: (commit: string) => Promise<void> } {
+  const file = "agent-config-upstream-" + key + ".json";
+  const label = "Accepted upstream commit";
+  function parse(text: string) {
+    try {
+      const value = parseJsonWithUniqueNames(text) as {
+        commit?: unknown;
+      } | null;
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        Object.hasOwn(value, "commit") &&
+        Object.keys(value).length === 1 &&
+        typeof value.commit === "string" &&
+        /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value.commit)
+      )
+        return value.commit;
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  const read = () => readPrivateRecord(deviceRoot, file, parse, label);
+  const previous = read();
+  return {
+    previous,
+    accept: (commit: string) =>
+      withAgentConfigLock(deviceRoot, () => {
+        if (read() !== previous)
+          refuse(
+            "INPUT_CONFLICT",
+            "Upstream trust changed during sync. Retry.",
+          );
+        writePrivateRecord(deviceRoot, file, { commit }, parse, label);
+      }),
+  };
 }

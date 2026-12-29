@@ -4,7 +4,12 @@
   "additionalProperties": false,
   "required": ["host", "port"],
   "properties": {
-    "host": { "const": "127.0.0.1" },
+    "host": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
     "port": { "type": "integer" }
   }
 }

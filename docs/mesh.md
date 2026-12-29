@@ -13,8 +13,21 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press
-Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only. Changes
-to trusted devices take effect while it runs.
+Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only by default.
+Changes to trusted devices take effect while it runs.
+
+Use `forge mesh listen --on lan` or `forge mesh listen --on tailscale` to
+also accept connections on that network. Repeat `--on` for both. The default
+is TCP port 4820 with either option. Override it with `--port` and save the
+same port on the calling device. If several private interfaces appear, add
+`--address 192.168.1.20` with the LAN address you want. Forge keeps SSH
+available on loopback and checks every 15 seconds for returning addresses.
+Restart to select a different LAN address after a DHCP change.
+
+A firewall may block incoming connections. If needed, allow inbound TCP to
+the selected local address and port only from your devices on that network.
+Forge never changes firewall rules. The trusted device key proves identity.
+An address alone grants no access.
 
 Run `forge mesh untrust laptop` and confirm in the terminal to remove the
 laptop's key and route from this device and close its incoming connections.
@@ -47,12 +60,15 @@ Forge ignores `~/.ssh/config`, so use a real host name or address.
 6. Laptop: `forge mesh status desk --json`
 
 `--ssh-port` and `--known-hosts` change the SSH port and the known hosts file.
-`--lan` and `--tailscale` only work if something on the other device forwards
-that port to 127.0.0.1. Forge keeps an existing entry unless you add
-`--replace`.
+For a direct connection, replace `--ssh me@desk.example` in step 4 with
+`--lan 192.168.1.20` or `--tailscale desk`, using the address or Tailscale
+name of the listening device. Add the matching `--on lan` or `--on tailscale`
+in step 5. Forge keeps an existing entry unless you add `--replace`.
 
 If the other device cannot be reached, the error lists the routes tried.
-`PEER_IDENTITY_MISMATCH` means another key answered: compare both keys.
+Forge reports a failed identity check by route and tries the next configured
+route. If none proves the expected identity and you see
+`PEER_IDENTITY_MISMATCH`, compare both device keys.
 `AUTH_FORBIDDEN` means the other device does not trust this one.
 
 ## List folders on another device
