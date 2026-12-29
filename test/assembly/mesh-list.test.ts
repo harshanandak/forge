@@ -74,6 +74,10 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
   expect(cli).toContain("`mesh.get`");
+  expect(human).not.toContain("mesh.get`");
+  expect(cli?.split("## `mesh.get`")[1]?.split("## ")[0]).toContain(
+    "- CLI only",
+  );
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
   expect(human).not.toContain("mesh.list`");
@@ -176,5 +180,44 @@ test("a failed kind lookup leaves the rest of the page readable", async () => {
     });
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+}, 5000);
+
+test.if(process.platform === "win32")(
+  "bare drives resolve to their roots for list and get",
+  () => {
+    const drive = homedir().slice(0, 2);
+    expect(meshPath(drive)).toBe(drive + "\\");
+  },
+  5000,
+);
+
+test("invalid listing pages and older listeners suggest upgrading Forge", async () => {
+  const entries = Array.from({ length: 1024 }, (_, i) => ({
+    name: String(i).padStart(4, "0"),
+    kind: "file",
+  }));
+  for (const pages of [
+    [{ entries: entries.slice(0, 2).reverse() }],
+    [{ entries: [entries[0], entries[0]] }],
+    [
+      { entries: entries.slice(0, 512), cursor: "0511" },
+      { entries: entries.slice(512), cursor: "0511" },
+    ],
+    [{ entries: entries.slice(0, 513) }],
+    [{ error: "unsupported" }],
+  ]) {
+    const result = await gatherList(
+      {
+        exchange: () =>
+          Promise.resolve(Buffer.from(JSON.stringify(pages.shift() ?? {}))),
+      },
+      new AbortController().signal,
+      "~",
+    );
+    expect(result).toEqual({
+      error:
+        "Invalid listing reply. Upgrade Forge and restart the listener on that device.",
+    });
   }
 }, 5000);
