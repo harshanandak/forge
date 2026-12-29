@@ -80,6 +80,20 @@ test.skipIf(process.platform === "win32")(
     expect(info.message).toContain("Another account");
   },
 );
+for (const mode of [0o770, 0o1777, 0o700])
+  test.skipIf(process.platform === "win32")(
+    "device ancestor mode " + mode.toString(8),
+    () => {
+      const parent = device();
+      const root = mkdtempSync(join(parent, "home-"));
+      chmodSync(parent, mode);
+      const info = saved(root);
+      if (mode === 0o770) {
+        expect(info.path).toBeUndefined();
+        expect(info.message).toContain("Another account");
+      } else expect(existsSync(info.path)).toBe(true);
+    },
+  );
 test("256 KiB stays inline and one extra byte is kept intact", () => {
   const root = device();
   const exact = sized(262144);

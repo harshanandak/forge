@@ -1,6 +1,10 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
+import {
+  canonicalPath,
+  onlyOwnerCanReplaceEntries,
+} from "../adapters/store-sqlite/file-ops.ts";
+import { dirname, join } from "node:path";
 import {
   createPrivateDirectory,
   inspect,
@@ -107,7 +111,8 @@ function save(root: string, json: string, bytes: number) {
       if (
         !parent?.isDirectory() ||
         parent.uid !== BigInt(process.geteuid!()) ||
-        (parent.mode & 0o022n) !== 0n
+        (parent.mode & 0o022n) !== 0n ||
+        !onlyOwnerCanReplaceEntries(dirname(canonicalPath(root)), parent.uid)
       )
         throw new UnsafeParent();
       if (!privateEntry(directory, true)) createPrivateDirectory(directory);
