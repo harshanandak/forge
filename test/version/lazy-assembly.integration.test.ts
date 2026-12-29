@@ -107,6 +107,7 @@ test("asset builds outside a source repository record unknown identity and remai
     for (const directory of [
       "src",
       "schemas",
+      "templates/delivery/harness",
       "tools/gen",
       "dist/src",
       "dist/bin",
@@ -115,6 +116,7 @@ test("asset builds outside a source repository record unknown identity and remai
     for (const file of [
       "package.json",
       "src/contract/env-value.ts",
+      "templates/delivery/harness/guard-rules.mjs",
       "tools/build-assets.ts",
       "tools/git-executable.ts",
       "tools/gen/write.ts",

@@ -131,7 +131,7 @@ export interface RuntimeOptions {
 }
 
 /** Bounded JSON encoding never calls getters or toJSON. Runs inside the same deadline as the handler. */
-function encodeOutput(value: unknown, limits: RuntimeLimits): string {
+export function encodeOutput(value: unknown, limits: RuntimeLimits): string {
   let bytes = 0;
   let nodes = 0;
   const ancestors = new Set<object>();

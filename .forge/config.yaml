@@ -70,6 +70,7 @@ blocks:
       gate:
         requiredChecks: ["CI Gate"]
         receiptChecks: ["typecheck", "structure"]
+        githubReceipts: { workflow: ".github/workflows/ci.yml" }
       commands:
         no-comments:
           argv: [node, tools/checks/no-comments.ts]

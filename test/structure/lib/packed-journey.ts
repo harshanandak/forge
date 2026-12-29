@@ -48,7 +48,7 @@ function matrixValues(matrix: Matrix, reference: string): string[] {
 }
 
 export function stepCommands(run: string, matrix?: Matrix): string[] {
-  if (!matrix) return [run];
+  if (!matrix || !run.includes("matrix")) return [run];
   let expanded = [run];
   for (const expression of new Set(run.match(/\$\{\{.*?\}\}/gs))) {
     const values = new Set(
@@ -63,5 +63,5 @@ export function stepCommands(run: string, matrix?: Matrix): string[] {
         ),
       );
   }
-  return [run, ...expanded];
+  return [...new Set([run, ...expanded])];
 }

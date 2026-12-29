@@ -326,7 +326,9 @@ function commandLine(pid: number, timeout = TIMEOUT) {
       });
   const gone = !windows && shown.status === 1 && !shown.stderr;
   if (shown.error || (shown.status !== 0 && !gone))
-    throw new Error(`Process ${pid} could not be read: ${shown.stderr}`);
+    throw new Error(
+      `Process ${pid} could not be read: exit=${shown.status}, signal=${shown.signal}, spawn=${(shown.error as NodeJS.ErrnoException | undefined)?.code ?? shown.error?.name ?? "none"}`,
+    );
   return shown.stdout;
 }
 function helperRunning(

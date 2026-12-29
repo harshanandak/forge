@@ -1,4 +1,6 @@
-import { entryKind } from "../../adapters/fs/index.ts";
+import { createHash } from "node:crypto";
+import { upstreamRecord } from "./trust-store.ts";
+import { entryKind, realpath } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
 import { secretShape } from "../../blocks/agent-config/secrets.ts";
@@ -37,8 +39,10 @@ export function gitRunner(
   root: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  offlineObjects = false,
 ): GitRunner {
   const env = userEnvironment();
+  if (offlineObjects) env.GIT_NO_LAZY_FETCH = "1";
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
   if (git.kind !== "resolved")
@@ -67,6 +71,102 @@ export function gitRunner(
       }
     },
   };
+}
+
+export async function readGit(
+  root: string,
+  timeoutMs: number,
+  options: string[],
+  signal?: AbortSignal,
+): Promise<GitRunner> {
+  const runner = gitRunner(root, timeoutMs, signal, true);
+  options.push("--no-optional-locks", "-c", "core.fsmonitor=false");
+  const git: GitRunner = {
+    run: (step, args, input) => runner.run(step, [...options, ...args], input),
+  };
+  const partial = await git.run("check partial clone", [
+    "config",
+    "--name-only",
+    "--get-regexp",
+    "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$",
+  ]);
+  if (
+    partial.timedOut ||
+    partial.truncated ||
+    ![0, 1].includes(partial.exitCode ?? -1)
+  )
+    stepFailure("check partial clone", partial);
+  if (partial.exitCode === 0) {
+    const probe = await git.run("check lazy fetch support", [
+      "--no-lazy-fetch",
+      "--version",
+    ]);
+    if (probe.timedOut || probe.exitCode !== 0)
+      refuse(
+        "UNAVAILABLE",
+        "Upgrade to Git 2.45 or later or use a full clone to read settings without fetching missing objects.",
+      );
+  }
+  return git;
+}
+
+export async function syncStatus(
+  root: string,
+  applied: boolean,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const unavailable = ["unavailable"];
+  try {
+    const options: string[] = [];
+    const git = await readGit(root, 3000, options, signal);
+    const filters = await git.run("list filter names", [
+      "config",
+      "--null",
+      "--name-only",
+      "--get-regexp",
+      "^filter\\..*\\.(clean|process|required)$",
+    ]);
+    if (
+      filters.timedOut ||
+      filters.truncated ||
+      ![0, 1].includes(filters.exitCode ?? -1)
+    )
+      return unavailable;
+    for (const key of filters.stdout.split("\0").filter(Boolean)) {
+      if (!/^filter\.[\w.-]+\.(clean|process|required)$/.test(key))
+        return unavailable;
+      options.push("-c", key + (key.endsWith(".required") ? "=false" : "="));
+    }
+    const result = await git.run("status", [
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--ahead-behind",
+      "--ignore-submodules=all",
+      "--untracked-files=normal",
+      "--no-renames",
+    ]);
+    if (result.timedOut || result.exitCode !== 0 || result.truncated)
+      return unavailable;
+    const counts = /^# branch\.ab \+(\d+) -(\d+)$/m.exec(result.stdout);
+    const states: string[] = [];
+    if (!counts) states.push("no upstream");
+    else {
+      const ahead = Number(counts[1]) > 0;
+      const behind = Number(counts[2]) > 0;
+      if (ahead && behind) states.push("split");
+      else if (ahead) states.push("ahead");
+      else if (behind) states.push("behind");
+    }
+    if (/^[12u?] /m.test(result.stdout)) states.push("uncommitted");
+    else if (!applied && counts && Number(counts[1]) === 0)
+      states.push("pulled, not applied");
+    if (states.length === 0) states.push("up to date");
+    return states;
+  } catch {
+    signal?.throwIfAborted();
+    return unavailable;
+  }
 }
 
 export function stepFailure(step: string, result: ProcessResult): never {
@@ -278,7 +378,7 @@ export async function runMutation(
 
 export async function commitSha(
   git: GitRunner,
-  ref: "HEAD" | "@{upstream}" = "HEAD",
+  ref: "HEAD" | "@{upstream}" | "FETCH_HEAD" = "HEAD",
 ): Promise<string> {
   const step = `rev-parse ${ref}`;
   const result = await git.run(step, ["rev-parse", ref]);
@@ -355,7 +455,7 @@ async function listedConfigPaths(
   return result.stdout.split("\0").filter((path) => path.length > 0);
 }
 
-async function refuseFilteredPaths(
+export async function refuseFilteredPaths(
   git: GitRunner,
   files: readonly string[],
   action: "pushing" | "pulling",
@@ -457,4 +557,135 @@ export async function stagePaths(
     (candidate) =>
       tracked.has(candidate) || entryKind(root, candidate) !== "missing",
   );
+}
+
+function upstreamRoot(root: string): string {
+  try {
+    return realpath(root);
+  } catch {
+    refuse(
+      "UNAVAILABLE",
+      "Cannot resolve the configuration root to check the accepted upstream commit.",
+    );
+  }
+}
+
+async function branchSetting(git: GitRunner, args: string[]) {
+  const step = args[0]!;
+  const result = await git.run(step, args);
+  mustSucceed(step, result);
+  const value = result.stdout.replace(/\r?\n$/, "");
+  if (result.truncated || !value || /[\r\n\uFFFD]/.test(value))
+    stepFailure(step, result);
+  return value;
+}
+
+export async function fetchUpstream(
+  git: GitRunner,
+  root: string,
+  deviceRoot: string,
+  mode: "pull" | "push" | "preview" = "pull",
+): Promise<{
+  target: string | null;
+  remote: string;
+  branch: string;
+  accept: (commit: string) => Promise<void>;
+}> {
+  const pushing = mode === "push";
+  const preview = mode === "preview";
+  const step = "for-each-ref";
+  const refs = await git.run(step, [
+    step,
+    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+    "refs/heads",
+  ]);
+  mustSucceed(step, refs);
+  if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
+  const current =
+    refs.stdout
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("*\0"))
+      ?.split("\0") ?? [];
+  let [, remote, branch] = current;
+  const tracking = current[3];
+  if (pushing && !remote && (await provenUnborn(git))) {
+    const ref = await branchSetting(git, ["symbolic-ref", "HEAD"]);
+    if (!ref.startsWith("refs/heads/"))
+      refuse("INPUT_CONFLICT", "Expected a local branch for the first push.");
+    const prefix = "branch." + ref.slice("refs/heads/".length);
+    remote = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".remote",
+    ]);
+    branch = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".merge",
+    ]);
+  }
+  if (!remote || !branch?.startsWith("refs/heads/"))
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository has no upstream branch configured.",
+      { repair: "Set one with git branch --set-upstream-to <branch>." },
+    );
+  const key = createHash("sha256")
+    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
+    .digest("hex");
+  const { previous, accept } = upstreamRecord(deviceRoot, key);
+  if (pushing && !previous) {
+    const listing = await git.run("ls-remote", [
+      "ls-remote",
+      "--refs",
+      "--",
+      remote,
+      branch,
+    ]);
+    mustSucceed("ls-remote", listing);
+    if (listing.truncated) stepFailure("ls-remote", listing);
+    if (listing.stdout === "") return { target: null, accept, remote, branch };
+  }
+  if (preview && !tracking?.startsWith("refs/remotes/"))
+    refuse(
+      "INPUT_CONFLICT",
+      "Set a remote tracking branch with git branch --set-upstream-to.",
+    );
+  const fetched = await git.run(
+    "fetch",
+    preview
+      ? [
+          "fetch",
+          "--no-write-fetch-head",
+          "--no-tags",
+          "--no-prune",
+          "--no-recurse-submodules",
+          "--no-auto-maintenance",
+          "--refmap=",
+          "--",
+          remote,
+          `+${branch}:${tracking}`,
+        ]
+      : ["fetch", "--", remote, branch],
+  );
+  if (fetched.timedOut || fetched.exitCode !== 0)
+    refuse(
+      "UNAVAILABLE",
+      "Cannot fetch the upstream branch. Check connectivity and verify that the branch still exists before retrying.",
+    );
+  const target = await commitSha(git, preview ? "@{upstream}" : "FETCH_HEAD");
+  if (previous) {
+    const result = await git.run("merge-base", [
+      "merge-base",
+      "--is-ancestor",
+      previous,
+      target,
+    ]);
+    if (result.timedOut || result.exitCode !== 0)
+      refuse(
+        "INPUT_CONFLICT",
+        `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
+      );
+  }
+  return { target, accept, remote, branch };
 }

@@ -1,5 +1,8 @@
+import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
-import { homedir } from "node:os";
+import { isIPv4 } from "node:net";
+import { tailSelf } from "./mesh-tailscale.ts";
+import { homedir, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createProcessPort } from "../adapters/process/index.ts";
@@ -22,6 +25,10 @@ import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
+  checkToolServer,
+  disableMeshTools,
+  readMeshTools,
+  writeMeshTools,
   readLiveMeshNodeConfig,
   readMeshNodeConfig,
   writeMeshNodeConfig,
@@ -82,7 +89,7 @@ const handler =
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse(
         "INPUT_INVALID",
-        `Invalid arguments. See forge ${op.replace(".", " ")} --help.`,
+        `Invalid arguments. See forge ${(target.declaration.cli ?? op).replaceAll(".", " ")} --help.`,
       );
     const warnings: Warning[] = [];
     const args = input as Record<string, unknown>;
@@ -109,6 +116,72 @@ function settingsFor(deviceRoot: string, name: unknown, role: unknown) {
   return config;
 }
 
+function toolsStatus(server: ReturnType<typeof readMeshTools>) {
+  if (!server) return { enabled: false };
+  const { enabled, name, since } = server;
+  return { enabled, name, since };
+}
+const changeTools: Run = async (args, { request, paths, warnings }) => {
+  const { deviceRoot } = paths;
+  if (request.op === "mesh.tools-off") {
+    try {
+      return await withMeshLock(deviceRoot, () => {
+        const current = disableMeshTools(deviceRoot);
+        if (current !== "removed") return toolsStatus(current);
+        warnings.push({
+          code: "TOOLS_REMOVED",
+          message: "Settings removed. Run forge mesh tools add again.",
+        });
+        return { enabled: false };
+      });
+    } catch (error) {
+      const cause = redactDiagnosticPaths(String(error));
+      refuse(
+        "UNAVAILABLE",
+        `Tool access may still be on. Fix the problem and retry forge mesh tools off. ${cause}`,
+      );
+    }
+  }
+  const before = readMeshTools(deviceRoot, true);
+  const add = request.op === "mesh.tools-add";
+  if (add && before && args.replace !== true)
+    refuse(
+      "INPUT_CONFLICT",
+      "A server is already saved. Use --replace to replace it.",
+    );
+  const server = add
+    ? {
+        name: String(args.name),
+        program: String(args.program),
+        args: [...((args.arg ?? []) as string[])],
+      }
+    : before;
+  if (!server)
+    refuse("INPUT_INVALID", "Choose a server first with forge mesh tools add.");
+  checkToolServer(server);
+  const command = [server.program, ...server.args]
+    .map(quoteDisplayText)
+    .join(" ");
+  const ask = add
+    ? `${before ? "Replace the server with" : "Save"} ${server.name}: ${command}. Tools will be off. Built-in guard rules know the tools of desktop-commander only.`
+    : `Enable ${server.name}: ${command}. Every paired device then has the full power of this OS user on this device. Forge is not a sandbox.`;
+  const approval = await paths.attendedApproval?.(ask, ask);
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person in a terminal can add or enable a tool server.",
+    );
+  return withMeshLock(deviceRoot, () => {
+    if (!isDeepStrictEqual(before, readMeshTools(deviceRoot, true)))
+      refuse(
+        "INPUT_CONFLICT",
+        "Tool settings changed while you were confirming. Run it again.",
+      );
+    checkToolServer(server);
+    return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+  });
+};
+
 const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
   settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
@@ -128,6 +201,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     role: config.role,
     key: text,
     files: config.files === true,
+    tools: toolsStatus(readMeshTools(deviceRoot)),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };
@@ -352,10 +426,74 @@ export const connectTrusted =
     return askPeer(config, device, { privateKey }, deps, signal, use);
   };
 
+const meshPort = 4820;
+export function listenAddresses(
+  on: string[],
+  address: string | undefined,
+  tail: () => Promise<string | undefined>,
+  interfaces: () => Record<
+    string,
+    { address: string; internal: boolean }[] | undefined
+  > = networkInterfaces,
+): () => Promise<string[]> {
+  let selected: string | undefined;
+  let first = true;
+  return async () => {
+    const result: string[] = [];
+    if (on.includes("lan")) {
+      const candidates = Object.entries(interfaces()).flatMap(
+        ([name, entries]) =>
+          (entries ?? [])
+            .filter(
+              (e) =>
+                !e.internal &&
+                isIPv4(e.address) &&
+                /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(e.address),
+            )
+            .map((e) => ({ name, ip: e.address })),
+      );
+      if (first) {
+        if (!address && candidates.length > 1)
+          refuse(
+            "INPUT_INVALID",
+            `Choose --address <ip>: ${candidates.map((c) => quoteDisplayText(c.name) + " " + c.ip).join(", ")}`,
+          );
+        selected = candidates.find(
+          (c) => address === undefined || address === c.ip,
+        )?.ip;
+        if (!selected)
+          refuse(
+            "INPUT_INVALID",
+            "Choose a private IPv4 address on this device with --address.",
+          );
+      }
+      if (selected && candidates.some((c) => c.ip === selected))
+        result.push(selected);
+    }
+    if (on.includes("tailscale")) {
+      const ip = await tail().catch(() => undefined);
+      if (first && !ip)
+        refuse(
+          "UNAVAILABLE",
+          "Tailscale is not running or has no IPv4 address. Start Tailscale, sign in and try again.",
+        );
+      if (ip && (address === undefined || on.includes("lan") || address === ip))
+        result.push(ip);
+    }
+    if (first && address !== undefined && !result.includes(address))
+      refuse(
+        "INPUT_INVALID",
+        "Choose an address on the requested network of this device.",
+      );
+    first = false;
+    return result;
+  };
+}
 export async function answerDevices(
   deviceRoot: string,
   port: number,
   signal: AbortSignal,
+  addresses?: () => Promise<string[]>,
 ): Promise<MeshListener & { names: readonly string[] }> {
   const { config, privateKey } = trustedSettings(deviceRoot);
   const { openArtifactRequests } = await import("./artifact-requests.ts");
@@ -377,6 +515,7 @@ export async function answerDevices(
       { privateKey, handle },
       {
         port,
+        ...(addresses && { addresses }),
         limits: listenLimits,
         current: () => readLiveMeshNodeConfig(deviceRoot),
       },
@@ -395,7 +534,12 @@ export async function answerDevices(
   }
 }
 
-const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
+const listen: Run = async (
+  { port, on = [], address },
+  { paths, signal: parent },
+) => {
+  const kinds = on as string[];
+  const chosen = Number(port ?? (kinds.length ? meshPort : 0));
   const { deviceRoot } = paths;
   if (agentSession(process.env))
     refuse(
@@ -405,22 +549,30 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
   return untilStopped(parent, async (signal) => {
     const listener = await answerDevices(
       deviceRoot,
-      Number(port),
+      chosen,
       signal,
+      kinds.length || address !== undefined
+        ? listenAddresses(kinds, address as string | undefined, () =>
+            tailSelf(meshDeps(deviceRoot, 0), signal),
+          )
+        : undefined,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE") throw error;
       refuse(
         "UNAVAILABLE",
-        `Port ${String(port)} on 127.0.0.1 is already in use. Choose another --port.`,
+        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use. Choose another --port.`,
       );
     });
     process.stderr.write(
-      `Listening on 127.0.0.1 port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
+      `Listening on ${listener.hosts.join(", ")} port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
     );
     await listener.closed;
     if (!signal.aborted)
       refuse("UNAVAILABLE", "The listener stopped by itself. Start it again.");
-    return { host: "127.0.0.1", port: listener.port };
+    return {
+      host: kinds.length ? listener.hosts : "127.0.0.1",
+      port: listener.port,
+    };
   });
 };
 
@@ -447,6 +599,9 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["mesh.tools-add", handler(changeTools)],
+  ["mesh.tools-on", handler(changeTools)],
+  ["mesh.tools-off", handler(changeTools)],
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
   ["mesh.untrust", handler(untrust)],

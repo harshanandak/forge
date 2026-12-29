@@ -1,5 +1,5 @@
+import type { ConfigProblem } from "../../contract/config-schema.ts";
 import type { VerifiedScope } from "./resolve-route.ts";
-import type { ConfigProblem } from "./secrets.ts";
 
 type SingleScope = Omit<VerifiedScope, "restrictions">;
 type Project = Pick<SingleScope, "placements">;

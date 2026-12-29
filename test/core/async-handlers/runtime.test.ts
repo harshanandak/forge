@@ -541,10 +541,34 @@ for (const offset of [-30_000, 30_000])
     let steps = 0;
     const reads: string[] = [];
     const deadlines: number[] = [];
-    const f = fixture(
-      "({ input, deadline, services }) => { services.record(deadline); if (input === 'exhaust') services.advance(); return services.read(input); }",
-    );
+    const f = fixture("() => {}");
     const runtime = f.runtime({
+      isolation: {
+        open: () =>
+          Promise.resolve({
+            ok: true,
+            handle: {
+              ownership: "owned",
+              close: () => Promise.resolve(),
+              value: {
+                run: ({ args, encode }) => {
+                  const { input, deadline, services } = args as {
+                    input: string;
+                    deadline: number;
+                    services: {
+                      record(deadline: number): void;
+                      advance(): void;
+                      read(input: string): string;
+                    };
+                  };
+                  services.record(deadline);
+                  if (input === "exhaust") services.advance();
+                  return encode(services.read(input));
+                },
+              },
+            },
+          }),
+      },
       services: () => {
         Date.now = () => wall;
         wall = initialWall + offset;

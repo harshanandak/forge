@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { createServer, isIPv4, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
@@ -85,6 +85,7 @@ export function deviceShare(): NonNullable<MeshAnswer["admit"]> {
   };
 }
 export interface MeshListener {
+  hosts: string[];
   port: number;
   closed: Promise<void>;
   close(): Promise<void>;
@@ -93,6 +94,8 @@ export async function listenMesh(
   config: MeshNodeConfig,
   { privateKey, handle }: Pick<MeshAnswer, "privateKey" | "handle">,
   deps: {
+    addresses?: () => Promise<string[]>;
+    schedule?: (refresh: () => Promise<void>) => () => void;
     current?: () => MeshNodeConfig;
     port: number;
     timeoutMs?: number;
@@ -107,7 +110,29 @@ export async function listenMesh(
   const admit = deviceShare();
   const ended = new AbortController();
   const closed = Promise.withResolvers<void>();
-  const server = createServer((socket) => {
+  const pending = new Map<string, number>();
+  let total = 0;
+  const accept = (socket: Socket) => {
+    const ip = socket.remoteAddress ?? "";
+    const count = pending.get(ip) ?? 0;
+    if (
+      total >= maxConnections ||
+      count >= (ip === host ? (deps.addresses ? 8 : maxConnections) : 4)
+    ) {
+      socket.destroy();
+      return;
+    }
+    total++;
+    pending.set(ip, count + 1);
+    function proven() {
+      socket.off("close", proven);
+      const left = (pending.get(ip) ?? 1) - 1;
+      if (left) pending.set(ip, left);
+      else pending.delete(ip);
+    }
+    socket.once("close", proven).once("close", () => {
+      total--;
+    });
     const { timeoutMs = 1500, limits } = deps;
     let pinned: ReturnType<typeof activePeer>;
     function checkTrust() {
@@ -137,7 +162,10 @@ export async function listenMesh(
       role,
       privateKey,
       lookup,
-      admit,
+      admit(id, connection) {
+        admit(id, connection);
+        proven();
+      },
       async handle(...args) {
         checkTrust();
         const reply = await handle(...args);
@@ -152,27 +180,94 @@ export async function listenMesh(
       timeoutMs,
       limits,
     ).catch(() => socket.destroy());
-  });
-  server.maxConnections = maxConnections;
-  function stop() {
-    signal.removeEventListener("abort", stop);
-    ended.abort();
+  };
+  const servers = new Map<string, ReturnType<typeof createServer>>();
+  const draining = new Set<Promise<void>>();
+  let port = deps.port;
+  let cancel = () => {};
+  let refreshing: Promise<void> | undefined;
+  function report(action: string, ip: string) {
+    process.stderr.write(`${action} ${ip} port ${port}.\n`);
+  }
+  function drop(ip: string) {
+    const server = servers.get(ip);
+    if (!server) return;
+    servers.delete(ip);
+    if (!ended.signal.aborted) report("Stopped listening on", ip);
+    const done = once(server, "close").then(() => {
+      draining.delete(done);
+    });
+    draining.add(done);
     server.close();
   }
-  function close() {
-    stop();
-    return closed.promise;
+  async function close() {
+    if (ended.signal.aborted) return closed.promise;
+    signal.removeEventListener("abort", stop);
+    cancel();
+    ended.abort();
+    for (const ip of servers.keys()) drop(ip);
+    await refreshing;
+    await Promise.all(draining);
+    closed.resolve();
   }
-  server.once("close", closed.resolve);
-  server.listen(deps.port, host);
-  await once(server, "listening");
-  server.on("error", stop);
-  signal.addEventListener("abort", stop, { once: true });
-  const address = server.address();
-  if (signal.aborted || !address || typeof address === "string") {
-    await close();
+  function stop() {
+    void close();
+  }
+  async function bind(ip: string) {
+    if (!isIPv4(ip) || ip === "0.0.0.0")
+      throw refused("Expected a specific IPv4 address");
+    const server = createServer(accept);
+    server.listen(port, ip);
+    await once(server, "listening");
+    servers.set(ip, server);
+    server.on("error", ip === host ? stop : () => drop(ip));
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Mesh listener has no port");
+    port = address.port;
+    if (ended.signal.aborted) drop(ip);
+    ended.signal.throwIfAborted();
     signal.throwIfAborted();
-    throw new Error("Mesh listener has no port");
   }
-  return { port: address.port, closed: closed.promise, close };
+  async function refresh() {
+    const wanted = await deps.addresses?.();
+    if (!wanted || ended.signal.aborted) return;
+    for (const ip of servers.keys())
+      if (ip !== host && !wanted.includes(ip)) drop(ip);
+    for (const ip of wanted) {
+      if (servers.has(ip) || ended.signal.aborted) continue;
+      try {
+        await bind(ip);
+        report("Listening on", ip);
+      } catch {
+        if (!ended.signal.aborted) report("Could not reopen", ip);
+      }
+    }
+  }
+  try {
+    await bind(host);
+    if (deps.addresses) {
+      for (const ip of await deps.addresses()) await bind(ip);
+      const schedule =
+        deps.schedule ??
+        ((tick) => {
+          const timer = setInterval(() => void tick(), 15000);
+          return () => clearInterval(timer);
+        });
+      cancel = schedule(
+        () =>
+          (refreshing ??= refresh()
+            .catch(() => report("Could not refresh", host))
+            .finally(() => {
+              refreshing = undefined;
+            })),
+      );
+    }
+    signal.throwIfAborted();
+    signal.addEventListener("abort", stop, { once: true });
+    return { hosts: [...servers.keys()], port, closed: closed.promise, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }

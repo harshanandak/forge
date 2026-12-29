@@ -517,3 +517,21 @@ Forge uses the [MIT License][license].
 [release]: https://github.com/harshanandak/forge/blob/main/docs/release.md
 [security]: https://github.com/harshanandak/forge/blob/main/SECURITY.md
 [work]: https://github.com/harshanandak/forge/blob/main/src/blocks/work/README.md
+
+## TypeScript and local MCP batches
+
+Run `forge catalog --dts > forge.d.ts` to export visible operations as
+`ForgeCatalog`. Use `ForgeCatalog["catalog.describe"]["input"]` for the argument
+type. Runtime validation still applies.
+
+Set `FORGE_MCP_BATCH=1` when starting `forge --mcp` to add `catalog_batch`.
+It is off by default. When enabled, the list omits optional display titles for
+existing tools to stay within the same byte limit. Send one to eight calls, for example
+`{"calls":[{"name":"catalog_list"},{"name":"catalog_describe","arguments":{"op":"catalog.list"}}]}`.
+Only reads are allowed, including through `catalog_call`. Batches cannot nest.
+Use `catalog_describe` with `catalog.batch` for the full output schema.
+Results follow input order. The first failure stops execution and later entries
+say `not_run`. Cancellation or the 60-second deadline stops scheduling and
+signals the active call. A cancelled MCP request can suppress the reply.
+The 256 KiB response budget includes text and structured content. If a result
+would exceed it, Forge reports its completion without its payload and stops.

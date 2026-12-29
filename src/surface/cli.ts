@@ -68,6 +68,7 @@ function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
   return {
     usage: "forge <noun> <verb> [arguments] [--input JSON|-] [--text]",
     options: [
+      ...(op === "catalog." ? ["--dts (emit TypeScript declarations)"] : []),
       "--help",
       "--json (full help contract; default for operation results)",
       "--text",

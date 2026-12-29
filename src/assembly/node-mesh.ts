@@ -169,6 +169,7 @@ export async function openMesh<C extends MeshChannel, T>(
   const sorted = [...routes].sort(
     (a, b) => priorities[a.kind] - priorities[b.kind],
   );
+  let rejected = false;
   const running = new Set<string>();
   async function stopped(route: MeshRoute<C>) {
     if ((await reachable(async () => route.stop?.() ?? true)) !== true)
@@ -234,7 +235,11 @@ export async function openMesh<C extends MeshChannel, T>(
             throw mismatch();
         } catch {
           signal.throwIfAborted();
-          throw mismatch();
+          rejected = true;
+          process.stderr.write(
+            `Peer identity mismatch on ${route.kind}. Skipping this route.\n`,
+          );
+          continue;
         }
         return await release(signal, () => credentials(channel, signal));
       } finally {
@@ -244,6 +249,7 @@ export async function openMesh<C extends MeshChannel, T>(
     }
   }
   signal.throwIfAborted();
+  if (rejected) throw mismatch();
   throw new ForgeFailure({
     message:
       running.size > 0

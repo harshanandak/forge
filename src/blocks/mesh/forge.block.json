@@ -48,7 +48,7 @@
       "context": "device",
       "foregroundOnly": true,
       "timeoutMs": 3700000,
-      "effects": ["external:network"],
+      "effects": ["external:network", "external:process"],
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"
@@ -88,6 +88,43 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "mesh.tools-add": {
+      "input": "schemas/tools-add.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "mesh.tools.add",
+      "args": ["name"]
+    },
+    "mesh.tools-off": {
+      "input": "schemas/tools-empty.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "cli": "mesh.tools.off"
+    },
+    "mesh.tools-on": {
+      "input": "schemas/tools-empty.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "mesh.tools.on"
     }
   },
   "docs": "docs.json"

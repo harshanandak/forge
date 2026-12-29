@@ -22,6 +22,7 @@ import type {
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
+import { runBatch, type BatchRuntime } from "./mcp-batch.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { validateInvocationRequest } from "../generated/validators.ts";
 import { observeFriction } from "./friction.ts";
@@ -52,6 +53,7 @@ export interface CallOptions {
   readonly dryRun?: boolean;
   readonly explicitContext?: boolean;
   readonly cacheReplies?: boolean;
+  readonly batch?: BatchRuntime;
   readonly catalogCallPolicy?: CatalogCallPolicy;
   /** The embedding resolves local identity only when the declared context needs it. */
   readonly resolveContext?: (
@@ -281,7 +283,10 @@ export async function dispatch(
   )
     for (const friction of observeFriction(op, input, result))
       notifyReportFailure(options, friction);
-  return displayEnvelope(result);
+  const reply = displayEnvelope(result);
+  const confirm = options.batch?.pending.get(result);
+  if (confirm) options.batch?.pending.set(reply, confirm);
+  return reply;
 }
 
 async function dispatchKeyed(
@@ -373,6 +378,17 @@ async function dispatchRaw(
         warnings: [],
       };
   }
+  if (op === "catalog.batch")
+    return options.batch
+      ? runBatch(
+          options.batch,
+          input as Parameters<typeof runBatch>[1],
+          options.signal,
+        )
+      : failure(
+          "UNKNOWN_COMMAND",
+          "Batching requires local MCP with FORGE_MCP_BATCH=1.",
+        );
   if (op === "catalog.list") {
     const entries = visible(catalog, options.caller, options.readOnly);
     return success(

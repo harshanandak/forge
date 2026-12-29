@@ -10,22 +10,13 @@ const STORE = ".forge/state.sqlite";
 const STORE_FILES = ["", "-journal", "-wal", "-shm"].map((end) => STORE + end);
 const RETRY_WAITS_MS = [50, 50, 100];
 
-async function addRuleWhenFree(common: string, rule: string): Promise<void> {
-  for (const wait of RETRY_WAITS_MS)
-    try {
-      return addMissingLine(common, "info/exclude", rule);
-    } catch {
-      await sleep(wait);
-    }
-  addMissingLine(common, "info/exclude", rule);
-}
-
 export async function excludeStore(
   root: string,
   port: ProcessPort,
   environment: Readonly<Record<string, string | undefined>>,
   files: readonly string[] = STORE_FILES,
   rules: readonly string[] = [`${STORE}*`],
+  write: typeof addMissingLine = addMissingLine,
 ): Promise<Warning | undefined> {
   if (nearestCheckoutRoot(root) === undefined) return undefined;
   const config = environment["XDG_CONFIG_HOME"];
@@ -62,14 +53,23 @@ export async function excludeStore(
       await git(["rev-parse", "--path-format=absolute", ...layout])
     ).split(/\r?\n/);
     if (inside === "false") return undefined;
-    if (!(await ignored())) {
-      if (!common || prefix === undefined || rest.join("") !== "")
-        throw new Error("Git reported an unexpected layout");
-      const folder = prefix.replace(/[\\*?[]/g, "\\$&");
-      for (const rule of rules)
-        await addRuleWhenFree(realpath(common), `/${folder}${rule}`);
-      if (!(await ignored())) throw new Error("Another rule wins");
+    if (!common || prefix === undefined || rest.join("") !== "")
+      throw new Error("Git reported an unexpected layout");
+    const folder = prefix.replace(/[\\*?[]/g, "\\$&");
+    let covered = await ignored().catch(() => undefined);
+    for (const wait of [0, ...RETRY_WAITS_MS]) {
+      if (covered) break;
+      if (wait) await sleep(wait);
+      try {
+        if (covered === false)
+          for (const rule of rules)
+            write(realpath(common), "info/exclude", `/${folder}${rule}`);
+        covered = await ignored();
+      } catch {
+        covered = await ignored().catch(() => undefined);
+      }
     }
+    if (!covered) throw new Error("Git did not confirm the ignore rules");
     if ((await git(["ls-files", "--", ...files])) === "") return undefined;
     return {
       code: "STORE_TRACKED",

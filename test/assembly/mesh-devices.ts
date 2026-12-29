@@ -119,7 +119,7 @@ export function devices(): {
             cols: 4000,
             data(terminal, data) {
               output += decoder.decode(data, { stream: true });
-              const asked = /type "(confirm [a-z.]+ [a-f0-9]+)"/.exec(output);
+              const asked = /type "(confirm [a-z.-]+ [a-f0-9]+)"/.exec(output);
               if (!asked?.[1] || answered) return;
               answered = true;
               terminal.write(`${answer === "confirm" ? asked[1] : "no"}\r`);
