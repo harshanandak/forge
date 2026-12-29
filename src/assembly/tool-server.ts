@@ -1,3 +1,6 @@
+import { toolAnswer } from "./tool-answer.ts";
+import { ToolLine } from "./tool-line.ts";
+import { daemonDeviceRoot } from "./daemon-protocol.ts";
 import { Buffer } from "node:buffer";
 import {
   createProcessPort,
@@ -27,11 +30,17 @@ export interface ToolServer {
 }
 
 const maxBytes = 2 ** 21;
+const answerBytes = 2 ** 24;
 const bounds = {
   ...DEFAULT_PARSE_LIMITS,
   maxBytes,
   maxStringLength: maxBytes,
   maxNodes: maxBytes,
+};
+const answerBounds = {
+  ...bounds,
+  maxBytes: answerBytes,
+  maxStringLength: answerBytes,
 };
 const object = (v: unknown): v is Fields =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -51,6 +60,7 @@ export async function open(
   signal: AbortSignal,
   port: ProcessPort = defaultPort,
   clock: () => number = () => performance.now(),
+  deviceRoot: string = daemonDeviceRoot(process.env),
 ): Promise<ToolServer> {
   const failure = (message: string, code = "BLOCK_EXECUTION_FAILED") =>
     new ForgeFailure({
@@ -72,10 +82,12 @@ export async function open(
   let requests: number[] = [];
   let discoveryBytes = 0;
   let tail = "";
+  const line = new ToolLine();
   let reason: ForgeFailure | undefined;
   const send = (message: Fields) =>
     stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   function end(error: ForgeFailure) {
+    line.take();
     reason ??= error;
     for (const entry of pending.values()) entry.finish(reason);
     stop.abort();
@@ -125,7 +137,7 @@ export async function open(
   const invalid = () =>
     failure("sent an invalid MCP message", "OUTPUT_INVALID");
   function receive(line: Uint8Array) {
-    const parsed = parseUntrustedJson(line, bounds);
+    const parsed = parseUntrustedJson(line, ready ? answerBounds : bounds);
     if (!parsed.ok || !object(parsed.value) || parsed.value.jsonrpc !== "2.0")
       throw invalid();
     const { id, method, error, result } = parsed.value;
@@ -156,17 +168,9 @@ export async function open(
       (discoveryBytes += line.length) > maxBytes
     )
       return end(failure("tool list exceeds 2 MiB", "LIMIT_EXCEEDED"));
-    if (ready && Buffer.byteLength(JSON.stringify(result)) > 256 * 1024)
-      return entry.finish(
-        failure(
-          entry.name + " did run but its result exceeds 256 KiB",
-          "LIMIT_EXCEEDED",
-        ),
-      );
-    entry.finish(result);
+    entry.finish(ready ? toolAnswer(result, deviceRoot) : result);
   }
-  const line = Buffer.alloc(maxBytes);
-  let size = 0;
+
   function push(stream: "stdout" | "stderr", chunk: Uint8Array) {
     if (lifetime.aborted) return;
     if (stream === "stderr") {
@@ -182,13 +186,18 @@ export async function open(
           start,
           newline < 0 ? chunk.length : newline,
         );
-        if (size + part.length > maxBytes)
-          return end(failure("message exceeds 2 MiB", "LIMIT_EXCEEDED"));
-        line.set(part, size);
-        size += part.length;
+        if (!line.append(part, ready ? answerBytes : maxBytes))
+          return end(
+            failure(
+              ready
+                ? "tool did run but its answer exceeds 16 MiB"
+                : "message exceeds 2 MiB",
+              "LIMIT_EXCEEDED",
+            ),
+          );
         if (newline < 0) break;
-        receive(line.subarray(0, size));
-        size = 0;
+        receive(line.take());
+        if (lifetime.aborted) return;
         start = newline + 1;
       }
     } catch {

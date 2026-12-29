@@ -82,9 +82,21 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(id, { data: "x".repeat(300000) });
         reply(held, { first: true });
         break;
-      case "overflow":
-        reply(id, { data: "x".repeat(2 ** 21) });
+      case "maximum":
+      case "overflow": {
+        const overhead = JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: { data: "" },
+        }).length;
+        reply(id, {
+          data: "x".repeat(
+            2 ** 24 - overhead + Number(params.name === "overflow"),
+          ),
+        });
         break;
+      }
+
       case "crash":
         process.stderr.write("fixture stopped", () => process.exit(9));
         break;

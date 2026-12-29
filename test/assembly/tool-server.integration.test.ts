@@ -1,3 +1,6 @@
+import { afterAll } from "bun:test";
+import { mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { basename, join } from "node:path";
 import {
@@ -17,6 +20,8 @@ const port = createProcessPort({
   },
 });
 const program = Bun.which("node")!;
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tool-server-")));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
 const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
   open(
@@ -26,6 +31,7 @@ const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
     AbortSignal.timeout(15000),
     adapter,
     clock,
+    root,
   );
 async function usingServer(
   run: (
@@ -64,7 +70,12 @@ test("reverse replies and an oversized result stay isolated by id", () =>
     const first = call("hold");
     const large = call("large");
     await Promise.allSettled([first, large]);
-    await expect(large).rejects.toThrow("did run");
+    const info = (await large).structuredContent as {
+      message: string;
+      path: string;
+    };
+    expect(info.message).toContain("did run");
+    expect(typeof info.path).toBe("string");
     expect(await first).toEqual({ first: true });
     expect((await call("count")).count).toBe(1);
   }));
@@ -93,7 +104,7 @@ for (const name of ["crash", "overflow"])
         if (result.status === "rejected") {
           expect(String(result.reason)).toContain(basename(program));
           expect(String(result.reason)).toContain(
-            name === "overflow" ? "2 MiB" : "fixture stopped",
+            name === "overflow" ? "16 MiB" : "fixture stopped",
           );
         }
       }
@@ -203,3 +214,9 @@ test("the tool server receives only its supplied environment", async () => {
     else process.env.FORGE_TEST_PRIVATE_MARKER = previous;
   }
 });
+test("a full 16 MiB message leaves the connection usable", () =>
+  usingServer(async (call) => {
+    const info = (await call("maximum")).structuredContent as { path: string };
+    expect(typeof info.path).toBe("string");
+    expect((await call("count")).count).toBe(1);
+  }));
