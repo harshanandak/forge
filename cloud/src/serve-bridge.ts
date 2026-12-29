@@ -61,6 +61,7 @@ import { PINNED_ALL_MCP_TOOLS } from "./mcp-pinned-tools.ts";
 import { mcpCommandBody } from "./mcp-read.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
+import { orientSnapshot } from "./v3-orient-claim.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
 import { guardedCheckpoint, maintainV3, upkeepDue } from "./v3-maintenance.ts";
 import {
@@ -1389,20 +1390,24 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         if (!rate.allowed)
           return Promise.resolve(commandRateLimitResponse(rate.retryAfter));
         try {
+          const host = {
+            project: call.project,
+            device: token.device,
+            session: token.session,
+            principal: ["token", token.id, token.device],
+            prefix: prefixFor(options, call.project),
+            expiresAt: token.expiresAt,
+            now,
+            approvalConfig: {},
+            fillHeldLease: true,
+            mcp: true,
+            readOnly: true,
+          } as const;
+          const image = () => imageFor(db, seal, state);
           return Promise.resolve(
-            commandV3(db, seal, imageFor(db, seal, state), text, {
-              project: call.project,
-              device: token.device,
-              session: token.session,
-              principal: ["token", token.id, token.device],
-              prefix: prefixFor(options, call.project),
-              expiresAt: token.expiresAt,
-              now,
-              approvalConfig: {},
-              fillHeldLease: true,
-              mcp: true,
-              readOnly: true,
-            }),
+            op === "issue.orient"
+              ? orientSnapshot(db, seal, image, text, host)
+              : commandV3(db, seal, image(), text, host),
           );
         } catch (error) {
           if (error instanceof ForgeFailure)

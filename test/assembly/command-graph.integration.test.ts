@@ -218,7 +218,7 @@ test("root JSON help preserves the full catalog contract apart from block code d
     expect(
       sha(help.replace(digest, '"sha256:block"')),
       "Full JSON help contract",
-    ).toBe("f9d3dc7ee6d601b103cc576899415d144ba422262a924cfdef38b5d8bd1fee9c");
+    ).toBe("a5f07d0d3f4894eda9597e5ed8096c541a63cf86e794c83794a534e8311e5409");
   } finally {
     removeQuietly(root);
   }
@@ -499,7 +499,7 @@ test.each([
   ],
   [
     "compact",
-    "d7b176dcf974a067df9c072b8d0ae50bdd98f88fc8f5f42d6d656a5bab19a1f7",
+    "085ed58867683cb2074cb14b3a2323b3e5b788413095808ebedb50bbcd29d881",
   ],
 ] as const)(
   "inlining preserves every %s tool, field, required list, enum and limit",

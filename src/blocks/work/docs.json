@@ -225,7 +225,7 @@
     },
     "issue.orient": {
       "title": "Orient",
-      "summary": "Read one issue as a Markdown pack. It has title, status, kind, labels, dependsOn, typed links, live claim; locally also linked Context Docs (secret-denied excluded). Read-only. Cloud /mcp serves issue_orient capped at 4 KB with issue text marked untrusted, listing omitted sections with cursors.",
+      "summary": "Read issue facts, claim and links as Markdown. Local reads add linked Context Docs and refuse since. MCP issue_orient marks text untrusted and caps packets at 4 KB. Pass since={} for hashes, then pass hashes as since to skip unchanged sections. Use cursor separately for omissions.",
       "examples": [
         {
           "input": {
