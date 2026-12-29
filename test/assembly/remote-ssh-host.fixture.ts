@@ -210,7 +210,6 @@ class Host {
 
   async start(): Promise<void> {
     const sshd = tool("sshd");
-    this.servePort = await freePort();
     this.sshPort = await freePort();
     const hostKey = await this.key("host-key");
     this.file("authorized_keys", await this.key("known-key"));
@@ -255,20 +254,48 @@ class Host {
     await this.admin("init");
     await this.admin("register", "--project", PROJECT);
     const data = ["--data-dir", join(this.dir, "data")];
+    this.servePort = await freePort();
     const port = ["--port", String(this.servePort)];
-    this.serve = spawn("node", [forgeBin, "serve", "start", ...data, ...port], {
-      cwd: root,
-      env: this.env("host-home", "host"),
-      stdio: "ignore",
-    });
-    await until("forge serve to answer", () =>
-      fetch(`http://127.0.0.1:${this.servePort}/healthz`, {
-        signal: AbortSignal.timeout(2_000),
-      }).then(
-        (reply) => reply.ok,
-        () => false,
-      ),
+    const serve = spawn(
+      "node",
+      [forgeBin, "serve", "start", ...data, ...port],
+      {
+        cwd: root,
+        env: this.env("host-home", "host"),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     );
+    this.serve = serve;
+    let output = "";
+    const capture = (chunk: Buffer) => {
+      output = (output + String(chunk)).slice(-4_000);
+    };
+    serve.stdout.on("data", capture);
+    serve.stderr.on("data", capture);
+    let failure: Error | undefined;
+    serve.once("error", (error) => {
+      failure = error;
+    });
+    try {
+      await until("forge serve to answer", async () => {
+        if (failure) throw failure;
+        if (serve.exitCode !== null || serve.signalCode !== null)
+          throw new Error("forge serve ended early");
+        return fetch(`http://127.0.0.1:${this.servePort}/healthz`, {
+          signal: AbortSignal.timeout(2_000),
+        }).then(
+          (reply) => reply.ok,
+          () => false,
+        );
+      });
+    } catch (error) {
+      throw new Error(
+        this.scrub(
+          `${String(error)} (exit ${serve.exitCode}, signal ${serve.signalCode})\n${output.slice(-1500)}`,
+        ),
+        { cause: error },
+      );
+    }
   }
 
   scrub(text: string): string {
