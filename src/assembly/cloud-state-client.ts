@@ -41,14 +41,19 @@ import {
   requireCredential,
   resolveCredential,
   resolveProjectCredential,
+  resolveStoredCredential,
 } from "./cloud-credential.ts";
-import type { CredentialKey, CredentialStore } from "./cloud-profile.ts";
+import type {
+  CredentialKey,
+  CredentialStore,
+  DeviceCredential,
+} from "./cloud-profile.ts";
 import type * as State from "../ports/state-protocol.ts";
 
 export interface CloudLeaseOptions {
   /** The exact origin, project UUID and cloud project name the credential was saved under. */
   readonly key: CredentialKey;
-  readonly credentials: Pick<CredentialStore, "lookup" | "handles">;
+  readonly credentials: Pick<CredentialStore, "lookup" | "handles" | "pending">;
   readonly now: () => number;
   readonly http: Pick<
     CloudHttp,
@@ -149,14 +154,37 @@ function cloudExchange(
 ) {
   const { key, credentials, now, http, signal } = options;
 
+  async function pendingFor(entry: DeviceCredential) {
+    const ref = entry.renewal?.pending ?? credentials.pending?.(key);
+    return ref
+      ? resolveStoredCredential(
+          { ...entry, token: ref },
+          credentials.handles,
+        ).catch(() => undefined)
+      : undefined;
+  }
+
   /** The stored credential for the exact key, and only when the transport is bound to that key. */
-  async function stored() {
+  async function stored(forRead = false) {
     if (http.origin !== key.origin || http.project !== key.project)
       throw failure(
         "INPUT_INVALID",
         "The cloud transport is bound to a different origin or project than the credential key.",
       );
-    return resolveCredential(credentials, key, now());
+    try {
+      return await resolveCredential(credentials, key, now());
+    } catch (error) {
+      if (
+        forRead &&
+        error instanceof ForgeFailure &&
+        error.error.code === "AUTH_EXPIRED"
+      ) {
+        const saved = credentials.lookup(key, -Infinity);
+        const next = saved && (await pendingFor(saved));
+        if (next) return next;
+      }
+      throw error;
+    }
   }
 
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */
@@ -262,14 +290,33 @@ function cloudExchange(
     };
   }
 
-  return { stored, exchange, wired, contextFor };
+  async function retryRead<T extends { kind: string; code?: string }>(
+    credential: Awaited<ReturnType<typeof stored>>,
+    send: (token: string) => Promise<T>,
+  ) {
+    const answer = await send(credential.token);
+    if (answer.code !== "AUTH_INVALID") return answer;
+    const current = await stored(true);
+    if (current.id !== credential.id || current.device !== credential.device)
+      return answer;
+    let next = current.token;
+    if (next === credential.token) {
+      const resolved = await pendingFor(current);
+      if (!resolved || resolved.token === credential.token) return answer;
+      next = resolved.token;
+    }
+    Object.assign(credential, { token: next });
+    return send(next);
+  }
+  return { stored, exchange, wired, contextFor, retryRead };
 }
 
 export function createCloudLeaseClient(
   options: CloudLeaseOptions,
 ): CloudLeaseClient {
   const { key, http, signal } = options;
-  const { stored, exchange, wired, contextFor } = cloudExchange(options);
+  const { stored, retryRead, exchange, wired, contextFor } =
+    cloudExchange(options);
 
   async function write(route: LeaseRoute, body: LeaseWriteBody) {
     const { token, device } = await stored();
@@ -286,8 +333,9 @@ export function createCloudLeaseClient(
 
   return {
     async command(call, validate) {
-      const { token, device } = await stored();
       const unknownRetry = unknownCloudRetry(call.op);
+      const credential = { ...(await stored(unknownRetry === "safe")) };
+      const { device } = credential;
       const wire = {
         requestId: call.requestId,
         op: call.op,
@@ -304,12 +352,16 @@ export function createCloudLeaseClient(
           : { includeDeliveryPolicy: call.includeDeliveryPolicy }),
       };
       const answer = await exchange(
-        () => http.command(token, wire, signal),
+        () =>
+          unknownRetry === "safe"
+            ? retryRead(credential, (t) => http.command(t, wire, signal))
+            : http.command(credential.token, wire, signal),
         unknownRetry,
         ForgeFailure,
         call.op,
         call.input,
       );
+      const { token } = credential;
       const { result } = answer;
       const valid = await Promise.resolve()
         .then(() => {
@@ -360,12 +412,13 @@ export function createCloudLeaseClient(
     renew: (input) => write("renew", input),
     release: (input) => write("release", input),
     async holder(subject) {
-      const { token } = await stored();
+      const credential = { ...(await stored(true)) };
       const { lease } = await exchange(
-        () => http.leaseHolder(token, subject, signal),
+        () =>
+          retryRead(credential, (t) => http.leaseHolder(t, subject, signal)),
         "safe",
       );
-      if (carriesToken(lease, token))
+      if (carriesToken(lease, credential.token))
         throw failure("UNAVAILABLE", UNAVAILABLE, "safe");
       return lease;
     },
@@ -395,7 +448,7 @@ export function createCloudRecordClient(
   options: CloudRecordOptions,
 ): CloudRecordClient {
   const { http, signal } = options;
-  const { stored, exchange, contextFor } = cloudExchange(options);
+  const { stored, retryRead, exchange, contextFor } = cloudExchange(options);
   const unknownCommit = () =>
     new ForgeFailure({
       code: "UNAVAILABLE",
@@ -405,14 +458,15 @@ export function createCloudRecordClient(
     });
   return {
     async read(call) {
-      const { token, device } = await stored();
+      const credential = { ...(await stored(true)) };
+      const { device } = credential;
       const body = { ...call, context: contextFor(call.context, device) };
       const { result } = await exchange(
-        () => http.stateRead(token, body, signal),
+        () => retryRead(credential, (t) => http.stateRead(t, body, signal)),
         "safe",
         CloudRecordRefusal,
       );
-      if (carriesToken(result, token))
+      if (carriesToken(result, credential.token))
         throw failure("UNAVAILABLE", UNAVAILABLE, "safe");
       return result;
     },
