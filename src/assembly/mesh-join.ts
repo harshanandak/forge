@@ -1,0 +1,299 @@
+import {
+  createHash,
+  createPublicKey,
+  randomBytes,
+  sign,
+  timingSafeEqual,
+  verify,
+} from "node:crypto";
+import type { Duplex } from "node:stream";
+import { meshTranscript } from "../ports/node-mesh.ts";
+import { session, type Identity } from "./mesh-session.ts";
+import { checkedLimits, openLink } from "./mesh-exchange.ts";
+import {
+  canonicalJoinPeer,
+  joinTranscript,
+  makeJoinLine,
+  readJoinClaim,
+  readJoinLine,
+  readJoinReply,
+  type JoinPeer,
+  type JoinReply,
+  type JoinInvite,
+} from "./mesh-join-codec.ts";
+
+export interface JoinDevice {
+  own: JoinPeer;
+  identity: Identity;
+  clock(): number;
+  lookup(peer: JoinPeer): boolean;
+  signal: AbortSignal;
+}
+export interface JoinOptions extends JoinDevice {
+  line: string;
+  connect(hosts: string[], port: number, signal: AbortSignal): Promise<Duplex>;
+  showCode(code: string): void;
+}
+type Reason = Extract<JoinReply, { status: "refused" }>["reason"];
+const refused = (reason: Reason): JoinReply => ({ status: "refused", reason });
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value));
+const hash = (t: Buffer) => createHash("sha256").update(t).digest();
+const claimBytes = (t: Buffer) =>
+  Buffer.concat([Buffer.from("forge-join-claim/1\0"), t]);
+const retryBytes = (b: string, n: Buffer, h: Buffer) =>
+  encode([
+    "forge-join-retry/1",
+    b,
+    n.toString("base64url"),
+    h.toString("base64url"),
+  ]);
+const ttl = 300000;
+const limits = checkedLimits({ exchangeMs: 60000 }, 5000);
+const limit = 8192;
+function code(t: Buffer) {
+  return Array.from(
+    hash(t).subarray(0, 8),
+    (x) => "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[x & 31],
+  ).join("");
+}
+const invalid = new Error("invalid");
+type Link = ReturnType<typeof openLink>;
+
+export interface LiveInvite {
+  line: string;
+  answer(this: void, raw: Duplex): Promise<void>;
+  confirm(typedCode: string): void;
+  result: Promise<JoinPeer>;
+  close(): void;
+}
+type InviteOptions = JoinDevice & Omit<JoinInvite, "inviter">;
+export function openInvite(d: InviteOptions): LiveInvite {
+  const line = makeJoinLine({ ...d, inviter: d.own });
+  const invite = readJoinLine(line);
+  let until = d.clock() + ttl;
+  let first: { peer: JoinPeer; t: Buffer } | undefined;
+  let final: JoinReply | undefined;
+  const result = Promise.withResolvers<JoinPeer>();
+  void result.promise.catch(() => undefined);
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, d.signal]);
+  const waiting = new Set<(reply: JoinReply) => void>();
+  let active = 0;
+  let timer = setTimeout(expire, ttl);
+  function finish(reply: JoinReply) {
+    if (final) return;
+    final = reply;
+    clearTimeout(timer);
+    if (reply.status === "done" && first) result.resolve(first.peer);
+    else
+      result.reject(
+        new Error(reply.status === "refused" ? reply.reason : "invalid"),
+      );
+    for (const send of waiting) send(reply);
+    waiting.clear();
+  }
+  function expire() {
+    if (final) return;
+    clearTimeout(timer);
+    const remaining = until - d.clock();
+    if (remaining <= 0) finish(refused("expired"));
+    else timer = setTimeout(expire, remaining);
+  }
+  function close() {
+    stop.abort();
+    finish(refused("invalid"));
+  }
+  signal.addEventListener("abort", close, { once: true });
+  if (signal.aborted) close();
+  function confirm(typedCode: string) {
+    expire();
+    if (!first || final) return;
+    const given = Buffer.from(typedCode);
+    finish(
+      given.length === 8 && timingSafeEqual(given, Buffer.from(code(first.t)))
+        ? { status: "done", peer: invite.inviter }
+        : refused("wrong-code"),
+    );
+  }
+  function check(raw: Buffer, b: string, n: Buffer): JoinReply {
+    if (raw.length === 96) {
+      if (!first) return refused("invalid");
+      const h = raw.subarray(0, 32);
+      if (
+        !h.equals(hash(first.t)) ||
+        !verify(
+          null,
+          retryBytes(b, n, h),
+          first.peer.publicKeyPem,
+          raw.subarray(32),
+        )
+      )
+        return refused("invalid");
+      expire();
+    } else {
+      const { body, signature, mac } = readJoinClaim(raw);
+      const t = joinTranscript(b, invite.inviter, n, body);
+      if (
+        !invite.matches(t, mac) ||
+        !verify(
+          null,
+          claimBytes(t),
+          body.publicKeyPem,
+          Buffer.from(signature, "base64url"),
+        )
+      )
+        return refused("invalid");
+      if (first) return refused("used");
+      expire();
+      if (final) return final;
+      const trusted = d.lookup(body);
+      first = { peer: body, t };
+      if (trusted) finish(refused("trusted"));
+      else {
+        until = d.clock() + ttl;
+        expire();
+      }
+    }
+    return final ?? { status: "pending" };
+  }
+  async function serve(link: Link, b: string, n: Buffer) {
+    link.arm(false, limits.callerMs);
+    const raw = await link.read(limit);
+    let reply: JoinReply;
+    try {
+      reply = check(raw, b, n);
+    } catch {
+      reply = refused("invalid");
+    }
+    if (reply.status === "pending") {
+      link.arm(false);
+      await link.send(encode(reply), limit);
+      const next = Promise.withResolvers<JoinReply>();
+      waiting.add(next.resolve);
+      link.over.addEventListener("abort", () => next.reject(invalid), {
+        once: true,
+      });
+      try {
+        link.over.throwIfAborted();
+        reply = final ?? (await next.promise);
+      } finally {
+        waiting.delete(next.resolve);
+      }
+    }
+    await link.reply(encode(reply), limit);
+    await link.close();
+  }
+  async function answer(raw: Duplex) {
+    if (signal.aborted || active >= 16) {
+      raw.destroy();
+      return;
+    }
+    active++;
+    const cancel = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+    try {
+      await session(raw, cancel, 5000, d.identity, (socket, n, b) => {
+        const link = openLink(socket, raw, cancel, limits);
+        void serve(link, b, n).catch(link.fail);
+        return link.done;
+      }).closed;
+    } catch {
+      raw.destroy();
+    } finally {
+      active--;
+    }
+  }
+  return { line, answer, confirm, result: result.promise, close };
+}
+export async function join(d: JoinOptions): Promise<JoinPeer> {
+  let invite: ReturnType<typeof readJoinLine>;
+  try {
+    invite = readJoinLine(d.line);
+  } catch {
+    throw invalid;
+  }
+  const peer = invite.inviter;
+  let first: Buffer | undefined;
+  let until = d.clock() + ttl;
+  const { privateKey } = d.identity;
+  async function exchange(raw: Duplex, signal: AbortSignal) {
+    let channel: { link: Link; n: Buffer } | undefined;
+    const base = await session(
+      raw,
+      signal,
+      5000,
+      undefined,
+      (socket, bytes) => {
+        const link = openLink(socket, raw, signal, limits);
+        link.arm(false);
+        channel = { link, n: bytes.subarray(64) };
+        return link.done;
+      },
+    ).ready;
+    const challenge = randomBytes(32);
+    const proof = await base.prove(challenge, signal);
+    const b = base.binding;
+    const publicKey = createPublicKey(peer.publicKeyPem);
+    const key = { role: peer.role, publicKey };
+    if (
+      !channel ||
+      !Buffer.isBuffer(proof) ||
+      !verify(null, meshTranscript(key, b, challenge), publicKey, proof)
+    )
+      throw invalid;
+    const { link, n } = channel;
+    if (d.lookup(peer)) return refused("trusted");
+    const t = first ?? joinTranscript(b, peer, n, d.own);
+    const h = hash(t);
+    const body = canonicalJoinPeer(d.own);
+    const request = first
+      ? Buffer.concat([h, sign(null, retryBytes(b, n, h), privateKey)])
+      : encode({
+          body,
+          signature: sign(null, claimBytes(t), privateKey).toString(
+            "base64url",
+          ),
+          mac: invite.authenticate(t),
+        });
+    const [, response] = await Promise.all([
+      link.send(request, limit),
+      link.read(limit),
+    ]);
+    const reply = readJoinReply(response);
+    if (reply.status !== "pending") return reply;
+    if (!first) {
+      first = t;
+      until = d.clock() + ttl;
+      d.showCode(code(t));
+    }
+    try {
+      return readJoinReply(await link.read(limit));
+    } catch {
+      return reply;
+    }
+  }
+  while (!d.signal.aborted && d.clock() < until) {
+    let raw: Duplex | undefined;
+    const end = new AbortController();
+    const signal = AbortSignal.any([
+      d.signal,
+      end.signal,
+      AbortSignal.timeout(60000),
+    ]);
+    let reply: JoinReply;
+    try {
+      raw = await d.connect(invite.addresses, invite.port, signal);
+      reply = await exchange(raw, signal);
+    } catch {
+      throw invalid;
+    } finally {
+      end.abort();
+      raw?.destroy();
+    }
+    if (reply.status === "refused") throw new Error(reply.reason);
+    if (reply.status === "done") {
+      if (!first || !encode(reply.peer).equals(encode(peer))) throw invalid;
+      return reply.peer;
+    }
+  }
+  throw new Error(d.signal.aborted ? "invalid" : "expired");
+}
