@@ -1,3 +1,4 @@
+import { invalidStream, restoreStreams } from "./stream-backup.ts";
 import { stampFormat } from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
@@ -159,7 +160,9 @@ function manifestOf(seal: Seal, value: unknown, pin: unknown) {
       isObject(member) &&
         Object.keys(member).length === 3 &&
         typeof member.id === "string" &&
-        /^(directory|snapshot|transcript):(0|[1-9][0-9]*)$/.test(member.id) &&
+        /^(directory|snapshot|transcript|stream):(0|[1-9][0-9]*)$/.test(
+          member.id,
+        ) &&
         isNat(member.bytes) &&
         member.bytes <= PAGE_BYTES &&
         isDigest(member.hash),
@@ -204,13 +207,15 @@ export const hasRetainedV3Restore = (db: SqlDatabase) => {
   const contiguous = (kind: string, entries: typeof directories) =>
     entries.length > 0 &&
     entries.every((row, index) => row.id === `${kind}:${index}`);
-  const ordered = [...directories, ...snapshots, ...transcripts];
+  const streams = arrange("stream");
+  const ordered = [...directories, ...snapshots, ...transcripts, ...streams];
   return (
     rows.length >= MIN_MEMBERS &&
     rows.length <= ROSTER_PAGES &&
     contiguous("directory", directories) &&
     contiguous("snapshot", snapshots) &&
     contiguous("transcript", transcripts) &&
+    (!streams.length || contiguous("stream", streams)) &&
     directories.length <= DIRECTORY_PAGES &&
     (directories.length & (directories.length - 1)) === 0 &&
     directories.length === snapshots.length &&
@@ -354,11 +359,14 @@ export function verifyV3Portable(
         yield body!;
       }
     };
-    let minReader = 2;
+    let minReader = manifest.members.some(({ id }) => id.startsWith("stream:"))
+      ? 5
+      : 2;
     const inspectTranscript = (_body: string, frames: readonly unknown[]) => {
       for (const frame of frames) {
         if (!isObject(frame)) continue;
-        if (frame.operation === "issue.reopen") minReader = 4;
+        if (frame.operation === "issue.reopen")
+          minReader = Math.max(4, minReader);
         if (frame.operation === "issue.dep") minReader = Math.max(3, minReader);
       }
       const member = transcriptMembers[transcripts.length]!;
@@ -509,6 +517,7 @@ export function readPortableObject(
   bytes: Uint8Array,
   maxBytes = PORTABLE_MAX_BYTES,
 ): PortableBackingPages & {
+  readonly streamReader?: PortablePageReader;
   readonly manifest: VerifiedManifest;
   readonly pin: string;
   readonly bytes: number;
@@ -550,6 +559,7 @@ export function readPortableObject(
     decodeRange(0, offset) === prefix + canonicalJson(manifestValue) + middle,
   );
   check(decodeRange(end, raw.length) === suffix + JSON.stringify(pin) + "}");
+  const ranges = new Map<string, [number, number]>();
   const pages = new Map<string, string>();
   const quote = 0x22;
   const backslash = 0x5c;
@@ -595,15 +605,34 @@ export function readPortableObject(
       }
     }
     check(matches(body, member));
-    pages.set(member.id, body);
+    if (member.id.startsWith("stream:"))
+      ranges.set(member.id, [start - 1, marker + 1]);
+    else pages.set(member.id, body);
   }
   check(offset === end);
-  check(pages.size === manifest.members.length);
+  check(pages.size + ranges.size === manifest.members.length);
   return {
     r2Key,
     manifestHash: pin,
     pages,
-    pins: new Map(manifest.members.map(({ id, hash }) => [id, hash])),
+    ...(ranges.size
+      ? {
+          streamReader: {
+            count: () => pages.size + ranges.size,
+            read(id: string) {
+              const range = ranges.get(id);
+              return range
+                ? (parse(decodeRange(...range)) as string)
+                : pages.get(id);
+            },
+          },
+        }
+      : {}),
+    pins: new Map(
+      manifest.members
+        .filter(({ id }) => pages.has(id))
+        .map(({ id, hash }) => [id, hash]),
+    ),
     manifest,
     pin,
     bytes: bytes.length,
@@ -636,7 +665,10 @@ export function restoreV3Object(
       seal,
       portable.manifest,
       admit,
-      () => portable.pages,
+      () => portable.streamReader ?? portable.pages,
+    );
+    restoreStreams(db, portable.manifest.members, (id) =>
+      portable.streamReader?.read(id),
     );
     if (portable.manifest.transcripts.length > transcriptPages)
       throw fail(
@@ -851,7 +883,7 @@ export function restoreV3Page(
   check(
     isNat(page) &&
       typeof id === "string" &&
-      /^(directory|snapshot|transcript):[0-9]+$/.test(id),
+      /^(directory|snapshot|transcript|stream):[0-9]+$/.test(id),
   );
   check(Object.keys(input).length === (page === 0 ? 4 : 3));
   const request = digestBytes(text);
@@ -864,9 +896,20 @@ export function restoreV3Page(
       !legacy && (restored || !hasPriorV3RestoreState(db)),
       "RESTORE_TARGET_NOT_EMPTY",
     );
-    const table = restored ? PAGES : STAGE;
+    const table =
+      restored && db.get(TABLE_PROBE, ["stream_home"])
+        ? `(SELECT id,body FROM ${PAGES} UNION ALL SELECT id,body FROM ${STAGE} WHERE id LIKE 'stream:%')`
+        : restored
+          ? PAGES
+          : STAGE;
     const hasStage = hasV3Restore(db);
-    if (!restored && hasStage && page > 1 && !isGroupAnchor(page)) {
+    if (
+      !id.startsWith("stream:") &&
+      !restored &&
+      hasStage &&
+      page > 1 &&
+      !isGroupAnchor(page)
+    ) {
       const member = fastRestoreMember(db, seal, project, page, id, pin);
       if (member !== undefined) {
         check(matches(body, member));
@@ -893,6 +936,8 @@ export function restoreV3Page(
     const prior = staged.find((row) => row.id === id);
     if (restored) check(staged.length === manifest.members.length);
     check(prior || (!restored && page === staged.length));
+    if (id.startsWith("stream:") && !matches(body, manifest.members[page]!))
+      throw (eligible = invalidStream());
     check(matches(body, manifest.members[page]!));
     const verified = page === manifest.members.length - 1;
     const finish = () => {
@@ -909,6 +954,7 @@ export function restoreV3Page(
           restored ? undefined : (error) => (eligible = error),
         );
         if (!restored) {
+          restoreStreams(db, manifest.members, (id) => reader.read(id));
           if (minReader > 2) stampFormat(db, minReader);
           if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(
@@ -940,7 +986,7 @@ export function restoreV3Page(
             throw error;
           }
           releaseV3ImageMemory(image);
-          db.run(`UPDATE ${STAGE} SET body=''`);
+          db.run(`UPDATE ${STAGE} SET body='' WHERE id NOT LIKE 'stream:%'`);
         }
         releaseV3ImageMemory(image);
       }
