@@ -36,6 +36,17 @@ one shown on the new device: the requester picks every other label.
 commands work while the server runs. Agents can't use them over MCP, and
 approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
 
+## Live claims
+
+A project can have 64 live claims across all machines. At the limit, release
+finished claims with `forge issue release <id>` and retry. Expired and
+released claims do not count.
+
+Before going back to build `d2e2406bf`, release finished claims until at most
+16 are live and make a fresh backup. That build can open ordinary claim
+history and release claims, but it refuses portable restore above 16 and
+cannot replay a restore that activated more than 16 live claims.
+
 ## Backup and restore
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
