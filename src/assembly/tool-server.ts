@@ -1,0 +1,267 @@
+import { Buffer } from "node:buffer";
+import {
+  createProcessPort,
+  ProcessSpawnError,
+} from "../adapters/process/index.ts";
+import { escapeDisplayText } from "../contract/display-text.ts";
+import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
+import { ForgeFailure } from "../contract/failure.ts";
+import {
+  DEFAULT_PARSE_LIMITS,
+  parseUntrustedJson,
+} from "../contract/untrusted.ts";
+import { classify } from "../core/classify/index.ts";
+import { hello, MCP_VERSIONS } from "../core/runtime/mcp-hello.ts";
+import type { ProcessInput } from "../ports/process.ts";
+
+type Fields = Readonly<Record<string, unknown>>;
+export type ServerTool = Fields & {
+  readonly name: string;
+  readonly inputSchema: Fields;
+};
+export interface ToolServer {
+  readonly tools: readonly ServerTool[];
+  call(name: string, args: Fields, signal: AbortSignal): Promise<Fields>;
+  readonly closed: Promise<void>;
+  close(): Promise<void>;
+}
+
+const maxBytes = 2 ** 21;
+const bounds = {
+  ...DEFAULT_PARSE_LIMITS,
+  maxBytes,
+  maxStringLength: maxBytes,
+  maxNodes: maxBytes,
+};
+const object = (v: unknown): v is Fields =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const port = createProcessPort({
+  supervision: {
+    cleanupTimeoutMs: 4000,
+    pollIntervalMs: 25,
+    drainTimeoutMs: 250,
+    maxConcurrent: 1,
+  },
+});
+
+export async function open(
+  program: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+  signal: AbortSignal,
+): Promise<ToolServer> {
+  const failure = (message: string, code = "BLOCK_EXECUTION_FAILED") =>
+    new ForgeFailure({
+      code,
+      message: program.split(/[\\/]/).pop() + " " + message,
+      retry: "never",
+    });
+  const executable = port.resolve(program, env);
+  if (executable.kind !== "resolved")
+    throw failure("is unavailable", "UNAVAILABLE");
+  const stop = new AbortController();
+  const lifetime = AbortSignal.any([signal, stop.signal]);
+  const pending = new Map<
+    number,
+    { name: string; finish(value: Fields | ForgeFailure): void }
+  >();
+  let stdin: ProcessInput;
+  let id = 0;
+  let tail = "";
+  let reason: ForgeFailure | undefined;
+  const send = (message: Fields) =>
+    stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  function end(error: ForgeFailure) {
+    reason ??= error;
+    for (const entry of pending.values()) entry.finish(reason);
+    stop.abort();
+  }
+  function request(
+    method: string,
+    params: Fields,
+    cancel: AbortSignal,
+    name = method,
+  ): Promise<Fields> {
+    return new Promise((resolve, reject) => {
+      const cancelled = () =>
+        failure(name + " cancelled", "INVOCATION_CANCELLED");
+      if (reason || lifetime.aborted || cancel.aborted)
+        return reject(reason ?? cancelled());
+      if (pending.size >= 8)
+        return reject(
+          failure(name + " refused: 8 calls already running", "LIMIT_EXCEEDED"),
+        );
+      const key = ++id;
+      function abort() {
+        finish(cancelled());
+        try {
+          send({
+            method: "notifications/cancelled",
+            params: { requestId: key },
+          });
+        } catch {
+          end(failure("input closed"));
+        }
+      }
+      function finish(value: Fields | ForgeFailure) {
+        pending.delete(key);
+        cancel.removeEventListener("abort", abort);
+        if (value instanceof ForgeFailure) reject(value);
+        else resolve(value);
+      }
+      pending.set(key, { name, finish });
+      cancel.addEventListener("abort", abort, { once: true });
+      try {
+        send({ id: key, method, params });
+      } catch {
+        finish(failure(name + " could not be sent"));
+      }
+    });
+  }
+  const invalid = () =>
+    failure("sent an invalid MCP message", "OUTPUT_INVALID");
+  function receive(line: Uint8Array) {
+    const parsed = parseUntrustedJson(line, bounds);
+    if (!parsed.ok || !object(parsed.value) || parsed.value.jsonrpc !== "2.0")
+      throw invalid();
+    const { id, method, error, result } = parsed.value;
+    if (typeof method === "string") {
+      if (id !== undefined) {
+        if (typeof id !== "string" && typeof id !== "number") throw invalid();
+        send({ id, error: { code: -32601, message: "Method not found" } });
+      }
+      return;
+    }
+    if (typeof id !== "number") throw invalid();
+    const entry = pending.get(id);
+    if (!entry) return;
+    if (error !== undefined)
+      return entry.finish(failure(entry.name + " failed"));
+    if (!object(result)) return entry.finish(invalid());
+    if (ready && Buffer.byteLength(JSON.stringify(result)) > 256 * 1024)
+      return entry.finish(
+        failure(
+          entry.name + " did run but its result exceeds 256 KiB",
+          "LIMIT_EXCEEDED",
+        ),
+      );
+    entry.finish(result);
+  }
+  const line = Buffer.alloc(maxBytes);
+  let size = 0;
+  function push(stream: "stdout" | "stderr", chunk: Uint8Array) {
+    if (lifetime.aborted) return;
+    if (stream === "stderr") {
+      tail = (tail + Buffer.from(chunk).toString()).slice(-1024);
+      return;
+    }
+    try {
+      for (let start = 0; start < chunk.length;) {
+        const newline = chunk.indexOf(10, start);
+        const part = chunk.subarray(
+          start,
+          newline < 0 ? chunk.length : newline,
+        );
+        if (size + part.length > maxBytes)
+          return end(failure("message exceeds 2 MiB", "LIMIT_EXCEEDED"));
+        line.set(part, size);
+        size += part.length;
+        if (newline < 0) break;
+        receive(line.subarray(0, size));
+        size = 0;
+        start = newline + 1;
+      }
+    } catch {
+      end(invalid());
+    }
+  }
+  let ready = false;
+  const started = Promise.withResolvers<Fields>();
+  const closed = port
+    .run(executable, args, {
+      cwd: ".",
+      env,
+      toolServer: true,
+      timeoutMs: 2147483647,
+      maxOutputBytes: 0,
+      signal: lifetime,
+      observer: { push },
+      converse(input) {
+        stdin = input;
+        started.resolve(request("initialize", hello, lifetime));
+      },
+    })
+    .then(
+      () => undefined,
+      (cause: unknown) => {
+        if (
+          cause instanceof ProcessSpawnError &&
+          cause.code === "PROCESS_LIMIT_EXCEEDED"
+        )
+          reason = failure("tool server slot is occupied", cause.code);
+      },
+    )
+    .then(() => {
+      const error =
+        reason ??
+        failure(
+          "ended. " +
+            escapeDisplayText(
+              redactDiagnosticPaths(classify(tail).rendered),
+              "fragment",
+            ),
+        );
+      end(error);
+      started.reject(error);
+    });
+  function close() {
+    end(failure("closed"));
+    return closed;
+  }
+  try {
+    const { protocolVersion } = await started.promise;
+    if (
+      typeof protocolVersion !== "string" ||
+      !MCP_VERSIONS.includes(protocolVersion)
+    )
+      throw invalid();
+    send({ method: "notifications/initialized" });
+    const tools: ServerTool[] = [];
+    const cursors = new Set<string>();
+    let cursor: unknown;
+    do {
+      const page = await request(
+        "tools/list",
+        cursor ? { cursor } : {},
+        lifetime,
+      );
+      if (!Array.isArray(page.tools)) throw invalid();
+      for (const tool of page.tools as unknown[]) {
+        if (
+          !object(tool) ||
+          typeof tool.name !== "string" ||
+          !object(tool.inputSchema)
+        )
+          throw invalid();
+        tools.push({ ...tool, name: tool.name, inputSchema: tool.inputSchema });
+      }
+      cursor = page.nextCursor;
+      if (cursor !== undefined && typeof cursor !== "string") throw invalid();
+      if (cursor) {
+        if (cursors.has(cursor) || cursors.size >= 128) throw invalid();
+        cursors.add(cursor);
+      }
+    } while (cursor);
+    ready = true;
+    return {
+      tools,
+      closed,
+      close,
+      call: (name, args, signal) =>
+        request("tools/call", { name, arguments: args }, signal, name),
+    };
+  } catch (error) {
+    await close();
+    throw error instanceof ForgeFailure ? error : invalid();
+  }
+}

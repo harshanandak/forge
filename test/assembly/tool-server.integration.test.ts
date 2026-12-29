@@ -1,0 +1,112 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { basename, join } from "node:path";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { open, type ToolServer } from "../../src/assembly/tool-server.ts";
+import { waitUntilGone } from "../node-fixtures/process/liveness.ts";
+
+setDefaultTimeout(20000);
+const program = Bun.which("node")!;
+const env = { SystemRoot: process.env.SystemRoot ?? "" };
+const start = () =>
+  open(
+    program,
+    [join(import.meta.dirname, "tool-server.fixture.ts")],
+    env,
+    AbortSignal.timeout(15000),
+  );
+async function usingServer(
+  run: (
+    call: (
+      name: string,
+      signal?: AbortSignal,
+    ) => Promise<Readonly<Record<string, unknown>>>,
+    server: ToolServer,
+  ) => Promise<void>,
+) {
+  const server = await start();
+  try {
+    await run(
+      (name, signal = AbortSignal.timeout(10000)) =>
+        server.call(name, {}, signal),
+      server,
+    );
+  } finally {
+    await server.close();
+  }
+}
+test("paged tools keep state through a thousand notifications and a server request", () =>
+  usingServer(async (call, server) => {
+    expect(server.tools.map((tool) => tool.name)).toEqual(["count", "hold"]);
+    expect((await call("count")).count).toBe(1);
+    expect(await call("noise")).toEqual({ done: true });
+    expect(await call("request")).toEqual({ answered: true });
+    expect((await call("count")).count).toBe(2);
+  }));
+test("reverse replies and an oversized result stay isolated by id", () =>
+  usingServer(async (call) => {
+    expect(await Promise.all([call("hold"), call("release")])).toEqual([
+      { first: true },
+      { second: true },
+    ]);
+    const first = call("hold");
+    await expect(call("large")).rejects.toThrow("did run");
+    expect(await first).toEqual({ first: true });
+    expect((await call("count")).count).toBe(1);
+  }));
+test("cancel frees capacity, sends cancellation and ignores late replies", () =>
+  usingServer(async (call) => {
+    const control = new AbortController();
+    const waiting = Array.from({ length: 8 }, () =>
+      call("hold", control.signal),
+    );
+    const settled = Promise.allSettled(waiting);
+    await expect(call("ninth")).rejects.toThrow("ninth refused");
+    control.abort();
+    for (const result of await settled) expect(result.status).toBe("rejected");
+    expect((await call("count")).cancellations).toBe(8);
+    await expect(call("hold", AbortSignal.timeout(100))).rejects.toThrow(
+      "cancelled",
+    );
+    expect((await call("count")).cancellations).toBe(9);
+  }));
+for (const name of ["crash", "overflow"])
+  test(name + " fails all requests and closes", () =>
+    usingServer(async (call, server) => {
+      const results = await Promise.allSettled([call("hold"), call(name)]);
+      for (const result of results) {
+        expect(result.status).toBe("rejected");
+        if (result.status === "rejected") {
+          expect(String(result.reason)).toContain(basename(program));
+          expect(String(result.reason)).toContain(
+            name === "overflow" ? "2 MiB" : "fixture stopped",
+          );
+        }
+      }
+      await server.closed;
+    }),
+  );
+test("one server leaves command and tunnel slots free and close reaps it", () =>
+  usingServer(async (call, server) => {
+    const { pid } = await call("count");
+    await expect(start()).rejects.toThrow("PROCESS_LIMIT_EXCEEDED");
+    const port = createProcessPort({
+      supervision: {
+        cleanupTimeoutMs: 4000,
+        pollIntervalMs: 25,
+        drainTimeoutMs: 250,
+        maxConcurrent: 1,
+      },
+    });
+    const run = (tunnel: boolean) =>
+      port.run({ kind: "resolved", path: program }, ["-e", ""], {
+        cwd: ".",
+        env,
+        maxOutputBytes: 0,
+        timeoutMs: 5000,
+        tunnel,
+      });
+    const results = await Promise.all([run(true), run(false)]);
+    expect(results.map((result) => result.exitCode)).toEqual([0, 0]);
+    await server.close();
+    expect(await waitUntilGone([Number(pid)])).toBe(true);
+  }));
