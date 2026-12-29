@@ -43,7 +43,11 @@ import {
   resolveProjectCredential,
   resolveStoredCredential,
 } from "./cloud-credential.ts";
-import type { CredentialKey, CredentialStore } from "./cloud-profile.ts";
+import type {
+  CredentialKey,
+  CredentialStore,
+  DeviceCredential,
+} from "./cloud-profile.ts";
 import type * as State from "../ports/state-protocol.ts";
 
 export interface CloudLeaseOptions {
@@ -150,14 +154,37 @@ function cloudExchange(
 ) {
   const { key, credentials, now, http, signal } = options;
 
+  async function pendingFor(entry: DeviceCredential) {
+    const ref = entry.renewal?.pending ?? credentials.pending?.(key);
+    return ref
+      ? resolveStoredCredential(
+          { ...entry, token: ref },
+          credentials.handles,
+        ).catch(() => undefined)
+      : undefined;
+  }
+
   /** The stored credential for the exact key, and only when the transport is bound to that key. */
-  async function stored() {
+  async function stored(forRead = false) {
     if (http.origin !== key.origin || http.project !== key.project)
       throw failure(
         "INPUT_INVALID",
         "The cloud transport is bound to a different origin or project than the credential key.",
       );
-    return resolveCredential(credentials, key, now());
+    try {
+      return await resolveCredential(credentials, key, now());
+    } catch (error) {
+      if (
+        forRead &&
+        error instanceof ForgeFailure &&
+        error.error.code === "AUTH_EXPIRED"
+      ) {
+        const saved = credentials.lookup(key, -Infinity);
+        const next = saved && (await pendingFor(saved));
+        if (next) return next;
+      }
+      throw error;
+    }
   }
 
   /** One request. Whatever the transport throws is rebuilt: only a cancellation keeps its code, never its text. */
@@ -269,17 +296,12 @@ function cloudExchange(
   ) {
     const answer = await send(credential.token);
     if (answer.code !== "AUTH_INVALID") return answer;
-    const current = await stored();
+    const current = await stored(true);
     if (current.id !== credential.id || current.device !== credential.device)
       return answer;
     let next = current.token;
     if (next === credential.token) {
-      const pending = current.renewal?.pending ?? credentials.pending?.(key);
-      if (!pending) return answer;
-      const resolved = await resolveStoredCredential(
-        { ...current, token: pending },
-        credentials.handles,
-      ).catch(() => undefined);
+      const resolved = await pendingFor(current);
       if (!resolved || resolved.token === credential.token) return answer;
       next = resolved.token;
     }
@@ -311,9 +333,9 @@ export function createCloudLeaseClient(
 
   return {
     async command(call, validate) {
-      const credential = { ...(await stored()) };
-      const { device } = credential;
       const unknownRetry = unknownCloudRetry(call.op);
+      const credential = { ...(await stored(unknownRetry === "safe")) };
+      const { device } = credential;
       const wire = {
         requestId: call.requestId,
         op: call.op,
@@ -390,7 +412,7 @@ export function createCloudLeaseClient(
     renew: (input) => write("renew", input),
     release: (input) => write("release", input),
     async holder(subject) {
-      const credential = { ...(await stored()) };
+      const credential = { ...(await stored(true)) };
       const { lease } = await exchange(
         () =>
           retryRead(credential, (t) => http.leaseHolder(t, subject, signal)),
@@ -436,7 +458,7 @@ export function createCloudRecordClient(
     });
   return {
     async read(call) {
-      const credential = { ...(await stored()) };
+      const credential = { ...(await stored(true)) };
       const { device } = credential;
       const body = { ...call, context: contextFor(call.context, device) };
       const { result } = await exchange(

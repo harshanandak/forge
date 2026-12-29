@@ -1491,3 +1491,76 @@ for (const scenario of ["no pending", "unknown pending", "unreadable handle"]) {
     },
   );
 }
+
+for (const mode of ["file", "handles"]) {
+  for (const accepted of [true, false]) {
+    test(
+      "read after old expiry uses pending token directly (" +
+        (accepted ? "accepted" : "refused") +
+        ") in " +
+        mode,
+      async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          f.state.fault = accepted ? "lost" : "before send";
+          await f.resolve();
+          f.state.fault = "";
+          const beforeCreds = f.files.read(CREDENTIAL_FILE);
+          const beforeRenewals = f.files.read("renewals.json");
+          let writes = 0;
+          const write = f.files.write.bind(f.files);
+          f.files.write = (name, text) => {
+            writes++;
+            write(name, text);
+          };
+          const sent: string[] = [];
+          const http = createCloudHttp({
+            ...f.initial,
+            fetch: (_url, init) => {
+              const token = init.headers.authorization!.slice(7);
+              sent.push(token);
+              return Promise.resolve(
+                accepted && hash(token) === f.state.live ? success() : denied(),
+              );
+            },
+          });
+          const expired = start + 4 * DAY;
+          const client = createCloudLeaseClient({
+            credentials: f.store(false),
+            key: f.initial,
+            now: () => expired,
+            http,
+          });
+          const call = client.command(
+            {
+              op: "issue.list",
+              input: {},
+              requestId: randomUUID(),
+              context: {
+                actor: { kind: "human", id: "test" },
+                device: { id: f.initial.device },
+              },
+            },
+            () => true,
+          );
+          if (accepted) {
+            await expect(call).resolves.toEqual({ items: [] });
+            expect(hash(sent[0]!)).toBe(f.state.live);
+          } else {
+            await expect(call).rejects.toMatchObject({
+              error: { code: "AUTH_INVALID" },
+            });
+          }
+          expect(sent).toHaveLength(1);
+          expect(writes).toBe(0);
+          expect(f.files.read(CREDENTIAL_FILE)).toBe(beforeCreds);
+          expect(f.files.read("renewals.json")).toBe(beforeRenewals);
+        } finally {
+          f.close();
+        }
+      },
+    );
+  }
+}
