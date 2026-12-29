@@ -200,3 +200,82 @@ test("local CLI contracts return the pair and explain its loss on a move", async
     await h.close();
   }
 });
+
+test("saving an expired fact again replaces it instead of returning exists", async () => {
+  const past = "2020-01-01T00:00:00Z";
+  const future = "2099-01-01T00:00:00Z";
+  const otherFuture = "2098-01-01T00:00:00Z";
+  const { call, add, search } = fixture();
+  const expired = await add(first, { validTo: past });
+  expect((await search()).hits).toHaveLength(0);
+  const renewed = await add(first, { validTo: future });
+  expect(renewed.status).toBe("added");
+  expect(renewed.id).not.toBe(expired.id);
+  expect(renewed).toMatchObject({
+    note: { replaces: [expired.id], validTo: future },
+  });
+  expect(await call("memory.show", { id: renewed.id })).toMatchObject({
+    note: { ...pair, replaces: [expired.id], validTo: future },
+  });
+  expect(await call("memory.show", { id: expired.id })).toMatchObject({
+    note: { replacedBy: [renewed.id] },
+  });
+  expect((await search()).hits.map((hit) => hit.id)).toEqual([renewed.id]);
+  expect(await add(first, { validTo: otherFuture })).toEqual({
+    status: "exists",
+    id: renewed.id,
+  });
+  expect(await call("memory.show", { id: renewed.id })).toMatchObject({
+    note: { validTo: future },
+  });
+  const secondExpired = await add(second, { validTo: past });
+  const openEnded = await add(second);
+  expect(openEnded.status).toBe("added");
+  expect(openEnded.id).not.toBe(secondExpired.id);
+  expect(openEnded).toMatchObject({
+    note: { replaces: [secondExpired.id] },
+  });
+  expect(openEnded).not.toHaveProperty("note.validTo");
+  expect(await call("memory.show", { id: openEnded.id })).toMatchObject({
+    note: { ...pair, replaces: [secondExpired.id] },
+  });
+  expect((await search()).hits.map((hit) => hit.id)).toEqual([openEnded.id]);
+});
+
+test("two writers saving an expired fact at once leave exactly one current note", async () => {
+  const past = "2020-01-01T00:00:00Z";
+  const future = "2099-01-01T00:00:00Z";
+  const base = fixture();
+  const expired = await base.add(first, { validTo: past });
+  const winner = fixture();
+  for (const row of base.state.list())
+    winner.state.put(row.key, row.value, { expectRevision: 0 });
+  const won = await winner.add(first, { validTo: future });
+  const state = memoryState();
+  for (const row of base.state.list())
+    state.put(row.key, row.value, { expectRevision: 0 });
+  const realPutMany = state.putMany.bind(state);
+  let raced = false;
+  state.putMany = (entries, options) => {
+    if (!raced) {
+      raced = true;
+      for (const row of winner.state.list()) {
+        const current = state.get(row.key);
+        if (current?.revision === row.revision) continue;
+        state.put(row.key, row.value, {
+          expectRevision: current?.revision ?? 0,
+        });
+      }
+    }
+    return realPutMany(entries, options);
+  };
+  const { add, search } = fixture(state);
+  const lost = await add(first, { validTo: future });
+  expect(won.status).toBe("added");
+  expect(won).toMatchObject({ note: { replaces: [expired.id] } });
+  expect(lost).toEqual({ status: "exists", id: won.id });
+  expect(state.counts.putMany).toBe(1);
+  expect(state.list("fact/")).toHaveLength(1);
+  expect(state.list("note/")).toHaveLength(2);
+  expect((await search()).hits.map((hit) => hit.id)).toEqual([won.id]);
+});

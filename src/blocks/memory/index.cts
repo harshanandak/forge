@@ -3101,7 +3101,7 @@ module.exports = {
           old.scope === value.scope
         ) {
           previous = idIn(target, current.number);
-          if (old.text === value.text)
+          if (old.text === value.text && !isExpired(old, Date.parse(at)))
             return { status: "exists" as const, id: previous };
           if (current.number >= number)
             fail("REVISION_CONFLICT", "The fact changed during this save.");
