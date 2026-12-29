@@ -1571,6 +1571,18 @@ async function gate(
             ]),
           );
         const owner = githubLogin(pr.headRepositoryOwner);
+        const timestamp = (value: unknown) => {
+          if (
+            typeof value !== "string" ||
+            !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) ||
+            new Date(value).toISOString() !== value.slice(0, -1) + ".000Z"
+          )
+            invalid();
+          return value;
+        };
+        let created = "",
+          lastClosed = "",
+          headRepo = "";
         const history = async (
           path: string,
           size: number,
@@ -1604,7 +1616,7 @@ async function gate(
             !pr.baseRefName.trim()
           )
             invalid();
-          let found = false;
+          const numbers = new Set<number>();
           await history(
             `pulls?state=all&head=${encodeURIComponent(owner + ":" + pr.headRefName)}`,
             10,
@@ -1613,27 +1625,40 @@ async function gate(
                 (row.state !== "open" && row.state !== "closed") ||
                 !integer(row.number) ||
                 row.number < 1 ||
+                numbers.has(row.number) ||
                 !isRecord(row.head) ||
                 row.head.ref !== pr.headRefName ||
                 typeof row.head.sha !== "string" ||
                 !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.head.sha)
               )
                 invalid();
+              numbers.add(row.number);
+              const closed =
+                row.state === "closed" ? timestamp(row.closed_at) : null;
+              if (closed !== row.closed_at) invalid();
               if (row.number === input.pr) {
-                if (found || row.head.sha !== head || row.state !== "open")
+                if (
+                  closed ||
+                  row.head.sha !== head ||
+                  !isRecord(row.head.repo) ||
+                  typeof row.head.repo.full_name !== "string" ||
+                  !row.head.repo.full_name.toLowerCase().startsWith(owner + "/")
+                )
                   invalid();
-                found = true;
-              } else if (row.head.sha === head)
+                headRepo = row.head.repo.full_name;
+                created = timestamp(row.created_at);
+              } else if (!closed)
                 refuse(
                   "GITHUB_HEAD_SHARED",
-                  "Another pull request shares this head; a local PASS is required",
+                  "Another pull request is open on this branch; a local PASS is required",
                 );
+              else if (closed > lastClosed) lastClosed = closed;
             },
           );
-          if (!found) invalid();
+          if (!created) invalid();
           await history(`issues/${input.pr}/events`, 100, (row) => {
             if (typeof row.event !== "string" || !row.event.trim()) invalid();
-            if (row.event === "base_ref_changed")
+            if (/base_ref|base_change/.test(row.event))
               refuse(
                 "GITHUB_BASE_CHANGED",
                 "Retargeted pull requests require a local PASS",
@@ -1668,6 +1693,8 @@ async function gate(
                 run.id !== job.run_id ||
                 run.head_sha !== head ||
                 run.head_branch !== pr.headRefName ||
+                !isRecord(run.head_repository) ||
+                run.head_repository.full_name !== headRepo ||
                 run.status !== "completed" ||
                 run.path !== github.workflow ||
                 run.event !== "pull_request" ||
@@ -1680,6 +1707,12 @@ async function gate(
                 run.pull_requests[0].number !== input.pr
               )
                 invalid();
+              const at = timestamp(run.created_at);
+              if (at < created || at <= lastClosed)
+                refuse(
+                  "GITHUB_HEAD_SHARED",
+                  "Cannot establish exclusive use of this branch at run creation; a local PASS is required",
+                );
               return {
                 id,
                 url: `https://${repository[1]}/${fullName}/actions/runs/${run.id}`,
@@ -1688,8 +1721,10 @@ async function gate(
           );
           const job = jobs.sort((a, b) => b.id - a.id)[0];
           if (!job) invalid();
-          receipt = `github-actions:check-run:${job.id}:${head}:success`;
-          runUrl = job.url;
+          if (!reasons.length) {
+            receipt = `github-actions:check-run:${job.id}:${head}:success`;
+            runUrl = job.url;
+          }
         }
       }
     }

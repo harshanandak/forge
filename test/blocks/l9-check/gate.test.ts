@@ -85,11 +85,16 @@ const config: CheckConfig = {
 const pullPage =
   "repos/org/repo/pulls?state=all&head=org%3Afeat%2Fx&per_page=10&page=";
 const eventPage = "repos/org/repo/issues/7/events?per_page=100&page=";
+const before = "2026-01-01T00:00:00Z";
+const at = "2026-01-01T00:00:01Z";
+const after = "2026-01-01T00:00:02Z";
 const currentPull = {
+  created_at: before,
+  closed_at: null,
   id: 7,
   number: 7,
   state: "open",
-  head: { ref: "feat/x", sha: head },
+  head: { ref: "feat/x", sha: head, repo: { full_name: "org/repo" } },
 };
 function fixture(
   headRefName: unknown = "feat/x",
@@ -97,6 +102,7 @@ function fixture(
     mergeable?: string;
     laterMergeable?: string;
     laterName?: string;
+    laterBranch?: string;
     strict?: unknown;
     laterStrict?: boolean;
     rules?: unknown;
@@ -122,6 +128,8 @@ function fixture(
       "runs/42",
       {
         id: 42,
+        created_at: at,
+        head_repository: currentPull.head.repo,
         head_branch: "feat/x",
         status: "completed",
         head_sha: head,
@@ -231,7 +239,8 @@ function fixture(
           headHistory.push(views === 0 ? head : laterHead);
           stdout = JSON.stringify({
             headRefOid: ++views === 1 ? head : laterHead,
-            headRefName,
+            headRefName:
+              views === 1 ? headRefName : (policy.laterBranch ?? headRefName),
             headRepositoryOwner: { login: "org" },
             baseRefOid: views === 1 ? base : laterBase,
             baseRefName: views === 1 ? "main" : (policy.laterName ?? "main"),
@@ -1331,6 +1340,9 @@ for (const [path, patch] of [
   ["jobs/1", { head_sha: base }],
   ["jobs/1", { conclusion: "skipped" }],
   ["runs/42", { id: 43 }],
+  ["runs/42", { head_repository: { full_name: "org/fork" } }],
+  ["runs/42", { created_at: "2026-02-29T00:00:00Z" }],
+  ["runs/42", { created_at: "2026-01-01T00:00:01+00:00" }],
   ["runs/42", { head_branch: "other" }],
   ["runs/42", { status: "in_progress" }],
   ["runs/42", { head_sha: base }],
@@ -1457,30 +1469,135 @@ test("pr.merge carries the Actions receipt and link through readback", async () 
   });
 }, 1000);
 
-for (const state of ["open", "closed"]) {
-  test(`Actions refuses another ${state} PR with the same head`, async () => {
+const otherPull = {
+  ...currentPull,
+  id: 8,
+  number: 8,
+  state: "closed",
+  closed_at: before,
+};
+for (const closed_at of [null, at, after]) {
+  test(`Actions refuses a competing PR closed at ${closed_at} or still open`, async () => {
     const f = fixture();
     f.history.set(pullPage + "1", [
       currentPull,
-      { ...currentPull, id: 8, number: 8, state },
+      {
+        ...otherPull,
+        closed_at,
+        state: closed_at ? "closed" : "open",
+        head: { ...currentPull.head, sha: base },
+      },
     ]);
     await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
   }, 1000);
 }
+test("Actions accepts a reused branch after an older merge even at the same SHA", async () => {
+  const f = fixture();
+  f.history.set(pullPage + "1", [
+    { ...currentPull, created_at: at },
+    { ...otherPull, merged_at: before },
+  ]);
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    ...hostedResult,
+  });
+}, 1000);
+for (const rerun of [false, true]) {
+  test(`Actions refuses a run predating this PR (rerun ${rerun})`, async () => {
+    const f = fixture();
+    f.history.set(pullPage + "1", [{ ...currentPull, created_at: after }]);
+    if (rerun)
+      Object.assign(f.actions.get("runs/42") as object, {
+        run_started_at: after,
+      });
+    await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
+  }, 1000);
+}
+test("Actions refuses a rerun after the old PR moved to another SHA and closed and the branch returned to the run SHA for main", async () => {
+  const f = fixture();
+  f.history.set(pullPage + "1", [
+    { ...currentPull, created_at: after },
+    {
+      ...otherPull,
+      base: { ref: "other" },
+      head: { ...currentPull.head, sha: base },
+      closed_at: after,
+    },
+  ]);
+  Object.assign(f.actions.get("runs/42") as object, {
+    run_started_at: "2026-01-02T00:00:00Z",
+  });
+  await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
+}, 1000);
+for (const [policy, reason] of [
+  [{ laterName: "other" }, "BASE_MOVED"],
+  [{ laterBranch: "other" }, "HEAD_MOVED"],
+] as const) {
+  test(`Actions rereads branch names for ${reason}`, async () => {
+    await refuses(fixture("feat/x", policy), reason, hostedConfig);
+  }, 1000);
+}
+test("Actions refuses automatic retargeting", async () => {
+  const f = fixture();
+  f.history.set(eventPage + "1", [
+    { id: 1, event: "automatic_base_change_succeeded" },
+  ]);
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+}, 1000);
+test("Actions refuses ten full event pages even if the next is empty", async () => {
+  const f = fixture();
+  for (let page = 1; page <= 10; page++)
+    f.history.set(
+      eventPage + page,
+      Array.from({ length: 100 }, (_, i) => ({
+        id: page * 100 + i,
+        event: "labeled",
+      })),
+    );
+  f.history.set(eventPage + "11", []);
+  await refuses(f, "GITHUB_HISTORY_INVALID", hostedConfig);
+  expect(f.calls.some((args) => args[1] === eventPage + "10")).toBe(true);
+}, 1000);
+test("Actions checks the original creation time of every required run", async () => {
+  const f = fixture();
+  f.alter({
+    checks: [
+      { name: "CI Gate", state: "SUCCESS" },
+      { name: "other", state: "SUCCESS" },
+    ],
+  });
+  f.actions.set("jobs/2", {
+    ...(f.actions.get("jobs/1") as object),
+    id: 2,
+    name: "other",
+    run_id: 43,
+  });
+  f.actions.set("runs/43", {
+    ...(f.actions.get("runs/42") as object),
+    id: 43,
+    created_at: after,
+  });
+  const cfg = {
+    ...config,
+    gate: { ...hostedConfig.gate, requiredChecks: ["CI Gate", "other"] },
+  };
+  f.history.set(pullPage + "1", [currentPull, { ...otherPull, closed_at: at }]);
+  await refuses(f, "GITHUB_HEAD_SHARED", cfg);
+  Object.assign(f.actions.get("runs/42") as object, { created_at: after });
+  expect(await f.gate(cfg)).toMatchObject({ verdict: "PASS" });
+}, 1000);
 test("Actions checks closed PRs on the second page", async () => {
   const f = fixture();
   f.history.set(pullPage + "1", [
     currentPull,
     ...Array.from({ length: 9 }, (_, i) => ({
-      ...currentPull,
+      ...otherPull,
       id: i + 10,
       number: i + 10,
       head: { ref: "feat/x", sha: base },
     })),
   ]);
-  f.history.set(pullPage + "2", [
-    { ...currentPull, id: 8, number: 8, state: "closed" },
-  ]);
+  f.history.set(pullPage + "2", [{ ...otherPull, closed_at: at }]);
   await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
 }, 1000);
 test("Actions refuses a base change on the second event page", async () => {
@@ -1494,6 +1611,45 @@ test("Actions refuses a base change on the second event page", async () => {
 }, 1000);
 for (const [name, path, rows] of [
   ["missing current PR", pullPage, []],
+  [
+    "duplicate event",
+    eventPage,
+    [
+      { id: 1, event: "labeled" },
+      { id: 1, event: "labeled" },
+    ],
+  ],
+  [
+    "duplicate PR number",
+    pullPage,
+    [currentPull, otherPull, { ...otherPull, id: 9 }],
+  ],
+  [
+    "closed current PR",
+    pullPage,
+    [{ ...currentPull, state: "closed", closed_at: after }],
+  ],
+  [
+    "wrong current SHA",
+    pullPage,
+    [{ ...currentPull, head: { ...currentPull.head, sha: base } }],
+  ],
+  ["open with closure", pullPage, [{ ...currentPull, closed_at: before }]],
+  [
+    "closed without closure",
+    pullPage,
+    [currentPull, { ...otherPull, closed_at: null }],
+  ],
+  [
+    "invalid closure",
+    pullPage,
+    [currentPull, { ...otherPull, closed_at: "2025-02-29T00:00:00Z" }],
+  ],
+  [
+    "invalid creation",
+    pullPage,
+    [{ ...currentPull, created_at: "2025-12-01" }],
+  ],
   [
     "malformed head",
     pullPage,
