@@ -33,7 +33,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (method === "initialize")
-    reply(id, { protocolVersion: params.protocolVersion });
+    reply(id, {
+      protocolVersion: params.protocolVersion,
+      serverInfo: { name: mode },
+    });
   else if (method === "notifications/initialized") initialized = true;
   else if (method === "tools/list" && initialized) {
     reply(id, {
@@ -52,6 +55,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     switch (params.name) {
       case "ping":
         send({ id, method: "ping" });
+        break;
+      case "context":
+        reply(id, {
+          agent: process.env.FORGE_AGENT,
+          device: "FORGE_DEVICE_ROOT" in process.env,
+          ssh: "SSH_AUTH_SOCK" in process.env,
+          cwd: process.cwd(),
+        });
         break;
       case "environment":
         reply(id, { inherited: "FORGE_TEST_PRIVATE_MARKER" in process.env });

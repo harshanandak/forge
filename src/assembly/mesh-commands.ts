@@ -1,4 +1,4 @@
-import { toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
+import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
 import { isIPv4 } from "node:net";
@@ -23,6 +23,7 @@ import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
+import { answerTools } from "./mesh-tools.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
@@ -530,13 +531,16 @@ export async function answerDevices(
   const { LocalState } = await import("./state.ts");
   const records = LocalState.deviceRecords(deviceRoot);
   const artifacts = openArtifactRequests(deviceRoot, records);
+  const tools = answerTools(deviceRoot);
   async function release() {
+    await tools.close();
     artifacts.close();
     await records.close();
   }
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [toolsPrefix.trimEnd()]: tools.handle,
     [listPrefix.trimEnd()]: answerList(deviceRoot),
   });
   try {
@@ -614,6 +618,15 @@ const warnOnClose =
       message: `${message}: a helper program may still be running.`,
     });
 
+const remoteTools: Run = async (args, { paths, signal, warnings }) => {
+  const limits = { ...pieceLimits, idleMs: 60000, exchangeMs: 60000 };
+  const warn = warnOnClose(warnings);
+  const connect = connectTrusted(paths.deviceRoot, warn, limits);
+  const { name, tool, arguments: input } = args;
+  return untilStopped(signal, (cancel) =>
+    askTools(connect, String(name), tool, input, cancel),
+  );
+};
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
   const name = String(args.name);
@@ -629,6 +642,8 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["mesh.tools-list", handler(remoteTools)],
+  ["mesh.tools-call", handler(remoteTools)],
   ["mesh.tools-add", handler(changeTools)],
   ["mesh.tools-on", handler(changeTools)],
   ["mesh.tools-off", handler(changeTools)],
