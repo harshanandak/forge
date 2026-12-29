@@ -84,7 +84,7 @@ type Start = [
   terminal?: boolean,
 ];
 const activeRun = new AsyncLocalStorage<AbortController>();
-async function owned<T>(
+export async function owned<T>(
   child: ChildProcess,
   result: Promise<T>,
   stop?: AbortController,
@@ -94,7 +94,9 @@ async function owned<T>(
   const finish = async () => {
     if (live() && child.pid) {
       const exited = once(child, "exit").catch(() => undefined);
-      child.kill();
+      const killed =
+        process.platform === "win32" && (await killTree(child.pid, live));
+      if (!killed && live()) child.kill();
       await Promise.race([exited, delay(1000, undefined, { ref: false })]);
       if (live()) {
         child.kill("SIGKILL");

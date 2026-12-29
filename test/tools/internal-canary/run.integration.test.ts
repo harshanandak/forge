@@ -15,7 +15,10 @@ import {
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
-import type { Report } from "../../../tools/e2e/internal-canary/canary.ts";
+import {
+  owned,
+  type Report,
+} from "../../../tools/e2e/internal-canary/canary.ts";
 import { powerShellArgs } from "../../powershell.ts";
 
 const TIMEOUT = 30_000;
@@ -132,6 +135,39 @@ test(
 
 const PAIR_TIMEOUT = 180_000;
 const node = Bun.which("node")!;
+
+test.if(process.platform === "win32")(
+  "cancelling a canary wrapper stops its child even with independent streams",
+  async () => {
+    const wrapper = spawn(
+      node,
+      [
+        "-e",
+        `
+      const child = require("node:child_process").spawn(
+        process.execPath, ["-e", "setTimeout(() => {}, 20000)"],
+        { stdio: "ignore", windowsHide: true },
+      );
+      console.log(child.pid);
+    `,
+      ],
+      { windowsHide: true },
+    );
+    const stop = new AbortController();
+    const ended = owned(wrapper, once(wrapper, "exit"), stop);
+    try {
+      const pid = Number((await once(wrapper.stdout, "data"))[0]);
+      expect(pid).toBeGreaterThan(1);
+      stop.abort();
+      await ended;
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      stop.abort();
+      await ended;
+    }
+  },
+  TIMEOUT,
+);
 const commit = "a".repeat(40);
 const sandbox = mkdtempSync(join(tmpdir(), "canary-pair-"));
 const pairRoot = join(sandbox, "private launcher 493", "nested install");
