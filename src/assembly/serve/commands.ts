@@ -13,8 +13,10 @@ import { dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
 import {
+  directoryEntries,
   ensurePrivateDirectory,
   pathExists,
+  pathIsDirectory,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
@@ -446,6 +448,30 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
   }
 }
 
+const SERVE_HOME_FILES = [
+  "serve-meta.sqlite",
+  "serve.lock.sqlite",
+  "admin.token",
+] as const;
+
+function requireServeHomeFolder(dataDir: string): void {
+  if (!pathIsDirectory(dataDir)) return;
+  const entries = directoryEntries(dataDir);
+  if (entries.length === 0) return;
+  if (
+    entries.some(
+      (name) =>
+        (SERVE_HOME_FILES as readonly string[]).includes(name) ||
+        name.startsWith(".serve-restore-"),
+    )
+  )
+    return;
+  refuse(
+    "INPUT_CONFLICT",
+    "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir.",
+  );
+}
+
 const handler =
   (execute: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -467,8 +493,10 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    if (op === "serve.up" && process.platform === "win32")
-      await secureServeUpHome(dataDir);
+    if (op === "serve.up") {
+      requireServeHomeFolder(dataDir);
+      if (process.platform === "win32") await secureServeUpHome(dataDir);
+    }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {

@@ -1,6 +1,14 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -52,7 +60,7 @@ function withWideRoot(
     root: string,
     data: string,
     native: ReturnType<typeof windowsPrivateFiles>,
-  ) => Promise<void>,
+  ) => Promise<void> | void,
 ) {
   return async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-serve-up-acl-"));
@@ -70,12 +78,8 @@ function withWideRoot(
   };
 }
 
-function seedInitializedHome(
-  data: string,
-  native: ReturnType<typeof windowsPrivateFiles>,
-) {
+function seedRegistry(data: string) {
   const metaPath = join(data, "serve-meta.sqlite");
-  const tokenPath = join(data, "admin.token");
   const token = randomToken("forge_admin_");
   const db = new DatabaseSync(metaPath);
   try {
@@ -109,6 +113,15 @@ function seedInitializedHome(
   } finally {
     db.close();
   }
+  return { metaPath, token };
+}
+
+function seedInitializedHome(
+  data: string,
+  native: ReturnType<typeof windowsPrivateFiles>,
+) {
+  const { metaPath, token } = seedRegistry(data);
+  const tokenPath = join(data, "admin.token");
   writeFileSync(tokenPath, token);
   native.protect(data, `D:P(A;OICI;FA;;;${native.sid})`);
   native.protect(tokenPath, `D:P(A;;FA;;;${native.sid})`);
@@ -285,6 +298,130 @@ test.skipIf(process.platform !== "win32")(
         timeout: 15000,
       });
       expect(result.status, result.stderr).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform !== "win32")(
+  "making a pre-existing wide folder private changes access on its existing contents",
+  withWideRoot((_root, data, native) => {
+    const sub = join(data, "sub");
+    const file = join(data, "notes.txt");
+    const nested = join(sub, "doc.txt");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(file, "hello");
+    writeFileSync(nested, "world");
+    const beforeData = native.read(data);
+    const beforeFile = native.read(file);
+    const beforeSub = native.read(sub);
+    privateFileGuard(native, { requireOwner: true }).directory(data);
+    expect(native.read(data)).not.toBe(beforeData);
+    expect(native.read(data)).toBe(`D:P(A;OICI;FA;;;${native.sid})`);
+    expect(native.read(file)).not.toBe(beforeFile);
+    expect(native.read(sub)).not.toBe(beforeSub);
+  }),
+);
+
+test("serve up refuses a non-empty folder without Forge home files before changing it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-up-nonempty-"));
+  const data = join(root, "data");
+  const sub = join(data, "sub");
+  const file = join(data, "notes.txt");
+  const nested = join(sub, "doc.txt");
+  try {
+    const native =
+      process.platform === "win32" ? windowsPrivateFiles() : undefined;
+    native?.protect(
+      root,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`,
+    );
+    mkdirSync(sub, { recursive: true });
+    if (!native) chmodSync(data, 0o755);
+    writeFileSync(file, "hello");
+    writeFileSync(nested, "world");
+    const beforeMode = statSync(data).mode;
+    const beforeAcls = native
+      ? {
+          data: native.read(data),
+          file: native.read(file),
+          sub: native.read(sub),
+          nested: native.read(nested),
+        }
+      : undefined;
+    const failure = await invokeUp(data).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    const message = (failure as ForgeFailure).error.message;
+    expect(message).toContain("not empty");
+    expect(message).toContain("new or empty folder");
+    expect(message).not.toContain(data);
+    expect(message).not.toContain(root);
+    expect(readdirSync(data).sort()).toEqual(["notes.txt", "sub"]);
+    if (native && beforeAcls) {
+      expect(native.read(data)).toBe(beforeAcls.data);
+      expect(native.read(file)).toBe(beforeAcls.file);
+      expect(native.read(sub)).toBe(beforeAcls.sub);
+      expect(native.read(nested)).toBe(beforeAcls.nested);
+    } else expect(statSync(data).mode).toBe(beforeMode);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("serve up still accepts a restored home without admin.token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-up-restored-"));
+  const data = join(root, "data");
+  try {
+    const native =
+      process.platform === "win32" ? windowsPrivateFiles() : undefined;
+    native?.protect(
+      root,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`,
+    );
+    mkdirSync(data, { mode: 0o700 });
+    const { metaPath } = seedRegistry(data);
+    if (!native) chmodSync(metaPath, 0o600);
+    const failure = await invokeUp(data).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    expect((failure as ForgeFailure).error.message).toContain(
+      "Restore your private copy of admin.token",
+    );
+    if (native) {
+      const guard = privateFileGuard(native, {
+        requireOwner: true,
+        verifyOnly: true,
+      });
+      guard.directory(data);
+      guard.file(metaPath);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "serve up still proceeds past the folder check for an empty Unix folder",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-serve-up-empty-unix-"));
+    const data = join(root, "data");
+    try {
+      mkdirSync(data);
+      chmodSync(data, 0o755);
+      const failure = await invokeUp(data).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const message = (failure as ForgeFailure).error.message;
+      expect(message).toContain("Failed at init.");
+      expect(message).not.toContain("not empty");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
