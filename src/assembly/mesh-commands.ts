@@ -424,17 +424,21 @@ const listen: Run = async ({ port = 0 }, { paths, signal: parent }) => {
   });
 };
 
+const warnOnClose =
+  (warnings: Warning[]) =>
+  ({ message }: Error) =>
+    void warnings.push({
+      code: "PROCESS_SUPERVISION",
+      message: `${message}: a helper program may still be running.`,
+    });
+
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
   const name = String(args.name);
   const { config, privateKey } = trustedDevice(deviceRoot, name);
   const deps = {
     ...meshDeps(deviceRoot, await pickFreePort()),
-    onCloseError: ({ message }: Error) =>
-      void warnings.push({
-        code: "PROCESS_SUPERVISION",
-        message: `${message}: a helper program may still be running.`,
-      }),
+    onCloseError: warnOnClose(warnings),
   };
   const answer = await untilStopped(parent, (signal) =>
     askMeshStatus(config, name, { privateKey }, deps, signal),
@@ -450,12 +454,13 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.files", handler(files)],
   [
     "mesh.list",
-    handler(async ({ name, path = "" }, { paths, signal }) =>
+    handler(async ({ name, path = "" }, { paths, signal, warnings }) =>
       untilStopped(signal, async (cancel) => {
-        const result = await connectTrusted(paths.deviceRoot)(
-          String(name),
-          cancel,
-          (channel) => gatherList(channel, cancel, String(path)),
+        const result = await connectTrusted(
+          paths.deviceRoot,
+          warnOnClose(warnings),
+        )(String(name), cancel, (channel) =>
+          gatherList(channel, cancel, String(path)),
         );
         if ("error" in result) refuse("UNAVAILABLE", result.error);
         return result;

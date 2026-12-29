@@ -17,6 +17,15 @@ const messages = {
   failed: "Could not list that folder on that device.",
 };
 const encode = (value: object) => Buffer.from(JSON.stringify(value));
+export function meshPath(path: string): string {
+  const relative =
+    path === "~"
+      ? ""
+      : path.startsWith("~/") || path.startsWith("~" + sep)
+        ? "." + path.slice(1)
+        : path;
+  return resolve(homedir(), relative);
+}
 export function answerList(
   root: string,
   read: typeof folderPage = folderPage,
@@ -35,14 +44,7 @@ export function answerList(
         path.includes("\0")
       )
         return encode({ error: "invalid" });
-      const home = homedir();
-      const relative =
-        path === "~"
-          ? ""
-          : path.startsWith("~/") || path.startsWith("~" + sep)
-            ? path.slice(2)
-            : path;
-      return encode(await read(resolve(home, relative), cursor, limit));
+      return encode(await read(meshPath(path), cursor, limit));
     } catch (error) {
       const code = errorCode(error);
       return encode({

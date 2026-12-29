@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { folderPage } from "../../src/adapters/fs/durable-io.ts";
+import {
+  folderEntryKind,
+  folderPage,
+} from "../../src/adapters/fs/durable-io.ts";
 import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
-import { answerList, gatherList } from "../../src/assembly/mesh-list.ts";
+import {
+  answerList,
+  gatherList,
+  meshPath,
+} from "../../src/assembly/mesh-list.ts";
 import { devices } from "./mesh-devices.ts";
 import { renderSkills } from "../../src/surface/skills.ts";
 import { candidate } from "../surface/fixtures/catalog.ts";
@@ -76,3 +83,18 @@ test.if(process.platform !== "win32" && process.getuid?.() !== 0)(
   },
   5000,
 );
+
+test("repeated separators after tilde stay relative to home", () => {
+  expect(meshPath("~//etc")).toBe(join(homedir(), "etc"));
+}, 5000);
+
+test("lstat supplies an unknown directory entry kind", () => {
+  const unknown = {
+    isFile: () => false,
+    isDirectory: () => false,
+    isSymbolicLink: () => false,
+  };
+  const file = { ...unknown, isFile: () => true };
+  expect(folderEntryKind(unknown, file)).toBe("file");
+  expect(folderEntryKind(file)).toBe("file");
+}, 5000);
