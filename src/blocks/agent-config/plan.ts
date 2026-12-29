@@ -52,6 +52,9 @@ export type ApplyNotice =
       readonly instruction: string;
     };
 
+export const ROUTING_POLICY_PATH = ".agent-state/forge-routing-policy.json";
+export const FORMER_ROUTING_POLICY_PATH = ".agent-state/routing-policy.json";
+
 export const REMOVABLE_STANDALONE_ROOTS = [
   ".agents/skills/",
   ".agents/hooks/",
@@ -60,6 +63,7 @@ export const REMOVABLE_STANDALONE_ROOTS = [
 ] as const;
 
 export function isRemovableStandalonePath(path: string): boolean {
+  if (path === FORMER_ROUTING_POLICY_PATH) return true;
   if (!REMOVABLE_STANDALONE_ROOTS.some((root) => path.startsWith(root)))
     return false;
   const segments = path.split("/");
@@ -414,7 +418,7 @@ function bundleStandaloneTargets(
   );
   if (routingFile)
     targets.push({
-      path: ".agent-state/routing-policy.json",
+      path: ROUTING_POLICY_PATH,
       content: routingFile.content,
     });
   for (const file of bundle.workflows)

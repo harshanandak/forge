@@ -1114,7 +1114,7 @@ test("setup route verifies committed ownership and returns only trusted placemen
     route(4);
   }
   writeFileSync(journal, original);
-  const installed = join(f.home, ".agent-state/routing-policy.json");
+  const installed = join(f.home, ".agent-state/forge-routing-policy.json");
   writeFileSync(installed, policy + " ");
   route(4);
   renameSync(installed, installed + ".missing");
@@ -1135,6 +1135,130 @@ test("setup route verifies committed ownership and returns only trusted placemen
   f.config("agent-config.yaml", JSON.stringify(manifest));
   expect((await f.approveOp("setup.trust")).ok).toBe(false);
   route(4);
+});
+
+const ownPolicy = ".agent-state/forge-routing-policy.json";
+const formerPolicy = ".agent-state/routing-policy.json";
+const otherToolPolicy = JSON.stringify({
+  schemaVersion: "forge.routing-policy/2",
+  managedBy: "other-tool",
+  projects: {},
+  reviews: {},
+});
+
+async function appliedRoute(f: ReturnType<typeof fixture>) {
+  const { policy } = configureRoute(f);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const apply = () => f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const routeExit = () =>
+    f.cli(["setup", "route", "--role", "build", "--json"]).exitCode;
+  return { policy, apply, routeExit };
+}
+
+function rollback(f: ReturnType<typeof fixture>) {
+  const { stdout } = Bun.spawnSync(
+    [
+      Bun.which("node")!,
+      resolve(import.meta.dirname, "operation-driver.mjs"),
+      JSON.stringify({
+        root: f.root,
+        deviceRoot: f.deviceRoot,
+        op: "setup.rollback",
+        input: {},
+        schema: "src/blocks/agent-config/schemas/rollback-input.json",
+      }),
+    ],
+    {
+      cwd: f.root,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        FORGE_DEVICE_ROOT: f.deviceRoot,
+        FORGE_DAEMON: "0",
+      },
+      windowsHide: true,
+    },
+  );
+  return (JSON.parse(stdout.toString()) as { envelope: ResultEnvelope })
+    .envelope;
+}
+
+function moveToFormerPath(f: ReturnType<typeof fixture>, policy: string) {
+  rmSync(join(f.home, ownPolicy), { force: true });
+  f.write(join(f.home, formerPolicy), policy);
+  for (const name of ["agent-config-applied.json", "agent-config-journal.json"])
+    writeFileSync(
+      join(f.deviceRoot, name),
+      readFileSync(join(f.deviceRoot, name), "utf8").replaceAll(
+        ownPolicy,
+        formerPolicy,
+      ),
+    );
+}
+
+test("setup apply leaves another tool's routing file alone and setup route still works", async () => {
+  using f = fixture();
+  const other = join(f.home, formerPolicy);
+  f.write(other, otherToolPolicy);
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(readFileSync(join(f.home, ownPolicy), "utf8")).toBe(policy);
+  expect(routeExit()).toBe(0);
+});
+
+test("setup apply moves an applied routing policy off the former path and rollback restores it", async () => {
+  using f = fixture();
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  moveToFormerPath(f, policy);
+  expect(routeExit()).toBe(0);
+
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(join(f.home, ownPolicy), "utf8")).toBe(policy);
+  expect(existsSync(join(f.home, formerPolicy))).toBe(false);
+  expect(routeExit()).toBe(0);
+
+  expect(rollback(f).ok).toBe(true);
+  expect(readFileSync(join(f.home, formerPolicy), "utf8")).toBe(policy);
+  expect(existsSync(join(f.home, ownPolicy))).toBe(false);
+  expect(routeExit()).toBe(0);
+});
+
+test("setup apply refuses to remove a former routing file that changed after apply", async () => {
+  using f = fixture();
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  moveToFormerPath(f, policy);
+  const other = join(f.home, formerPolicy);
+  writeFileSync(other, otherToolPolicy);
+
+  const refused = apply();
+  expect(refused.exitCode).toBe(4);
+  expect(refused.envelope).toMatchObject({
+    error: {
+      observed: {
+        refusals: [
+          {
+            code: "DRIFT_LOCAL_EDIT",
+            path: formerPolicy,
+            message: "Local file has unowned edits; reconcile before removing.",
+          },
+        ],
+      },
+    },
+  });
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(existsSync(join(f.home, ownPolicy))).toBe(false);
+
+  renameSync(other, `${other}.aside`);
+  expect(apply().exitCode).toBe(0);
+  renameSync(`${other}.aside`, other);
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(routeExit()).toBe(0);
 });
 
 test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", async () => {

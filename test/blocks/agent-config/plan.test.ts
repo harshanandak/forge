@@ -85,7 +85,8 @@ test("planApply projects all targets, preserves user settings, and computes chan
   expect(paths).toContain(".hermes/SOUL.md");
   expect(paths).toContain(".agents/skills/review/SKILL.md");
   expect(paths).toContain(".agents/skills/review/icon.bin");
-  expect(paths).toContain(".agent-state/routing-policy.json");
+  expect(paths).toContain(".agent-state/forge-routing-policy.json");
+  expect(paths).not.toContain(".agent-state/routing-policy.json");
   expect(paths).toContain(".t3/workflows/dispatch.ts");
   expect(paths).toContain(".agents/hooks/guard.js");
 
