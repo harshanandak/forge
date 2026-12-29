@@ -355,9 +355,14 @@ test("owner edits can replace legacy secrets without echoing them", async () => 
     const result = await edit("Use GITHUB_TOKEN");
     expect(result).toMatchObject({ status: "updated" });
     expect(JSON.stringify(result)).not.toContain(token);
-    expect(f.read(1)?.value).toMatchObject({
-      proposal: { text: "Use GITHUB_TOKEN" },
-    });
+    if (tag === "rule")
+      expect(f.read(1)?.value).toMatchObject({
+        proposal: { text: "Use GITHUB_TOKEN" },
+      });
+    else {
+      expect(f.read(1)?.value).toMatchObject({ text: "Use GITHUB_TOKEN" });
+      expect(f.read(1)?.value).not.toHaveProperty("proposal");
+    }
   }
 }, 5000);
 

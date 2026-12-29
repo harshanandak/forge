@@ -181,7 +181,7 @@ test(
   30_000,
 );
 
-test("integration: CLI and MCP refuse the same memory topic conflict", async () => {
+test("integration: MCP saves a similar note and CLI returns its id for a repeat", async () => {
   const h = await openHarness(["memory"]);
   try {
     const options = localCall(h.assembly);
@@ -199,14 +199,12 @@ test("integration: CLI and MCP refuse the same memory topic conflict", async () 
     const context = { context: h.deviceOnly() };
     const handlers = createMcpHandlers(h.assembly.catalog, {}, context);
     const mcp = await handlers.callTool("memory_add", { ...fields, text });
-    const result = await cli(text);
-    expect(result).toMatchObject({
-      ok: false,
-      error: {
-        message: `Notes ${id} cover the same topic. Pass replaces to retire them or coexistsWith to keep both. Either option needs a nonblank single-line reason.`,
-      },
+    const saved = done(mcp!) as { id: string };
+    expect(saved).toMatchObject({ status: "added", similar: [{ id }] });
+    expect(done(await cli(text))).toMatchObject({
+      status: "exists",
+      id: saved.id,
     });
-    expect(mcp).toEqual(result);
   } finally {
     await h.close();
   }

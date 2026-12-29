@@ -45,8 +45,8 @@ function makeHarness(clockIso?: string) {
     undefined,
     clockIso === undefined ? {} : { Date: fixedDate(clockIso) },
   );
-  const state = memoryState();
-  const projectState = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
+  const projectState = memoryState(undefined, { caller: "human" });
   const levels = {
     ...state,
     inProject: true,
@@ -265,14 +265,14 @@ test("future note (validTo > now) stays active in search, list, rules and confli
   })) as { receipt: { selected: { id: string }[] } };
   expect(attached.receipt.selected.map((s) => s.id)).toContain(future.id);
 
-  await expectInputInvalid(() =>
-    call("memory.add", {
+  expect(
+    await call("memory.add", {
       level: "device",
       text: "emerald harbor checkpoint stays enabled",
       scope: "alpha",
       tags: ["fact"],
     }),
-  );
+  ).toMatchObject({ status: "exists", id: future.id });
 }, 30_000);
 
 test("memory.show returns softly superseded note with validTo while forgotten notes stay unreadable", async () => {
@@ -631,7 +631,7 @@ test("search restricts each pending revision by expiry and scope", async () => {
 test("search refuses an offset after expiry changes its window", async () => {
   const clock = fixedDate(NOW_ISO);
   const entry = loadEntry("memory", undefined, { Date: clock });
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const services = { state, levels: { ...state, inProject: false } };
   const call = (op: string, input: object) =>
     Promise.resolve(entry[op]!({ input, config: {}, services }));
@@ -655,7 +655,7 @@ test("search refuses an offset after expiry changes its window", async () => {
   );
 });
 test("deleting the first hit invalidates the next offset", async () => {
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const entry = loadEntry("memory");
   const services = {
     state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
@@ -734,16 +734,12 @@ test("conflict checks use the expiry of the accepted text and the pending edit s
   };
   const live = await start(FUTURE, PAST);
   expect(await live("pending zircon")).toMatchObject({ status: "added" });
-  let refusal: unknown;
-  await (
-    await start(FUTURE, PAST)
-  )("original marble").catch((error: unknown) => (refusal = error));
-  expect(String(refusal)).toContain("says the same thing");
+  expect(await (await start(FUTURE, PAST))("original marble")).toMatchObject({
+    status: "exists",
+  });
   for (const end of [FUTURE, null]) {
-    refusal = undefined;
-    await (
-      await start(PAST, end)
-    )("pending zircon").catch((error: unknown) => (refusal = error));
-    expect(String(refusal)).toContain("says the same thing");
+    expect(await (await start(PAST, end))("pending zircon")).toMatchObject({
+      status: "exists",
+    });
   }
 });
