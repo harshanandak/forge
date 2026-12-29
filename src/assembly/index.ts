@@ -428,7 +428,7 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
     const rules = readRules(file);
     if (!rules) return "damaged";
     if (local && rules[key] === confirmed(stamp)) return true;
-    if (rules[key] !== digest(stamp)) return false;
+    if (strict || rules[key] !== digest(stamp)) return false;
     return local ? "baseline" : true;
   }
   function readRules(file: string) {

@@ -384,10 +384,7 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
           expect(wire).toMatchObject({
             isError: true,
             structuredContent: {
-              error: {
-                code:
-                  "metadata" in extra ? "INPUT_INVALID" : "APPROVAL_REQUIRED",
-              },
+              error: { code: "INPUT_INVALID" },
             },
             content: [{ type: "text" }],
           });

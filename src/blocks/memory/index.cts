@@ -353,7 +353,10 @@ async function confirmRule(
   action: string,
   value: RuleFields,
 ) {
-  if (!(await services.levels.confirmRule?.(action + " " + ruleStamp(value))))
+  const shown = services.levels.memoryProblem?.(value)
+    ? "(possible secret)"
+    : ruleStamp(value);
+  if (!(await services.levels.confirmRule?.(action + " " + shown)))
     fail(
       "HUMAN_REQUIRED",
       "No rule changes were written. Only the owner at a terminal can change a rule. Run the same forge memory command without approval and type the displayed code.",
@@ -696,7 +699,7 @@ function settledTransfer(
   current: StateRecord | undefined,
   keep = false,
 ):
-  | { readonly at: number; readonly settled: true }
+  | { readonly at: number; readonly settled: true; readonly edited?: true }
   | { readonly conflict: string }
   | undefined {
   if (!recorded) return undefined;
@@ -711,7 +714,7 @@ function settledTransfer(
   if (current && current.revision !== recorded.revision) {
     const live = (current.value as NoteValue).deleted !== true;
     return keep || live
-      ? { at, settled: true }
+      ? { at, settled: true, edited: true }
       : {
           conflict: `${idIn(target, at)} was forgotten after ${qualified(id)} was copied there; nothing was written`,
         };
@@ -1976,6 +1979,7 @@ async function convert({
   const active: Note[] = [],
     blocked: Note[] = [],
     edits: Note[] = [];
+  const liveRules = new Map<string, number>();
   const now = Date.now();
   for (const record of state.list("note/")) {
     const note = noteOf(source, record);
@@ -1998,6 +2002,7 @@ async function convert({
     if (expired && !liveEdit) continue;
     const rule = v.tags.includes("rule");
     const liveRule = !expired && rule && !v.status;
+    if (liveRule) liveRules.set(record.key, record.revision);
     const unmarked =
       liveRule && confirmedRule(levels, local, record.key, v) !== true;
     if (local && liveRule && !unmarked) kept[record.key] = ruleStamp(v);
@@ -2062,9 +2067,20 @@ async function convert({
     const ask = [...keep, ...skip, question].join("\n");
     if (!levels.seal || !(await levels.confirmRule?.(ask)))
       fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
-    for (const { record } of [...active, ...blocked])
-      if (state.get(record.key)?.revision !== record.revision)
-        fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
+    const after = state.list("note/").filter((record) => {
+      const v = record.value as NoteValue;
+      return (
+        !v.deleted &&
+        !v.status &&
+        v.tags.includes("rule") &&
+        !isExpired(v, Date.now())
+      );
+    });
+    if (
+      after.length !== liveRules.size ||
+      after.some((record) => liveRules.get(record.key) !== record.revision)
+    )
+      fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
   }
   const snapshot = levels.snapshot?.(local);
   if (!snapshot) fail("HUMAN_REQUIRED", "Run forge memory convert locally.");
@@ -4146,7 +4162,11 @@ module.exports = {
     // destination at another revision was changed after the transfer, never left half-made.
     const placed = committed(
       ():
-        | { readonly at: number; readonly settled: boolean }
+        | {
+            readonly at: number;
+            readonly settled: boolean;
+            readonly edited?: true;
+          }
         | { readonly replaced: string }
         | { readonly conflict: string } => {
         const made = target.state.get(marker);
@@ -4196,7 +4216,8 @@ module.exports = {
     );
     if ("replaced" in placed) return refuseReplaced(placed.replaced);
     if ("conflict" in placed) return fail("TRANSFER_CONFLICT", placed.conflict);
-    rememberRule(services, target, noteKey(placed.at), copy);
+    if (!placed.edited)
+      rememberRule(services, target, noteKey(placed.at), copy);
     const to = idIn(target, placed.at);
     if (input.keep === true)
       return {

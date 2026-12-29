@@ -567,3 +567,29 @@ for (const status of [undefined, "rejected", "withdrawn"]) {
     expect(f.read(1)?.revision).toBe(1);
   }, 5000);
 }
+
+test("forgetting a legacy rule holding a secret masks the prompt and still forgets", async () => {
+  const asks: string[] = [];
+  const state = memoryState();
+  state.put(
+    "note/000000001",
+    { text: token, tags: ["rule"], links: [], previous: [] },
+    { expectRevision: 0 },
+  );
+  const levels = {
+    ...state,
+    memoryProblem,
+    confirmRule: (ask: string) => {
+      asks.push(ask);
+      return Promise.resolve(true);
+    },
+  };
+  const result = await loadEntry("memory")["memory.forget"]!({
+    services: { state, levels },
+    input: { id: "device/note-1", approval: ownerApproval },
+  });
+  expect(result).toEqual({ status: "forgotten", id: "device/note-1" });
+  expect(asks).toHaveLength(1);
+  expect(asks[0]).toContain("(possible secret)");
+  expect(asks[0]).not.toContain(token);
+}, 5000);

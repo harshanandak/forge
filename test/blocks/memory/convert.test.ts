@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { memoryProblem } from "../../../src/assembly/memory-secrets.ts";
-import { loadEntry, memoryState } from "./lib.ts";
+import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
 
 const key = (n: number) => "note/" + String(n).padStart(9, "0");
 const base = {
@@ -249,4 +249,128 @@ test("live edits split without reviving expired originals", async () => {
     expect(state.get(key(1))?.value).not.toHaveProperty("proposal");
   }
   expect((await splitEdit(past, proposal)).get(key(2))).toBeUndefined();
+}, 5000);
+
+test("repeating a kept rule copy after accepting an edit keeps the edited rule loading", async () => {
+  const device = memoryState();
+  const project = memoryState();
+  const remembered = new Map<string, string>();
+  const id = "0123456789abcdef";
+  const levels = {
+    ...device,
+    inProject: true,
+    project: () =>
+      Promise.resolve({
+        identity: { id, name: "p" },
+        projectId: id,
+        state: project,
+      }),
+    confirmRule: () => Promise.resolve(true),
+    remember: (note: string, stamp: string) => {
+      remembered.set(note, stamp);
+    },
+    legacy: (local: boolean, note: string, stamp: string) =>
+      local ? remembered.get(note) === stamp : false,
+  };
+  device.put(
+    key(1),
+    { ...base, text: "original rule", tags: ["rule"] },
+    { expectRevision: 0 },
+  );
+  const entry = loadEntry("memory");
+  const services = { state: device, levels };
+  const copy = () =>
+    entry["memory.move"]!({
+      input: {
+        id: "device/note-1",
+        to: "project",
+        expectRevision: 1,
+        keep: true,
+      },
+      services,
+    });
+  await copy();
+  const projectId = `project/${id}/note-1`;
+  await entry["memory.add"]!({
+    input: { id: projectId, expectRevision: 1, text: "edited rule" },
+    services,
+  });
+  await entry["memory.accept"]!({
+    input: {
+      items: [{ id: projectId, revision: 2, text: "edited rule" }],
+      approval: ownerApproval,
+    },
+    services,
+  });
+  await copy();
+  const rules = (await entry["memory.rules"]!({
+    input: { notes: true },
+    services,
+  })) as { text: { text: string } };
+  expect(rules.text.text).toContain("edited rule");
+}, 5000);
+
+test("a rule confirmed or changed during the convert question refuses without sealing", async () => {
+  const state = memoryState();
+  const stamp = (text: string) =>
+    JSON.stringify([text, ["rule"], "general", undefined]);
+  state.put(
+    key(1),
+    {
+      ...base,
+      text: "confirmed-one",
+      tags: ["rule"],
+      ruleStamp: stamp("confirmed-one"),
+    },
+    { expectRevision: 0 },
+  );
+  state.put(
+    key(2),
+    { ...base, text: "pending-two", tags: ["rule"] },
+    { expectRevision: 0 },
+  );
+  const events: string[] = [];
+  const levels = {
+    ...state,
+    confirmRule: () => {
+      events.push("ask");
+      state.put(
+        key(1),
+        {
+          ...base,
+          text: "confirmed-edited",
+          tags: ["rule"],
+          ruleStamp: stamp("confirmed-edited"),
+        },
+        { expectRevision: 1 },
+      );
+      state.put(
+        key(3),
+        {
+          ...base,
+          text: "confirmed-new",
+          tags: ["rule"],
+          ruleStamp: stamp("confirmed-new"),
+        },
+        { expectRevision: 0 },
+      );
+      return Promise.resolve(true);
+    },
+    snapshot: () => events.push("snapshot"),
+    seal: () => events.push("seal"),
+  };
+  const entry = loadEntry("memory");
+  await expect(
+    entry["memory.convert"]!({
+      input: { confirmRules: true },
+      services: { state, levels },
+    }),
+  ).rejects.toThrow("Rules changed");
+  expect(events).toEqual(["ask"]);
+  const rules = (await entry["memory.rules"]!({
+    input: { notes: true },
+    services: { state, levels },
+  })) as { text: { text: string } };
+  expect(rules.text.text).toContain("confirmed-edited");
+  expect(rules.text.text).toContain("confirmed-new");
 }, 5000);

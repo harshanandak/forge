@@ -643,4 +643,11 @@ test("an unmarked project digest still loads until the owner leaves it out of st
   );
   expect(asks.at(-1)).toContain(text);
   expect(await rules()).not.toContain(text);
+  writeFileSync(
+    file,
+    JSON.stringify({
+      "note/000000001": createHash("sha256").update(stamp).digest("hex"),
+    }),
+  );
+  expect(await rules()).not.toContain(text);
 }, 30000);
