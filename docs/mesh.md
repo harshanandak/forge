@@ -31,6 +31,35 @@ stops the shared program, including other devices' running commands.
 The listener checks access every 100 ms. Unknown access in `mesh key` means
 the settings could not be read and requests are refused.
 
+## Ask another device to run a tool
+
+With the listener running on desk, run these commands from a paired device.
+
+```sh
+forge mesh tools list desk --json
+forge mesh tools call desk list_sessions --arguments '{}' --json
+```
+
+List returns an ID and the tools with their input schemas. Call takes a JSON
+object and returns an ID and the server's answer. Check `answer.isError` for
+a tool error. Requests including headers are limited to 256 KiB. For a large
+answer, check its preview and the file location on the answering device, or
+read in parts. The tool has already run.
+
+A call gets 55 seconds including startup, within a 60-second exchange.
+For a slow start_process, check list_sessions. If the link drops, the outcome
+is unknown. Forge never retries the request. Use the ID to check
+`mesh-tools.jsonl` in the answering device's Forge folder. This rotating log
+records the caller, tool, rule and outcome without arguments or output.
+
+The server runs as an agent. Forge removes its own environment variables and
+credential-like names including SSH_AUTH_SOCK, then sets FORGE_AGENT to 1
+and DESKTOP_COMMANDER_DISABLE_TELEMETRY to 1. Desktop Commander can keep
+its own call logs and output history. Normal shutdown ends the program and
+children except detached sessions on Linux and macOS. If Forge is killed,
+Windows ends the job, Linux can leave children, and macOS can leave both
+the program and children running.
+
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press

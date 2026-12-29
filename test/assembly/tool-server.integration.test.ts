@@ -317,7 +317,7 @@ import {
   writeMeshTools,
 } from "../../src/assembly/mesh-config.ts";
 
-function answering(mode = "fixture", name = "fixture") {
+function answering(mode = "fixture", name = "fixture", clock?: () => number) {
   const folder = join(root, randomUUID());
   const { publicKey } = generateKeyPairSync("ed25519");
   const peer = { nodeId: "caller", role: "worker" as const, publicKey };
@@ -339,7 +339,7 @@ function answering(mode = "fixture", name = "fixture") {
     name,
     args: [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
   };
-  const server = answerTools(folder);
+  const server = answerTools(folder, clock);
   const access = (on: boolean) => writeMeshTools(folder, settings, on);
   async function ask(tool?: string, args: object = {}, caller = peer) {
     const id = randomUUID();
@@ -493,6 +493,45 @@ test("local rules refuse approval and malformed rules before a tool sees input",
     expect((await d.ask("count")).error).toContain("mesh-guard.json");
     writeFileSync(path, "[]");
     expect((await d.ask("count")).result?.count).toBe(1);
+  } finally {
+    await d.close();
+  }
+});
+
+test.if(process.platform === "linux")(
+  "Bun launcher ignores the working directory environment file",
+  async () => {
+    const cwd = join(root, randomUUID());
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, ".env"), "FORGE_TEST_PRIVATE_MARKER=present\n");
+    const server = await start({
+      ...port,
+      run(program, args, options) {
+        return port.run(program, args, { ...options, cwd });
+      },
+    });
+    try {
+      expect(
+        await server.call("environment", {}, new AbortController().signal),
+      ).toEqual({ inherited: false });
+    } finally {
+      await server.close();
+    }
+  },
+);
+
+test("the 55 second start_process deadline includes startup and names list_sessions", async () => {
+  let ticks = 0;
+  const d = answering("fixture", "fixture", () => (ticks++ === 0 ? 0 : 55000));
+  try {
+    d.access(true);
+    expect(
+      await d.ask("start_process", { command: "echo hello" }),
+    ).toMatchObject({
+      code: "INVOCATION_TIMEOUT",
+      error: expect.stringContaining("list_sessions") as string,
+    });
   } finally {
     await d.close();
   }

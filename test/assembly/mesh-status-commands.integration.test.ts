@@ -7,10 +7,14 @@ import {
 } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
+import {
+  writeMeshTools,
+  readMeshNodeConfig,
+} from "../../src/assembly/mesh-config.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import pkg from "../../package.json" with { type: "json" };
 import {
+  node,
   devices,
   key,
   pem,
@@ -426,3 +430,40 @@ test.if(posix)(
     await listener.stop();
   },
 );
+
+test("tool commands keep a paired server alive without changing the status protocol", async () => {
+  const port = await pickFreePort();
+  await trustBothWays(port);
+  mkdirSync(join(fleet.folder, "desk-home"), { recursive: true });
+  const listener = await desk.listen("--port", String(port));
+  try {
+    const run = (...args: string[]) => laptop.run("mesh", "tools", ...args);
+    expect((await run("list", "desk")).ok).toBe(false);
+    writeMeshTools(
+      desk.root,
+      {
+        name: "fixture",
+        program: node,
+        args: [join(import.meta.dirname, "tool-server.fixture.ts")],
+      },
+      true,
+    );
+    expect(await run("list", "desk")).toMatchObject({
+      ok: true,
+      result: { tools: [{ name: "count" }, { name: "hold" }] },
+    });
+    for (const count of [1, 2])
+      expect(
+        await run("call", "desk", "count", "--arguments", '{"value":1}'),
+      ).toMatchObject({ ok: true, result: { answer: { count } } });
+    expect(await laptop.run("mesh", "status", "desk")).toMatchObject({
+      result: answer,
+    });
+    expect((await desk.run("mesh", "tools", "off")).ok).toBe(true);
+    expect((await run("call", "desk", "count", "--arguments", "{}")).ok).toBe(
+      false,
+    );
+  } finally {
+    await listener.stop();
+  }
+});

@@ -90,13 +90,16 @@ function launch(root: string, initial: Access) {
     .finally(() => clearInterval(timer));
   return { ready, live, closed, stop };
 }
-export function answerTools(root: string): {
+export function answerTools(
+  root: string,
+  clock: () => number = () => performance.now(),
+): {
   handle: MeshAnswer["handle"];
   close(): Promise<void>;
 } {
   let slot: ReturnType<typeof launch> | undefined;
   const handle: MeshAnswer["handle"] = async (request, peer, connection) => {
-    const start = performance.now();
+    const start = clock();
     const parsed = parseUntrustedJson(request.subarray(toolsPrefix.length));
     const invalid = encode({ error: "Invalid tool request." });
     if (!parsed.ok || !parsed.value || typeof parsed.value !== "object")
@@ -126,7 +129,7 @@ export function answerTools(root: string): {
           result,
           rule,
           code,
-          durationMs: Math.round(performance.now() - start),
+          durationMs: Math.round(clock() - start),
         });
       return encode({ id, ...value });
     }
@@ -191,7 +194,7 @@ export function answerTools(root: string): {
     }
     const current = slot;
     const deadline = AbortSignal.timeout(
-      Math.max(0, Math.ceil(55000 + start - performance.now())),
+      Math.max(0, Math.ceil(55000 + start - clock())),
     );
     try {
       const server = await current.ready;
@@ -205,7 +208,7 @@ export function answerTools(root: string): {
         !isDeepStrictEqual(allowed.settings, readMeshTools(root))
       )
         return cancelled();
-      if (performance.now() - start >= 55000) return expired();
+      if (clock() - start >= 55000) return expired();
       const result = tool
         ? await Promise.race([
             server.call(tool, args as Record<string, unknown>, connection),

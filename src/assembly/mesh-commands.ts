@@ -1,3 +1,4 @@
+import { askTools } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
 import { isIPv4 } from "node:net";
@@ -179,19 +180,28 @@ const changeTools: Run = async (args, { request, paths, warnings }) => {
         "Tool settings changed while you were confirming. Run it again.",
       );
     checkToolServer(server);
-    try {
-      return toolsStatus(writeMeshTools(deviceRoot, server, !add));
-    } catch (error) {
-      if (add) throw error;
-      refuse(
-        "UNAVAILABLE",
-        "Tool access may be on. Run forge mesh tools off. " +
-          redactDiagnosticPaths(String(error)),
-      );
-    }
+    return toolsStatus(
+      add
+        ? writeMeshTools(deviceRoot, server, false)
+        : enableTools(deviceRoot, server),
+    );
   });
 };
 
+export function enableTools(
+  root: string,
+  server: Parameters<typeof writeMeshTools>[1],
+): ReturnType<typeof writeMeshTools> {
+  try {
+    return writeMeshTools(root, server, true);
+  } catch (error) {
+    refuse(
+      "UNAVAILABLE",
+      "Tool access may be on. Run forge mesh tools off. " +
+        redactDiagnosticPaths(String(error)),
+    );
+  }
+}
 function keyTools(root: string) {
   try {
     return toolsStatus(readMeshTools(root, true));
@@ -435,12 +445,13 @@ export const connectTrusted =
   (
     deviceRoot: string,
     onCloseError?: (error: Error) => void,
+    limits: MeshLimits = pieceLimits,
   ): DeviceConnection =>
   async (device, signal, use) => {
     const { config, privateKey } = trustedDevice(deviceRoot, device);
     const deps = {
       ...meshDeps(deviceRoot, await pickFreePort()),
-      limits: pieceLimits,
+      limits,
       ...(onCloseError && { onCloseError }),
     };
     return askPeer(config, device, { privateKey }, deps, signal, use);
@@ -607,6 +618,23 @@ const warnOnClose =
       message: `${message}: a helper program may still be running.`,
     });
 
+const remoteTools: Run = async (
+  { name, tool, arguments: args },
+  { paths, signal, warnings },
+) =>
+  untilStopped(signal, (cancel) =>
+    askTools(
+      connectTrusted(paths.deviceRoot, warnOnClose(warnings), {
+        ...pieceLimits,
+        idleMs: 60000,
+        exchangeMs: 60000,
+      }),
+      String(name),
+      tool,
+      args,
+      cancel,
+    ),
+  );
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
   const name = String(args.name);
@@ -622,6 +650,8 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["mesh.tools-list", handler(remoteTools)],
+  ["mesh.tools-call", handler(remoteTools)],
   ["mesh.tools-add", handler(changeTools)],
   ["mesh.tools-on", handler(changeTools)],
   ["mesh.tools-off", handler(changeTools)],
