@@ -85,7 +85,7 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
       port,
       acceptedRole: "worker",
       pending(peer, role) {
-        options.acceptedRole = peer.role;
+        options.acceptedRole = role;
         void ask(
           `${peer.nodeId} (${role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
         )
@@ -136,6 +136,8 @@ export async function pair(
   const tty = terminal(parent);
   const { signal, ask } = tty;
   let remotePort: number | undefined;
+  let lookupError: unknown;
+  let shown: string | undefined;
   try {
     const keys = meshIdentity(root);
     const key = await keys.acquire();
@@ -156,7 +158,17 @@ export async function pair(
       )
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
       const sharing = cfg.files || mesh.readMeshTools(root, true)?.enabled;
-      return trustedPeer(own, cfg.peers, peer, sharing);
+      const known = trustedPeer(own, cfg.peers, peer, sharing);
+      const current = JSON.stringify([
+        peer.nodeId,
+        known?.role ?? peer.role,
+        fingerprint(peer.publicKeyPem),
+        !!known,
+      ]);
+      if (shown && current !== shown)
+        refuse("INPUT_CONFLICT", "Trust changed during pairing.");
+      shown = current;
+      return known;
     }
     const device: JoinDevice = {
       own,
@@ -165,10 +177,14 @@ export async function pair(
       signal,
       lookup(peer) {
         try {
+          const known = lookup(peer);
+          const p = port ?? peer.lan?.port;
+          if (!Number.isInteger(p) || Number(p) < 1 || Number(p) > 65535)
+            refuse("INPUT_INVALID", "Peer is missing a valid LAN port.");
           remotePort = peer.lan?.port;
-          return lookup(peer);
+          return known;
         } catch (error) {
-          tty.stop.abort(error);
+          lookupError ??= error;
           throw error;
         }
       },
@@ -220,6 +236,7 @@ export async function pair(
     return { host, port: device.own.lan?.port };
   } catch (error) {
     if (signal.reason instanceof ForgeFailure) throw signal.reason;
+    if (lookupError instanceof ForgeFailure) throw lookupError;
     if (error instanceof ForgeFailure) throw error;
     refuse("UNAVAILABLE", "Pairing stopped. Start a new invite.");
   } finally {

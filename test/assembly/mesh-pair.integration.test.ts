@@ -197,11 +197,19 @@ test("pipes and pasted arguments are refused before creating the home", async ()
     ["join"],
     ["mesh", "invite"],
     ["join", "private-value"],
+    ["--json", "join", "private-value"],
+    ["--text", "join", "private-value"],
+    ["--input", "-", "join"],
+    ["--input=-", "join"],
+    ["--json", "mesh", "join", "private-value"],
   ]) {
     const child = Bun.spawn([node, forge, ...args], {
       cwd: fleet.folder,
       env: a.env,
-      stdin: "ignore",
+      stdin:
+        args.includes("-") || args.includes("--input=-")
+          ? new Response("private-value")
+          : "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -210,7 +218,11 @@ test("pipes and pasted arguments are refused before creating the home", async ()
       (await new Response(child.stderr).text());
     expect(await child.exited).not.toBe(0);
     expect(text).not.toContain("private-value");
-    if (args.length === 2 && args[0] === "join")
+    if (
+      args.includes("private-value") ||
+      args.includes("-") ||
+      args.includes("--input=-")
+    )
       expect(text).toContain("paste");
     expect(existsSync(a.root)).toBe(false);
   }
