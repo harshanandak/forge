@@ -8,3 +8,14 @@ export const POWERSHELL_FLAGS = ["-NoProfile", "-NonInteractive"] as const;
 export function powerShellArgs(command: string): string[] {
   return [...POWERSHELL_FLAGS, "-Command", command];
 }
+
+export const powerShellGuardCases = {
+  read: `powershell ${POWERSHELL_FLAGS[0]} -ExecutionPolicy Bypass -Command "Get-Content .env"`,
+  pipeline:
+    'powershell -Command "Get-Content .env | Where-Object { $_ -match \\"KEY\\" }"',
+  remove:
+    'powershell -ExecutionPolicy Bypass -Command "Remove-Item -Recurse -Force C:\\Users\\me"',
+  quotedRemove:
+    'powershell -Command "Remove-Item -Recurse -Force \\"C:\\Users\\me\\""',
+  file: "powershell -ExecutionPolicy Bypass -File .\\build.ps1",
+} as const;
