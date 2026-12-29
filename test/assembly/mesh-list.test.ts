@@ -156,3 +156,25 @@ test.if(process.platform === "linux")(
   },
   5000,
 );
+
+test("a failed kind lookup leaves the rest of the page readable", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "forge-list-"));
+  try {
+    writeFileSync(join(folder, "visible"), "ok");
+    const page = await folderPage(
+      folder,
+      "",
+      10,
+      () => Promise.resolve([Buffer.from("gone"), Buffer.from("visible")]),
+      () => Promise.reject(new Error("unreadable")),
+    );
+    expect(page.entries[0]).toEqual({ name: "gone", kind: "other" });
+    expect(page.entries[1]).toMatchObject({
+      name: "visible",
+      kind: "file",
+      size: 2,
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 5000);
