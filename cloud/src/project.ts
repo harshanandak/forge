@@ -220,7 +220,7 @@ import {
 } from "./auth/promote-browser.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
-import { mcpCommandV3 } from "./v3-orient-claim.ts";
+import { mcpCommandV3, orientSnapshot } from "./v3-orient-claim.ts";
 import { composeGithub } from "./github-compose.ts";
 import {
   V3_ARM_FLOOR_MS,
@@ -4149,22 +4149,31 @@ export class Project {
       if (!rate.allowed) return commandRateLimitResponse(rate.retryAfter);
       const seal = this.#seal();
       const db = writableStore(this.#storage);
+      const host = {
+        project,
+        device: owner,
+        principal: ["owner", owner, owner],
+        prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
+          .FORGE_CLOUD_ID_PREFIX!,
+        expiresAt: now + MAX_LEASE_MS,
+        now,
+        approvalConfig: this.#env,
+        fillHeldLease: true,
+        mcp: true,
+        readOnly: mcpReadOnly,
+      } as const;
+      if (op === "issue.orient")
+        return orientSnapshot(
+          db,
+          seal,
+          () => this.#image(db, seal),
+          body,
+          host,
+        );
       const image = this.#image(db, seal);
       const head = image.head;
       try {
-        return await mcpCommandV3(db, seal, image, body, {
-          project,
-          device: owner,
-          principal: ["owner", owner, owner],
-          prefix: (this.#env as { FORGE_CLOUD_ID_PREFIX?: string })
-            .FORGE_CLOUD_ID_PREFIX!,
-          expiresAt: now + MAX_LEASE_MS,
-          now,
-          approvalConfig: this.#env,
-          fillHeldLease: true,
-          mcp: true,
-          readOnly: mcpReadOnly,
-        });
+        return await mcpCommandV3(db, seal, image, body, host);
       } finally {
         if (image.head !== head) await this.#afterCommit(image, head);
       }

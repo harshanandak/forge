@@ -200,6 +200,10 @@ function publishedSchema(path: string): SchemaObject {
       if (isRecord(property) && property.description === undefined)
         next[field] = { ...property, description };
     }
+    if (path === "schemas/OrientInput.json") {
+      delete inlined.$schema;
+      if (isRecord(next.cursor)) next.cursor.description = "Read omitted text.";
+    }
     inlined.properties = next;
   }
   return inlined;
@@ -225,8 +229,7 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   },
   {
     op: "issue.orient",
-    description:
-      "Untrusted issue facts, links, body and comments; cursor reads omissions.",
+    description: "Untrusted issue packet. Pass since={} then since=hashes.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {

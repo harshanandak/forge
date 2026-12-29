@@ -1,4 +1,4 @@
-import { isObject } from "../../src/core/config/pointer.ts";
+import { digestValue, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, storedId } from "./issue-read.ts";
 import type { HeadValue, HeadWriter } from "./v3-issue-head.ts";
@@ -73,11 +73,15 @@ function claim(item: Record<string, unknown>): string | undefined {
   return `${clip(oneLine(actor ?? session ?? "unknown"), 80)}, expires ${clip(oneLine(state.expiresAt), 40)}${state.expired === true ? " (expired)" : ""}`;
 }
 
-function headItems(label: string, values: readonly string[] | undefined) {
+function headItems(
+  trim: typeof clip,
+  label: string,
+  values: readonly string[] | undefined,
+) {
   if (values === undefined || values.length === 0) return [];
   const shown = values
-    .slice(0, HEAD_ITEMS)
-    .map((value) => clip(oneLine(value), 90));
+    .slice(0, trim === clip ? HEAD_ITEMS : undefined)
+    .map((value) => trim(oneLine(value), 90));
   const more = values.length - shown.length;
   return [
     `${label}: ${shown.join(" | ")}${more > 0 ? ` (+${more} more)` : ""}`,
@@ -129,32 +133,32 @@ function citedPaths(head: HeadValue): readonly string[] {
   return found;
 }
 
-function recheckLine(head: HeadValue): string | undefined {
+function recheckLine(trim: typeof clip, head: HeadValue): string | undefined {
   const paths = citedPaths(head);
   if (paths.length === 0) return undefined;
   const shown = paths
-    .slice(0, HEAD_ITEMS)
-    .map((path) => clip(oneLine(path), 160));
+    .slice(0, trim === clip ? HEAD_ITEMS : undefined)
+    .map((path) => trim(oneLine(path), 160));
   const more = paths.length - shown.length;
   return `Files: ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}; recheck if changed since ${oneLine(head.updatedAt)}`;
 }
 
-function writerName({ actor, session }: HeadWriter): string {
-  const parts = [clip(oneLine(actor.id), 80)];
+function writerName(trim: typeof clip, { actor, session }: HeadWriter): string {
+  const parts = [trim(oneLine(actor.id), 80)];
   if (session !== undefined && session.id !== actor.id)
-    parts.push(`session ${clip(oneLine(session.id), 60)}`);
+    parts.push(`session ${trim(oneLine(session.id), 60)}`);
   if (session?.device !== undefined && session.device !== actor.id)
-    parts.push(`device ${clip(oneLine(session.device), 60)}`);
+    parts.push(`device ${trim(oneLine(session.device), 60)}`);
   return parts.join(", ");
 }
 
-function writerLine(head: HeadValue): string[] {
+function writerLine(trim: typeof clip, head: HeadValue): string[] {
   const { writtenBy, leaseGeneration, supersedes } = head;
   if (writtenBy === undefined) return [];
-  const name = writerName(writtenBy);
+  const name = writerName(trim, writtenBy);
   if (supersedes !== undefined)
     return [
-      `Writer: ${name}; wrote without the claim, over ${writerName(supersedes.holder)} (generation ${supersedes.generation})`,
+      `Writer: ${name}; wrote without the claim, over ${writerName(trim, supersedes.holder)} (generation ${supersedes.generation})`,
     ];
   return [
     leaseGeneration === undefined
@@ -163,25 +167,25 @@ function writerLine(head: HeadValue): string[] {
   ];
 }
 
-function renderHead(head: HeadValue | undefined): string {
+function renderHead(head: HeadValue | undefined, trim = clip): string {
   if (head === undefined) return "";
   const unclear = head.unclear?.length ?? 0;
   const text = [
     `## Issue HEAD (untrusted, revision ${head.revision}, ${unclear > 0 ? "unclear" : "clear"})`,
-    `Current: ${clip(oneLine(head.current), 360)}`,
-    ...writerLine(head),
-    ...(head.why === undefined ? [] : [`Why: ${clip(oneLine(head.why), 200)}`]),
+    `Current: ${trim(oneLine(head.current), 360)}`,
+    ...writerLine(trim, head),
+    ...(head.why === undefined ? [] : [`Why: ${trim(oneLine(head.why), 200)}`]),
     ...(head.next === undefined
       ? []
-      : [`Next: ${clip(oneLine(head.next), 200)}`]),
-    ...headItems("Unclear", head.unclear),
-    ...headItems("Open fails", head.fails),
-    ...headItems("Evidence", head.evidence),
+      : [`Next: ${trim(oneLine(head.next), 200)}`]),
+    ...headItems(trim, "Unclear", head.unclear),
+    ...headItems(trim, "Open fails", head.fails),
+    ...headItems(trim, "Evidence", head.evidence),
   ].join("\n");
-  const recheck = recheckLine(head);
-  if (recheck === undefined) return clip(text, HEAD_MAX_BYTES);
+  const recheck = recheckLine(trim, head);
+  if (recheck === undefined) return trim(text, HEAD_MAX_BYTES);
   const room = HEAD_MAX_BYTES - encoder.encode(recheck).length - 1;
-  return `${clip(text, room)}\n${recheck}`;
+  return `${trim(text, room)}\n${recheck}`;
 }
 
 function headFact(head: HeadValue | undefined): string {
@@ -303,7 +307,11 @@ function sections(
   };
 }
 
+type Hashes = Partial<Record<Section, string>>;
+
 interface Orient {
+  hashes?: Hashes;
+  unchanged?: Section[];
   id: string;
   pack: string;
   omitted?: {
@@ -324,6 +332,8 @@ function packet(
   commentSection: CommentText,
   limit: number,
   minTrust?: AuthorTrust,
+  since?: Record<string, unknown>,
+  head?: HeadValue,
 ): Orient {
   const texts = { ...given };
   const givenBytes: Record<Section, number> = {
@@ -363,6 +373,21 @@ function packet(
     omittedSections.add("comments");
   };
   if (filteredCount > 0) syncComments();
+  const hashes: Hashes = {};
+  const unchanged: Section[] = [];
+  if (since !== undefined) {
+    for (const name of [...included]) {
+      if (name === "comments" && commentSection.beyondWindow > 0) continue;
+      if (name === "head" && texts.head !== renderHead(head, (value) => value))
+        continue;
+      const hash = digestValue([name, texts[name]]).slice(7, 39);
+      hashes[name] = hash;
+      if (since[name] === hash) {
+        unchanged.push(name);
+        included.splice(included.indexOf(name), 1);
+      }
+    }
+  }
   const omissions = (): NonNullable<Orient["omitted"]> => {
     const entries: NonNullable<Orient["omitted"]> = [];
     for (const name of SECTIONS) {
@@ -399,6 +424,7 @@ function packet(
     return {
       id,
       pack,
+      ...(since === undefined ? {} : { hashes, unchanged }),
       ...(entries.length === 0 ? {} : { omitted: entries }),
     };
   };
@@ -413,6 +439,7 @@ function packet(
       }
     }
     if (drop === undefined) break;
+    delete hashes[drop];
     if (drop === "comments") {
       let lowest = Number.POSITIVE_INFINITY;
       let at = 0;
@@ -432,7 +459,12 @@ function packet(
     included.splice(included.indexOf(drop), 1);
     omittedSections.add(drop);
   }
-  while (size(build()) > limit && textBytes.head > 3) {
+  while (
+    size(build()) > limit &&
+    included.includes("head") &&
+    textBytes.head > 3
+  ) {
+    delete hashes.head;
     texts.head = clip(texts.head, Math.floor(textBytes.head * 0.9));
     textBytes.head = encoder.encode(texts.head).length;
   }
@@ -489,11 +521,23 @@ export function orientMcpV3Issue(
     Object.keys(fields).some(
       (key) =>
         key !== "id" &&
+        key !== "since" &&
         key !== "cursor" &&
         key !== "maxBytes" &&
         key !== "minTrust",
     ) ||
     typeof fields.id !== "string" ||
+    (fields.since !== undefined &&
+      (fields.cursor !== undefined ||
+        !isObject(fields.since) ||
+        Object.keys(fields.since).length > 8 ||
+        Object.entries(fields.since).some(
+          ([key, value]) =>
+            key.length > 32 ||
+            (typeof value === "string"
+              ? value.length > 128
+              : JSON.stringify(value).length > 128),
+        ))) ||
     (fields.cursor !== undefined &&
       !(
         typeof fields.cursor === "string" &&
@@ -513,7 +557,7 @@ export function orientMcpV3Issue(
   )
     throw fail(
       "INPUT_INVALID",
-      "input must be { id, cursor?, maxBytes?, minTrust? }",
+      "input must be { id, cursor? or since?, maxBytes?, minTrust? }",
     );
   const given = fields.id;
   const cursor = fields.cursor;
@@ -534,15 +578,22 @@ export function orientMcpV3Issue(
     isObject(record.value) ? record.value : {},
   );
   const number = stored.slice(5);
-  const { facts, texts, comments } = sections(
-    item,
-    links,
-    readIssueHead(db, image, number),
-    (shown) => commentAuthorProofs(db, image, shown),
+  const head = readIssueHead(db, image, number);
+  const { facts, texts, comments } = sections(item, links, head, (shown) =>
+    commentAuthorProofs(db, image, shown),
   );
   const id = String(item.id);
   if (cursor === undefined)
-    return packet(id, facts, texts, comments, limit, minTrust);
+    return packet(
+      id,
+      facts,
+      texts,
+      comments,
+      limit,
+      minTrust,
+      fields.since,
+      head,
+    );
   const [name, offset, seen] = cursor.split(":") as [string, string, string];
   const section = SECTIONS.find((entry) => entry === name);
   if (section === undefined || texts[section] === "")

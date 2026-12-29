@@ -4542,6 +4542,14 @@ async function assemble(
           const { block, operation } = current.catalog.resolve(request.op);
           if (!block.validate(operation.declaration.input, request.input))
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          if (record(request.input)?.since !== undefined) {
+            if (record(request.input)?.cursor !== undefined)
+              refuse("INPUT_INVALID", "since and cursor cannot be combined");
+            refuse(
+              "UNSUPPORTED",
+              "since requires issue_orient on the MCP home",
+            );
+          }
           const id = record(request.input)?.id;
           if (typeof id !== "string" || id === "")
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
