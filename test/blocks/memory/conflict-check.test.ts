@@ -182,3 +182,153 @@ test("two agents saving concurrently keep distinct notes and share an exact copy
   expect(b.id).not.toBe(a.id);
   expect(state.list("note/")).toHaveLength(2);
 });
+
+test.each([
+  "replaced",
+  "rejected",
+  "withdrawn",
+  "forgotten",
+  "expired",
+] as const)(
+  "saving the exact text of a %s note creates a new current note",
+  async (kind) => {
+    const entry = loadEntry("memory");
+    const state = memoryState();
+    const call = (
+      op: string,
+      input: object,
+      caller: "agent" | "human" = "agent",
+    ) =>
+      Promise.resolve(
+        entry[op]!({
+          input,
+          config: {},
+          services: { state, levels: { ...state, caller } },
+        }),
+      );
+    const text = `unique ${kind} note text`;
+    const isRule = kind === "rejected" || kind === "withdrawn";
+    const first = (await call(
+      "memory.add",
+      {
+        ...destination,
+        text,
+        ...(isRule ? { tags: ["rule"] } : {}),
+        ...(kind === "expired" ? { validTo: "2020-01-01T00:00:00Z" } : {}),
+      },
+      isRule ? "human" : "agent",
+    )) as Added;
+    if (kind === "replaced")
+      await call("memory.add", {
+        ...destination,
+        text: "replacement note text",
+        replaces: [first.id],
+      });
+    if (kind === "forgotten")
+      await call("memory.forget", {
+        id: first.id,
+        approval: { by: "agent", reason: "Retire old note" },
+      });
+    if (kind === "rejected")
+      await call(
+        "memory.reject",
+        {
+          items: [{ id: first.id, revision: first.note.revision, text }],
+          approval: { by: "owner", reason: "Declined" },
+        },
+        "human",
+      );
+    if (kind === "withdrawn")
+      await call(
+        "memory.withdraw",
+        {
+          items: [{ id: first.id, revision: first.note.revision }],
+          reason: "Withdrawn",
+        },
+        "human",
+      );
+    const again = (await call("memory.add", {
+      ...destination,
+      text,
+      ...(kind === "expired" ? { validTo: "2099-01-01T00:00:00Z" } : {}),
+    })) as { status: string; id: string };
+    expect(again.status).toBe("added");
+    expect(again.id).not.toBe(first.id);
+    if (kind === "replaced" || kind === "forgotten" || kind === "expired") {
+      const found = (await call("memory.search", {
+        query: text,
+        level: "device",
+        scope: "general",
+      })) as { hits: { id: string }[] };
+      expect(found.hits.map((hit) => hit.id)).toContain(again.id);
+      expect(found.hits.map((hit) => hit.id)).not.toContain(first.id);
+    }
+  },
+);
+
+test("saving again skips a replaced duplicate and matches a later visible copy", async () => {
+  const { add, call } = fixture();
+  const text = "alpha beta gamma";
+  const first = await add(text);
+  await add("delta epsilon zeta", { replaces: [first.id] });
+  const live = await add(text);
+  expect(live.id).not.toBe(first.id);
+  expect(await call("memory.add", { ...destination, text })).toEqual({
+    status: "exists",
+    id: live.id,
+  });
+});
+
+test("editing metadata on a duplicate note applies and editing text hints the duplicate", async () => {
+  const { add, call } = fixture();
+  const shared = "use pnpm";
+  const other = "use npm";
+  const a = await add(shared);
+  const b = await add(other);
+  const c = (await add(shared, {
+    id: b.id,
+    expectRevision: b.note.revision,
+  })) as {
+    status: string;
+    id: string;
+    note: { revision: number; text: { text: string } };
+    similar?: { id: string }[];
+  };
+  expect(c.status).toBe("updated");
+  expect(c.id).toBe(b.id);
+  expect(c.note.text.text).toBe(shared);
+  expect(c.similar?.map((item) => item.id)).toContain(a.id);
+  const byTags = (await call("memory.add", {
+    id: b.id,
+    expectRevision: c.note.revision,
+    text: shared,
+    tags: ["tool"],
+  })) as { status: string; note: { revision: number; tags: string[] } };
+  expect(byTags.status).toBe("updated");
+  expect(byTags.note.tags).toEqual(["tool"]);
+  const byLinks = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byTags.note.revision,
+    text: shared,
+    links: [a.id],
+  })) as { status: string; note: { revision: number; links: string[] } };
+  expect(byLinks.status).toBe("updated");
+  expect(byLinks.note.links).toEqual([a.id]);
+  const validTo = "2099-01-01T00:00:00Z";
+  const byValidTo = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byLinks.note.revision,
+    validTo,
+  })) as { status: string; note: { revision: number; validTo?: string } };
+  expect(byValidTo.status).toBe("updated");
+  expect(byValidTo.note.validTo).toBe(validTo);
+  const byRule = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byValidTo.note.revision,
+    text: shared,
+    tags: ["rule", "tool"],
+  })) as { status: string; notice?: string; note: { tags: string[] } };
+  expect(byRule.status).toBe("updated");
+  expect(byRule.note.tags).toEqual(["tool"]);
+  expect(byRule.notice).toContain("evidence");
+});

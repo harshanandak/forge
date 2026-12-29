@@ -279,3 +279,58 @@ test("two writers saving an expired fact at once leave exactly one current note"
   expect(state.list("note/")).toHaveLength(2);
   expect((await search()).hits.map((hit) => hit.id)).toEqual([won.id]);
 });
+
+test.each([
+  "replaced",
+  "rejected",
+  "withdrawn",
+  "forgotten",
+  "expired",
+] as const)(
+  "saving a %s fact again creates a new current note",
+  async (kind) => {
+    const { state, call, add, search } = fixture();
+    const expired = kind === "expired";
+    const old = await add(
+      first,
+      expired ? { validTo: "2020-01-01T00:00:00Z" } : {},
+    );
+    if (kind === "replaced")
+      await call("memory.add", {
+        level,
+        scope,
+        text: "superseded pipeline note",
+        replaces: [old.id],
+      });
+    if (kind === "forgotten")
+      await call("memory.forget", {
+        id: old.id,
+        approval: { by: "agent", reason: "Retire old fact" },
+      });
+    if (kind === "rejected" || kind === "withdrawn") {
+      const row = state.list("note/")[0]!;
+      state.put(
+        row.key,
+        { ...(row.value as object), status: kind },
+        { expectRevision: row.revision },
+      );
+      const ptr = state.list("fact/")[0]!;
+      state.put(
+        ptr.key,
+        { ...(ptr.value as object), revision: row.revision + 1 },
+        { expectRevision: ptr.revision },
+      );
+    }
+    const next = await add(
+      first,
+      expired ? { validTo: "2099-01-01T00:00:00Z" } : {},
+    );
+    expect(next.status).toBe("added");
+    expect(next.id).not.toBe(old.id);
+    if (kind === "replaced" || kind === "forgotten" || kind === "expired") {
+      const ids = (await search()).hits.map((hit) => hit.id);
+      expect(ids).toContain(next.id);
+      expect(ids).not.toContain(old.id);
+    }
+  },
+);

@@ -1456,6 +1456,22 @@ function factNotice(dropped: boolean) {
     : {};
 }
 
+function isShownInScope(
+  note: Target,
+  index: Replacements,
+  config: MemoryConfig,
+  nowMs: number,
+  validTo?: string,
+) {
+  const { deleted, status } = note.value;
+  return (
+    !deleted &&
+    status !== "rejected" &&
+    status !== "withdrawn" &&
+    !isExpired({ validTo }, nowMs) &&
+    !replacers(index, note, config, true).length
+  );
+}
 function checkNewNote(
   source: Source,
   value: NoteValue,
@@ -1463,7 +1479,7 @@ function checkNewNote(
   nowMs: number,
   except?: number,
 ) {
-  let exact: string | undefined;
+  const exact: { note: Note; validTo: string | undefined }[] = [];
   const matches = textMatcher(value.text);
   const wanted = new Set(terms(value.text).map(stem));
   const replacements: Replacements = new Map();
@@ -1493,8 +1509,8 @@ function checkNewNote(
             : (candidate.validTo ?? undefined);
         if (isExpired({ validTo }, nowMs)) continue;
         const match = matches(candidate.text);
-        if (match === "duplicate") exact ??= note.id;
-        if (!previews.has(note) || match === "overlap")
+        if (match === "duplicate") exact.push({ note, validTo });
+        if (!previews.has(note) || match === "overlap" || match === "duplicate")
           previews.set(note, candidate);
         if (match === "overlap") overlaps.add(note);
         texts.push(candidate.text, ...candidate.tags);
@@ -1506,6 +1522,9 @@ function checkNewNote(
     if (page.length < LIST_LIMIT || last === undefined) break;
     after = last.number;
   }
+  const shown = (n: Target, v?: string) =>
+    isShownInScope(n, replacements, config, nowMs, v);
+  const matchExact = exact.find((e) => shown(e.note, e.validTo))?.note;
   const scored = scoreDocuments(
     documents,
     termStatistics(documents, wanted),
@@ -1517,7 +1536,8 @@ function checkNewNote(
     overlaps,
     config.conflictThreshold,
   );
-  const similar = conflicts.slice(0, 3).map((note) => {
+  if (except !== undefined && matchExact) conflicts.unshift(matchExact);
+  const similar = [...new Set(conflicts)].slice(0, 3).map((note) => {
     const { id } = note;
     const value = previews.get(note)!;
     return {
@@ -1530,7 +1550,8 @@ function checkNewNote(
       scope: value.scope ?? null,
     };
   });
-  return { readSet, exact, hints: similar.length ? { similar } : {} };
+  const hints = similar.length ? { similar } : {};
+  return { readSet, exact: matchExact?.id, replacements, hints };
 }
 function snippet(text: string, query: readonly string[]): string {
   const lower = text.toLowerCase();
@@ -2985,11 +3006,9 @@ module.exports = {
       )
         Object.assign(value, { textRevision: old.textRevision! + 1 });
       const related =
-        old.status === undefined
+        old.status === undefined && nextText !== old.text
           ? checkNewNote(source, value, config, Date.parse(at), number)
           : undefined;
-      if (related?.exact)
-        return { status: "exists" as const, id: related.exact };
       const expected = canonical(value);
       const record = source.state.put(key, value, {
         expectRevision: input.expectRevision ?? existing.revision,
@@ -3007,7 +3026,7 @@ module.exports = {
         status: "updated" as const,
         id: editing,
         ...related?.hints,
-        ...(related ? evidenceNotice : {}),
+        ...(old.status === undefined ? evidenceNotice : {}),
         ...(services.levels.memoryProblem?.(value)
           ? {}
           : {
@@ -3078,7 +3097,7 @@ module.exports = {
           };
         throw error;
       }
-      const { readSet, exact, hints } = matches;
+      const { readSet, exact, replacements, hints } = matches;
       const factKey = keyed
         ? "fact/" +
           services.crypto.sha256(
@@ -3101,7 +3120,17 @@ module.exports = {
           old.scope === value.scope
         ) {
           previous = idIn(target, current.number);
-          if (old.text === value.text && !isExpired(old, Date.parse(at)))
+          const currentNote = noteOf(target, record);
+          if (
+            old.text === value.text &&
+            isShownInScope(
+              currentNote,
+              replacements,
+              config,
+              Date.parse(at),
+              old.validTo,
+            )
+          )
             return { status: "exists" as const, id: previous };
           if (current.number >= number)
             fail("REVISION_CONFLICT", "The fact changed during this save.");
