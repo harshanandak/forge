@@ -374,3 +374,47 @@ test("built-in remedies differ and omit caller text", () => {
   }
   expect(messages.size).toBe(decisions.length);
 });
+test("user rules follow one shell invocation and ignore quoted prose", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push"] }]);
+  for (const command of [
+    'bash -c "git push"',
+    "bash -lc 'git push'",
+    'cmd /c "git push"',
+    ["powershell", ...powerShellArgs('"git push"').slice(-2)].join(" "),
+  ])
+    expect(
+      checkCall(call("start_process", { command }), rules).result,
+      command,
+    ).toBe("require_approval");
+  for (const command of [
+    'echo "git push"',
+    "bash -c 'echo \"git push\"'",
+    "bash -c 'bash -c \"git push\"'",
+  ])
+    expect(
+      checkCall(call("start_process", { command }), rules).result,
+      command,
+    ).toBe("run");
+});
+test("custom servers inspect lists and objects through depth eight", () => {
+  const custom = (value: unknown) => ({
+    ...call("custom", { value }),
+    server: "other",
+  });
+  const rules = validateRules([ask, deny]);
+  expect(
+    checkCall(custom([{ data: ["deploy prod", "/a/b/c"] }]), rules).result,
+  ).toBe("block");
+  let value: unknown = "deploy prod";
+  for (let i = 1; i < 8; i++) value = [value];
+  expect(checkCall(custom(value), rules).result).toBe("require_approval");
+  const deep = custom([value]);
+  expect(checkCall(deep, rules)).toMatchObject({
+    result: "block",
+    rule: "too-deep",
+  });
+  expect(
+    checkCall(deep, validateRules([{ ...ask, tool: "different" }])).result,
+  ).toBe("run");
+  expect(checkCall(deep).result).toBe("run");
+});

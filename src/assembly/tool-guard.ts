@@ -105,18 +105,25 @@ function inspect(
   text: string,
   c: ToolCall,
   shells: string[],
+  commands: string[],
   nested = false,
 ): string | undefined {
-  const inherited = commandRule(text);
+  commands.push(text);
+  const desktop = c.server === "desktop-commander";
+  const inherited = desktop && commandRule(text);
   if (inherited) return inherited;
   for (const shell of shells)
     for (const words of tokenize(text, shell)) {
       const cmd = executable(words[0]!);
       const args = words.slice(1);
-      const git = gitRule(words);
+      const git = desktop && gitRule(words);
       if (git) return git;
       const power = /^(pwsh|powershell)$/.test(cmd);
-      if (power && args.some((x) => /^[-/](?:e|ec|en|enc\w*)$/i.test(x)))
+      if (
+        desktop &&
+        power &&
+        args.some((x) => /^[-/](?:e|ec|en|enc\w*)$/i.test(x))
+      )
         return "encoded-command";
       const inner = shellEscape(cmd);
       if (inner && !nested) {
@@ -138,10 +145,12 @@ function inspect(
           at = args.findIndex((x) => option.test(x)) + 1 || args.length;
         }
         if (at < args.length) {
-          const hit = inspect(args.slice(at).join(" "), c, [inner], true);
+          const body = args.slice(at).join(" ");
+          const hit = inspect(body, c, [inner], commands, true);
           if (hit) return hit;
         }
       }
+      if (!desktop) continue;
       if (
         /^(dir|ls|gci|get-childitem|gi|get-item)$/.test(cmd) &&
         args.some((x) => /^env:[\\/*]*$/i.test(x))
@@ -164,6 +173,7 @@ function inspect(
     }
 }
 const advice: Record<string, string> = {
+  "too-deep": "Use at most eight levels of arguments.",
   "force-push": "Fetch and reconcile changes before pushing.",
   hooks: "Run Git with hooks enabled.",
   "encoded-command": "Send plain command text.",
@@ -263,18 +273,24 @@ export function checkCall(
   const commands: string[] = [],
     files: string[] = [];
   if (!desktop) {
-    for (const x of Object.values(a).flat())
-      if (typeof x === "string") {
-        commands.push(x);
-        files.push(x);
+    if (!rules.some((r) => !r.tool || r.tool === tool))
+      return { result: "run" };
+    function visit(value: unknown, depth: number): boolean {
+      if (depth > 8) return false;
+      if (typeof value === "string") {
+        files.push(value);
+        inspect(value, c, shells, commands);
       }
+      if (!value || typeof value !== "object") return true;
+      return Object.values(value).every((x) => visit(x, depth + 1));
+    }
+    if (!visit(a, 0)) return block("too-deep");
   } else if (tool === "set_config_value") return block("settings");
   else if (tool === "start_process" || tool === "interact_with_process") {
     const text = a[tool === "start_process" ? "command" : "input"];
     if (typeof text !== "string") return block("invalid-command");
-    const hit = inspect(text, c, shells);
+    const hit = inspect(text, c, shells, commands);
     if (hit) return block(hit);
-    commands.push(text);
   } else if (!other.has(tool)) {
     if (!Object.hasOwn(paths, tool)) return block("unknown-tool");
     const values = paths[tool]!.map((k) => a[k]).flat();
@@ -296,7 +312,7 @@ export function checkCall(
   const fields = {
     command: commands,
     path: files,
-    any: desktop ? commands.concat(files) : files,
+    any: desktop ? commands.concat(files) : commands,
   };
   let decision: CallDecision = { result: "run" };
   for (const [i, r] of rules.entries()) {
