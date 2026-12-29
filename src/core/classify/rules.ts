@@ -61,6 +61,12 @@ function piiRule(id: string, source: string): DetectorRuleDefinition {
   };
 }
 
+const JWT_SOURCE =
+  "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b";
+
+const URL_PASSWORD_SOURCE =
+  "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@";
+
 export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   gitleaksRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
   gitleaksRule(
@@ -74,11 +80,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     [1],
   ),
   gitleaksRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
-  gitleaksRule(
-    "jwt",
-    "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
-    [1],
-  ),
+  gitleaksRule("jwt", JWT_SOURCE, [1]),
   gitleaksRule(
     "openai-api-key",
     "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
@@ -98,10 +100,7 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     "telegram-bot-token",
     "(?:\\b|(?<=bot))[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b",
   ),
-  gitleaksRule(
-    "url-password",
-    "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
-  ),
+  gitleaksRule("url-password", URL_PASSWORD_SOURCE),
   gitleaksRule(
     "generic-credential",
     "(?i)\\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|private[_-]?key|credential|secret|token|password|passwd)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*[\"'']?([^\\s\"'']{8,})[\"'']?",
@@ -109,19 +108,23 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
 ];
 
+const NAMED_ASSIGNMENT =
+  "(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]";
+
+const NAMED_SOURCE =
+  "(?i)\\b[\\w-]*" +
+  NAMED_ASSIGNMENT +
+  "\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))";
+
 export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   forgeRule(
     "forge/token-prefix",
     "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
   ),
-  forgeRule(
-    "forge/named-secret",
-    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
-    [1, 2],
-  ),
+  forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
     "forge/flag-secret",
-    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
+    "(?i)(?<![\\w-])-(?=[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat))[\\w-]*(?:\\s*[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
     [1],
   ),
   forgeRule("forge/bearer-token", "(?i)\\bBearer\\s+([^\\s\"',;]{2,})", [1]),
@@ -252,6 +255,63 @@ export function translatePattern(source: string): {
   return { source: rest, flags: [...flags].join("") };
 }
 
+function candidatePattern(
+  marker: string,
+  run?: { char: RegExp; start: RegExp },
+) {
+  return class extends RegExp {
+    private readonly searchFlags = this.flags.replace(/[dg]/g, "");
+    private readonly markers = new RegExp(marker, this.searchFlags + "g");
+    private readonly char = run && new RegExp(run.char, this.searchFlags);
+    private readonly start =
+      run && new RegExp(run.start, this.searchFlags + "y");
+    private readonly anchored = new RegExp(this.source, this.flags + "y");
+
+    override exec(text: string): RegExpExecArray | null {
+      const from = this.global ? this.lastIndex : 0;
+      this.markers.lastIndex = from;
+      for (
+        let hit = this.markers.exec(text);
+        hit;
+        hit = this.markers.exec(text)
+      ) {
+        let left = hit.index;
+        if (this.char && this.start) {
+          while (left > from && this.char.test(text[left - 1]!)) left--;
+          const limit = this.markers.lastIndex - 1;
+          while (left <= limit) {
+            this.start.lastIndex = left;
+            if (this.start.test(text)) break;
+            left++;
+          }
+          if (left > limit) continue;
+        }
+        this.anchored.lastIndex = left;
+        const match = this.anchored.exec(text);
+        if (match) {
+          if (this.global) this.lastIndex = this.anchored.lastIndex;
+          return match;
+        }
+      }
+      if (this.global) this.lastIndex = 0;
+      return null;
+    }
+  };
+}
+
+const nameRun = { char: /[\w-]/, start: /\b/ };
+const patterns = new Map<
+  string,
+  new (source: string, flags: string) => RegExp
+>();
+patterns.set(EMAIL_SOURCE, EmailPattern);
+patterns.set(JWT_SOURCE, candidatePattern(String.raw`\beyJ[\w-]*`));
+patterns.set(
+  URL_PASSWORD_SOURCE,
+  candidatePattern("://", { char: /[A-Za-z0-9+.-]/, start: /\b[A-Za-z]/ }),
+);
+patterns.set(NAMED_SOURCE, candidatePattern(NAMED_ASSIGNMENT, nameRun));
+
 export function compileRule(
   definition: DetectorRuleDefinition,
   extraFlags: string = "",
@@ -259,10 +319,9 @@ export function compileRule(
   const translated = translatePattern(definition.source);
   const flags = new Set<string>([...translated.flags]);
   for (const flag of extraFlags) flags.add(flag);
-  const Pattern =
-    definition.source === EMAIL_SOURCE && !flags.has("y")
-      ? EmailPattern
-      : RegExp;
+  const Pattern = flags.has("y")
+    ? RegExp
+    : (patterns.get(definition.source) ?? RegExp);
   return {
     definition,
     pattern: new Pattern(translated.source, [...flags].join("")),
