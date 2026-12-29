@@ -1435,6 +1435,12 @@
         },
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.put",
+          "cli": "forge mesh put",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.key",
           "cli": "forge mesh key",
           "mcp": { "exposure": "human-only" }

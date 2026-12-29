@@ -15,6 +15,7 @@ import {
   opendirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   readSync,
   readdirSync,
   renameSync,
@@ -1014,9 +1015,13 @@ export function safeName(name: string, windows: boolean): boolean {
 }
 
 export function windowsDevice(path: string): boolean {
-  const normalized = path.replaceAll("/", "\\");
+  const normalized = win32.normalize(path);
   return (
     reserved.test(win32.basename(normalized)) ||
+    normalized.split(/\\+/).some((part) => reserved.test(part)) ||
+    /^\\+\?\?\\|^\\\\\?\\(?!UNC\\|[a-z]:\\|Volume\{[^}]+\}\\)/i.test(
+      normalized,
+    ) ||
     /^\\\\(?:\.\\|(?:\?\\UNC\\)?[^\\]+\\pipe(?:\\|$))/i.test(normalized)
   );
 }
@@ -1059,6 +1064,10 @@ export async function readPiece(
   }
 }
 
+export const diskProtection =
+  "This disk cannot protect an existing file. Use --replace to copy anyway.";
+export const privateAccess =
+  "Cannot make a private file. Choose a disk that supports Windows access lists.";
 export function destination(
   local: string | undefined,
   replace: boolean,
@@ -1070,19 +1079,27 @@ export function destination(
 ): {
   select(name: string): void;
   write(data: Buffer): void;
-  finish(): string;
+  verify(size: number, digest: string): boolean;
+  finish(check?: () => void): string;
   dispose(): void;
 } {
   let path = resolve(local ?? ".");
   const folder =
     !local || statSync(path, { throwIfNoEntry: false })?.isDirectory();
   const temp = join(folder ? path : dirname(path), "." + randomUUID() + ".tmp");
-  const fd = createPrivateFile(temp, false);
+  const fd = createPrivateFile(temp, false, "wx+");
+  let held: BigIntStats | undefined;
+  function checkEntry() {
+    if (held?.ino && !sameEntry(inspect(temp), held)) throw conflict();
+  }
   let closed = false,
     moved = false;
   function cleanup(file: string) {
     try {
-      retry(() => remove(file));
+      retry(() => {
+        if (file === temp) checkEntry();
+        remove(file);
+      });
       return true;
     } catch {
       warn("Could not remove temporary file " + basename(file) + ".");
@@ -1103,9 +1120,13 @@ export function destination(
       cleanup(temp);
     }
   }
-  function publish(to: string) {
+  function publish(to: string, check?: () => void) {
     try {
-      retry(() => link(temp, to));
+      retry(() => {
+        check?.();
+        checkEntry();
+        link(temp, to);
+      });
     } catch (error) {
       if (
         !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EISDIR)$/.test(
@@ -1113,20 +1134,16 @@ export function destination(
         )
       )
         throw error;
-      throw new Error(
-        "This disk cannot protect an existing file. Use --replace to copy anyway.",
-        { cause: error },
-      );
+      throw new Error(diskProtection, { cause: error });
     }
   }
   try {
+    held = fstatSync(fd, { bigint: true });
     if (process.platform === "win32") {
       try {
         protect(temp);
       } catch {
-        throw new Error(
-          "Cannot make a private file. Choose a disk that supports Windows access lists.",
-        );
+        throw new Error(privateAccess);
       }
     }
     if (!replace) {
@@ -1150,15 +1167,20 @@ export function destination(
         throw new Error("File exists. Use --replace to replace it.");
     },
     write: (data: Buffer) => writeAllSync(fd, data),
-    finish() {
+    verify: (size, digest) => matchesContents(fd, size, digest),
+    finish(check) {
       fsyncSync(fd);
       closed = true;
       closeSync(fd);
       if (replace) {
-        retry(() => renameSync(temp, path));
+        retry(() => {
+          check?.();
+          checkEntry();
+          renameSync(temp, path);
+        });
         moved = true;
       } else {
-        publish(path);
+        publish(path, check);
         dispose();
       }
       syncParentDirectory(path);
@@ -1166,4 +1188,26 @@ export function destination(
     },
     dispose,
   };
+}
+export function uploadTarget(path: string, replace: boolean): string {
+  const throwFileError = (code: string): never => {
+    throw Object.assign(new Error(code), { code });
+  };
+  if (
+    process.platform === "win32" &&
+    (windowsDevice(path) ||
+      path
+        .slice(/^[a-z]:/i.test(path) ? 2 : 0)
+        .split(/[\\/]/)
+        .some((part) => part && !safeName(part, true)))
+  )
+    throwFileError("EINVAL");
+  const entry = inspect(path);
+  if (!entry) return path;
+  const target = entry.isSymbolicLink() ? realpathSync(path) : path;
+  const info = statSync(target);
+  if (info.isDirectory()) throwFileError("EISDIR");
+  if (!info.isFile()) throwFileError("file");
+  if (!replace) throwFileError("EEXIST");
+  return target;
 }

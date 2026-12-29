@@ -74,6 +74,7 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
   expect(cli).toContain("`mesh.get`");
+  expect(cli).toContain("`mesh.put`");
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
   expect(human).not.toContain("mesh.list`");

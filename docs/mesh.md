@@ -60,7 +60,7 @@ If the other device cannot be reached, the error lists the routes tried.
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
 can then see names, kinds, sizes and modification times in **any folder your
-account can access**. They can also copy any readable file. Sharing starts off. Check it with `forge mesh key`.
+account can access**. They can also read, create and replace files wherever your account has access. Sharing starts off. Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
@@ -74,3 +74,13 @@ Run `forge mesh get desk "My Documents/notes.txt"` to save `notes.txt` in the cu
 Give a local name or existing folder after the remote path. Use `--replace` to overwrite a file.
 Without hard links, use `--replace` to copy anyway. Windows requires a disk that supports private access lists even with `--replace`.
 If the file grows, Forge rereads the initial length and reports `grew: true` only if the bytes match.
+
+## Send a file to another device
+
+Run `forge mesh put desk notes.txt "My Documents/notes.txt"` from the laptop.
+Give a file name on the desk, relative to its home or absolute. The parent folder must exist.
+Use `--replace` to overwrite a file, including the target of an existing symbolic link.
+Without hard links the desk requires `--replace` before it accepts file data.
+Windows still requires private access lists, so FAT and exFAT are unsuitable even with `--replace`.
+If the connection drops before the final request, a retry starts from the beginning.
+If the final reply is lost, check the destination before trying again.

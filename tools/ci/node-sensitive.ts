@@ -33,6 +33,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the built CLI on Node to name a device and listen until stopped.",
   "test/assembly/mesh-get.integration.test.ts":
     "Loads the mesh commands that launch Node.",
+  "test/assembly/mesh-put.integration.test.ts":
+    "Loads the device fixture that launches the CLI on Node.",
   "test/assembly/mesh-list.test.ts":
     "Loads the mesh commands that launch Node.",
   "test/assembly/mesh-status-commands.integration.test.ts":

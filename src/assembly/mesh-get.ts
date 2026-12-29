@@ -22,10 +22,19 @@ const messages = {
   EACCES: "Permission denied.",
   EPERM: "Permission denied.",
   EEXIST: "File exists. Use --replace to replace it.",
+  EBUSY: "File in use.",
+  EISDIR: "Target is a folder.",
+  ENOTDIR: "Not a folder.",
+  EROFS: "Permission denied.",
+  EINVAL: "Name not allowed.",
+  ENAMETOOLONG: "Name not allowed.",
+  disk: io.diskProtection,
+  private: io.privateAccess,
+  digest: "File verification failed.",
   ENOSPC: "Disk full.",
   failed: "Could not copy this file.",
 };
-function message(code: string) {
+export function message(code: string): string {
   return Object.hasOwn(messages, code)
     ? messages[code as keyof typeof messages]
     : messages.failed;
@@ -60,7 +69,7 @@ function failureMessage(error: unknown) {
     ? error.message
     : message(io.errorCode(error) ?? "failed");
 }
-function protect(temp: string) {
+export function protect(temp: string): void {
   const acl = windowsPrivateFiles();
   acl.protect(temp, `D:P(A;;FA;;;${acl.sid})`);
 }

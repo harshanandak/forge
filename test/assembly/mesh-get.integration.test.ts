@@ -376,6 +376,11 @@ test("Windows devices and pipe shares are rejected before opening", () => {
   for (const path of [
     String.raw`C:\dir\NUL`,
     "CON",
+    "C:NUL",
+    "//?/GLOBALROOT/Device/NamedPipe/x",
+    "//host//PIPE/x",
+    "//?/UNC/host/pipe/x",
+    "/??/pipe/x",
     String.raw`\\.\PhysicalDrive0`,
     String.raw`\\.\pipe\x`,
     String.raw`\\?\pipe\x`,

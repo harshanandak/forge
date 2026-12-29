@@ -1,3 +1,4 @@
+import { spawnCapture } from "../spawn-capture.ts";
 import {
   afterEach,
   beforeEach,
@@ -9,6 +10,7 @@ import {
   watch,
   statSync,
   readdirSync,
+  chmodSync,
   mkdirSync,
   readFileSync,
   symlinkSync,
@@ -23,6 +25,7 @@ import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import pkg from "../../package.json" with { type: "json" };
 import {
   devices,
+  node,
   key,
   pem,
   refusesConnections,
@@ -478,3 +481,114 @@ test.if(posix)(
   },
   60000,
 );
+test("mesh put sends multiple pieces and replaces only on request", async () => {
+  const port = await pickFreePort();
+  await trustBothWays(port);
+  const local = join(fleet.folder, "private-source");
+  const remote = join(fleet.folder, "नमस्ते-" + "z".repeat(100));
+  const data = Buffer.alloc(524289, 73);
+  writeFileSync(local, data);
+  const listener = await desk.listen("--port", String(port));
+  const put = (target: string, ...flags: string[]) =>
+    laptop.run("mesh", "put", "desk", local, target, ...flags);
+  expect((await put(remote)).ok).toBe(false);
+  writeMeshNodeConfig(desk.root, {
+    ...readMeshNodeConfig(desk.root),
+    files: true,
+  });
+  const sent = await put(remote);
+  expect(sent).toMatchObject({ ok: true, result: { bytes: data.length } });
+  expect(JSON.stringify(sent)).not.toContain("private-source");
+  expect(JSON.stringify(sent)).not.toContain("नमस्ते");
+  expect(readFileSync(remote)).toEqual(data);
+  writeFileSync(local, "");
+  expect(await put(remote)).toMatchObject({
+    error: { message: expect.stringContaining("--replace") as string },
+  });
+  expect(readFileSync(remote)).toEqual(data);
+  expect((await put(remote, "--replace")).ok).toBe(true);
+  expect(readFileSync(remote).length).toBe(0);
+  expect((await put(fleet.folder, "--replace")).ok).toBe(false);
+  if (posix) {
+    if (process.getuid?.() !== 0) {
+      const locked = join(fleet.folder, "locked");
+      mkdirSync(locked);
+      chmodSync(locked, 0o500);
+      try {
+        expect(await put(join(locked, "denied"))).toMatchObject({
+          error: {
+            message: expect.stringContaining("Permission denied") as string,
+          },
+        });
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
+    const link = join(fleet.folder, "link");
+    symlinkSync(remote, link);
+    writeFileSync(local, "through");
+    expect((await put(link, "--replace")).ok).toBe(true);
+    expect(readFileSync(remote, "utf8")).toBe("through");
+  } else expect((await put("a:b.txt")).ok).toBe(false);
+  await listener.stop();
+}, 60000);
+
+for (const fault of [
+  "drop",
+  "grow",
+  "change",
+  "off",
+  "corrupt",
+  "untrust",
+  "interrupt",
+]) {
+  test(
+    "mesh put over loopback during " + fault,
+    async () => {
+      const port = await pickFreePort();
+      await trustBothWays(port);
+      writeMeshNodeConfig(desk.root, {
+        ...readMeshNodeConfig(desk.root),
+        files: true,
+      });
+      const listener = await desk.listen("--port", String(port));
+      const local = join(fleet.folder, "source");
+      const folder = join(fleet.folder, "out");
+      mkdirSync(folder);
+      const remote = join(folder, "target");
+      const data = Buffer.alloc(270000, 7);
+      writeFileSync(local, data);
+      writeFileSync(remote, "keep");
+      const child = await spawnCapture(
+        node,
+        [
+          join(import.meta.dirname, "mesh-put-client.ts"),
+          laptop.root,
+          desk.root,
+          local,
+          remote,
+          fault,
+        ],
+        { cwd: fleet.folder, env: laptop.env, timeout: 25000 },
+      );
+      expect(child.status, child.stderr).toBe(0);
+      if (fault === "drop") expect(child.stdout.trim()).toBe("sent");
+      else {
+        expect(child.stdout.trim()).not.toBe("sent");
+        if (fault === "change" || fault === "grow")
+          expect(child.stdout).toContain("changed");
+        if (fault === "off") expect(child.stdout).toContain("turned off");
+        if (fault === "corrupt") expect(child.stdout).toContain("verification");
+      }
+      expect(readFileSync(remote)).toEqual(
+        fault === "drop" ? data : Buffer.from("keep"),
+      );
+      for (let i = 0; i < 100 && readdirSync(folder).length > 1; i++)
+        await Bun.sleep(20);
+      expect(readdirSync(folder)).toEqual(["target"]);
+      await listener.stop();
+      if (posix) expect(readdirSync(folder)).toEqual(["target"]);
+    },
+    60000,
+  );
+}
