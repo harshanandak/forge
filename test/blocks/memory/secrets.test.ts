@@ -110,6 +110,31 @@ test("refused notes leave no note or approval and restore keeps the two clean no
       });
     }
     expect(await approvalRows(h)).toEqual(before);
+    for (const field of ["reason", "quote"]) {
+      const refused = await h.call("memory.restore", {
+        format: "forge.memory.export/2",
+        level: "device",
+        approval: { ...ownerApproval, [field]: token },
+        notes: [
+          {
+            id: "device/note-1",
+            tags: [],
+            links: [],
+            text: { kind: "untrusted", source: "export", text: "clean" },
+          },
+        ],
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_INVALID" },
+      });
+      expect(!refused.ok && refused.error.message).toContain("memory approval");
+      expect(JSON.stringify(refused)).not.toContain(token);
+      expect(await approvalRows(h)).toEqual(before);
+      expect(
+        done(await h.call("memory.list", { level: "device" })),
+      ).toMatchObject({ notes: [] });
+    }
     const result = await h.call("memory.restore", {
       format: "forge.memory.export/2",
       level: "device",
