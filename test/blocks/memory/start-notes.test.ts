@@ -39,6 +39,9 @@ test("startup notes include only live rule text in scope order, with the legacy 
   put(device, 4, "ordinary text", "general", { tags: [] });
   put(device, 5, "forgotten rule", "general", { deleted: true });
   put(device, 6, "general second", "general");
+  put(device, 7, "pending rule", "general", { status: "proposed" });
+  put(device, 8, "declined rule", "general", { status: "rejected" });
+  put(device, 9, "withdrawn rule", "general", { status: "withdrawn" });
   put(project, 1, "project second");
   const services = { state: device, levels: device };
   const read = async (input: object) =>
@@ -271,4 +274,26 @@ test("startup groups exact rules across levels and preserves each selected revis
   }
   for (const text of [rule, ...variants])
     expect(packet).toContain(text.replace(/ +/gu, " ").trim());
+}, 30_000);
+
+test("startup omits a replaced rule when rules are replaceable", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const services = { state, levels: state };
+  const config = { approval: { ownerTags: ["decision"] } };
+  const add = (input: object) =>
+    entry["memory.add"]!({
+      services,
+      config,
+      input: { level: "device", tags: ["rule"], ...input },
+    });
+  const old = (await add({ text: "obsolete guidance" })) as { id: string };
+  await add({ text: "current guidance", replaces: [old.id] });
+  const result = (await entry["memory.rules"]!({
+    services,
+    config,
+    input: { notes: true },
+  })) as { text: { text: string } };
+  expect(result.text.text).toContain("current guidance");
+  expect(result.text.text).not.toContain("obsolete guidance");
 }, 30_000);
