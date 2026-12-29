@@ -1171,7 +1171,7 @@
     {
       "id": "forge.agent-config",
       "title": "Agent configuration",
-      "summary": "Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has.",
+      "summary": "Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has. Run forge setup pull --preview to inspect upstream changes without updating the checkout.",
       "status": "beta",
       "docs": ["src/blocks/agent-config/README.md"],
       "operations": [

@@ -3,8 +3,9 @@
 export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/tool-guard.test.ts":
     "Checks Node command examples as data without launching them.",
+  "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
   "test/adapters/process/owner-exit.integration.test.ts":
-    "Kills a Node tunnel owner and verifies that the tunnel ends.",
+    "Kills a Node owner and verifies tunnel and tool server cleanup.",
   "test/tools/internal-canary/report.test.ts":
     "Loads the canary acceptance script, which starts Node.",
   "test/tools/internal-canary/run.integration.test.ts":

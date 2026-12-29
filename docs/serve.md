@@ -276,3 +276,9 @@ conformance job (`cloud/conformance/serve.ts`) starts the published
 `forge serve` and drives the command, lease, checkpoint, presence, sync
 socket and restart journeys over HTTP and WebSocket with real device
 tokens.
+
+## Issue trees and lint on a home
+
+Run `forge issue tree` or `forge issue lint` from a connected project. The client reads issues in id order and applies the local rules, including the project's required label groups. Edits made during the scan can appear on later pages. Earlier pages are not read again.
+
+The client reads up to 50 pages of 100 issues. If more remain or the home skips a row, the command reports an incomplete scan with `UNAVAILABLE`. A complete scan can still produce a tree with `truncated: true` at the usual depth or output limit.
