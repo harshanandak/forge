@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { powerShellArgs, powerShellGuardCases } from "../../powershell.ts";
+import {
+  POWERSHELL_FLAGS,
+  powerShellArgs,
+  powerShellGuardCases,
+} from "../../powershell.ts";
 import { commandRule, pathRule } from "#guard-rules";
 
 test("command and path guards agree on credential files", () => {
@@ -109,6 +113,35 @@ test("local Bash hands only shell invocations to the Windows reader", () => {
   for (const command of [
     "C:\\Windows\\System32\\cmd.exe /c type .env",
     'powershell "Get-Content .env"',
+    powerShellGuardCases.readWithExtraArg,
+    `cat <<E\nhello\n$(pwsh ${POWERSHELL_FLAGS[0]} -c "Get-Content .env | Select-String KEY")\nE`,
   ])
     expect(commandRule(command)).toBe("secret-file");
 }, 5000);
+
+for (const [label, location] of [
+  ["win32", { platform: "win32", homeDir: "D:/owner" }],
+  ["linux", { platform: "linux", homeDir: "/home/owner" }],
+] as const) {
+  test(`built-in rules keep separate quoted args and heredoc refusals on ${label}`, () => {
+    expect(commandRule('pwsh "rm -rf ~" "z"', location)).toBe("rm-root");
+    expect(commandRule(powerShellGuardCases.removeWithExtraArg, location)).toBe(
+      "rm-root",
+    );
+    expect(commandRule(powerShellGuardCases.readWithExtraArg, location)).toBe(
+      "secret-file",
+    );
+    expect(
+      commandRule(
+        'cat <<E\n$(pwsh -c "rm -rf ~; echo aaaaaaaaaaaaaaaaaaaaaaaa")\nE',
+        location,
+      ),
+    ).toBe("rm-root");
+    expect(
+      commandRule(
+        `cat <<E\nhello\n$(pwsh ${POWERSHELL_FLAGS[0]} -c "Get-Content .env | Select-String KEY")\nE`,
+        location,
+      ),
+    ).toBe("secret-file");
+  }, 5000);
+}

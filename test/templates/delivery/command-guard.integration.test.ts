@@ -390,6 +390,7 @@ const localRoundTwo: typeof localRoundOne = [
       ["cat credentials <<EOF\nordinary text\nEOF", 2, "secret-file"],
       ["cat <<EOF\nordinary text\nEOF\nenv", 2, "env-dump"],
       ["cat <<EOF; env\nordinary text\nEOF", 2, "env-dump"],
+      ['pwsh "rm -rf ~" "z"', 2, "rm-root"],
     ],
   ],
 ];
@@ -629,7 +630,7 @@ const inputs = ["claude", "codex"]
     JSON.stringify({ tool_name: "Read", tool_input: { file_path: ".env" } }),
   ]);
 beforeAll(() => {
-  expect(inputs).toHaveLength(1285 + 2 * Number(process.platform === "win32"));
+  expect(inputs).toHaveLength(1287 + 2 * Number(process.platform === "win32"));
   const helper = pathToFileURL(join(repo, "test/script-fixture.ts")).href;
   const batch = run(JSON.stringify(inputs), node, [
     "--input-type=module",

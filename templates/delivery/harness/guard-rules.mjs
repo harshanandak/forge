@@ -1,4 +1,6 @@
-export function segments(text, body = false, budget) {
+export function segments(text, body = false, budget, own = false) {
+  if (budget && (budget.chars -= text.length) < 0)
+    throw new Error("too many command characters");
   const inBody = body;
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
@@ -13,7 +15,7 @@ export function segments(text, body = false, budget) {
   const flushWord = () => {
     if (started)
       words.push(
-        inBody
+        own && inBody
           ? { text: word, expanded }
           : { text: word, expanded, start, end: i },
       );
@@ -119,7 +121,8 @@ export function segments(text, body = false, budget) {
             if (tabs) line = line.replace(/^\t+/, "");
             if (line !== delimiter) lines.push(line);
           } while (line !== delimiter && i < text.length);
-          if (!quoted) result.push(...segments(lines.join("\n"), true, budget));
+          if (!quoted)
+            result.push(...segments(lines.join("\n"), true, budget, own));
         }
         heredocs.length = 0;
       }
@@ -263,6 +266,8 @@ function readerFiles(cmd, args, inputs) {
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
 function nestedWindows(cmd, text, device, depth, visit, budget) {
+  if (visit && budget && (budget.chars -= text.length) < 0)
+    throw new Error("too many command characters");
   const args = text.trim();
   const prefix =
     cmd === "cmd"
@@ -271,16 +276,28 @@ function nestedWindows(cmd, text, device, depth, visit, budget) {
   const match = prefix.exec(args);
   if (!match) return;
   const rest = args.slice(match[0].length);
-  if (depth >= 3) return visit ? undefined : "unreadable";
+  if (!visit) {
+    if (depth >= 3) return "unreadable";
+    if (
+      /^"[\s\S]*"$/.test(rest) &&
+      !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
+    )
+      return windowsRule(
+        rest.slice(1, -1).replaceAll('\\"', '"'),
+        device,
+        depth + 1,
+      );
+    const quoted = /^'[^']*'$/.test(rest);
+    return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
+  }
+  if (depth >= 3) return;
   const inner =
     /^"[\s\S]*"$/.test(rest) && !/^"[^"]*(?<!\\)"\s+/.test(rest)
       ? rest.slice(1, -1).replaceAll('\\"', '"')
       : /^'[^']*'$/.test(rest)
         ? rest.slice(1, -1)
         : rest;
-  return visit
-    ? inspect(inner, device, depth + 1, visit, budget)
-    : windowsRule(inner, device, depth + 1);
+  return inspect(inner, device, depth + 1, visit, budget);
 }
 function windowsPaths(args, search) {
   const paths = [];
@@ -506,8 +523,12 @@ function inspect(text, device, depth = 0, visit, budget) {
     text,
     false,
     budget && budget.left !== undefined ? budget : undefined,
+    Boolean(visit),
   );
-  if (budget && budget.left === undefined) budget.left = 10000;
+  if (budget && budget.left === undefined) {
+    budget.left = 10000;
+    budget.chars = text.length * 6 + 10000;
+  }
   for (const words of list) {
     if (visit) visit(words);
     const rule = check(words, depth, text, device, visit, budget);

@@ -21,4 +21,12 @@ export const powerShellGuardCases = {
   execPrefix: 'powershell -Exec Bypass -Command "Get-Content .env"',
   execPrefixMixedCase: 'powershell -eXEC Bypass -Command "Get-Content .env"',
   fileExecPrefix: "powershell -Exec Bypass -File .\\build.ps1",
+  fileCheck: `powershell ${POWERSHELL_FLAGS[0]} -File "C:\\Program Files\\MyApp\\check.ps1" -Message "do not git push --force"`,
+  fileNotify: 'pwsh -File "C:\\scripts\\notify.ps1" "avoid git push --force"',
+  fileLog:
+    'powershell -File "C:\\My Scripts\\log.ps1" "remember: git push --force-with-lease"',
+  removeWithExtraArg:
+    'powershell -Command "Remove-Item -Recurse -Force ~; Write-Output" "done"',
+  readWithExtraArg:
+    'powershell -Command "Get-Content .env | Select-String" "KEY"',
 } as const;
