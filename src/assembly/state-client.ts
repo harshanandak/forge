@@ -248,6 +248,8 @@ export function createStateClient(options: {
     },
     now: () => Date.now(),
     formatComment,
+    withWriter: <T>(body: () => T) => writable().withWriter(body),
+    withoutBusyWait: <T>(body: () => T) => writable().withoutBusyWait(body),
     namespaceRevision: () => owner?.namespaceRevision(namespace) ?? 0,
     get: (key: string) => owner?.get(namespace, key),
     list: (prefix?: string) => owner?.list(namespace, prefix) ?? [],
