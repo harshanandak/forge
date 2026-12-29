@@ -1,4 +1,4 @@
-﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
+﻿import { existsSync, globSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
   basename,
@@ -21,7 +21,11 @@ import {
   type FileCapturePort,
   type PackedBlock,
 } from "../core/catalog/index.ts";
-import type { BlockSource, ForgeError } from "../generated/types.ts";
+import type {
+  BlockManifest,
+  BlockSource,
+  ForgeError,
+} from "../generated/types.ts";
 import { refuse } from "../core/trust/index.ts";
 import { fileURLToPath } from "node:url";
 import { firstPartyBlocks } from "./first-party.ts";
@@ -67,6 +71,21 @@ export function projectCapture(project: string): FileCapturePort {
       );
     },
   };
+}
+
+export function shippedOperationDeclarations(): [
+  string,
+  BlockManifest["operations"][string],
+][] {
+  const root = new URL("../blocks/", import.meta.url);
+  return globSync("*/forge.block.json", { cwd: fileURLToPath(root) }).flatMap(
+    (path) => {
+      const manifest = JSON.parse(
+        readFileSync(new URL(path, root), "utf8"),
+      ) as BlockManifest;
+      return Object.entries(manifest.operations);
+    },
+  );
 }
 
 export function readCheckedDigests(file: URL): ReadonlySet<string> {

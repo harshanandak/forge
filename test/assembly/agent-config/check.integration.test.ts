@@ -1,3 +1,4 @@
+import { olderGit } from "./older-git.ts";
 import { expect, test } from "bun:test";
 import {
   chmodSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { syncStatus } from "../../../src/assembly/agent-config/git-sync.ts";
 import { writeAppliedState } from "../../../src/assembly/agent-config/trust-store.ts";
 import {
   APPLIED_SCHEMA_VERSION,
@@ -387,4 +389,111 @@ test("setup check reports missing host commands without printing alternatives", 
     },
   });
   expect(text).not.toContain("private-command");
+}, 60_000);
+
+test("older Git reads normal settings but never runs status for a partial clone", async () => {
+  using f = fixture();
+  const git = (...args: string[]) => {
+    expect(
+      Bun.spawnSync(["git", ...args], { cwd: f.root, windowsHide: true })
+        .exitCode,
+    ).toBe(0);
+  };
+  git("init");
+  using old = olderGit();
+  expect(await syncStatus(f.root, true)).toContain("no upstream");
+  git("config", "remote.origin.promisor", "true");
+  old.calls.length = 0;
+  expect(await syncStatus(f.root, true)).toEqual(["unavailable"]);
+  expect(old.calls.some((args) => args.includes("status"))).toBe(false);
+}, 60_000);
+
+test("setup sync status compares only fetched commits and leaves the index untouched", async () => {
+  using f = fixture();
+  const remote = join(f.home, "upstream.git");
+  const clone = join(f.home, "clone");
+  const git = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.test",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.test",
+      },
+      windowsHide: true,
+    });
+    expect(result.exitCode).toBe(0);
+  };
+  git(f.root, "init", "-b", "main");
+  git(f.root, "add", ".");
+  git(f.root, "commit", "-m", "initial");
+  expect(await syncStatus(f.root, true)).toEqual(["no upstream"]);
+  git(f.home, "clone", "--bare", f.root, remote);
+  git(f.home, "clone", remote, clone);
+  const index = join(clone, ".git", "index");
+  const before = readFileSync(index);
+  expect(await syncStatus(clone, false)).toEqual(["pulled, not applied"]);
+  expect(await syncStatus(clone, true)).toEqual(["up to date"]);
+  expect(readFileSync(index)).toEqual(before);
+  git(f.root, "commit", "--allow-empty", "-m", "incoming");
+  git(remote, "fetch", "--update-head-ok", f.root, "main:main");
+  expect(await syncStatus(clone, true)).toEqual(["up to date"]);
+  git(clone, "fetch");
+  expect(await syncStatus(clone, true)).toEqual(["behind"]);
+  git(clone, "commit", "--allow-empty", "-m", "local");
+  expect(await syncStatus(clone, true)).toEqual(["split"]);
+  git(clone, "merge", "--no-edit", "origin/main");
+  expect(await syncStatus(clone, true)).toEqual(["ahead"]);
+  f.write(join(clone, "notes"), "local edit");
+  expect(await syncStatus(clone, true)).toEqual(["ahead", "uncommitted"]);
+}, 60_000);
+
+test("setup check compares the compiled folder with the applied digest", () => {
+  using f = fixture();
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd: f.root,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+      windowsHide: true,
+    });
+    expect(result.exitCode).toBe(0);
+  };
+  git("init", "-b", "main");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "-m",
+    "initial",
+  );
+  git("branch", "upstream");
+  git("branch", "--set-upstream-to=upstream");
+  const { result } = f.check().envelope;
+  expect(result).toMatchObject({ sync: ["pulled, not applied"] });
+  const { digest } = result as { digest: string };
+  writeAppliedState(f.deviceRoot, {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: digest,
+    sections: Object.fromEntries(
+      CHANGE_SECTIONS.map((name) => [name, digest]),
+    ) as Record<(typeof CHANGE_SECTIONS)[number], string>,
+    files: {},
+    updatedAt: "2026-12-26T00:00:00.000Z",
+  });
+  expect(f.check().envelope.result).toMatchObject({ sync: ["up to date"] });
 }, 60_000);

@@ -1,4 +1,5 @@
 {
   "type": "object",
-  "additionalProperties": false
+  "additionalProperties": false,
+  "properties": { "preview": { "type": "boolean" } }
 }

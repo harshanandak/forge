@@ -556,6 +556,8 @@ export function memoryState(
     peer: (ref: string) => Promise.resolve({ status: "not_found", ref }),
     ...levels,
     counts,
+    withWriter: (body) => body(),
+    withoutBusyWait: (body) => body(),
     get(key) {
       counts.get += 1;
       return records.get(key);

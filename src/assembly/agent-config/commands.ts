@@ -4,10 +4,13 @@ import {
   postToolUse,
   stopHook,
 } from "./orientation.ts";
-import { homedir } from "node:os";
+import { secretShape } from "../../blocks/agent-config/secrets.ts";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
+  createPrivateRunDirectory,
+  removePrivateTreeNow,
   attempt,
   errorCode,
   nodeFallbackFiles,
@@ -80,10 +83,13 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  refuseFilteredPaths,
   assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
   fetchUpstream,
+  syncStatus,
   gitRunner,
+  readGit,
   commitSha,
   completedHead,
   headUnavailable,
@@ -232,6 +238,11 @@ async function check(
   });
   return {
     report: {
+      sync: await syncStatus(
+        root,
+        applied?.bundleDigest === bundle.bundleDigest,
+        _signal,
+      ),
       profile: bundle.manifest.profile.name,
       digest: bundle.bundleDigest,
       files: instructions.files.map((file) => ({
@@ -1176,6 +1187,268 @@ async function completeSync(
   }
 }
 
+function visible(value: unknown) {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item instanceof Uint8Array
+      ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(item)
+      : item,
+  ).replace(
+    /[^ -~]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
+async function previewTree(root: string, device: string, signal?: AbortSignal) {
+  const options = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"];
+  const git = await readGit(root, 55000, options, signal);
+  const read = async (...args: string[]) => {
+    const result = await git.run(args[0]!, args);
+    mustSucceed(args[0]!, result);
+    if (result.truncated || result.stdout.includes("\uFFFD"))
+      refuse(
+        "LIMIT_EXCEEDED",
+        "Cannot display safely. Inspect git diff HEAD @{upstream}.",
+      );
+    return result.stdout;
+  };
+  const conflict = (message: string) => refuse("INPUT_CONFLICT", message);
+  const before = await commitSha(git);
+  if (!(await read("branch", "--show-current")).trim())
+    conflict("Detached HEAD. Switch to a tracking branch with git switch.");
+  const location = async (flag: string) =>
+    (await read("rev-parse", flag)).replace(/\r?\n$/, "");
+  const prefix = await location("--show-prefix");
+  options.push("-C", await location("--show-toplevel"));
+  const tree = async (sha: string) => {
+    const rows = (await read("ls-tree", "-rzl", sha))
+      .split("\0")
+      .filter(Boolean);
+    return new Map(
+      rows.map((row) => {
+        const tab = row.indexOf("\t"),
+          path = row.slice(tab + 1);
+        if (secretShape(path))
+          conflict("Remove secret from file name [redacted].");
+        if (
+          !/^[\w./ -]+$/.test(path) ||
+          path.split("/").some((p) => /[. ]$/.test(p) || /^\.git$/i.test(p))
+        )
+          refuse("INPUT_INVALID", "Rename unsafe Git paths before preview.");
+        const [mode, , id, size] = row.slice(0, tab).split(/ +/);
+        if (!/^100(644|755)$/.test(mode!))
+          conflict(`Remove link or submodule ${visible(path)}.`);
+        return [path, { mode, id: id!, size: Number(size) }];
+      }),
+    );
+  };
+  const local = await tree(before);
+  await assertNoConfigFilters(git, ["."], "pulling");
+  const clean = async (...args: string[]) => {
+    const r = await git.run(args[0]!, args);
+    return r.exitCode === 0 && !r.timedOut;
+  };
+  const diff = ["--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol"];
+  if (
+    !(await clean("diff", "--quiet", ...diff)) ||
+    !(await clean("diff", "--quiet", ...diff, "--cached")) ||
+    (await read("ls-files", "--others", "--exclude-standard", "-z"))
+  )
+    conflict("Commit or stash local changes before preview.");
+  const { target } = await fetchUpstream(git, root, device, "preview");
+  if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
+  if (!(await clean("merge-base", "--is-ancestor", before, target)))
+    conflict(
+      "Split or rewound history. Inspect git log --all and reconcile with the owner.",
+    );
+  const incoming = await tree(target);
+  const paths = [...new Set([...local.keys(), ...incoming.keys()])];
+  await refuseFilteredPaths(git, paths, "pulling", target);
+  await refuseFilteredPaths(git, paths, "pulling");
+  const files = new Map<string, string>();
+  for (const [path, { id, size }] of incoming) {
+    if (!path.startsWith(prefix)) continue;
+    if (size > 65536)
+      refuse(
+        "LIMIT_EXCEEDED",
+        `Oversized ${visible(path)}. Inspect git diff ${before} ${target}.`,
+      );
+    const text = await read("cat-file", "blob", id);
+    if (
+      Buffer.byteLength(text) !== size ||
+      text.includes("\0") ||
+      text
+        .split("\n")
+        .some((line) => secretShape(line, !path.endsWith("bundle.pin.json")))
+    )
+      refuse(
+        "INPUT_INVALID",
+        `Remove secret or invalid content in ${visible(path)}.`,
+      );
+    files.set(path.slice(prefix.length), text);
+  }
+  const temp = createPrivateRunDirectory(tmpdir());
+  try {
+    const output = nodeConfigFiles(temp, { strict: true });
+    for (const [path, text] of files)
+      output.write(path, Buffer.from(text), undefined);
+    const rendered = loadAndRender(temp);
+    return { before, target, rendered, prefix, paths, local, incoming };
+  } finally {
+    removePrivateTreeNow(temp);
+  }
+}
+
+async function previewPull(root: string, device: string, signal?: AbortSignal) {
+  const tree = await previewTree(root, device, signal);
+  const { before, target, rendered, prefix, paths } = tree;
+  const { bundle: local, files: checkout } = loadAndRender(root);
+  const sources = (bundle: typeof local) => {
+    const selected = new Set([MANIFEST_PATH]);
+    if (bundle.manifest.profile.blocks)
+      selected.add(bundle.manifest.profile.blocks);
+    for (const file of [
+      ...bundle.routing,
+      ...bundle.instructions,
+      ...bundle.skills.flatMap((skill) => skill.files),
+      ...bundle.externalSkills,
+      ...bundle.mcp,
+      ...bundle.workflows,
+      ...bundle.hooks,
+      ...bundle.secrets,
+    ])
+      selected.add(file.path);
+    return selected;
+  };
+  const ignored = [...sources(local)]
+    .filter((path) => checkout.has(path) && !tree.local.has(prefix + path))
+    .slice(0, 5);
+  if (ignored.length) {
+    const names = ignored.map((path) =>
+      secretShape(path) ? "[redacted]" : prefix + path,
+    );
+    refuse(
+      "INPUT_CONFLICT",
+      `Track ignored sources or move them out of the checkout: ${visible(names)}`,
+    );
+  }
+  const { bundle, instructions, mcp, files } = rendered;
+  const profile = bundle.manifest.profile.name;
+  requireBoundProfile(profile, device);
+  const previous = readAppliedState(device);
+  if (
+    local.manifest.profile.name !== profile ||
+    (previous && previous.profile !== profile)
+  )
+    refuse(
+      "INPUT_CONFLICT",
+      "Restore the original profile or initialize a separate device.",
+    );
+  const trust = readDeviceTrust(device);
+  const digest = bundle.bundleDigest;
+  if (trust?.publicKey) {
+    const verified = verifyBundleTrust({
+      trust,
+      profile,
+      bundleDigest: digest,
+      pinBytes: files.get(PIN_PATH),
+      appliedRevision: previous?.revision,
+    });
+    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+  }
+  const envPresent = environmentPresent();
+  const missing = missingHttpVariables(mcp.rendered, mcp.variables, envPresent);
+  if (missing.length) refuseMissingHttpVariables(missing);
+  const home = homedir();
+  const linkedClaudeSkills = detectLinkedClaudeSkills(
+    home,
+    claudeSkillNamesFromPaths([
+      ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
+      ...Object.keys(previous?.files ?? {}),
+    ]),
+  );
+  const existing = new Map<string, Uint8Array | "unreadable">();
+  const targets = nodeConfigFiles(home, { strict: true });
+  for (const path of planTargetPaths(
+    bundle,
+    instructions.files,
+    mcp.rendered,
+    previous,
+    linkedClaudeSkills,
+  )) {
+    try {
+      const bytes = targets.read(path, INSTALLED_BYTES);
+      if (bytes) existing.set(path, bytes);
+    } catch {
+      existing.set(path, "unreadable");
+    }
+  }
+  const plan = planApply({
+    bundle,
+    instructions: instructions.files,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent,
+    existing,
+    previous,
+    codec: yamlConfigCodec,
+    linkedClaudeSkills,
+  });
+  if (!plan.ok)
+    refuse(
+      "INPUT_CONFLICT",
+      "Resolve local target edits and configuration conflicts before retrying.",
+      { observed: { refusals: plan.refusals } },
+    );
+  if (plan.writes.some((write) => write.content.byteLength > INSTALLED_BYTES))
+    refuse(
+      "LIMIT_EXCEEDED",
+      `Target too large. Inspect git diff ${before} ${target}.`,
+    );
+  const preview: string[] = [];
+  if (previous?.bundleDigest !== local.bundleDigest)
+    preview.push(
+      `Device digest ${previous?.bundleDigest ?? "none"}. Comparing checkout with upstream in full.`,
+    );
+  const covered = sources(bundle);
+  const snapshot = (value: typeof bundle) =>
+    Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, visible(item)]),
+    );
+  const old = snapshot(local),
+    next = snapshot(bundle);
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (old[key] !== next[key] || previous?.bundleDigest !== local.bundleDigest)
+      preview.push(
+        `${key} checkout ${old[key] ?? "absent"} upstream ${next[key] ?? "absent"}`,
+      );
+  }
+  for (const path of paths) {
+    const from = tree.local.get(path),
+      to = tree.incoming.get(path);
+    if (from?.id === to?.id && from?.mode === to?.mode) continue;
+    if (from && to && from.mode !== to.mode)
+      preview.push(`mode ${visible(path)} ${from.mode} -> ${to.mode}`);
+    if (!path.startsWith(prefix) || !covered.has(path.slice(prefix.length)))
+      preview.push("not covered by trust: " + visible(path));
+  }
+  for (const write of plan.writes)
+    if (write.changed) preview.push("target " + visible(write.path));
+  if (Buffer.byteLength(JSON.stringify(preview)) > 48000)
+    refuse(
+      "LIMIT_EXCEEDED",
+      `Preview too large. Inspect git diff ${before} ${target}.`,
+    );
+  const result = {
+    before,
+    after: before,
+    changed: false,
+    commit: target,
+    digest,
+    preview,
+  };
+  return { result, warnings: [] };
+}
+
 async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   const { manifest: local } = loadAndRender(root).bundle;
   const profile = local.profile.name;
@@ -1270,7 +1543,7 @@ async function push(
     `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
     "forge setup push",
   );
-  const upstream = await fetchUpstream(git, root, deviceRoot, true);
+  const upstream = await fetchUpstream(git, root, deviceRoot, "push");
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
@@ -1450,8 +1723,10 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "setup.pull",
     handler(
-      (root, deviceRoot, _args, _approve, signal) =>
-        pull(root, deviceRoot, signal),
+      (root, deviceRoot, args, _approve, signal) =>
+        args.preview
+          ? previewPull(root, deviceRoot, signal)
+          : pull(root, deviceRoot, signal),
       undefined,
       (value) => value,
     ),

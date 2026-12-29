@@ -18,6 +18,8 @@ import { checkResult } from "../../../src/assembly/check-result.ts";
 import { exitCode } from "../../../src/surface/result.ts";
 import type { Catalog } from "../../../src/core/catalog/index.ts";
 
+import recordings from "./github-receipts.json" with { type: "json" };
+
 const head = "a".repeat(40);
 // The default reviewer (the Codex connector) is always checked; the fake prints what the real jq filter would.
 const reviewLine = `<!-- codex-review-state:v1 ${JSON.stringify({
@@ -112,7 +114,9 @@ function fixture(
     rules?: unknown;
     failRead?: boolean;
   } = {},
+  identity = { sha: head, repo: "org/repo", number: 7 },
 ) {
+  const { sha: currentHead, repo, number } = identity;
   const history = new Map<string, unknown>([
     [pullPage, [currentPull]],
     [eventPage + "1", []],
@@ -147,11 +151,11 @@ function fixture(
   ]);
   let policyReads = 0;
   const records = new Map<string, StateRecord>();
-  let receiptHead = head;
+  let receiptHead = currentHead;
   let receiptExit = 0;
   let now = 1_700_000_000_000;
   let views = 0;
-  let laterHead = head;
+  let laterHead = currentHead;
   let bounce = false;
   const headHistory: string[] = [];
   let pinnedChecks: unknown;
@@ -236,16 +240,16 @@ function fixture(
         else if (args.includes("state,headRefOid,mergeCommit"))
           stdout = JSON.stringify({
             state: "MERGED",
-            headRefOid: head,
+            headRefOid: currentHead,
             mergeCommit: { oid: base },
           });
         else if (args[0] === "pr" && args[1] === "view") {
-          headHistory.push(views === 0 ? head : laterHead);
+          headHistory.push(views === 0 ? currentHead : laterHead);
           stdout = JSON.stringify({
-            headRefOid: ++views === 1 ? head : laterHead,
+            headRefOid: ++views === 1 ? currentHead : laterHead,
             headRefName:
               views === 1 ? headRefName : (policy.laterBranch ?? headRefName),
-            headRepositoryOwner: { login: "org" },
+            headRepositoryOwner: { login: repo.split("/")[0] },
             baseRefOid: views === 1 ? base : laterBase,
             baseRefName: views === 1 ? "main" : (policy.laterName ?? "main"),
             mergeable:
@@ -253,7 +257,7 @@ function fixture(
               "MERGEABLE",
             state,
             mergeStateStatus,
-            url: "https://github.com/org/repo/pull/7",
+            url: `https://github.com/${repo}/pull/${number}`,
             changedFiles,
           });
         } else if (args[0] === "pr" && args[1] === "checks")
@@ -261,20 +265,20 @@ function fixture(
         else if (args[0] === "api") {
           if (history.has(args[1]!))
             stdout = JSON.stringify(history.get(args[1]!));
-          else if (args[1]?.startsWith("repos/org/repo/actions/")) {
+          else if (args[1]?.startsWith(`repos/${repo}/actions/`)) {
             const response = actions.get(
-              args[1].slice("repos/org/repo/actions/".length),
+              args[1].slice(`repos/${repo}/actions/`.length),
             );
             if (response === undefined) throw new Error("Actions read failed");
             stdout = JSON.stringify(response);
           } else if (args.some((arg) => arg.includes("statusCheckRollup"))) {
-            expect(args).toContain(`head=${head}`);
+            expect(args).toContain(`head=${currentHead}`);
             stdout = JSON.stringify(
               ciPages ?? [ciPage(pinnedChecks ?? checks)],
             );
           } else if (
             args[1] ===
-            "repos/org/repo/branches/main/protection/required_status_checks"
+            `repos/${repo}/branches/main/protection/required_status_checks`
           ) {
             if (policy.failRead) throw new Error("unavailable");
             stdout = JSON.stringify({
@@ -283,12 +287,12 @@ function fixture(
                   ? (policy.strict ?? false)
                   : (policy.laterStrict ?? false),
             });
-          } else if (args[1] === "repos/org/repo/rules/branches/main") {
+          } else if (args[1] === `repos/${repo}/rules/branches/main`) {
             expect(args).toContain("--paginate");
             expect(args).toContain("--slurp");
             stdout = JSON.stringify(policy.rules ?? [[]]);
           } else if (args[1]?.includes("/compare/")) {
-            expect(args[1]).toContain(`${base}...${head}`);
+            expect(args[1]).toContain(`${base}...${currentHead}`);
             if (args.includes("--slurp") && args.includes("--jq"))
               throw new Error("gh api rejects --slurp with --jq");
             const files = pinnedFilePages ?? filePages;
@@ -309,8 +313,8 @@ function fixture(
                   (Array.isArray(raw) ? raw : [raw])
                     .map((page) => JSON.stringify(projectCompare(page)))
                     .join("\n"));
-          } else if (args[1]?.includes("/issues/7/comments"))
-            stdout = reviewLine;
+          } else if (args[1]?.includes(`/issues/${number}/comments`))
+            stdout = reviewLine.replace(head, currentHead);
           else
             stdout = JSON.stringify(args[1] === "graphql" ? pages : filePages);
         } else throw new Error(`Unexpected gh command: ${args.join(" ")}`);
@@ -350,7 +354,7 @@ function fixture(
       gateConfig: CheckConfig = config,
       scope?: { signal: AbortSignal; deadline: number },
     ) {
-      return check.gate({ pr: 7 }, gateConfig, scope);
+      return check.gate({ pr: number }, gateConfig, scope);
     },
     alter(options: {
       laterHead?: string;
@@ -1282,6 +1286,66 @@ const hostedResult = {
   receiptKind: "github-actions",
   runUrl: "https://github.com/org/repo/actions/runs/42",
 };
+
+function replay(
+  record: (typeof recordings)[keyof typeof recordings],
+  sha = record.job.head_sha,
+) {
+  const { check, job, run, pull, events } = record;
+  const repo = pull.base.repo.full_name;
+  const f = fixture(pull.head.ref, {}, { repo, number: pull.number, sha });
+  const branch = encodeURIComponent(`harshanandak:${pull.head.ref}`);
+  f.history.set(`repos/${repo}/pulls?state=all&head=${branch}&per_page=2`, [
+    { ...pull, state: "open", closed_at: null, head: { ...pull.head, sha } },
+  ]);
+  f.history.set(
+    `repos/${repo}/issues/${pull.number}/events?per_page=100&page=1`,
+    events,
+  );
+  f.actions.set(`jobs/${job.id}`, job);
+  f.actions.set(`runs/${run.id}`, run);
+  const page = ciPage([check], sha);
+  page.data.repository.object.statusCheckRollup.contexts.nodes = [check];
+  f.alter({ ciPages: [page] });
+  return f;
+}
+
+test("Forge #2132 supplies a receipt only with GitHub receipts enabled", async () => {
+  const { green } = recordings;
+  await refuses(replay(green), "RECEIPT_MISSING", {
+    ...config,
+    gate: { requiredChecks: ["CI Gate"], receiptChecks: ["structure"] },
+  });
+  expect(await replay(green).gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    receiptKind: "github-actions",
+    receipt: `github-actions:check-run:${green.job.id}:${green.job.head_sha}:success`,
+  });
+}, 1000);
+
+test("Forge #2136 failed CI Gate refuses its historical head", async () => {
+  await refuses(
+    replay(recordings.failed),
+    "REQUIRED_CHECK_FAILED",
+    hostedConfig,
+  );
+}, 1000);
+
+test("Forge #2132 green job cannot cover a different head", async () => {
+  const f = replay(recordings.green, recordings.failed.job.head_sha);
+  await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+  expect(f.calls.flat()).toContain(
+    `repos/harshanandak/forge/actions/jobs/${recordings.green.job.id}`,
+  );
+}, 1000);
+
+test("even replayed as open, merged Forge #2131 lacks a run association", async () => {
+  const f = replay(recordings.merged);
+  await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+  expect(f.calls.flat()).toContain(
+    `repos/harshanandak/forge/actions/runs/${recordings.merged.run.id}`,
+  );
+}, 1000);
 
 test("Actions evidence is opt-in and a covering local receipt takes priority", async () => {
   const f = fixture();
