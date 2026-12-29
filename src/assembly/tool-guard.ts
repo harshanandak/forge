@@ -1,4 +1,4 @@
-import { commandRule, pathRule } from "#guard-rules";
+import * as guard from "#guard-rules";
 import { disablesHooks } from "../blocks/project/detect-hook-bypass.ts";
 type Location = Record<"homeDir" | "forgeDir" | "platform", string>;
 export type ToolCall = Location &
@@ -43,40 +43,7 @@ function normalize(raw: string, c: ToolCall) {
   }
   return root + parts.join("/");
 }
-function* tokenize(text: string, escape: string, literal = false) {
-  let words: string[] = [],
-    word: string | undefined,
-    quote = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === escape && quote !== "'" && i + 1 < text.length) {
-      i++;
-      if (!literal || !quote) word = (word ?? "") + text[i];
-    } else if (quote) {
-      if (ch === quote) quote = "";
-      else if (!literal) word = (word ?? "") + ch;
-    } else if (ch === '"' || (ch === "'" && (literal || escape !== "^"))) {
-      quote = ch;
-      if (!literal) word ??= "";
-    } else if (/[\s;&|()<>]/.test(ch)) {
-      if (word !== undefined) words.push(word);
-      word = undefined;
-      if (/[;&|\n()]/.test(ch) && words.length) {
-        yield words;
-        words = [];
-      }
-    } else word = (word ?? "") + ch;
-  }
-  if (word !== undefined) words.push(word);
-  if (words.length) yield words;
-}
-function gitRule(words: string[]) {
-  let i = 0;
-  while (/^(?:\w+=|(?:sudo|env|command|exec)$)/.test(words[i] ?? "")) {
-    i++;
-    while (words[i]?.startsWith("-")) i += /^-(u|g|C)$/.test(words[i]!) ? 2 : 1;
-  }
-  const cmd = executable(words[i] ?? "");
+function gitRule(words: string[], i: number, cmd: string) {
   const end = /^(export|set|setx)$/.test(cmd) ? undefined : i + 1;
   if (words.slice(0, end).some(disablesHooks)) return "hooks";
   if (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
@@ -184,6 +151,8 @@ export function validateRules(value: unknown): UserRule[] {
       fail("invalid result");
     if (Object.hasOwn(r, "words") === Object.hasOwn(r, "pathPrefixes"))
       fail("expected words or pathPrefixes exclusively");
+    if ("pathPrefixes" in r && r.field !== "path")
+      fail("pathPrefixes requires field path");
     const list = Object.hasOwn(r, "words") ? r.words : r.pathPrefixes;
     if (!Array.isArray(list) || !list.length || list.length > 20)
       fail("expected 1-20 entries");
@@ -191,10 +160,6 @@ export function validateRules(value: unknown): UserRule[] {
       fail("expected strings of 1-256 characters");
   }
   return value as UserRule[];
-}
-function executable(s: string) {
-  const name = s.toLowerCase().split(/[\\/]/).at(-1)!;
-  return name.replace(/\.exe$/, "");
 }
 function shellEscape(cmd: string) {
   if (/^(pwsh|powershell)$/.test(cmd)) return ps;
@@ -207,20 +172,21 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
   const norm = (x: string) => normalize(x, c);
   const run = { result: "run" } as const;
   const desktop = c.server === "desktop-commander";
-  const shell = desktop && tool === "start_process" && a.shell;
-  const known = typeof shell === "string" && shellEscape(executable(shell));
+  const sh = desktop && tool === "start_process" && a.shell;
+  const known = typeof sh === "string" && shellEscape(guard.executable(sh));
   const defaults = c.platform === "win32" ? [posix, ps, cmdEscape] : [posix];
   const shells = known && known !== posix ? [known] : defaults;
   const [commands, files]: [string[], string[]] = [[], []];
   function inspect(text: string, nested?: string): string | undefined {
     commands.push(text);
-    const inherited = desktop && commandRule(text);
+    const inherited = desktop && guard.commandRule(text);
     if (inherited) return inherited;
     for (const shell of nested ? [nested] : shells)
-      command: for (const words of tokenize(text, shell)) {
-        const cmd = executable(words[0]!);
-        const args = words.slice(1);
-        const git = desktop && gitRule(words);
+      command: for (const tokens of guard.segments(text, false, shell)) {
+        const { words, i: start } = guard.parse(tokens);
+        const cmd = guard.executable(words[start]);
+        const args = words.slice(start + 1);
+        const git = desktop && gitRule(words, start, cmd);
         if (git) return git;
         const inner = shellEscape(cmd);
         const encoded = /^[-/](?:e|ec|en|enc\w*)$/i;
@@ -252,16 +218,15 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
         if (lists.test(cmd) && args.some((x) => /^env:[\\/*]*$/i.test(x)))
           return "env-dump";
         const reads = /^(cat|type|gc|get-content|more|head|tail|bat|less)$/;
-        if (reads.test(cmd) && args.some((x) => pathRule(norm(x))))
+        if (reads.test(cmd) && args.some((x) => guard.pathRule(norm(x))))
           return "secret-file";
         const removes =
           /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
-        if (removes.test(cmd)) {
-          for (const arg of args) {
-            const p = norm(trimSuffix(arg, "*"));
-            if (/^(?:[a-z]:)?\/$/i.test(p) || p === norm(c.homeDir))
-              return "rm-root";
-          }
+        if (!removes.test(cmd)) continue;
+        for (const arg of args) {
+          const p = norm(trimSuffix(arg, "*"));
+          if (/^(?:[a-z]:)?\/$/i.test(p) || p === norm(c.homeDir))
+            return "rm-root";
         }
       }
   }
@@ -294,24 +259,29 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
       if (typeof file !== "string") continue;
       files.push(file);
       const p = norm(file);
-      if (pathRule(p)) return block("secret-file");
+      if (guard.pathRule(p)) return block("secret-file");
       if (within(p, norm(c.forgeDir))) return block("forge-directory");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }
   }
   const any = desktop ? commands.concat(files) : commands;
-  const inputsByField = { command: commands, path: files, any };
   let decision: CallDecision = run;
   for (const [i, r] of rules.entries()) {
     if (r.tool && r.tool !== tool) continue;
     const { field, words, pathPrefixes, result, message } = r;
-    const inputs = inputsByField[field];
+    const inputs = { command: commands, path: files, any }[field];
     const match = words
       ? inputs.some((x) => {
-          for (const shell of shells)
-            for (const t of tokenize(x, shell, true))
+          for (const esc of shells) {
+            const quote = esc === cmdEscape ? ps : esc;
+            for (const tokens of guard.segments(x, false, quote)) {
+              const bare = tokens.filter((t) => t.text === t.expanded);
+              const { words: t, i } = guard.parse(bare);
+              if (t[i]) t.push(guard.executable(t[i]));
               if (words.every((w) => t.includes(w))) return true;
+            }
+          }
           return false;
         })
       : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));

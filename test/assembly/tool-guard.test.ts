@@ -332,7 +332,12 @@ test("normalized prefixes match only complete parts and designated fields", () =
     const c = call(tool, { path: "/a/b", command: "/a/b" });
     for (const rule of [deny, { ...ask, words: ["/a/b"] }])
       expect(
-        checkCall(c, validateRules([{ ...rule, field: "any" }])).result,
+        checkCall(
+          c,
+          "words" in rule
+            ? validateRules([{ ...rule, field: "any" }])
+            : [{ ...rule, field: "any" }],
+        ).result,
       ).toBe(rule.result);
   }
 });
@@ -479,3 +484,68 @@ test("custom servers inspect lists and objects through depth eight", () => {
   ).toBe("run");
   expect(checkCall(deep).result).toBe("run");
 });
+for (const platform of ["linux", "win32"]) {
+  for (const [command, expected] of [
+    ["# don't lose the branch\ngit push --force origin main", "block"],
+    ["for b in a b; do git push --force origin $b; done", "block"],
+    ["if git diff --quiet; then git push --force origin main; fi", "block"],
+    ["time git push --force origin main", "block"],
+    ["sudo bash -c 'git push --force'", "block"],
+    ["# git push --force", "run"],
+    ['echo "git push --force"', "run"],
+    ["time git status", "run"],
+    ["for f in *; do git add $f; done", "run"],
+  ] as const)
+    test(platform + " parses " + command, () => {
+      const c = call("start_process", { command }, platform);
+      expect(checkCall(c).result).toBe(expected);
+      const rules = validateRules([
+        { ...ask, words: ["git", "push"], result: "block" },
+      ]);
+      expect(checkCall({ ...c, server: "custom" }, rules).result).toBe(
+        expected,
+      );
+    });
+  for (const command of [
+    "git.exe status",
+    "/usr/bin/git status",
+    "# don't lose the branch\ngit status",
+  ])
+    test(platform + " matches git in " + command, () => {
+      const rules = validateRules([{ ...ask, words: ["git"] }]);
+      expect(
+        checkCall(call("start_process", { command }, platform), rules).result,
+      ).toBe("require_approval");
+    });
+}
+for (const field of ["command", "any"])
+  test(
+    field + " rejects pathPrefixes before inspecting cat ~/private/notes.txt",
+    () => {
+      expect(() => validateRules([{ ...deny, field }])).toThrow(
+        /pathPrefixes.*field path/,
+      );
+    },
+  );
+for (const shell of ["sh", "pwsh"]) {
+  test(
+    shell + " ends comments at a newline for built-ins and owner rules",
+    () => {
+      const start = (text: string) =>
+        call(
+          "start_process",
+          { shell, command: "# don't lose the branch\n" + text },
+          shell === "sh" ? "linux" : "win32",
+        );
+      expect(checkCall(start("git push --force origin main"))).toMatchObject({
+        rule: "force-push",
+      });
+      expect(
+        checkCall(
+          start("git status"),
+          validateRules([{ ...ask, words: ["git"] }]),
+        ),
+      ).toMatchObject({ rule: "user-1" });
+    },
+  );
+}
