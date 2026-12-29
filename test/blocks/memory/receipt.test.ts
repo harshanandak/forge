@@ -66,7 +66,7 @@ test("an unconfirmed rule is absent from the packet and both receipt lists", asy
     { expectRevision: 0 },
   );
   const result = await read(state);
-  expect(result.text.text).toContain("1 unconfirmed");
+  expect(result.text.text).toContain("1 rules await owner confirmation");
   expect(result.text.text).not.toContain("unmarked instruction");
   expect(result.receipt.selected).toEqual([]);
   expect(result.receipt.omitted).toEqual([]);
