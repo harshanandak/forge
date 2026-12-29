@@ -1,3 +1,4 @@
+import { toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
 import { listenAddresses } from "./mesh-listen-addresses.ts";
@@ -232,10 +233,35 @@ const changeTools: Run = async (args, { request, paths, warnings }) => {
         "Tool settings changed while you were confirming. Run it again.",
       );
     checkToolServer(server);
-    return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+    return toolsStatus(
+      add
+        ? writeMeshTools(deviceRoot, server, false)
+        : enableTools(deviceRoot, server),
+    );
   });
 };
 
+export function enableTools(
+  root: string,
+  server: Parameters<typeof writeMeshTools>[1],
+): ReturnType<typeof writeMeshTools> {
+  try {
+    return writeMeshTools(root, server, true);
+  } catch (error) {
+    refuse(
+      "UNAVAILABLE",
+      "Tool access may be on. Run forge mesh tools off. " +
+        redactDiagnosticPaths(String(error)),
+    );
+  }
+}
+function keyTools(root: string) {
+  try {
+    return toolsStatus(readMeshTools(root, true));
+  } catch {
+    return { enabled: "unknown" };
+  }
+}
 const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
   settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
@@ -255,7 +281,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     role: config.role,
     key: text,
     files: config.files === true,
-    tools: toolsStatus(readMeshTools(deviceRoot)),
+    tools: keyTools(deviceRoot),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };
@@ -463,18 +489,22 @@ const pieceLimits = {
 export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
-  extendedRequest: { prefix: listPrefix, bytes: 256 * 1024 },
+  requests: {
+    [listPrefix]: { bytes: 256 * 1024, exchangeMs: PIECE_MS },
+    [toolsPrefix]: { bytes: toolBytes, exchangeMs: 60000 },
+  },
 };
 export const connectTrusted =
   (
     deviceRoot: string,
     onCloseError?: (error: Error) => void,
+    limits: MeshLimits = pieceLimits,
   ): DeviceConnection =>
   async (device, signal, use) => {
     const { config, privateKey } = trustedDevice(deviceRoot, device);
     const deps = {
       ...meshDeps(deviceRoot, await pickFreePort()),
-      limits: pieceLimits,
+      limits,
       ...(onCloseError && { onCloseError }),
     };
     return askPeer(config, device, { privateKey }, deps, signal, use);
