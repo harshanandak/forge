@@ -281,8 +281,51 @@ test("two devices race for twenty separate issues and exactly one holds each lea
         "won",
       ]);
       const winner = replies[0]?.ok ? a : b;
-      expect((await a.show(id)).lease?.holder.session.device).toBe(winner.name);
+      const loser = winner === a ? b : a;
+      const { lease } = await a.show(id);
+      expect(lease?.holder.session.device).toBe(winner.name);
+      result(await winner.invoke("release", { id }, lease?.generation));
+      const grant = await loser.claim(id);
+      result(await loser.invoke("release", { id }, grant.generation));
     }
+  });
+}, 120000);
+
+test("two devices can hold sixteen live claims and reuse a slot after the seventeenth is refused", async () => {
+  await home(async ({ a, b }) => {
+    const held = [];
+    for (let index = 0; index < 16; index++) {
+      const owner = index % 2 === 0 ? a : b;
+      const { id } = await owner.create("held " + index);
+      held.push({ id, owner, grant: await owner.claim(id) });
+    }
+    const { id } = await a.create("seventeenth");
+    const refused = await b.invoke("claim", { id, ttlSeconds: 600 });
+    expect(refused.ok ? "won" : refused.error.code).toBe(
+      "STORAGE_LIMIT_EXCEEDED",
+    );
+    expect((await a.show(id)).lease).toBeUndefined();
+    for (const claim of held) {
+      expect((await a.show(claim.id)).lease).toMatchObject({
+        generation: claim.grant.generation,
+        expiresAt: claim.grant.expiresAt,
+        holder: { session: { device: claim.owner.name } },
+      });
+    }
+    const first = held[0];
+    if (!first) throw new Error("missing first claim");
+    result(
+      await first.owner.invoke(
+        "release",
+        { id: first.id },
+        first.grant.generation,
+      ),
+    );
+    const grant = await b.claim(id);
+    expect((await a.show(id)).lease).toMatchObject({
+      generation: grant.generation,
+      holder: { session: { device: b.name } },
+    });
   });
 }, 120000);
 
