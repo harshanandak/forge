@@ -71,15 +71,10 @@ for (const route of ["cli", "mcp"] as const)
             localCall(assembly),
           )
         : undefined;
-    const send = async (
+    const cli = async (
       op: string,
       input: Record<string, unknown>,
     ): Promise<ResultEnvelope> => {
-      if (route === "mcp") {
-        const result = await handlers!.callTool(op.replace(".", "_"), input);
-        if (!result) throw new Error(`Missing MCP operation ${op}`);
-        return result;
-      }
       const output = new PassThrough();
       const errorOutput = new PassThrough();
       let text = "";
@@ -104,6 +99,17 @@ for (const route of ["cli", "mcp"] as const)
       const envelope = JSON.parse(text) as ResultEnvelope;
       expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
       return envelope;
+    };
+    const send = async (
+      op: string,
+      input: Record<string, unknown>,
+    ): Promise<ResultEnvelope> => {
+      if (route === "mcp") {
+        const result = await handlers!.callTool(op.replace(".", "_"), input);
+        if (!result) throw new Error(`Missing MCP operation ${op}`);
+        return result;
+      }
+      return cli(op, input);
     };
     // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.
     const call = async (op: string, input: Record<string, unknown> = {}) => {
@@ -144,11 +150,13 @@ for (const route of ["cli", "mcp"] as const)
     });
     try {
       let note = (
-        (await call("memory.add", {
-          level: "device",
-          text: "original protected text",
-          tags: ["rule"],
-        })) as { note: Note }
+        done(
+          await cli("memory.add", {
+            level: "device",
+            text: "original protected text",
+            tags: ["rule"],
+          }),
+        ) as { note: Note }
       ).note;
       const id = note.id;
       note = (

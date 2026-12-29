@@ -132,41 +132,15 @@ for (const route of ["cli", "mcp"] as const)
         text: "dated first rule",
         tags: ["preference"],
       });
-      expect(first.note.createdAt).toBeString();
-      const acceptance = {
-        by: "owner",
-        quote: "Accept this rule.",
-      };
-      const accept = async (id: string, note: Note) => {
-        const kept = note.proposal?.tags;
-        const removedOwnerTags =
-          kept === undefined
-            ? []
-            : note.tags.filter(
-                (tag) => tag === "preference" && !kept.includes(tag),
-              );
-        return call("memory.accept", {
-          items: [
-            {
-              id,
-              revision: note.revision,
-              text: (note.proposal ?? note).text.text,
-              ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
-            },
-          ],
-          approval: acceptance,
-        });
-      };
-      await accept(first.id, first.note);
       const created = first.note.createdAt;
+      expect(created).toBeString();
       expect(await packet()).not.toContain("dated first rule");
       for (let n = 0; n < 8; n++) {
-        const edit = await add({
+        await add({
           id: first.id,
           expectRevision: (await show(first.id)).revision,
           text: `dated edit ${n}`,
         });
-        await accept(first.id, edit.note);
       }
       const note = await show(first.id);
       expect(note.createdAt).toBe(created);
@@ -174,12 +148,11 @@ for (const route of ["cli", "mcp"] as const)
         hits: [{ createdAt: created, updatedAt: note.updatedAt }],
       });
       expect(await packet()).not.toContain("dated edit 7");
-      const second = await add({
+      await add({
         level: "device",
         text: "unchanged rule",
         tags: ["preference"],
       });
-      await accept(second.id, second.note);
       expect(await packet()).not.toContain("unchanged rule");
       const approval = {
         by: "owner",
@@ -194,9 +167,8 @@ for (const route of ["cli", "mcp"] as const)
           approval,
         })
       ).note;
-      expect(staged.tags).toEqual(["preference"]);
-      expect(staged.text.text).toBe("dated edit 7");
-      await accept(first.id, await show(first.id));
+      expect(staged.tags).toEqual([]);
+      expect(staged.text.text).toBe("approved version");
       const approved = await show(first.id);
       const ordinary = (
         await add({
@@ -209,15 +181,6 @@ for (const route of ["cli", "mcp"] as const)
       expect(history.every((version) => typeof version.at === "string")).toBe(
         true,
       );
-      expect(
-        history.find((version) => version.revision === approved.revision),
-      ).toMatchObject({
-        approval: {
-          by: "owner",
-          quote: { kind: "untrusted", text: acceptance.quote },
-          at: expect.any(String) as unknown,
-        },
-      });
       expect(
         history.find((version) => version.revision === ordinary.revision),
       ).not.toHaveProperty("approval");
