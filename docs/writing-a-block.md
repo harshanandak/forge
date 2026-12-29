@@ -55,7 +55,9 @@ into a digest before executing code.
   An output schema may set `"x-cli-output": "value"` to print the returned JSON
   directly, with `null` producing no stdout; passing `--json` prints the common
   result envelope instead, with `"result": null` for `null`. `"x-cli-output": "pretty"`
-  prints two-space JSON with a trailing newline even with `--json`. Failures still
+  prints two-space JSON with a trailing newline even with `--json`. For foreground-only operations,
+  `"x-cli-output": "text"` prints a successful string with a trailing newline.
+  Passing `--json` keeps the result envelope for text output. Failures still
   print the error envelope; MCP and hooks keep their normal envelopes.
 - `context: stateless` requires no project state or lease.
 - `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.

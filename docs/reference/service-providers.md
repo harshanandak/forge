@@ -161,6 +161,7 @@ Hosted and self-hosted servers run no installed blocks, so they cannot reach it.
 | -------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------- |
 | `putFile(key, path, { maxBytes })`                 | `{ digest, size, created, scanned, personalData }` | `artifact-store:write`, `files:read`                            |
 | `getFile(key, path, { expectedDigest, maxBytes })` | `{ size }`                                         | `artifact-store:read`, `files:write`                            |
+| `viewHtml(id, key, expectedDigest, personalData)`  | Simplified text for attended `artifact.view` calls | `artifact-store:read`                                           |
 | `stat(key)`                                        | `{ size }` or `undefined`                          | `artifact-store:read`                                           |
 | `delete(key)`                                      | whether bytes were removed                         | `artifact-store:write`                                          |
 | `offer(key, digest, devices)`                      | `{ digest, key, size, devices }`                   | `external:share-artifacts-with-devices`                         |

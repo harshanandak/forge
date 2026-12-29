@@ -320,17 +320,21 @@ export function createArtifactStoreService(
       const html = utf8Text(body);
       if (!checked.scanned || html === undefined)
         refuse("INPUT_INVALID", "Viewing requires UTF-8 text");
-      const { htmlText } = await import("../adapters/html-text/index.ts");
+      const { htmlText, scanTexts } =
+        await import("../adapters/html-text/index.ts");
       checkActive();
       try {
         const { text, omitted, stylesIgnored } = htmlText(html);
-        const shown = await refuseSecrets(
-          new TextEncoder().encode(text),
-          checkActive,
-          "shown",
-        );
+        for (const value of scanTexts(html, text)) {
+          const shown = await refuseSecrets(
+            new TextEncoder().encode(value),
+            checkActive,
+            "shown",
+          );
+          personalData ||= shown.personalData;
+        }
         const lines = ["Simplified HTML view"];
-        if (personalData || checked.personalData || shown.personalData)
+        if (personalData || checked.personalData)
           lines.push("Notice: this artifact contains personal data.");
         if (stylesIgnored)
           lines.push(

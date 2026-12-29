@@ -1,3 +1,9 @@
+import { ASSEMBLY_PROVIDES } from "../../../src/assembly/providers.ts";
+import { blockCapture } from "../../../src/assembly/capture.ts";
+import { nodeRunIsolation } from "../../../src/adapters/node-runtime/isolation.ts";
+import { Catalog, captureBlock } from "../../../src/core/catalog/index.ts";
+import { proveAttendance } from "../../../src/core/runtime/attendance.ts";
+import { TrustStore, admit, grant } from "../../fixtures/owner-approval.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { dispatch } from "../../../src/surface/dispatch.ts";
 import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
@@ -10,7 +16,7 @@ import * as folder from "../../../src/assembly/artifact-folder.ts";
 import { createArtifactStoreService } from "../../../src/assembly/artifact-store-service.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { isAgentCallable } from "../../../src/contract/mcp.ts";
-import type { ServiceScope } from "../../../src/core/runtime/index.ts";
+import { Runtime, type ServiceScope } from "../../../src/core/runtime/index.ts";
 import { refuse } from "../../../src/core/trust/index.ts";
 import type { OperationDeclaration } from "../../../src/generated/types.ts";
 import {
@@ -114,7 +120,7 @@ test("HTML fragments preserve text around inline elements", () => {
     text: "Hello there friend",
     omitted: 0,
   });
-});
+}, 5000);
 
 test("the block needs explicit installation and the operation needs a foreground human outside MCP", async () => {
   expect(firstPartyBlocks[manifest.id]).toBeUndefined();
@@ -135,7 +141,7 @@ test("the block needs explicit installation and the operation needs a foreground
     "one:" + id,
   ])
     expect(pattern.test(bad)).toBe(false);
-});
+}, 5000);
 
 test("agent, background, denied, wrong type and cross-project requests read zero bytes", async () => {
   for (const [scope, project, changes, code] of [
@@ -150,7 +156,7 @@ test("agent, background, denied, wrong type and cross-project requests read zero
     await expect(f.run(changes)).rejects.toMatchObject({ error: { code } });
     expect(f.reads()).toBe(0);
   }
-});
+}, 5000);
 
 const example =
   '<h2>Title</h2><p>Hello <em>world</em> <a href="https://example.invalid/">here</a></p><ul><li>item</li></ul><pre><code>a  b</code></pre>';
@@ -166,7 +172,7 @@ for (const parse of [htmlText, fake]) {
   test("the text port preserves readable structure and rejects excess depth", () => {
     expect(parse(example)).toEqual(expected);
     expect(() => parse("<div>".repeat(65))).toThrow(RangeError);
-  });
+  }, 5000);
 }
 
 test("div reports preserve direct and nested text with inline spans and links", () => {
@@ -178,7 +184,7 @@ test("div reports preserve direct and nested text with inline spans and links", 
     text: "Report\nSee this link\nDetails\nEnd",
     omitted: 0,
   });
-});
+}, 5000);
 
 test("container boundaries discard indentation between blocks and preserve preformatted text", () => {
   expect(
@@ -186,7 +192,7 @@ test("container boundaries discard indentation between blocks and preserve prefo
       "<html>Top<body> body<main>One</main> \n  <article>Two<section>Three</section></article>\n <pre>  a  b\n  \n c  </pre></body></html>",
     ).text,
   ).toBe("Top body\nOne\nTwo\nThree\n  a  b\n  \n c  ");
-});
+}, 5000);
 
 test("only the roots of discarded subtrees count as omitted", () => {
   expect(
@@ -198,7 +204,7 @@ test("only the roots of discarded subtrees count as omitted", () => {
     omitted: 3,
     stylesIgnored: true,
   });
-});
+}, 5000);
 
 test("view removes hidden and active content, counts discarded elements, escapes terminal controls and performs no external I/O", async () => {
   const f = fixture(
@@ -216,7 +222,7 @@ test("view removes hidden and active content, counts discarded elements, escapes
   } finally {
     network.mockRestore();
   }
-});
+}, 5000);
 
 test("every failed view rejects without returning the safe prefix", async () => {
   const prefix = "<p>safe</p>";
@@ -247,7 +253,7 @@ test("every failed view rejects without returning the safe prefix", async () => 
   await expect(pending).rejects.toMatchObject({
     error: { code: "SERVICE_EXPIRED" },
   });
-});
+}, 5000);
 
 test("hostile 256 KiB input stops at the node budget", async () => {
   const f = fixture("<br>".repeat(65536));
@@ -266,7 +272,7 @@ test("CLI prints the complete foreground result while agents and background call
   const args = ["artifact", "view", id];
   const human = { caller: "human" } as const;
   expect((await runCli(fakeCatalog([]), args, human)).exitCode).not.toBe(0);
-  const f = fixture("<p>hello</p>");
+  let f = fixture("<p>hello</p>");
   const catalog = {
     list: () => [entry],
     invoke: async () => ({
@@ -286,10 +292,24 @@ test("CLI prints the complete foreground result while agents and background call
     "Simplified HTML view\nhello\nElements left out: 0\n",
   );
   expect(f.reads()).toBe(1);
-});
+  f = fixture("<p>hello</p>");
+  const json = await runCli(catalog, [...args, "--json"], human);
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    ok: true,
+    result: "Simplified HTML view\nhello\nElements left out: 0",
+  });
+}, 5000);
 
 test("decoded and rejoined secrets refuse the entire report", async () => {
-  for (const middle of ["&#112;", "<span>p</span>", "<!--gap-->p"]) {
+  for (const middle of [
+    "<mark><small>p</small></mark>",
+    "<del>p</del>",
+    "<my-note>gap</my-note>p",
+    "<mark>gap</mark>p",
+    "&#112;",
+    "<span>p</span>",
+    "<!--gap-->p",
+  ]) {
     const source = ["<p>safe</p>gh", middle, "_", "a1B2".repeat(9)].join("");
     await expect(fixture(source).run()).rejects.toMatchObject({
       error: { code: "SECRET_FOUND" },
@@ -388,3 +408,83 @@ test("truncation keeps each escaped or raw supplementary character whole", async
     }
   }
 }, 30_000);
+
+test("visible annotations and disclosure sections keep their meaning", () => {
+  expect(htmlText("This is <mark>not</mark> approved")).toEqual({
+    text: "This is not approved",
+    omitted: 0,
+  });
+  expect(
+    htmlText(
+      "<details><summary>Status</summary><dl><dt>Review</dt><dd>pending</dd></dl></details>",
+    ),
+  ).toEqual({ text: "Status\nReview\npending", omitted: 0 });
+  expect(htmlText("This is <my-note>not</my-note> approved")).toEqual({
+    text: "This is [left out] approved",
+    omitted: 1,
+  });
+  expect(htmlText("<del>old</del> <s>wrong</s> new")).toEqual({
+    text: "[deleted: old] [deleted: wrong] new",
+    omitted: 0,
+  });
+  expect(htmlText("<aside inert>gone</aside>here")).toEqual({
+    text: "here",
+    omitted: 1,
+  });
+}, 5000);
+test("empty leading, middle and trailing cells retain their columns", () => {
+  expect(
+    htmlText(
+      "<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td></td><td>2</td><td> </td></tr><tr><td>1</td><td></td><td>3</td></tr></table>",
+    ).text,
+  ).toBe("A B C\n[empty] 2 [empty]\n1 [empty] 3");
+}, 5000);
+test("text, comments and processing instructions each consume parser events", () => {
+  for (const source of [
+    "<br>x".repeat(4097),
+    "<!--x-->".repeat(8193),
+    "<?x?>".repeat(8193),
+  ])
+    expect(() => htmlText(source)).toThrow(RangeError);
+}, 5000);
+test("the runtime gives an attended artifact view a foreground service scope", async () => {
+  const root = new URL("../../../blocks/artifacts/", import.meta.url);
+  const block = captureBlock(Bun.fileURLToPath(root), blockCapture);
+  const catalog = new Catalog(
+    {
+      schemaVersion: "forge.config/1",
+      blocks: { artifact: { source: { path: "./artifacts" } } },
+    },
+    new Map([["artifact", block]]),
+    undefined,
+    ASSEMBLY_PROVIDES,
+  );
+  const trust = new TrustStore();
+  admit(trust, block.digest);
+  grant(trust, block.digest, declaration.effects);
+  const request = {
+    schemaVersion: "forge.invocation/1",
+    requestId: "view-1",
+    op: "artifact.view",
+    caller: "human",
+    input: { id },
+    context: {
+      actor: { kind: "human", id: "reader" },
+      project: { id: "one", root: process.cwd() },
+    },
+  };
+  const scopes: ServiceScope[] = [];
+  const runtime = new Runtime(catalog, trust, {
+    isolation: nodeRunIsolation,
+    attendance: proveAttendance(request),
+    services: (_instance, _context, scope) => {
+      if (scope) scopes.push(scope);
+      return unexpected();
+    },
+  });
+  const result = await runtime.invoke(request);
+  expect({
+    scopes: scopes.map((scope) => scope.attended),
+    result,
+  }).toMatchObject({ scopes: [true] });
+}, 10000);
