@@ -208,6 +208,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   SECRET_DIGEST_MISMATCH: ["never"],
   SECRET_ENVELOPE_INVALID: ["never"],
   SECRET_FOUND: ["never"],
+  MCP_COMMAND_MISSING: ["never"],
   SECRET_HEADER_UNSUPPORTED: ["never"],
   SECRET_HOST_NOT_ALLOWED: ["never"],
   SECRET_IN_ARGUMENT: ["never"],

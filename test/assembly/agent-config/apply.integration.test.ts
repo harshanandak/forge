@@ -1032,6 +1032,44 @@ function configureRoute(f: ReturnType<typeof fixture>) {
   return { first, second, options, manifest, policy };
 }
 
+test("a legacy scope accepts an unused denied placement but never routes to it", async () => {
+  using f = fixture();
+  const { manifest, first, second, options } = configureRoute(f);
+  manifest.profile.routingScope.placements.foreign = {
+    provider: "opencode",
+    model: "gamma",
+    zoneOrOrg: "personal",
+  };
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  expect(
+    f.cli(
+      [
+        "setup",
+        "route",
+        "--role",
+        "build",
+        "--explicit",
+        '["foreign"]',
+        "--json",
+      ],
+      {
+        FORGE_QUOTA_SNAPSHOT: undefined,
+      },
+    ).envelope,
+  ).toMatchObject({
+    ok: true,
+    result: {
+      primary: { ...first, options },
+      fallbacks: [{ ...second, options: {} }],
+    },
+  });
+}, 60_000);
+
 test("setup route accepts USERPROFILE without HOME on Windows and requires HOME on POSIX", async () => {
   using f = fixture();
   configureRoute(f);
@@ -1765,4 +1803,105 @@ profile:
     action: "delete",
     kind: "standalone",
   });
+}, 60_000);
+
+test("setup route verifies the whole bundle before choosing independent project chains", async () => {
+  using f = fixture();
+  const { manifest, policy, first, second, options } = configureRoute(f);
+  const { user, zoneOrOrg, placements } = manifest.profile.routingScope;
+  const foreign = { provider: "pi", model: "gamma" };
+  const backup = { provider: "codex", model: "delta" };
+  const projects = {
+    demo: {
+      placements: { first: placements.first, second: placements.second },
+    },
+    tools: {
+      placements: {
+        foreign: { ...foreign, zoneOrOrg },
+        backup: { ...backup, zoneOrOrg },
+        second: placements.second,
+      },
+    },
+  };
+  const save = () =>
+    f.config(
+      "agent-config.yaml",
+      JSON.stringify({
+        ...manifest,
+        profile: {
+          ...manifest.profile,
+          routingScope: { user, zoneOrOrg, projects },
+        },
+      }),
+    );
+  save();
+  const parsed = JSON.parse(policy) as { targets: Record<string, object> };
+  parsed.targets.backup = backup;
+  parsed.targets.foreign = { ...foreign, fallbacks: ["backup", "second"] };
+  f.config(
+    "routing/policy.json",
+    JSON.stringify({
+      ...parsed,
+      temporary: [
+        {
+          id: "switch",
+          role: "build",
+          scope: { project: "tools" },
+          target: "foreign",
+          until: "2099-01-01T00:00:00Z",
+        },
+        {
+          id: "outside",
+          role: "build",
+          scope: { project: "elsewhere" },
+          target: "second",
+          until: "2099-01-01T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const route = (...args: string[]) =>
+    f.cli(["setup", "route", "--role", "build", "--json", ...args], {
+      FORGE_QUOTA_SNAPSHOT: undefined,
+    }).envelope;
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  for (const args of [
+    [],
+    ["--project", "absent"],
+    ["--project", "constructor"],
+  ])
+    expect(route(...args)).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+  expect(route("--project", "demo", "--explicit", '["foreign"]')).toMatchObject(
+    {
+      ok: true,
+      result: {
+        primary: { ...first, options },
+        fallbacks: [{ ...second, options: {} }],
+      },
+    },
+  );
+  expect(route("--project", "tools")).toMatchObject({
+    ok: true,
+    result: {
+      primary: { ...foreign, options: {} },
+      fallbacks: [
+        { ...backup, options: {} },
+        { ...second, options: {} },
+      ],
+    },
+  });
+  projects.tools.placements.foreign.model = "changed";
+  save();
+  for (const args of [[], ["--project", "absent"], ["--project", "demo"]])
+    expect(route(...args)).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
 }, 60_000);

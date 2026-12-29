@@ -57,6 +57,7 @@ import {
   type SnapshotParse,
 } from "../../blocks/agent-config/quota-pace.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
+import { selectRoutingScope } from "../../blocks/agent-config/routing-scope.ts";
 import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
@@ -179,7 +180,7 @@ function loadAndRender(root: string) {
   if (!compiled.ok) return invalid(compiled.problems);
   const { bundle } = compiled;
   const instructions = renderInstructions(bundle);
-  const mcp = renderMcp(bundle);
+  const mcp = renderMcp(bundle, process.platform);
   if (!instructions.ok || !mcp.ok)
     return invalid(
       [instructions, mcp].flatMap((each) => (each.ok ? [] : each.problems)),
@@ -241,6 +242,7 @@ async function check(
       skills: bundle.skills.map(({ name }) => name),
       variables: mcp.variables,
       unsupported: mcp.unsupported,
+      ...(mcp.excluded ? { excluded: mcp.excluded } : {}),
       blocks: listed.states,
       trust: state.ok
         ? { state: "trusted", source: state.source, revision: state.revision }
@@ -277,6 +279,7 @@ function trustedRoute(
   deviceRoot: string,
   role: string,
   request: {
+    readonly project: unknown;
     readonly size?: PaceSize;
     readonly explicit?: readonly string[];
   },
@@ -329,6 +332,8 @@ function trustedRoute(
   );
   const policy = bundle.routingPolicy;
   if (!policy.available) return;
+  const selected = selectRoutingScope(scope, request.project);
+  if (!selected) return "invalid-project";
   const deniedTargets = Object.keys(policy.targets).filter((id) =>
     denied.has(policy.targets[id]!.provider.toLowerCase()),
   );
@@ -338,7 +343,7 @@ function trustedRoute(
     result: resolveRouteChain(
       policy,
       {
-        ...scope,
+        ...selected,
         restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
       },
       role,
@@ -371,12 +376,18 @@ function route(
   let found: ReturnType<typeof trustedRoute>;
   try {
     found = trustedRoute(root, deviceRoot, String(args.role), {
+      project: Object.hasOwn(args, "project") ? args.project : undefined,
       ...(size === undefined ? {} : { size }),
       ...(explicit === undefined ? {} : { explicit }),
     });
   } catch {
     refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
   }
+  if (found === "invalid-project")
+    refuse(
+      "INPUT_INVALID",
+      "Pass --project with the exact name of a project in the trusted routing scope.",
+    );
   if (found?.result.ok) {
     const { result, warning } = found;
     return {

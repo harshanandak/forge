@@ -4,6 +4,7 @@ import {
   compileBundle,
   type CompiledSystemBundle,
 } from "../../../src/blocks/agent-config/index.ts";
+import { selectRoutingScope } from "../../../src/blocks/agent-config/routing-scope.ts";
 import type { ConfigProblem } from "../../../src/blocks/agent-config/secrets.ts";
 
 setDefaultTimeout(30_000);
@@ -326,3 +327,69 @@ test("a token written with YAML escapes in a skill header is refused", () => {
   const text = `---\nname: review\ndescription: "Uses ${token}"\n---\n`;
   expect(codes({ "skills/review/SKILL.md": text })).toEqual(["SECRET_FOUND"]);
 });
+
+const scoped = (scope: object) =>
+  manifest(
+    "  name: personal",
+    "  name: personal\n  deniedProviders: [Pi]\n  routingScope: " +
+      JSON.stringify({ user: "owner", zoneOrOrg: "personal", ...scope }),
+  );
+
+test("routing scopes accept exactly one closed form and bound the project map", () => {
+  const entry = { placements: {} };
+  const projects = { demo: entry };
+  const many = Object.fromEntries(
+    Array.from({ length: 512 }, (_, i) => ["p" + i, entry]),
+  );
+  compiled(scoped({ projects: many }));
+  compiled(scoped({ projects: { ["a".repeat(64)]: entry } }));
+  for (const scope of [
+    { projects: {} },
+    { projects: { ...many, extra: entry } },
+    { projects, project: "demo", ...entry },
+    { projects, extra: true },
+    { project: "demo", ...entry, extra: true },
+    { project: "demo" },
+    { projects: { demo: {} } },
+    { projects: { demo: { ...entry, extra: true } } },
+    ...["", "-demo", "A", "a_b", "a".repeat(65)].map((name) => ({
+      projects: { [name]: entry },
+    })),
+  ])
+    expect(codes(scoped(scope))).toContain("FILE_INVALID");
+}, 30_000);
+
+test("only provider fields trigger placement denial, including in unused projects", () => {
+  const target = {
+    zoneOrOrg: "personal",
+    provider: "codex",
+    model: "pi/model",
+  };
+  const projects = {
+    pi: { placements: { pi: target } },
+    unused: { placements: { extra: { ...target } } },
+  };
+  compiled(scoped({ projects }));
+  projects.unused.placements.extra.provider = "pi";
+  expect(
+    refused(scoped({ projects })).map(({ code, at }) => ({ code, at })),
+  ).toEqual([
+    {
+      code: "PROVIDER_DENIED",
+      at: "/profile/routingScope/projects/unused/placements/extra/provider",
+    },
+  ]);
+}, 30_000);
+
+test("selection requires an own project and preserves legacy omission", () => {
+  const identity = { user: "owner", zoneOrOrg: "personal" };
+  const single = { ...identity, project: "demo", placements: {} };
+  expect(selectRoutingScope(single, undefined)).toEqual(single);
+  expect(selectRoutingScope(single, "demo")).toEqual(single);
+  const projects = { demo: { placements: {} } };
+  Object.setPrototypeOf(projects, { inherited: projects.demo });
+  for (const name of ["constructor", "inherited", "other", "", null, 42]) {
+    expect(selectRoutingScope({ ...identity, projects }, name)).toBeUndefined();
+    expect(selectRoutingScope(single, name)).toBeUndefined();
+  }
+}, 30_000);
