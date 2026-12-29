@@ -14,7 +14,7 @@ import {
   SKILL_MAX_BYTES,
   lintReference,
   lintSkill,
-  renderSkills,
+  iterateSkills,
   renderTemplateSkill,
   type SkillFile,
 } from "../surface/skills.ts";
@@ -148,7 +148,11 @@ type Copy = SkillFile & {
   readonly template?: true;
 };
 type SkillSourceFiles = Pick<ConfigFiles, "list" | "read">;
-type SkillCatalogBudget = { bytes: number; entries: number };
+type SkillCatalogBudget = {
+  bytes: number;
+  scanRemaining: number;
+  append: (copy: Copy, paths: string[]) => void;
+};
 
 export const SKILL_CATALOG_MAX_BYTES = 1_048_576;
 export const SKILL_CATALOG_MAX_ENTRIES = 512;
@@ -215,9 +219,9 @@ function skillSourceFiles(
   return {
     list(dir) {
       const entries = duringSkillScan("entries", () =>
-        files.list(dir, budget.entries),
+        files.list(dir, budget.scanRemaining),
       );
-      budget.entries -= entries.length;
+      budget.scanRemaining -= entries.length;
       const privateName = /^(?:\.|id_(?:rsa|dsa|ecdsa|ed25519)$)|\.pem$/i;
       if (entries.some((name) => privateName.test(name)))
         refuse("INPUT_INVALID", "Private file name in template skill catalog");
@@ -243,9 +247,9 @@ function templateSkills(
   const skills: Copy[] = [];
   for (const source of templates.sources) {
     if (budget !== undefined) {
-      if (budget.entries === 0)
+      if (budget.scanRemaining === 0)
         throw new SkillCatalogLimit("entries", SKILL_CATALOG_MAX_ENTRIES);
-      budget.entries--;
+      budget.scanRemaining--;
     }
     const files = skillSourceFiles(source.root, budget);
     const parent = source.file.split("/").slice(0, -1).join("/");
@@ -283,15 +287,27 @@ function templateSkills(
           `${dir}/${name}/SKILL.md uses unknown values: ${rendered.unknown.join(", ")}`,
         );
       const extras = tree(files, entry, path);
-      skills.push({ ...rendered, template: true });
-      for (const file of extras)
-        skills.push({
+      const primary: Copy = { ...rendered, template: true };
+      budget?.append(
+        primary,
+        extras.map((file) => {
+          const relative = file.path.slice(entry.length + 1);
+          checkCompanionPath(relative, primary.path);
+          return relative;
+        }),
+      );
+      skills.push(primary);
+      for (const file of extras) {
+        const companion: Copy = {
           noun: name,
           path: file.path.slice(dir.length + 1),
           text: "",
           bytes: file.bytes,
           template: true,
-        });
+        };
+        budget?.append(companion, []);
+        skills.push(companion);
+      }
     }
   }
   return skills;
@@ -604,14 +620,15 @@ function collectSkills(
   budget?: SkillCatalogBudget,
   skillCandidates: readonly McpCandidate[] = candidates,
 ): Copy[] {
-  let skills: Copy[];
+  const skills: Copy[] = [];
   try {
-    skills = [
-      ...renderSkills(skillCandidates, prefix),
-      ...templateSkills(templates, budget),
-    ];
+    for (const copy of iterateSkills(skillCandidates, prefix)) {
+      budget?.append(copy, []);
+      skills.push(copy);
+    }
+    skills.push(...templateSkills(templates, budget));
   } catch (error) {
-    if (error instanceof SkillCatalogLimit) throw error;
+    if (error instanceof ForgeFailure) throw error;
     refuse(
       "INPUT_INVALID",
       error instanceof Error ? error.message : "Cannot read template skills",
@@ -652,35 +669,31 @@ export function renderSkillCatalog(
   templates: TemplateSkills = EMPTY_TEMPLATES,
   skillCandidates: readonly McpCandidate[] = candidates,
 ): readonly RenderedSkillFile[] {
-  const skills = collectSkills(
+  const rendered: RenderedSkillFile[] = [];
+  let remaining = SKILL_CATALOG_MAX_BYTES;
+  collectSkills(
     candidates,
     prefix,
     templates,
     {
       bytes: SKILL_CATALOG_MAX_BYTES,
-      entries: SKILL_CATALOG_MAX_ENTRIES,
+      scanRemaining: 3 * SKILL_CATALOG_MAX_ENTRIES,
+      append(copy, paths) {
+        if (rendered.length === SKILL_CATALOG_MAX_ENTRIES)
+          throw new SkillCatalogLimit("entries", SKILL_CATALOG_MAX_ENTRIES);
+        const bytes = skillBytes(copy, paths);
+        if (bytes.byteLength > remaining)
+          throw new SkillCatalogLimit("bytes", SKILL_CATALOG_MAX_BYTES);
+        remaining -= bytes.byteLength;
+        rendered.push({
+          noun: copy.noun,
+          path: copy.path,
+          bytes,
+          template: copy.template === true,
+        });
+      },
     },
     skillCandidates,
   );
-  if (skills.length > SKILL_CATALOG_MAX_ENTRIES)
-    throw new SkillCatalogLimit("entries", SKILL_CATALOG_MAX_ENTRIES);
-  const pathsByNoun = new Map<string, string[]>();
-  for (const copy of skills) {
-    if (copy.bytes === undefined) continue;
-    const relative = copy.path.slice(copy.noun.length + 1);
-    checkCompanionPath(relative, `${copy.noun}/SKILL.md`);
-    const paths = pathsByNoun.get(copy.noun) ?? [];
-    paths.push(relative);
-    pathsByNoun.set(copy.noun, paths);
-  }
-  const rendered = skills.map((copy) => ({
-    noun: copy.noun,
-    path: copy.path,
-    bytes: skillBytes(copy, pathsByNoun.get(copy.noun) ?? []),
-    template: copy.template === true,
-  }));
-  const size = rendered.reduce((sum, file) => sum + file.bytes.byteLength, 0);
-  if (size > SKILL_CATALOG_MAX_BYTES)
-    throw new SkillCatalogLimit("bytes", SKILL_CATALOG_MAX_BYTES);
   return rendered;
 }
