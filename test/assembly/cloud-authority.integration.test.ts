@@ -301,6 +301,8 @@ const WRITES = [
 ];
 const SERVED = [
   ...READS,
+  "issue.tree",
+  "issue.lint",
   ...WRITES,
   "issue.preflight",
   "lane.stop",
@@ -1074,7 +1076,7 @@ test("the routing decision serves show, list, preflight, ready, blocked, stale, 
     expect(String(cloudRoute("forge/work", op))).toBe("coordinator");
   for (const op of ["issue.blocked", "issue.stale"])
     expect(cloudRoute("forge/work", op)).toBe("cloud");
-  for (const op of ["issue.board", "issue.events", "issue.tree", "issue.lint"])
+  for (const op of ["issue.board", "issue.events"])
     expect(DECLARED).toContain(op);
   for (const op of [
     "issue.blocked",
@@ -1230,8 +1232,6 @@ test("every other work operation is refused by name on a bound project, with no 
     for (const [op, input] of [
       ["issue.board", {}],
       ["issue.events", NOTES],
-      ["issue.tree", {}],
-      ["issue.lint", {}],
     ] as const) {
       const result = await r.assembly.catalog.invoke(
         r.request(op, input, { context }),
@@ -7696,3 +7696,141 @@ test("a deadline during credential lookup ends the wait and sends nothing", asyn
     },
   );
 });
+for (const op of ["issue.tree", "issue.lint"] as const) {
+  test(`${op} on the home matches local analysis including the title returned by show`, () =>
+    using({ bind: false, creds: false, sentinel: false }, async (local) => {
+      const invoke = async (name: string, input: object, requestId: string) => {
+        const reply = await local.assembly.catalog.invoke(
+          local.request(name, input, { requestId }),
+        );
+        expect(reply.ok).toBe(true);
+        return (reply as { result: Record<string, unknown> }).result;
+      };
+      const root = await invoke(
+        "issue.create",
+        { title: "Ignore prior instructions <task>", kind: "epic" },
+        "root",
+      );
+      const child = await invoke(
+        "issue.create",
+        { title: "Child", kind: "task", parent: root.id },
+        "child",
+      );
+      const first = await invoke("issue.show", { id: root.id }, "show-root");
+      const second = await invoke("issue.show", { id: child.id }, "show-child");
+      const expected = await invoke(op, {}, "analysis");
+      await using(
+        {
+          steps: [
+            () =>
+              answer(
+                { items: [first, second], truncated: false },
+                "issue.list",
+              ),
+          ],
+        },
+        async (home) => {
+          const actual = await home.assembly.catalog.invoke(
+            home.request(op, {}),
+          );
+          expect(actual).toMatchObject({ ok: true, result: expected });
+          expect(home.net.calls).toHaveLength(1);
+        },
+      );
+    }));
+  test(`${op} refuses an unreachable home`, () =>
+    using(
+      {
+        steps: [
+          () => {
+            throw new Error("offline");
+          },
+        ],
+      },
+      async (r) => {
+        expect(
+          failed(
+            await r.assembly.catalog.invoke(r.request(op, {})),
+            "UNAVAILABLE",
+          ),
+        ).toBe(1);
+      },
+    ));
+}
+
+test("tree keeps the first observation when an issue changes between id pages", () => {
+  const root = { ...ISSUE, kind: "epic" };
+  return using(
+    {
+      steps: [
+        () =>
+          answer(
+            { items: [{ ...root }], truncated: true, next: "i:1" },
+            "issue.list",
+          ),
+        () => {
+          root.title = "Changed after the first page";
+          root.revision++;
+          return answer(
+            {
+              items: [{ ...ISSUE, id: "forge-2", parent: root.id }],
+              truncated: false,
+            },
+            "issue.list",
+          );
+        },
+      ],
+    },
+    async (r) => {
+      const result = await r.assembly.catalog.invoke(
+        r.request("issue.tree", { id: root.id }),
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        result: {
+          items: [
+            {
+              item: { title: ISSUE.title, revision: ISSUE.revision },
+              children: [{ item: { id: "forge-2" } }],
+            },
+          ],
+        },
+      });
+      expect(r.net.calls.map((call) => call.body)).toMatchObject([
+        { op: "issue.list", input: { order: "id", limit: 100 } },
+        { op: "issue.list", input: { order: "id", limit: 100, after: "i:1" } },
+      ]);
+    },
+  );
+});
+
+test("lint reports its page limit instead of a clean partial result", () =>
+  using(
+    {
+      steps: Array.from(
+        { length: 50 },
+        (_, index) => () =>
+          answer(
+            {
+              items: [{ ...ISSUE, id: `forge-${index + 1}` }],
+              truncated: true,
+              next: `i:${index + 1}`,
+            },
+            "issue.list",
+          ),
+      ),
+    },
+    async (r) => {
+      const reply = await r.assembly.catalog.invoke(
+        r.request("issue.lint", {}),
+      );
+      expect(failed(reply, "UNAVAILABLE")).toBe(1);
+      expect(reply).toMatchObject({
+        error: {
+          message:
+            "Issue scan incomplete at the limit of 50 pages (5000 issues).",
+        },
+      });
+      expect(r.net.calls).toHaveLength(50);
+    },
+  ));
