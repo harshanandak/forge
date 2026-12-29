@@ -167,6 +167,13 @@ export function renderSkills(
   candidates: readonly McpCandidate[],
   prefix?: string,
 ): readonly SkillFile[] {
+  return [...iterateSkills(candidates, prefix)];
+}
+
+export function* iterateSkills(
+  candidates: readonly McpCandidate[],
+  prefix?: string,
+): Generator<SkillFile> {
   const byNoun = new Map<string, McpCandidate[]>();
   for (const candidate of [...candidates].sort((a, b) =>
     a.op < b.op ? -1 : a.op > b.op ? 1 : 0,
@@ -176,29 +183,28 @@ export function renderSkills(
     if (noun === undefined || CORE_NOUNS.includes(noun)) continue;
     byNoun.set(noun, [...(byNoun.get(noun) ?? []), candidate]);
   }
-  return [...byNoun]
+  for (const [noun, entries] of [...byNoun]
     .filter(([, entries]) => entries.some((c) => inSkill(c)))
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .flatMap(([noun, entries]) => [
-      {
-        noun,
-        path: `${noun}/SKILL.md`,
-        text: skill(noun, entries, prefix),
-      },
-      {
-        noun,
-        path: `${noun}/reference.md`,
-        text: [
-          GENERATED_MARKER,
-          `<!-- forge version: ${buildIdentity.version} -->`,
-          `# ${noun} reference`,
-          "",
-          ...entries
-            .filter((c) => inSkill(c))
-            .map((c) => section(c, prefix, true)),
-        ].join("\n"),
-      },
-    ]);
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    yield {
+      noun,
+      path: `${noun}/SKILL.md`,
+      text: skill(noun, entries, prefix),
+    };
+    yield {
+      noun,
+      path: `${noun}/reference.md`,
+      text: [
+        GENERATED_MARKER,
+        `<!-- forge version: ${buildIdentity.version} -->`,
+        `# ${noun} reference`,
+        "",
+        ...entries
+          .filter((c) => inSkill(c))
+          .map((c) => section(c, prefix, true)),
+      ].join("\n"),
+    };
+  }
 }
 
 const scalar = (value: unknown): value is string | number | boolean =>
