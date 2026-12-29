@@ -40,11 +40,12 @@ export function localCommandOptions(
   assembly: Assembly,
   catalog: SurfaceCatalog = assembly.catalog,
   capture = true,
+  env?: Readonly<Record<string, string>>,
 ): CommandOptions {
   return {
     catalog,
     version,
-    call: localCall(assembly, capture),
+    call: localCall(assembly, capture, env),
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",

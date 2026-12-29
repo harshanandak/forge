@@ -309,7 +309,8 @@ export async function deviceNoteWarnings(
     localState,
     commandsFor,
     inProject,
-  }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState"> & {
+    env,
+  }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState" | "env"> & {
     readonly inProject: boolean;
     readonly commandsFor?: (op: string) => readonly string[];
   },
@@ -330,7 +331,8 @@ export async function deviceNoteWarnings(
   let connected: boolean;
   try {
     connected =
-      cloudBinding(root, undefined, undefined, stateRoot).kind === "bound";
+      cloudBinding(root, privateLocation(env), undefined, stateRoot).kind ===
+      "bound";
   } catch {
     connected = true;
   }
