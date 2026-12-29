@@ -36,9 +36,14 @@
       "examples": [{ "input": { "name": "desk" } }]
     },
     "mesh.files": {
-      "title": "Control folder listing",
-      "summary": "Turn listing of all accessible folders on or off for trusted devices. Confirm at a terminal.",
+      "title": "Control file sharing",
+      "summary": "Turn folder listing and copying of any readable file on or off for trusted devices. Confirm at a terminal.",
       "examples": [{ "input": { "mode": "on" } }]
+    },
+    "mesh.get": {
+      "title": "Copy a file from a trusted device",
+      "summary": "Copy a remote file to a local path or folder. Use --replace to overwrite a file.",
+      "examples": [{ "input": { "name": "desk", "path": "notes.txt" } }]
     },
     "mesh.list": {
       "title": "List a folder on a trusted device",

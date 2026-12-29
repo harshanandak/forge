@@ -12,11 +12,24 @@ import {
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 
+export {
+  appendFileSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  truncateSync,
+  writeFileSync,
+  utimesSync,
+} from "node:fs";
+
 export const forge: string = resolve(
   import.meta.dirname,
   "../../dist/bin/forge.js",
 );
-export const node: string = Bun.which("node")!;
+export const node: string =
+  typeof Bun === "undefined" ? process.execPath : Bun.which("node")!;
 const signalsCanBeHandled = process.platform !== "win32";
 export interface Listener {
   readonly port: number;

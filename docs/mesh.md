@@ -23,7 +23,7 @@ The laptop's own settings stay unchanged.
 ## Files
 
 While `forge mesh listen` runs, a trusted device can copy a file that a block
-on this device offered to it by name. Nothing else can be copied. Copying needs
+on this device offered to it by name. This kind of transfer needs
 the same block and the same Forge project on both devices, and a file of at
 most 16 MiB. It ends when you withdraw the offer, run `forge mesh untrust`,
 take back the block's permission to share, or stop listening. Copies the other
@@ -60,10 +60,21 @@ If the other device cannot be reached, the error lists the routes tried.
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
 can then see names, kinds, sizes and modification times in **any folder your
-account can access**. Listing starts off. Check it with `forge mesh key`.
+account can access**. They can also copy any readable file. Sharing starts off.
+Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
-Confirm `forge mesh files off` on the desk to stop listing immediately.
+Confirm `forge mesh files off` to stop listing and copying immediately.
+
+You or your agent can run `forge mesh get desk "My Documents/notes.txt"`
+to save `notes.txt` in the current folder. You can append a name or folder.
+Use `--replace` to overwrite a file or copy without hard links. Windows always
+requires a disk that supports private access lists.
+Dropped links restart the copy. Forge checks the byte count and SHA-256
+before saving. Changes in size or modification time stop the copy. Replacing
+the path leaves the opened file in use. Coarse clocks, restored timestamps,
+memory maps or cached network metadata can hide same-size edits. Generated
+files under `/proc` can mix moments.
