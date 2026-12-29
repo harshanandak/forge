@@ -16,6 +16,7 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import type { Report } from "../../../tools/e2e/internal-canary/canary.ts";
+import { powerShellArgs } from "../../powershell.ts";
 
 const TIMEOUT = 30_000;
 const script = join(
@@ -256,11 +257,11 @@ function commandLine(pid: number) {
   const windows = process.platform === "win32";
   const query = `$ErrorActionPreference = "Stop"; (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
   const shown = windows
-    ? spawnSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", query],
-        { encoding: "utf8", windowsHide: true, timeout: TIMEOUT },
-      )
+    ? spawnSync("powershell.exe", powerShellArgs(query), {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: TIMEOUT,
+      })
     : spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
         encoding: "utf8",
         timeout: TIMEOUT,
