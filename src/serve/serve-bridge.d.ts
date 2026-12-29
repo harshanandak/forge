@@ -46,6 +46,7 @@ export interface SyncPush {
 export interface SyncRevoke {
   readonly project: string | undefined;
   readonly db: SqlDatabase;
+  readonly replaced?: boolean;
   readonly tokenIds: readonly string[];
 }
 
@@ -146,6 +147,10 @@ export declare function handleDeviceRequest(
   { id: string; expiresAt: number; fingerprint: string } | { token: string }
 >;
 
+export declare function listDevices(
+  db: SqlDatabase,
+  seal: string,
+): readonly object[];
 export declare function pendingDevices(
   db: SqlDatabase,
   seal: string,

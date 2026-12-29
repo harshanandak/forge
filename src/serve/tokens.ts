@@ -23,6 +23,7 @@ export interface DeviceInput {
   readonly session: string;
   readonly agent?: string | null;
   readonly harness?: string | null;
+  readonly publicKey?: string;
   readonly ttlMs: number;
 }
 
