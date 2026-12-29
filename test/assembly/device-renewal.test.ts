@@ -1212,3 +1212,119 @@ test("resolveCredential still fails with AUTH_REQUIRED after one re-read when a 
     f.close();
   }
 });
+
+for (const mode of ["file", "handles"]) {
+  for (const removed of [false, true]) {
+    test(
+      "sibling without expiry recovers after A loses its renewal answer" +
+        (removed ? " and A is removed" : "") +
+        " in " +
+        mode,
+      async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          const {
+            expiresAt: _e,
+            renewal: _r,
+            ...noExpiry
+          } = { ...f.initial, origin: "http://127.0.0.1:4202" };
+          await f.store().save(noExpiry);
+          const oldHandleB = secrets
+            ? f
+                .store()
+                .lookup(noExpiry, half - 1)!
+                .token.slice("forge-handle/1/".length)
+            : undefined;
+          f.state.fault = "lost";
+          await f.resolve();
+          if (removed) {
+            await f.store().remove(f.initial, {
+              checkActive: () => {},
+              checkBinding: () => {},
+              removeBinding: () => {},
+            });
+          }
+          f.state.fault = "";
+          const fromB = await resolveCredential(f.store(), noExpiry, half);
+          expect(hash(fromB.token)).toBe(f.state.live);
+          expect(fromB.expiresAt).toBe(new Date(half + 7 * DAY).toISOString());
+          expect(
+            f.store().lookup(noExpiry, half)?.renewal?.pending,
+          ).toBeUndefined();
+          if (!removed) {
+            const fromA = await f.resolve();
+            expect(fromA.token).toBe(fromB.token);
+            expect(f.state.requests).toEqual(["renew", "probe"]);
+          } else {
+            expect(f.state.requests).toEqual(["renew", "probe"]);
+          }
+          if (secrets) {
+            expect(secrets.has(oldHandleB!)).toBe(false);
+            expect(secrets.size).toBe(2);
+          }
+        } finally {
+          f.close();
+        }
+      },
+    );
+  }
+}
+
+test("an entry with no expiry and no pending token never starts a renewal", async () => {
+  const f = await fixture();
+  try {
+    const { renewal: _r, expiresAt: _e, ...legacy } = f.initial;
+    await f.store().save(legacy);
+    let reads = 0;
+    const read = f.files.read.bind(f.files);
+    f.files.read = (name) => {
+      if (name === "renewals.json") reads++;
+      return read(name);
+    };
+    expect((await f.resolve()).token).toBe(legacy.token);
+    expect(f.state.requests).toEqual([]);
+    expect(reads).toBe(1);
+  } finally {
+    f.close();
+  }
+});
+
+test("reconnect replaces a readable but unparseable renewals.json", async () => {
+  const f = await fixture();
+  try {
+    f.files.write("renewals.json", "{");
+    await f.store().save({ ...f.initial, renewal: { since: half } });
+    expect(f.warnings).toEqual([]);
+    const parsed = JSON.parse(f.files.read("renewals.json")!) as {
+      schema: number;
+      entries: Record<string, { id: string; since: number }>;
+    };
+    expect(parsed.schema).toBe(1);
+    const key = [f.initial.origin, f.initial.identity, f.initial.project].join(
+      "|",
+    );
+    expect(parsed.entries[key]).toEqual({ id: f.initial.id, since: half });
+  } finally {
+    f.close();
+  }
+});
+
+test("reconnect refuses to overwrite renewals.json when reading it fails", async () => {
+  const f = await fixture();
+  try {
+    f.files.write("renewals.json", "{");
+    const read = f.files.read.bind(f.files);
+    f.files.read = (name) => {
+      if (name === "renewals.json") throw Error("unreadable");
+      return read(name);
+    };
+    await f.store().save({ ...f.initial, renewal: { since: half } });
+    expect(f.warnings).toEqual(["Could not save device renewal state."]);
+    f.files.read = read;
+    expect(f.files.read("renewals.json")).toBe("{");
+  } finally {
+    f.close();
+  }
+});

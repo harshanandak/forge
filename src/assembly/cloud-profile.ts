@@ -783,10 +783,12 @@ export function credentialStore(
   const side = "renewals.json",
     warn = options.renewal?.warn ?? console.warn;
   let warned = false;
-  function renewals(all: Entries, strict = false): States {
+  function renewals(all: Entries, strict = false, heal = false): States {
     const valid: States = {};
+    let read = false;
     try {
       const text = files.read(side);
+      read = true;
       if (text === undefined) return valid;
       if (!text || Buffer.byteLength(text) > 65536) throw integrity();
       const file = JSON.parse(text) as { schema: number; entries: States };
@@ -809,6 +811,7 @@ export function credentialStore(
       }
       return valid;
     } catch {
+      if (heal && read) return valid;
       if (strict) throw integrity();
       if (!warned)
         warn("Device renewal state unavailable. Reconnect with a keyed mint.");
@@ -822,9 +825,10 @@ export function credentialStore(
     r?: Renewal,
     peers: string[] = [name],
     pending?: Record<string, string>,
+    heal = false,
   ) {
     if (!r && files.read(side) === undefined) return;
-    const entries = renewals(all, true);
+    const entries = renewals(all, true, heal);
     if (r)
       for (const key of peers)
         entries[key] = {
@@ -1016,14 +1020,15 @@ export function credentialStore(
       if (!opts) return;
       const due = (all: Entries) => {
         const e = all[name];
-        if (!e?.expiresAt) return;
+        if (!e) return;
         const states = renewals(all),
           r = states[name],
-          end = Date.parse(e.expiresAt),
+          end = Date.parse(e.expiresAt ?? ""),
           peer = Object.keys(all)
             .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
             .map((k) => states[k])
             .find((s) => s?.pending);
+        if (!e.expiresAt) return peer;
         if (!r || r.pending) return r ?? peer;
         if (peer) return { ...peer, since: r.since };
         if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
@@ -1583,7 +1588,14 @@ export function credentialStore(
         }
         committed = prepared !== undefined;
         try {
-          writeRenewal(next, keyOf(entry), renewal);
+          writeRenewal(
+            next,
+            keyOf(entry),
+            renewal,
+            undefined,
+            undefined,
+            renewal !== undefined,
+          );
         } catch {
           warn("Could not save device renewal state.");
         }
