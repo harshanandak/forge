@@ -409,6 +409,9 @@ const ACL_SUPERVISION = {
   maxConcurrent: 1,
 };
 
+const SERVE_HOME_ACL_FAILURE =
+  "The Serve home folder could not be made private. Make sure the owner is the current account and that you can change permissions on the folder and its database files, then retry.";
+
 async function secureServeUpHome(dataDir: string): Promise<void> {
   try {
     const native = windowsPrivateFiles();
@@ -438,13 +441,8 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
         createProcessPort({ supervision: ACL_SUPERVISION }),
         process.env as Readonly<Record<string, string>>,
       );
-  } catch (error) {
-    refuse(
-      "UNAVAILABLE",
-      error instanceof Error
-        ? error.message
-        : "Private ACL application or verification failed",
-    );
+  } catch {
+    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
   }
 }
 
