@@ -3,6 +3,9 @@
   "additionalProperties": false,
   "required": ["before", "after", "changed"],
   "properties": {
+    "preview": { "type": "array", "items": { "type": "string" } },
+    "digest": { "type": "string" },
+    "commit": { "type": "string" },
     "before": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
