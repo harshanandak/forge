@@ -25,7 +25,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -930,4 +930,42 @@ export function removePrivateTreeNow(path: string): void {
 
 export function removePrivateTree(path: string): Promise<void> {
   return rm(path, { recursive: true, force: true });
+}
+
+interface FolderEntry {
+  name: string;
+  kind: "file" | "folder" | "link" | "other";
+  size?: number;
+  modifiedMs?: number;
+}
+export async function folderPage(
+  folder: string,
+  after: string,
+  limit: number,
+): Promise<{ entries: FolderEntry[]; cursor?: string }> {
+  const found = (await readdir(folder, { withFileTypes: true }))
+    .filter(({ name }) => name > after)
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  const entries = await Promise.all(
+    found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
+      const { name } = item;
+      const kind = item.isSymbolicLink()
+        ? "link"
+        : item.isDirectory()
+          ? "folder"
+          : item.isFile()
+            ? "file"
+            : "other";
+      const info = await lstat(join(folder, name)).catch(() => undefined);
+      return {
+        name,
+        kind,
+        ...(info && { size: info.size, modifiedMs: info.mtimeMs }),
+      };
+    }),
+  );
+  return {
+    entries,
+    ...(found.length > limit && { cursor: found[limit - 1]!.name }),
+  };
 }
