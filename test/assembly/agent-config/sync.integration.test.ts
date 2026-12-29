@@ -129,11 +129,11 @@ function world(subdirectory = "") {
   git(seed, gitHome, ["push", "-u", "origin", "main"]);
   const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
 
-  const laptop = (name: string) => {
+  const laptop = (name: string, device = name) => {
     const checkout = join(work, name, "config");
     const root = join(checkout, subdirectory);
     const home = join(work, name, "home");
-    const deviceRoot = join(work, name, "device");
+    const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
     git(work, gitHome, ["clone", bare, checkout]);
     git(root, gitHome, ["config", "user.name", name]);
@@ -826,6 +826,7 @@ test("setup push reports the local commit when the push step fails and a retry u
   git(a.root, w.gitHome, [
     "remote",
     "set-url",
+    "--push",
     "origin",
     join(w.work, "missing.git"),
   ]);
@@ -840,7 +841,7 @@ test("setup push reports the local commit when the push step fails and a retry u
   });
   expect(w.headOfBare()).toBe(bareHead);
 
-  git(a.root, w.gitHome, ["remote", "set-url", "origin", origin]);
+  git(a.root, w.gitHome, ["remote", "set-url", "--push", "origin", origin]);
   expect(
     await a.run("setup.push", { message: "online" }, approve),
   ).toMatchObject({
@@ -1214,3 +1215,31 @@ test("setup push refuses when the block list is renamed while approval is pendin
   ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
   expect(w.headOfBare()).toBe(w.seedSha);
 });
+
+test("setup rejects a rewound upstream after push and pull and accepts a reviewed new clone", async () => {
+  using w = world();
+  const a = w.laptop("a"),
+    b = w.laptop("b");
+  for (const laptop of [a, b])
+    expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "New.\n");
+  expect((await a.run("setup.push", { message: "advance" }, approve)).ok).toBe(
+    true,
+  );
+  expect((await b.run("setup.pull")).ok).toBe(true);
+  git(a.root, w.gitHome, ["push", "--force", "origin", w.seedSha + ":main"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("git clone") as string },
+  });
+  expect(
+    await a.run("setup.push", { message: "retry" }, approve),
+  ).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("git clone") as string },
+  });
+  expect(w.headOfBare()).toBe(w.seedSha);
+  const fresh = w.laptop("fresh", "b");
+
+  expect((await fresh.run("setup.pull")).ok).toBe(true);
+}, 60000);

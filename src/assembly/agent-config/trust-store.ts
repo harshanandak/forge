@@ -252,3 +252,42 @@ export async function withAgentConfigLock<T>(
     lock.release();
   }
 }
+
+export function upstreamRecord(
+  deviceRoot: string,
+  key: string,
+): { previous: string | undefined; accept: (commit: string) => Promise<void> } {
+  const file = "agent-config-upstream-" + key + ".json";
+  const label = "Accepted upstream commit";
+  function parse(text: string) {
+    try {
+      const value: unknown = JSON.parse(text);
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "commit" in value &&
+        Object.keys(value).length === 1 &&
+        typeof value.commit === "string" &&
+        /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value.commit)
+      )
+        return value.commit;
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  const read = () => readPrivateRecord(deviceRoot, file, parse, label);
+  const previous = read();
+  return {
+    previous,
+    accept: (commit: string) =>
+      withAgentConfigLock(deviceRoot, () => {
+        if (read() !== previous)
+          refuse(
+            "INPUT_CONFLICT",
+            "Upstream trust changed during sync. Retry.",
+          );
+        writePrivateRecord(deviceRoot, file, { commit }, parse, label);
+      }),
+  };
+}

@@ -75,6 +75,7 @@ import type { ForegroundHandler } from "../first-party.ts";
 import {
   assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
+  fetchUpstream,
   gitRunner,
   commitSha,
   completedHead,
@@ -464,7 +465,7 @@ async function trust(
   args: Record<string, unknown>,
   approve: AttendedApproval,
 ): Promise<object> {
-  const { bundle } = loadAndRender(root);
+  const { bundle, files } = loadAndRender(root);
   const profile = bundle.manifest.profile.name;
   const digest = bundle.bundleDigest;
   const existing = readDeviceTrust(deviceRoot);
@@ -482,9 +483,29 @@ async function trust(
       "Device applied state belongs to a different profile.",
     );
   const floorRevision = Math.max(existing.revision, applied?.revision ?? 0);
+  function signedRevision(
+    record: NonNullable<typeof existing>,
+    pinBytes: Uint8Array | undefined,
+    floor: number,
+  ) {
+    if (!record.publicKey) return undefined;
+    const verified = verifyBundleTrust({
+      trust: record,
+      profile,
+      bundleDigest: digest,
+      pinBytes,
+      appliedRevision: floor,
+    });
+    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+    if (args.revision !== undefined && args.revision !== verified.revision)
+      refuse("INPUT_CONFLICT", "Use the revision signed in bundle.pin.json.");
+    return verified.revision;
+  }
+  const signed = signedRevision(existing, files.get(PIN_PATH), floorRevision);
   const revision =
-    typeof args.revision === "number" ? args.revision : floorRevision + 1;
-  if (revision <= floorRevision)
+    signed ??
+    (typeof args.revision === "number" ? args.revision : floorRevision + 1);
+  if (signed === undefined && revision <= floorRevision)
     refuse(
       "INPUT_CONFLICT",
       "Trust revision must exceed the current trusted and applied revision.",
@@ -510,14 +531,17 @@ async function trust(
       !current ||
       current.profile !== profile ||
       (currentApplied && currentApplied.profile !== profile) ||
-      revision <= currentFloor ||
+      current.publicKey !== existing.publicKey ||
+      (signed === undefined && revision <= currentFloor) ||
       revision > MAX_TRUST_REVISION
     )
       refuse("INPUT_CONFLICT", "Device trust changed during approval.");
-    const latest = loadAndRender(root).bundle;
+    const { bundle: latest, files: latestFiles } = loadAndRender(root);
     if (
       latest.manifest.profile.name !== profile ||
-      latest.bundleDigest !== digest
+      latest.bundleDigest !== digest ||
+      signedRevision(current, latestFiles.get(PIN_PATH), currentFloor) !==
+        signed
     )
       refuse(
         "INPUT_CONFLICT",
@@ -709,7 +733,8 @@ async function apply(
         trust,
         profile,
         bundleDigest: bundle.bundleDigest,
-        pinBytes: nonInteractive ? undefined : files.get(PIN_PATH),
+        pinBytes:
+          nonInteractive && !trust?.publicKey ? undefined : files.get(PIN_PATH),
         appliedRevision: applied?.revision,
       });
       if (!verified.ok) {
@@ -1049,24 +1074,7 @@ async function pull(
       "INPUT_CONFLICT",
       "Configuration repository has uncommitted changes; commit or stash them before pulling.",
     );
-  const upstreamStep = "rev-parse @{upstream}";
-  const upstream = await git.run(upstreamStep, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    "@{upstream}",
-  ]);
-  if (upstream.timedOut || upstream.exitCode !== 0)
-    refuse(
-      "INPUT_CONFLICT",
-      "Configuration repository has no upstream branch configured.",
-      {
-        repair:
-          "Set one with `git branch --set-upstream-to <branch>` in the configuration repository.",
-      },
-    );
-  mustSucceed("fetch", await git.run("fetch", ["fetch"]));
-  const target = await commitSha(git, "@{upstream}");
+  const { target, accept } = await fetchUpstream(git, root, deviceRoot);
   const show = "show upstream manifest";
   const manifest = await git.run(show, [
     "show",
@@ -1111,6 +1119,7 @@ async function pull(
     );
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
+  await accept(target);
   return { before, after, changed: before !== after };
 }
 
@@ -1138,6 +1147,7 @@ async function push(
     `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
     "forge setup push",
   );
+  const upstream = await fetchUpstream(git, root, deviceRoot);
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
@@ -1196,7 +1206,7 @@ async function push(
   const pushed = await runMutation(git, probe, {
     ...settle,
     step: "push",
-    args: ["push"],
+    args: ["push", "--", upstream.remote, commit + ":" + upstream.branch],
     signal,
     delivery: {
       unstarted: { pushed: false },
@@ -1212,6 +1222,7 @@ async function push(
       observed: { commit, committed, pushed: false },
       retry: "never",
     });
+  await upstream.accept(commit);
   return { commit, committed, pushed: true };
 }
 

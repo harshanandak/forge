@@ -271,6 +271,11 @@ export function verifyBundleTrust(options: {
       digest: bundleDigest,
     };
   }
+  if (trust.publicKey)
+    return fail(
+      "UNTRUSTED_BUNDLE",
+      "Restore the owner-signed bundle.pin.json before trusting or applying this bundle.",
+    );
   if (trust.pinnedDigest === undefined || trust.revision < 1)
     return fail(
       "UNTRUSTED_BUNDLE",

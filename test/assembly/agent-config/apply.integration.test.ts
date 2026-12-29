@@ -366,7 +366,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
       digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
     },
   });
-  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
   f.config(
     PIN_PATH,
     JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
@@ -447,7 +447,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   const trustedSame = await f.approveOp("setup.trust", {});
   expect(trustedSame).toMatchObject({
     ok: true,
-    result: { profile: "personal", revision: 3 },
+    result: { profile: "personal", revision: 2 },
   });
   const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
@@ -456,8 +456,8 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(rerun.envelope).toMatchObject({
     ok: true,
     result: {
-      revision: 3,
-      source: "local-pin",
+      revision: 2,
+      source: "signed-pin",
       changedSections: [],
       written: [],
     },
@@ -468,6 +468,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(rerunJournal.status).toBe("committed");
 
   f.config("instructions/shared/behavior.md", "Tampered.\n");
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
   const tampered = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
   });
@@ -491,25 +492,35 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     error: { code: "INPUT_CONFLICT" },
   });
   expect(rollbackPrompts).toBe(0);
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  const otherKey = generateKeyPairSync("ed25519")
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString();
+  f.config(
+    PIN_PATH,
+    JSON.stringify(signBundlePin("personal", 2, digestV1, otherKey)),
+  );
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
+      DOCS_TOKEN: "ok",
+    }).envelope.ok,
+  ).toBe(false);
 
   rmSync(join(f.root, PIN_PATH));
-  f.config("instructions/shared/behavior.md", "Be direct and brief.\n");
-  const trustedAfterSigned = await f.approveOp("setup.trust", {});
-  expect(trustedAfterSigned).toMatchObject({
-    ok: true,
-    result: { profile: "personal", revision: 4 },
-  });
-  const appliedLocal = f.cli(
-    ["setup", "apply", "--non-interactive", "--json"],
-    {
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
       DOCS_TOKEN: "ok",
-    },
+    }).envelope.ok,
+  ).toBe(false);
+  expect((await f.nodeApply({}, { DOCS_TOKEN: "ok" }).done).envelope.ok).toBe(
+    false,
   );
-  expect(appliedLocal.exitCode).toBe(0);
-  expect(appliedLocal.envelope).toMatchObject({
-    ok: true,
-    result: { revision: 4, source: "local-pin" },
-  });
+  f.config(
+    PIN_PATH,
+    JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
+  );
 
   writeFileSync(
     join(f.deviceRoot, "agent-config-journal.json"),
@@ -528,7 +539,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
   ) as { status: string };
   expect(committedJournal.status).toBe("committed");
-});
+}, 60000);
 
 test("a committed journal without backup metadata remains readable", async () => {
   using f = fixture();
