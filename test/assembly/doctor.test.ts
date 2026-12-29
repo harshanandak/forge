@@ -614,7 +614,7 @@ test("missing storage lists all skipped checks on Windows", async () => {
   expect(r.value.warnings[0]?.message).toBe(
     "Skipped 5 local checks: storage, filesystems, disk, memory, processes.",
   );
-});
+}, 5000);
 test("a settings failure keeps repair advice when MCP is unfinished and shares no source", async () => {
   const r = await probe({
     reply: "{}",
@@ -639,7 +639,7 @@ test("a settings failure keeps repair advice when MCP is unfinished and shares n
     for (const value of ["hidden-folder", "private-value", root])
       expect(r.text + readFileSync(file, "utf8")).not.toContain(value);
   });
-});
+}, 5000);
 test("remote recomputation accepts legacy checks and counts each new check without copying detail", async () => {
   const pass = { status: "pass" } as const;
   const old = {
@@ -667,7 +667,7 @@ test("remote recomputation accepts legacy checks and counts each new check witho
       },
     });
   }
-});
+}, 5000);
 test("only verified private empty folders are neutral and permissions stay unchanged", async () => {
   const device = realpathSync(mkdtempSync(join(tmpdir(), "doctor-root-")));
   try {

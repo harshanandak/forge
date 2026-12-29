@@ -15,7 +15,7 @@ const remedies = {
   ps: "Install ps from procps.",
   df: "Install df from coreutils.",
   cat: "Install cat from coreutils.",
-  vmstat: "Make the kernel virtual memory statistics readable.",
+  vmstat: "Make the virtual memory statistics readable.",
   prefix: "Provide a writable local installation folder in your home.",
   node: "Install Node 24.15 or later in 24.x, or Node 26 or newer.",
   disk: `Reduce home disk usage below ${diskLimit}%.`,
@@ -32,7 +32,10 @@ const refusals = new Set<Code>([
   "launcher",
 ]);
 
-export function prerequisites(facts: Facts) {
+export function prerequisites(facts: Facts): {
+  status: "failed" | "not finished" | "pass";
+  problems: { code: Code; remedy: string; failed: boolean }[];
+} {
   const problems = codes
     .filter((code) => facts[code] !== true)
     .map((code) => ({
@@ -45,7 +48,7 @@ export function prerequisites(facts: Facts) {
     : problems.length
       ? "not finished"
       : "pass";
-  return { status, problems } as const;
+  return { status, problems };
 }
 
 export function parseHost(text: string): Facts | undefined {

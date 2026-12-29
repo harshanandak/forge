@@ -15,7 +15,7 @@ import { redactDoctorReport } from "./doctor-redactor.ts";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
-import { lstatSync, readdirSync } from "node:fs";
+import { emptyFolder, sharedOrForeign } from "../adapters/fs/doctor-storage.ts";
 import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
 import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
 import {
@@ -50,21 +50,9 @@ function inspectRoot(device: string, absent: boolean): Reading {
   try {
     const held = openPrivateDeviceRoot(device);
     try {
-      if (!absent && process.geteuid) {
-        const file = lstatSync(join(held.root, "records.sqlite"), {
-          throwIfNoEntry: false,
-        });
-        if (
-          file &&
-          (!file.isFile() ||
-            file.uid !== process.geteuid() ||
-            (file.mode & 0o077) !== 0)
-        )
-          return unsafe;
-      }
-      return absent && readdirSync(held.root).length === 0
-        ? uninitialized
-        : uncertain;
+      if (!absent && sharedOrForeign(join(held.root, "records.sqlite"), "file"))
+        return unsafe;
+      return absent && emptyFolder(held.root) ? uninitialized : uncertain;
     } finally {
       held.close();
     }
@@ -116,17 +104,9 @@ async function checkStorage(
   try {
     const reading = await storageReading(device, signal, remaining);
     if (signal?.aborted || remaining() <= 0) return uncertain;
-    if (reading.status === unfinished && process.geteuid) {
-      const root = lstatSync(device, { throwIfNoEntry: false });
-      if (
-        root &&
-        (!root.isDirectory() ||
-          root.uid !== process.geteuid() ||
-          (root.mode & 0o077) !== 0)
-      )
-        return unsafe;
-    }
-    return reading;
+    return reading.status === unfinished && sharedOrForeign(device, "folder")
+      ? unsafe
+      : reading;
   } catch {
     return uncertain;
   }
