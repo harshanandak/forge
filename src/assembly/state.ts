@@ -54,7 +54,7 @@ export function storeSecurity(): PrivateFileGuard | undefined {
     security ??= privateFileGuard(windowsPrivateFiles());
   return security;
 }
-function deviceStoreSecurity(
+export function deviceStoreSecurity(
   verifyOnly: boolean,
 ): PrivateFileGuard | undefined {
   if (process.platform !== "win32") return undefined;
