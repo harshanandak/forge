@@ -1,0 +1,494 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { once } from "node:events";
+import { PassThrough } from "node:stream";
+import { tmpdir } from "node:os";
+import { join as pathJoin } from "node:path";
+import { TLSSocket } from "node:tls";
+import {
+  readMeshNodeConfig,
+  writeMeshNodeConfig,
+} from "../../src/assembly/mesh-config.ts";
+import { join, openInvite } from "../../src/assembly/mesh-join.ts";
+import type { JoinPeer } from "../../src/assembly/mesh-join-codec.ts";
+import { pair } from "../../src/assembly/mesh-pair.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+
+setDefaultTimeout(20000);
+
+const host = "127.0.0.1";
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function deviceRoot() {
+  const dir = mkdtempSync(pathJoin(tmpdir(), "forge-pair-fix-"));
+  dirs.push(dir);
+  return pathJoin(dir, "device");
+}
+
+function makeDevice(nodeId: string, role: JoinPeer["role"] = "worker") {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return {
+    own: {
+      nodeId,
+      role,
+      publicKeyPem: publicKey
+        .export({ format: "pem", type: "spki" })
+        .toString()
+        .trim(),
+    },
+    identity: { role, privateKey },
+  };
+}
+
+function sha256(pem: string) {
+  return createHash("sha256")
+    .update(createPublicKey(pem).export({ format: "der", type: "spki" }))
+    .digest("hex");
+}
+
+async function runPair(
+  root: string,
+  inviting: boolean,
+  port: number | undefined,
+  signal: AbortSignal,
+  onPrompt: (text: string, type: (text: string) => void) => void,
+) {
+  const stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
+  const fakeStdin = Object.assign(new PassThrough(), {
+    setRawMode: () => fakeStdin,
+    isRaw: false,
+  });
+  const stderr = process.stderr;
+  const origWrite = stderr.write.bind(stderr);
+  let captured = "";
+  const type = (text: string) => {
+    fakeStdin.write(Buffer.from(text));
+  };
+  Object.defineProperty(process, "stdin", {
+    value: fakeStdin,
+    configurable: true,
+    writable: true,
+  });
+  stderr.write = (chunk: string | Uint8Array) => {
+    captured += Buffer.isBuffer(chunk)
+      ? chunk.toString()
+      : typeof chunk === "string"
+        ? chunk
+        : Buffer.from(chunk).toString();
+    onPrompt(captured, type);
+    return true;
+  };
+  try {
+    return await pair(root, inviting, port, signal);
+  } finally {
+    stderr.write = origWrite;
+    fakeStdin.destroy();
+    if (stdinDesc) Object.defineProperty(process, "stdin", stdinDesc);
+  }
+}
+
+const runInviter = (
+  root: string,
+  signal: AbortSignal,
+  onPrompt: (text: string, type: (text: string) => void) => void,
+) => runPair(root, true, undefined, signal, onPrompt);
+
+function setupInviter(root: string, peers: JoinPeer[], files = false) {
+  writeMeshNodeConfig(root, {
+    v: 1,
+    enabled: false,
+    role: "hub",
+    nodeId: "device-a",
+    ...(files ? { files: true } : {}),
+    peers,
+  });
+}
+
+async function dialJoiner(
+  line: string,
+  joiner: ReturnType<typeof makeDevice> & { own: JoinPeer },
+  signal: AbortSignal,
+  onCode?: (code: string) => void,
+) {
+  const cancelJoin = new AbortController();
+  const combined = AbortSignal.any([signal, cancelJoin.signal]);
+  let connects = 0;
+  let refusedSent = false;
+  const origWrite = Reflect.get(TLSSocket.prototype, "write");
+  Reflect.set(
+    TLSSocket.prototype,
+    "write",
+    function (this: TLSSocket, ...args: unknown[]) {
+      const chunk = args[0];
+      if (
+        Buffer.isBuffer(chunk) &&
+        chunk.subarray(4).toString().includes('"status":"refused"')
+      )
+        refusedSent = true;
+      return Reflect.apply(origWrite, this, args) as boolean;
+    },
+  );
+  const result = join({
+    ...joiner,
+    line,
+    clock: Date.now,
+    signal: combined,
+    lookup: () => undefined,
+    async connect(_hosts, port, cancel) {
+      connects++;
+      if (connects > 1) {
+        cancelJoin.abort();
+        throw new Error("unexpected-retry");
+      }
+      const socket = connect({ host, port, signal: cancel });
+      await once(socket, "connect", { signal: cancel });
+      return socket;
+    },
+    showCode(code) {
+      onCode?.(code);
+    },
+  });
+  try {
+    return { ok: true as const, value: await result, connects, refusedSent };
+  } catch (error) {
+    return {
+      ok: false as const,
+      message: error instanceof Error ? error.message : String(error),
+      connects,
+      refusedSent,
+    };
+  } finally {
+    Reflect.set(TLSSocket.prototype, "write", origWrite);
+  }
+}
+
+function makeLineWaiter() {
+  const line = Promise.withResolvers<string>();
+  const prompt = Promise.withResolvers<string>();
+  const onPrompt = (text: string) => {
+    const found = /forge-join\/2\.[\w-]+/.exec(text);
+    if (found) line.resolve(found[0]);
+    if (text.includes("Type the code shown on that device:"))
+      prompt.resolve(text);
+  };
+  return { line: line.promise, prompt: prompt.promise, onPrompt };
+}
+
+test("inviter refuses trusted hub claiming worker before asking and saves nothing", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  const savedPeer: JoinPeer = {
+    ...joiner.own,
+    role: "hub",
+    lan: { host, port: 4321 },
+  };
+  setupInviter(root, [savedPeer], true);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let prompted = false;
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    if (text.includes("Type the code shown on that device:")) prompted = true;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+    stop.signal,
+    (code) => {
+      void waiter.prompt.then(() => sendCode(code + "\r"));
+    },
+  );
+  const [inviterErr, joined] = await Promise.all([
+    inviter.catch((error: unknown) => error),
+    joining,
+  ]);
+  expect(prompted).toBe(false);
+  expect(inviterErr).toBeInstanceOf(ForgeFailure);
+  expect((inviterErr as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+  expect((inviterErr as ForgeFailure).error.message).toBe(
+    "device-b is already saved as hub, not worker. Run forge mesh untrust device-b, then pair again.",
+  );
+  expect(joined).toEqual({
+    ok: false,
+    message: "invalid",
+    connects: 1,
+    refusedSent: true,
+  });
+  expect(readMeshNodeConfig(root).peers).toEqual([savedPeer]);
+});
+
+test("joiner refuses trusted hub claiming worker before showing code and saves nothing", async () => {
+  const root = deviceRoot();
+  const inviter = makeDevice("device-a", "worker");
+  const savedPeer: JoinPeer = {
+    ...inviter.own,
+    role: "hub",
+    lan: { host, port: 4321 },
+  };
+  writeMeshNodeConfig(root, {
+    v: 1,
+    enabled: false,
+    role: "worker",
+    nodeId: "device-b",
+    files: true,
+    peers: [savedPeer],
+  });
+  const stop = new AbortController();
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const live = openInvite({
+    own: { ...inviter.own, lan: { host, port } },
+    identity: inviter.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock: Date.now,
+    lookup: () => undefined,
+    signal: stop.signal,
+  });
+  server.on("connection", (socket) => void live.answer(socket));
+  let sent = false;
+  let showedCode = false;
+  try {
+    const err = await runPair(root, false, port, stop.signal, (text, type) => {
+      if (
+        !showedCode &&
+        text.includes("Type this code on the inviting device:")
+      ) {
+        showedCode = true;
+        stop.abort();
+      }
+      if (!sent && text.includes("Paste the invite line:")) {
+        sent = true;
+        queueMicrotask(() => type(live.line + "\r"));
+      }
+    }).catch((error: unknown) => error);
+    expect(showedCode).toBe(false);
+    expect(err).toBeInstanceOf(ForgeFailure);
+    expect((err as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+    expect((err as ForgeFailure).error.message).toBe(
+      "device-a is already saved as hub, not worker. Run forge mesh untrust device-a, then pair again.",
+    );
+    expect(readMeshNodeConfig(root).peers).toEqual([savedPeer]);
+  } finally {
+    live.close();
+    stop.abort();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("equal-role repair is shown, signed and saved with updated port", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  const savedPeer: JoinPeer = {
+    ...joiner.own,
+    role: "worker",
+    lan: { host, port: 4321 },
+  };
+  setupInviter(root, [savedPeer]);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+    stop.signal,
+    (code) => {
+      void waiter.prompt.then(() => sendCode(code + "\r"));
+    },
+  );
+  const [joined] = await Promise.all([joining, inviter]);
+  const prompt = await waiter.prompt;
+  expect(prompt).toContain(
+    `device-b (worker) requests access. SHA-256 ${sha256(joiner.own.publicKeyPem)}`,
+  );
+  expect(joined.ok).toBe(true);
+  if (joined.ok) expect(joined.value.grant.role).toBe("worker");
+  const cfg = readMeshNodeConfig(root);
+  expect(cfg.peers).toEqual([{ ...savedPeer, lan: { host, port: 5432 } }]);
+});
+
+for (const change of ["remove", "role", "key", "add"] as const) {
+  test(`refuses and saves nothing when trust changes before code: ${change}`, async () => {
+    const root = deviceRoot();
+    const joiner = makeDevice("device-b", "worker");
+    const other = makeDevice("device-b", "worker");
+    const initial: JoinPeer[] =
+      change === "add"
+        ? []
+        : [
+            {
+              ...joiner.own,
+              role: "worker",
+              lan: { host, port: 4321 },
+            },
+          ];
+    setupInviter(root, initial);
+    const stop = new AbortController();
+    const waiter = makeLineWaiter();
+    let sendCode!: (code: string) => void;
+    const inviter = runInviter(root, stop.signal, (text, type) => {
+      sendCode = type;
+      waiter.onPrompt(text);
+    });
+    const line = await waiter.line;
+    const updated: JoinPeer[] =
+      change === "remove"
+        ? []
+        : change === "role"
+          ? [{ ...joiner.own, role: "hub", lan: { host, port: 4321 } }]
+          : change === "key"
+            ? [{ ...other.own, role: "worker", lan: { host, port: 4321 } }]
+            : [{ ...joiner.own, role: "worker", lan: { host, port: 4321 } }];
+    const joining = dialJoiner(
+      line,
+      { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+      stop.signal,
+      (code) => {
+        void waiter.prompt.then(() => {
+          const cfg = readMeshNodeConfig(root);
+          writeMeshNodeConfig(root, { ...cfg, peers: updated });
+          sendCode(code + "\r");
+        });
+      },
+    );
+    const [inviterErr, joined] = await Promise.all([
+      inviter.catch((error: unknown) => error),
+      joining,
+    ]);
+    const prompt = await waiter.prompt;
+    expect(prompt).toContain("device-b (worker)");
+    expect(inviterErr).toBeInstanceOf(ForgeFailure);
+    expect((inviterErr as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+    expect((inviterErr as ForgeFailure).error.message).toContain(
+      change === "role"
+        ? "device-b is already saved as hub, not worker"
+        : change === "key"
+          ? "already in use"
+          : "Trust changed during pairing.",
+    );
+    expect(joined).toEqual({
+      ok: false,
+      message: "invalid",
+      connects: 1,
+      refusedSent: true,
+    });
+    expect(readMeshNodeConfig(root).peers).toEqual(updated);
+  });
+}
+
+test("lookup failure at claim sends refusal before ending with clear error", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  setupInviter(root, [], true);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  const inviter = runInviter(root, stop.signal, waiter.onPrompt);
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+    stop.signal,
+  );
+  const [inviterErr, joined] = await Promise.all([
+    inviter.catch((error: unknown) => error),
+    joining,
+  ]);
+  expect(inviterErr).toBeInstanceOf(ForgeFailure);
+  expect((inviterErr as ForgeFailure).error.code).toBe("INPUT_CONFLICT");
+  expect((inviterErr as ForgeFailure).error.message).toContain("sharing");
+  expect(joined).toEqual({
+    ok: false,
+    message: "invalid",
+    connects: 1,
+    refusedSent: true,
+  });
+  expect(readMeshNodeConfig(root).peers).toEqual([]);
+});
+
+test("damaged settings after code is shown sends refusal before ending", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  setupInviter(root, []);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+    stop.signal,
+    (code) => {
+      void waiter.prompt.then(() => {
+        writeFileSync(pathJoin(root, "mesh-node.json"), "{broken");
+        sendCode(code + "\r");
+      });
+    },
+  );
+  const [inviterErr, joined] = await Promise.all([
+    inviter.catch((error: unknown) => error),
+    joining,
+  ]);
+  expect(inviterErr).toBeInstanceOf(ForgeFailure);
+  expect((inviterErr as ForgeFailure).error.code).toBe("INPUT_INVALID");
+  expect(joined).toEqual({
+    ok: false,
+    message: "invalid",
+    connects: 1,
+    refusedSent: true,
+  });
+});
+
+test("peer omitting optional lan field is refused before done", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  setupInviter(root, []);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let prompted = false;
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    if (text.includes("Type the code shown on that device:")) prompted = true;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(line, joiner, stop.signal, (code) => {
+    void waiter.prompt.then(() => sendCode(code + "\r"));
+  });
+  const [inviterErr, joined] = await Promise.all([
+    inviter.catch((error: unknown) => error),
+    joining,
+  ]);
+  expect(prompted).toBe(false);
+  expect(inviterErr).toBeInstanceOf(ForgeFailure);
+  expect((inviterErr as ForgeFailure).error.code).toBe("INPUT_INVALID");
+  expect((inviterErr as ForgeFailure).error.message).toContain("LAN port");
+  expect(joined).toEqual({
+    ok: false,
+    message: "invalid",
+    connects: 1,
+    refusedSent: true,
+  });
+  expect(readMeshNodeConfig(root).peers).toEqual([]);
+});

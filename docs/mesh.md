@@ -10,6 +10,11 @@ directly, with no cloud. The commands work in any folder.
 the name, role, public key and a `trustCommand` for your other devices. Later,
 `forge mesh key` shows them again. The role is `worker` unless you give one.
 
+## Pair two devices
+
+If the connection drops just after the inviting device finishes, start a fresh
+invite to repair the pairing.
+
 ## Choose a local tool server
 
 Run `forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`

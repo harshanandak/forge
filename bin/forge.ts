@@ -11,6 +11,35 @@ let guard: EarlyExitGuard | undefined;
 
 async function main(): Promise<void> {
   let argv = process.argv.slice(2);
+  const words = argv[0] === "help" ? argv.slice(1) : argv;
+  const rest: string[] = [];
+  let hasInput = false;
+  for (let i = 0; i < words.length; i++) {
+    const arg = words[i]!;
+    if (arg === "--") {
+      rest.push(...words.slice(i));
+      break;
+    }
+    if (["--json", "--text", "--help", "-h", "--dry-run"].includes(arg))
+      continue;
+    if (arg === "--input" || arg.startsWith("--input=")) {
+      hasInput = true;
+      if (arg === "--input") i++;
+    } else rest.push(arg);
+  }
+  const command = rest[0] === "mesh" ? "mesh." + rest[1] : rest[0];
+  const joining = command === "join" || command === "mesh.join";
+  const pairing = joining || command === "mesh.invite";
+  const options = /^(?: --port(?:=| )[0-9]{1,5})*$/;
+  const tail = joining ? rest.slice(rest[0] === "mesh" ? 2 : 1) : [];
+  if (
+    joining &&
+    (hasInput || (tail.length && !options.test(" " + tail.join(" "))))
+  ) {
+    process.stderr.write("Run forge join and paste the line when asked.\n");
+    process.exitCode = 1;
+    return;
+  }
   if (
     (argv[0] === "--version" || argv[0] === "-v") &&
     (argv.length === 1 || (argv.length === 2 && argv[1] === "--json"))
@@ -43,6 +72,7 @@ async function main(): Promise<void> {
   const daemonMode = process.env.FORGE_DAEMON;
   let launch = false;
   if (
+    !pairing &&
     daemonMode !== "0" &&
     !(
       (argv.includes("doctor") || argv.includes("doctor.run")) &&

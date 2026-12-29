@@ -1453,6 +1453,18 @@
       "operations": [
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.invite",
+          "cli": "forge mesh invite",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.join",
+          "cli": "forge join",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.key",
           "cli": "forge mesh key",
           "mcp": { "exposure": "human-only" }

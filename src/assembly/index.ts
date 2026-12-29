@@ -2645,7 +2645,8 @@ async function assemble(
     "cloud.remote-revoke",
   ]);
   const remoteCli = (op: string) => op.replace("cloud.remote-", "remote.");
-  const isMesh = (op: string | undefined) => op?.startsWith("mesh.") === true;
+  const isMesh = (op: string | undefined) =>
+    /^(mesh\.|join(?:\.|$))/.test(op ?? "");
   function deviceBlock(call: CallScope, show: ShowResult, name: string) {
     const source = { builtin: `forge/${name}` };
     const isolated = {
