@@ -21,10 +21,17 @@ const messages = {
   EACCES: "Permission denied.",
   EPERM: "Permission denied.",
   EEXIST: "File exists. Use --replace to replace it.",
+  EBUSY: "File in use.",
+  EISDIR: "Target is a folder.",
+  ENOTDIR: "Not a folder.",
+  EROFS: "Permission denied.",
+  EINVAL: "Name not allowed.",
+  ENAMETOOLONG: "Name not allowed.",
+  digest: "File verification failed.",
   ENOSPC: "Disk full.",
   failed: "Could not copy this file.",
 };
-function message(code: string) {
+export function message(code: string) {
   return Object.hasOwn(messages, code)
     ? messages[code as keyof typeof messages]
     : messages.failed;
@@ -52,7 +59,7 @@ export function answerGet(root: string): MeshAnswer["handle"] {
 }
 type Info = Record<"name" | "id" | "modified", string> &
   Record<"size" | "end", number>;
-function protect(temp: string) {
+export function protect(temp: string) {
   const acl = windowsPrivateFiles();
   acl.protect(temp, `D:P(A;;FA;;;${acl.sid})`);
 }

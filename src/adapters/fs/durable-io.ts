@@ -15,6 +15,7 @@ import {
   opendirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   readSync,
   readdirSync,
   renameSync,
@@ -1034,6 +1035,7 @@ export function destination(
 ): {
   path: string;
   write(data: Buffer): void;
+  verify(size: number, digest: string): boolean;
   finish(): void;
   dispose(): void;
 } {
@@ -1046,7 +1048,8 @@ export function destination(
   if (!replace && inspect(path))
     throw new Error("File exists. Use --replace to replace it.");
   const temp = join(dirname(path), "." + randomUUID() + ".tmp");
-  const fd = createPrivateFile(temp, false);
+  const fd = createPrivateFile(temp, false, "wx+");
+  const held = fstatSync(fd, { bigint: true });
   try {
     if (process.platform === "win32") protect(temp);
   } catch {
@@ -1059,12 +1062,14 @@ export function destination(
   return {
     path,
     write: (data: Buffer) => writeAllSync(fd, data),
+    verify: (size, digest) => matchesContents(fd, size, digest),
     finish() {
       if (!closed) {
         fsyncSync(fd);
         closed = true;
         closeSync(fd);
       }
+      if (!sameEntry(inspect(temp), held)) throw conflict();
       if (!replace) {
         try {
           link(temp, path);
@@ -1095,8 +1100,30 @@ export function destination(
       try {
         if (!closed) closeSync(fd);
       } finally {
-        if (!moved) removeDurable(temp);
+        if (!moved && removeSameEntry(temp, held)) syncParentDirectory(temp);
       }
     },
   };
+}
+
+export function uploadTarget(path: string, replace: boolean) {
+  const fail = (code: string): never => {
+    throw Object.assign(new Error(code), { code });
+  };
+  if (
+    process.platform === "win32" &&
+    path
+      .slice(/^[a-z]:/i.test(path) ? 2 : 0)
+      .split(/[\\/]/)
+      .some((part) => part && !safeName(part, true))
+  )
+    fail("EINVAL");
+  const entry = inspect(path);
+  if (!entry) return path;
+  const target = entry.isSymbolicLink() ? realpathSync(path) : path;
+  const info = statSync(target);
+  if (info.isDirectory()) fail("EISDIR");
+  if (!info.isFile()) fail("file");
+  if (!replace) fail("EEXIST");
+  return target;
 }
