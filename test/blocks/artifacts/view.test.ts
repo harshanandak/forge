@@ -353,7 +353,7 @@ test("near-limit text reserves space for notices and complete characters", async
   expect(result).toContain("personal data");
   expect(result).toContain("Styles are ignored");
   expect(result).toContain(
-    "View truncated. Get the full file with forge artifact get <id> <output>.",
+    `View truncated. Get the full file with forge artifact get ${id} <output>.`,
   );
   expect(result).toContain("Elements left out: 1");
 }, 30_000);
@@ -366,4 +366,25 @@ test("control-heavy pages stop at a complete escape after scanning even the unse
   await expect(
     fixture(controls + "<p>gh&#112;_" + "a1B2".repeat(9) + "</p>").run(),
   ).rejects.toMatchObject({ error: { code: "SECRET_FOUND" } });
+}, 30_000);
+
+test("truncation keeps each escaped or raw supplementary character whole", async () => {
+  const header = "Simplified HTML view\n";
+  const footer = `\nView truncated. Get the full file with forge artifact get ${id} <output>.\nElements left out: 0`;
+  const budget = 262_144 - header.length - footer.length;
+  for (const [character, width] of [
+    ["\u{E0041}", 12],
+    ["😀", 2],
+  ] as const) {
+    for (let offset = 1; offset < width; offset++) {
+      const padding = "a".repeat(budget - offset - 258_000);
+      const result = await fixture(
+        "\x1b".repeat(43_000) + padding + character + "z".repeat(200),
+      ).run();
+      expect(result.length).toBeLessThanOrEqual(262_144);
+      expect(
+        result === header + "\\u001b".repeat(43_000) + padding + footer,
+      ).toBe(true);
+    }
+  }
 }, 30_000);

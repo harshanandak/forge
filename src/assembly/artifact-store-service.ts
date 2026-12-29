@@ -60,6 +60,7 @@ export type SharedArtifact = Pick<
 >;
 export interface ArtifactStoreService {
   viewHtml(
+    id: string,
     key: string,
     expectedDigest: string,
     personalData: boolean,
@@ -298,7 +299,7 @@ export function createArtifactStoreService(
         return { ...(await store.put(key, bytes, options)), ...checked };
       });
     },
-    async viewHtml(key, expectedDigest, personalData) {
+    async viewHtml(id, key, expectedDigest, personalData) {
       if (!scope.attended || scope.op !== "artifact.view")
         refuse("GRANT_REQUIRED", "Viewing requires a person at a terminal");
       const store = open("read");
@@ -342,18 +343,21 @@ export function createArtifactStoreService(
             "Hidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
           );
         checkActive();
-        const escaped = escapeDisplayText(text.replaceAll("\t", "    "));
+        const expanded = text.replaceAll("\t", "    ");
         const available =
           DEFAULT_PARSE_LIMITS.maxStringLength - lines.join("\n").length;
-        const notice =
-          "\nView truncated. Get the full file with forge artifact get <id> <output>.";
-        lines[position] =
-          escaped.length <= available
-            ? escaped
-            : escaped
-                .slice(0, available - notice.length)
-                .replace(/[\uD800-\uDBFF]$|\\(?:u[0-9a-f]{0,3})?$/u, "") +
-              notice;
+        const notice = `\nView truncated. Get the full file with forge artifact get ${id} <output>.`;
+        let escaped = escapeDisplayText(expanded);
+        if (escaped.length > available) {
+          let end = 0;
+          for (const character of expanded) {
+            const next = end + escapeDisplayText(character).length;
+            if (next > available - notice.length) break;
+            end = next;
+          }
+          escaped = escaped.slice(0, end) + notice;
+        }
+        lines[position] = escaped;
         return lines.join("\n");
       } catch (error) {
         if (error instanceof RangeError)

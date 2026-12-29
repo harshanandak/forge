@@ -234,7 +234,12 @@ module.exports = {
         "LIMIT_EXCEEDED",
         "Only HTML up to 256 KiB can be viewed",
       )();
-    return store.viewHtml(value.key, value.digest, value.personalData === true);
+    return store.viewHtml(
+      input.id,
+      value.key,
+      value.digest,
+      value.personalData === true,
+    );
   },
   "artifact.get": async ({ input, services: { state, store } }) => {
     const row = verified(state, input.id);
