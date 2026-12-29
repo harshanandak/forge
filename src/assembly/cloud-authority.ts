@@ -534,9 +534,8 @@ export async function selectCloud(
             !request.dryRun &&
             !flags?.check &&
             !flags?.dryRun &&
-            (isMemory
-              ? operation.declaration.effects.some((e) => e.endsWith(":write"))
-              : invalidates),
+            (isMemory || invalidates) &&
+            operation.declaration.effects.some((e) => e.endsWith(":write")),
           ...(fetch ? { fetch } : {}),
           warn: (message) =>
             orderWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message }),
