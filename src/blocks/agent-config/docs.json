@@ -30,7 +30,7 @@
     },
     "setup.pull": {
       "title": "Pull agent configuration from its git upstream",
-      "summary": "Fetch and fast-forward this folder from its configured git upstream without activating anything. Refuses a dirty working tree and diverged history."
+      "summary": "Use --preview to inspect upstream settings without changing this folder or device trust. Otherwise fetch and fast-forward this folder from its configured git upstream without activating anything. Refuses a dirty working tree and diverged history."
     },
     "setup.push": {
       "title": "Push agent configuration to its git upstream",

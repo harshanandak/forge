@@ -423,7 +423,7 @@ async function listedConfigPaths(
   return result.stdout.split("\0").filter((path) => path.length > 0);
 }
 
-async function refuseFilteredPaths(
+export async function refuseFilteredPaths(
   git: GitRunner,
   files: readonly string[],
   action: "pushing" | "pulling",
@@ -542,6 +542,7 @@ export async function fetchUpstream(
   git: GitRunner,
   root: string,
   deviceRoot: string,
+  preview = false,
 ): Promise<{
   target: string;
   remote: string;
@@ -551,12 +552,12 @@ export async function fetchUpstream(
   const step = "for-each-ref";
   const refs = await git.run(step, [
     step,
-    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)",
+    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
     "refs/heads",
   ]);
   mustSucceed(step, refs);
   if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
-  const [, remote, branch] =
+  const [, remote, branch, tracking] =
     refs.stdout
       .split(/\r?\n/)
       .find((line) => line.startsWith("*\0"))
@@ -571,13 +572,34 @@ export async function fetchUpstream(
     .update(JSON.stringify([upstreamRoot(root), remote, branch]))
     .digest("hex");
   const { previous, accept } = upstreamRecord(deviceRoot, key);
-  const fetched = await git.run("fetch", ["fetch", "--", remote, branch]);
+  if (preview && !tracking?.startsWith("refs/remotes/"))
+    refuse(
+      "INPUT_CONFLICT",
+      "Set a remote tracking branch with git branch --set-upstream-to.",
+    );
+  const fetched = await git.run(
+    "fetch",
+    preview
+      ? [
+          "fetch",
+          "--no-write-fetch-head",
+          "--no-tags",
+          "--no-prune",
+          "--no-recurse-submodules",
+          "--no-auto-maintenance",
+          "--refmap=",
+          "--",
+          remote,
+          `+${branch}:${tracking}`,
+        ]
+      : ["fetch", "--", remote, branch],
+  );
   if (fetched.timedOut || fetched.exitCode !== 0)
     refuse(
       "UNAVAILABLE",
       "Cannot fetch the upstream branch. Check connectivity and verify that the branch still exists before retrying.",
     );
-  const target = await commitSha(git, "FETCH_HEAD");
+  const target = await commitSha(git, preview ? "@{upstream}" : "FETCH_HEAD");
   if (previous) {
     const result = await git.run("merge-base", [
       "merge-base",
