@@ -2528,7 +2528,7 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
-      const checkEdit = (next: NoteValue) => {
+      const checkEdit = (next: NoteValue | Proposal) => {
         if (
           Object.keys(input).some(
             (key) =>
@@ -2621,7 +2621,7 @@ module.exports = {
             at,
           },
         };
-        checkEdit(waiting);
+        checkEdit(waiting.proposal!);
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
@@ -2639,7 +2639,9 @@ module.exports = {
         return {
           status: "updated" as const,
           id: editing,
-          note: present(source, editing, record, waiting, old.text),
+          ...(services.levels.memoryProblem?.(waiting)
+            ? {}
+            : { note: present(source, editing, record, waiting, old.text) }),
           notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
