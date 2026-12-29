@@ -1,6 +1,9 @@
-import { isAbsolute } from "node:path";
 import { type KeyObject, createPublicKey } from "node:crypto";
 import { ForgeFailure } from "./failure.ts";
+
+function isAbsolutePath(value: string): boolean {
+  return /^(?:\/|\\\\[^\\/]|[A-Za-z]:[/\\])/.test(value);
+}
 
 export function invalidMeshConfig(): never {
   throw new ForgeFailure({
@@ -168,7 +171,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
       ? undefined
       : typeof s === "string" &&
           s.length <= 4096 &&
-          isAbsolute(s) &&
+          isAbsolutePath(s) &&
           !hasControlChar(s)
         ? s
         : invalidMeshConfig();
