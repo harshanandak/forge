@@ -153,7 +153,7 @@ test(
 test(
   "a proof that throws fails with a safe message and later proofs still run",
   async () => {
-    const later = pairProofs.at(-1)![2] as () => Promise<string>;
+    const later = proofs.find(([id]) => id === "external-block")![2];
     const results = await runProofs(
       [
         [
@@ -164,7 +164,7 @@ test(
         ["works", "Works.", () => Promise.resolve("Fine.")],
         ["later", "Later.", later],
       ],
-      undefined,
+      { root: "", digest: "", options: {} },
     );
     expect(results.map(({ id, status }) => [id, status])).toEqual([
       ["breaks", "FAIL"],
@@ -172,7 +172,23 @@ test(
       ["later", "NOT_EXECUTED"],
     ]);
     expect(JSON.stringify(results)).not.toContain("someone");
-    expect(results[2]?.sentence).toContain("mesh status PEER");
+    expect(results[2]?.sentence).toContain("approved build");
+  },
+  TIMEOUT,
+);
+
+test(
+  "compare needs both personal checks even when every other proof passed",
+  () => {
+    const all = [report("one"), report("two"), ...both];
+    for (const id of ["trust-removal", "external-block"]) {
+      const partial = all.map((r) => ({
+        ...r,
+        proofs: r.proofs.filter((proof) => proof.id !== id),
+      }));
+      expect(compareReports(partial).status).toBe("INCOMPLETE");
+    }
+    expect(compareReports(all).status).toBe("PASS");
   },
   TIMEOUT,
 );
