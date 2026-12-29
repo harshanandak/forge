@@ -1093,6 +1093,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
       "Configuration repository has uncommitted changes; commit or stash them before pulling.",
     );
   const { target, accept } = await fetchUpstream(git, root, deviceRoot);
+  if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
   const show = "show upstream manifest";
   const manifest = await git.run(show, [
     "show",
@@ -1169,7 +1170,7 @@ async function push(
     `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
     "forge setup push",
   );
-  const upstream = await fetchUpstream(git, root, deviceRoot);
+  const upstream = await fetchUpstream(git, root, deviceRoot, true);
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");

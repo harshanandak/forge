@@ -472,12 +472,23 @@ function upstreamRoot(root: string): string {
   }
 }
 
+async function branchSetting(git: GitRunner, args: string[]) {
+  const step = args[0]!;
+  const result = await git.run(step, args);
+  mustSucceed(step, result);
+  const value = result.stdout.replace(/\r?\n$/, "");
+  if (result.truncated || !value || /[\r\n\uFFFD]/.test(value))
+    stepFailure(step, result);
+  return value;
+}
+
 export async function fetchUpstream(
   git: GitRunner,
   root: string,
   deviceRoot: string,
+  pushing = false,
 ): Promise<{
-  target: string;
+  target: string | null;
   remote: string;
   branch: string;
   accept: (commit: string) => Promise<void>;
@@ -490,11 +501,27 @@ export async function fetchUpstream(
   ]);
   mustSucceed(step, refs);
   if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
-  const [, remote, branch] =
+  let [, remote, branch] =
     refs.stdout
       .split(/\r?\n/)
       .find((line) => line.startsWith("*\0"))
       ?.split("\0") ?? [];
+  if (pushing && !remote && (await provenUnborn(git))) {
+    const ref = await branchSetting(git, ["symbolic-ref", "HEAD"]);
+    if (!ref.startsWith("refs/heads/"))
+      refuse("INPUT_CONFLICT", "Expected a local branch for the first push.");
+    const prefix = "branch." + ref.slice("refs/heads/".length);
+    remote = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".remote",
+    ]);
+    branch = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".merge",
+    ]);
+  }
   if (!remote || !branch?.startsWith("refs/heads/"))
     refuse(
       "INPUT_CONFLICT",
@@ -505,6 +532,18 @@ export async function fetchUpstream(
     .update(JSON.stringify([upstreamRoot(root), remote, branch]))
     .digest("hex");
   const { previous, accept } = upstreamRecord(deviceRoot, key);
+  if (pushing && !previous) {
+    const listing = await git.run("ls-remote", [
+      "ls-remote",
+      "--refs",
+      "--",
+      remote,
+      branch,
+    ]);
+    mustSucceed("ls-remote", listing);
+    if (listing.truncated) stepFailure("ls-remote", listing);
+    if (listing.stdout === "") return { target: null, accept, remote, branch };
+  }
   const fetched = await git.run("fetch", ["fetch", "--", remote, branch]);
   if (fetched.timedOut || fetched.exitCode !== 0)
     refuse(
@@ -522,7 +561,7 @@ export async function fetchUpstream(
     if (result.timedOut || result.exitCode !== 0)
       refuse(
         "INPUT_CONFLICT",
-        `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there.`,
+        `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
       );
   }
   return { target, accept, remote, branch };

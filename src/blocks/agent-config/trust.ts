@@ -262,7 +262,7 @@ export function verifyBundleTrust(options: {
     if (pin.revision < floor)
       return fail(
         "REVISION_ROLLBACK",
-        "bundle.pin.json revision is older than the trusted revision.",
+        `bundle.pin.json revision is older than the trusted revision. Ask the owner to sign a new pin at revision ${floor} or higher.`,
       );
     return {
       ok: true,

@@ -1218,6 +1218,45 @@ test("setup push refuses when the block list is renamed while approval is pendin
   expect(w.headOfBare()).toBe(w.seedSha);
 });
 
+for (const committed of [false, true]) {
+  test(`setup push creates a missing upstream branch with a local commit: ${committed}`, async () => {
+    using w = world();
+    git(join(w.work, "remote.git"), w.gitHome, [
+      "update-ref",
+      "-d",
+      "refs/heads/main",
+    ]);
+    const a = w.laptop("a");
+    a.writeConfig("agent-config.yaml", MANIFEST);
+    a.writeConfig("instructions/shared/behavior.md", "Be direct.\n");
+    if (committed) {
+      git(a.root, w.gitHome, ["add", "-A"]);
+      git(a.root, w.gitHome, ["commit", "-m", "local"]);
+    }
+    expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+    const before = committed ? a.head() : undefined;
+    expect((await a.run("setup.push", { message: "first" }, approve)).ok).toBe(
+      true,
+    );
+    expect(w.headOfBare()).toBe(before ?? a.head());
+  }, 60000);
+}
+
+test("setup push refuses to recreate a deleted accepted branch", async () => {
+  using w = world();
+  const a = w.laptop("a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await a.run("setup.pull")).ok).toBe(true);
+  const bare = join(w.work, "remote.git");
+  git(bare, w.gitHome, ["update-ref", "-d", "refs/heads/main"]);
+  a.writeConfig("instructions/shared/behavior.md", "Changed.\n");
+  expect(
+    await a.run("setup.push", { message: "retry" }, approve),
+  ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(a.head()).toBe(w.seedSha);
+  expect(git(bare, w.gitHome, ["branch", "--list"])).toBe("");
+}, 60000);
+
 test("setup rejects a rewound upstream after push and pull and accepts a reviewed new clone", async () => {
   using w = world();
   const a = w.laptop("a"),
