@@ -1,5 +1,6 @@
 import { basename, isAbsolute, join, relative } from "node:path";
-import { realpathSync } from "node:fs";
+import { writePrivateTextIfAbsent } from "../adapters/fs/durable-io.ts";
+import { existsSync, realpathSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -46,6 +47,9 @@ function unreachableStore(error: unknown) {
       [5, 6, 8, 10, 11, 14, 26].includes(errcode & 255))
   );
 }
+export const projectRulesFile = (root: string, id: string): string =>
+  join(root, "memory-rules-" + id);
+
 const PROJECT_ID = /^[0-9a-f]{16}$/;
 
 export interface ProjectIdentity {
@@ -325,11 +329,7 @@ export function openLevels(options: {
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
   readonly captureRules?: (owner: StateOwner | undefined, id: string) => void;
-  readonly registrationStatus?: (
-    owner: StateOwner | undefined,
-    id: string,
-    known: boolean,
-  ) => void;
+  readonly registrationStatus?: (known: boolean) => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
@@ -414,6 +414,19 @@ export function openLevels(options: {
     if (known?.name === name && relative(known.root, where) === "") return;
     signal?.throwIfAborted();
     options.beforeRegistration?.();
+    const directory = options.deviceState.storeDirectory;
+    if (!known && directory !== undefined) {
+      const file = projectRulesFile(directory, id);
+      try {
+        if (!existsSync(file) && !existsSync(file + ".strict"))
+          writePrivateTextIfAbsent(file, "{}");
+      } catch {
+        refuse(
+          "UNAVAILABLE",
+          "Cannot register this project because Forge could not save its memory rule baseline. Check device folder permissions and free space, then retry.",
+        );
+      }
+    }
     const publish = () => {
       try {
         device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
@@ -503,7 +516,7 @@ export function openLevels(options: {
       const known = registered(
         device?.get(REGISTRY_NAMESPACE, REGISTRY_PREFIX + id)?.value,
       );
-      options.registrationStatus(owner, id, !!known);
+      options.registrationStatus(!!known);
     }
     if (options.write && owner) {
       await register(id, name);
