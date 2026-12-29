@@ -84,6 +84,11 @@ test("file checks include secondary paths and normalized device folders", () => 
     checkCall(call("read_multiple_files", { paths: ["notes", "key.pem"] })),
   ).toMatchObject({ rule: "secret-file" });
   expect(
+    checkCall(call("write_pdf", { content: "# Notes\nHello" })),
+  ).toMatchObject({
+    result: "run",
+  });
+  expect(
     checkCall(
       call("write_pdf", {
         content: JSON.stringify([{ sourcePdfPath: ".env" }]),

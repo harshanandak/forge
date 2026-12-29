@@ -47,7 +47,13 @@ function block(rule: string, message = rule): CallDecision {
 }
 type PdfSource = { sourcePdfPath?: unknown };
 function pdfSources(content: unknown) {
-  if (typeof content === "string") content = JSON.parse(content);
+  if (typeof content === "string") {
+    try {
+      content = JSON.parse(content);
+    } catch {
+      return [];
+    }
+  }
   if (!Array.isArray(content)) return [];
   return content.map((op: PdfSource | null) => op?.sourcePdfPath);
 }
