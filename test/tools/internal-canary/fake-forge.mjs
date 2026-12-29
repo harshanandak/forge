@@ -116,7 +116,17 @@ const operations = {
     return { forge: { commit, modified: fault === "changed-build" } };
   },
   "artifact.list": () => ({ artifacts: read(rows(device)) }),
-  "artifact.put": ({ path }) => keep(path, fs.readFileSync(path)),
+  "artifact.put": async ({ path }) => {
+    if (fault === "exit-put") refuse("PUT_FAILED");
+    if (fault === "stall-put") {
+      const mark = basename(import.meta.dirname);
+      fs.writeFileSync(join(device, "helpers"), `${process.pid} ${mark}\n`);
+      fs.writeFileSync(join(device, "put-ready"), "");
+      while (!cancelled()) await delay(25);
+      refuse("PUT_CANCELLED");
+    }
+    return keep(path, fs.readFileSync(path));
+  },
   "artifact.offer": ({ id, to }) => {
     const { digest } = find(device, id);
     write(offers, [...read(offers), { id, digest }]);
@@ -210,6 +220,11 @@ const operations = {
 };
 
 const [noun, verb] = process.argv.slice(2);
+const cancelled = () => fs.existsSync(join(device, "cancel"));
+if (basename(device) === "desk" && !["list", "delete"].includes(verb)) {
+  setTimeout(() => process.exit(6), 60_000).unref();
+  if (cancelled()) process.exit(6);
+}
 if (noun === "--version")
   process.stdout.write(JSON.stringify({ commit: COMMIT, dirty: false }));
 else
