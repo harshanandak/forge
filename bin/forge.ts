@@ -11,14 +11,12 @@ let guard: EarlyExitGuard | undefined;
 
 async function main(): Promise<void> {
   let argv = process.argv.slice(2);
-  const joining = argv[0] === "join" || argv[0] === "mesh.join";
-  const pairing =
-    joining ||
-    argv[0] === "mesh.invite" ||
-    (argv[0] === "mesh" && argv[1] === "invite");
+  const command = argv[0] === "mesh" ? "mesh." + argv[1] : argv[0];
+  const joining = command === "join" || command === "mesh.join";
+  const pairing = joining || command === "mesh.invite";
   const options = /^(?: (?:--json|--help|-h|--port(?:=| )[0-9]{1,5}))*$/;
-  const tail = joining ? argv.slice(1).join(" ") : "";
-  if (joining && argv.length > 1 && !options.test(" " + tail)) {
+  const tail = joining ? argv.slice(argv[0] === "mesh" ? 2 : 1) : [];
+  if (tail.length && !options.test(" " + tail.join(" "))) {
     process.stderr.write("Run forge join and paste the line when asked.\n");
     process.exitCode = 1;
     return;
