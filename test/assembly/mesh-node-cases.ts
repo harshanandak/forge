@@ -26,6 +26,7 @@ import {
   withPeer,
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
+import { listPrefix } from "../../src/assembly/mesh-list.ts";
 import { listenLimits } from "../../src/assembly/mesh-commands.ts";
 import { answerByStart } from "../../src/assembly/mesh-answer.ts";
 import {
@@ -744,7 +745,17 @@ check("file replies may be large while every request stays small", async () => {
   for (const request of [longest, Buffer.alloc(meshStatusBytes, 32)])
     assert.equal((await ask(request)).length, MESSAGE_BYTES);
   await assert.rejects(ask(Buffer.alloc(meshStatusBytes + 1, 32)), failure);
-  assert.equal(listener.seen.length, 2);
+  const path = Array(11).fill("क".repeat(30)).join("/");
+  const listing = bytes(
+    listPrefix + JSON.stringify({ path, cursor: "two words" }),
+  );
+  assert(listing.length > meshStatusBytes);
+  assert.equal((await ask(listing)).length, MESSAGE_BYTES);
+  await assert.rejects(
+    ask(Buffer.concat([bytes(listPrefix), Buffer.alloc(256 * 1024)])),
+    failure,
+  );
+  assert.equal(listener.seen.length, 3);
   await listener.close();
 });
 check("connections that already ended take no place from their device", () => {
