@@ -5,8 +5,31 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+function removeFixture(dir: string, trace: string) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (cause) {
+    const error = cause as NodeJS.ErrnoException;
+    if (process.platform === "win32" && error.code === "EBUSY") {
+      const tool = process.env.FORGE_HANDLE_EXE;
+      const unavailable = process.env.FORGE_HANDLE_UNAVAILABLE;
+      const handles =
+        tool && !unavailable
+          ? spawnSync(tool, ["-accepteula", "-nobanner", "-a", "-v", dir], {
+              encoding: "utf8",
+              windowsHide: true,
+              timeout: 3000,
+            })
+          : undefined;
+      error.message += `\n${trace}\nOpen handles: ${handles ? handles.stdout || handles.stderr || String(handles.error ?? handles.status) : unavailable || "Handle unavailable"}`;
+    }
+    throw cause;
+  }
+}
+
 test("a workerd crash records the signal or exit code, excluding intentional stops", () => {
   const dir = mkdtempSync(join(tmpdir(), "workerd-exit-"));
+  let trace = "";
   try {
     const status = join(dir, "exit");
     writeFileSync(status, "");
@@ -27,7 +50,14 @@ test("a workerd crash records the signal or exit code, excluding intentional sto
       const binary = windows ? "workerd.exe" : "workerd";
       (windows ? copyFileSync : symlinkSync)(process.execPath, binary);
       writeFileSync("serve", "process.exit(23)");
-      const run = () => spawn(require("node:path").resolve(binary), ["serve"]);
+      console.error("fixture pid", process.pid);
+      const run = () => {
+        const child = spawn(require("node:path").resolve(binary), ["serve"]);
+        console.error(binary, child.pid, "started");
+        child.once("close", (code, signal) =>
+          console.error(binary, child.pid, "closed", code, signal));
+        return child;
+      };
       run().once("exit", () => {
         writeFileSync("serve", "setTimeout(() => {}, 2000)");
         const stopped = run();
@@ -46,6 +76,7 @@ test("a workerd crash records the signal or exit code, excluding intentional sto
         timeout: 5000,
       },
     );
+    trace = `fixture status ${result.status}, signal ${result.signal}, error ${String(result.error)}\n${result.stderr}`;
     expect(result.status, result.stderr).toBe(0);
     const lines = readFileSync(status, "utf8").trim().split("\n");
     expect(lines).toHaveLength(2);
@@ -54,7 +85,7 @@ test("a workerd crash records the signal or exit code, excluding intentional sto
       process.platform === "win32" ? /code \d+/ : /signal SIGKILL/,
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeFixture(dir, trace);
   }
 }, 10000);
 
