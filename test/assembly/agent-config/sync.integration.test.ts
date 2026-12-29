@@ -1411,6 +1411,34 @@ function previewWorld(folder = "", source = false) {
   return { ...w, a, b, publish, preview, runGit };
 }
 
+for (const count of [0, 1, 7]) {
+  test(`setup preview leaves checkout and device intact with ${count} selected ignored skills`, async () => {
+    using w = previewWorld("settings");
+    w.a.writeConfig("agent-config.yaml", MANIFEST + "  skills: [skills/*]\n");
+    w.a.writeConfig(".gitignore", "skills/local*\ninstructions/unused.md\n");
+    w.publish();
+    git(w.b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+    w.b.writeConfig("instructions/unused.md", "Unused.\n");
+    for (let i = 0; i < count; i++)
+      w.b.writeConfig(
+        `skills/local${i}/SKILL.md`,
+        `---\nname: local${i}\ndescription: Local skill.\n---\nLocal.\n`,
+      );
+    const result = w.preview();
+    expect(result.ok).toBe(count === 0);
+    if (!result.ok) {
+      expect(result.error.code).toBe("INPUT_CONFLICT");
+      const message = result.error.message;
+      expect(message).toContain("Track ignored sources");
+      expect(
+        message.match(/settings\/skills\/local\d\/SKILL\.md/g),
+      ).toHaveLength(Math.min(count, 5));
+      expect(message).not.toContain("unused.md");
+    }
+  }, 60000);
+}
+
 test("older Git previews a full clone and refuses a partial clone before reading HEAD", async () => {
   using w = previewWorld("", true);
   using _home = spyOn(os, "homedir").mockReturnValue(w.b.home);

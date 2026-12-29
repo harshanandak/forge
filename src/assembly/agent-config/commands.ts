@@ -1158,16 +1158,10 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     const r = await git.run(args[0]!, args);
     return r.exitCode === 0 && !r.timedOut;
   };
-  const diff = [
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-cr-at-eol",
-    "--quiet",
-  ];
+  const diff = ["--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol"];
   if (
-    !(await clean(...diff)) ||
-    !(await clean(...diff, "--cached")) ||
+    !(await clean("diff", "--quiet", ...diff)) ||
+    !(await clean("diff", "--quiet", ...diff, "--cached")) ||
     (await read("ls-files", "--others", "--exclude-standard", "-z"))
   )
     conflict("Commit or stash local changes before preview.");
@@ -1208,15 +1202,8 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     const output = nodeConfigFiles(temp, { strict: true });
     for (const [path, text] of files)
       output.write(path, Buffer.from(text), undefined);
-    return {
-      before,
-      target,
-      incoming: loadAndRender(temp),
-      prefix,
-      paths,
-      local,
-      remote: incoming,
-    };
+    const rendered = loadAndRender(temp);
+    return { before, target, rendered, prefix, paths, local, incoming };
   } finally {
     removePrivateTreeNow(temp);
   }
@@ -1224,9 +1211,38 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
 
 async function previewPull(root: string, device: string, signal?: AbortSignal) {
   const tree = await previewTree(root, device, signal);
-  const { before, target, incoming, prefix, paths } = tree;
-  const local = loadAndRender(root).bundle;
-  const { bundle, instructions, mcp, files } = incoming;
+  const { before, target, rendered, prefix, paths } = tree;
+  const { bundle: local, files: checkout } = loadAndRender(root);
+  const sources = (bundle: typeof local) => {
+    const selected = new Set([MANIFEST_PATH]);
+    if (bundle.manifest.profile.blocks)
+      selected.add(bundle.manifest.profile.blocks);
+    for (const file of [
+      ...bundle.routing,
+      ...bundle.instructions,
+      ...bundle.skills.flatMap((skill) => skill.files),
+      ...bundle.externalSkills,
+      ...bundle.mcp,
+      ...bundle.workflows,
+      ...bundle.hooks,
+      ...bundle.secrets,
+    ])
+      selected.add(file.path);
+    return selected;
+  };
+  const ignored = [...sources(local)]
+    .filter((path) => checkout.has(path) && !tree.local.has(prefix + path))
+    .slice(0, 5);
+  if (ignored.length) {
+    const names = ignored.map((path) =>
+      secretShape(path) ? "[redacted]" : prefix + path,
+    );
+    refuse(
+      "INPUT_CONFLICT",
+      `Track ignored sources or move them out of the checkout: ${visible(names)}`,
+    );
+  }
+  const { bundle, instructions, mcp, files } = rendered;
   const profile = bundle.manifest.profile.name;
   requireBoundProfile(profile, device);
   const previous = readAppliedState(device);
@@ -1304,7 +1320,7 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     preview.push(
       `Device digest ${previous?.bundleDigest ?? "none"}. Comparing checkout with upstream in full.`,
     );
-  const covered = new Set([prefix + MANIFEST_PATH]);
+  const covered = sources(bundle);
   const snapshot = (value: typeof bundle) =>
     Object.fromEntries(
       Object.entries(value).map(([key, item]) => [key, visible(item)]),
@@ -1317,26 +1333,13 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
         `${key} checkout ${old[key] ?? "absent"} upstream ${next[key] ?? "absent"}`,
       );
   }
-  for (const file of [
-    ...bundle.routing,
-    ...bundle.instructions,
-    ...bundle.skills.flatMap((skill) => skill.files),
-    ...bundle.externalSkills,
-    ...bundle.mcp,
-    ...bundle.workflows,
-    ...bundle.hooks,
-    ...bundle.secrets,
-  ])
-    covered.add(prefix + file.path);
-  if (bundle.manifest.profile.blocks)
-    covered.add(prefix + bundle.manifest.profile.blocks);
   for (const path of paths) {
     const from = tree.local.get(path),
-      to = tree.remote.get(path);
+      to = tree.incoming.get(path);
     if (from?.id === to?.id && from?.mode === to?.mode) continue;
     if (from && to && from.mode !== to.mode)
       preview.push(`mode ${visible(path)} ${from.mode} -> ${to.mode}`);
-    if (!covered.has(path))
+    if (!path.startsWith(prefix) || !covered.has(path.slice(prefix.length)))
       preview.push("not covered by trust: " + visible(path));
   }
   for (const write of plan.writes)
