@@ -286,3 +286,8 @@ export function readStreams(
     }
   });
 }
+
+export function rotateStreamEpoch(db: SqlDatabase) {
+  if (!present(db)) return;
+  db.run("UPDATE stream_home SET epoch=?", [crypto.randomUUID()]);
+}

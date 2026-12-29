@@ -93,6 +93,7 @@ import {
   serveAdminPromotionMatches,
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
+import { rotateStreamEpoch } from "./stream-store.ts";
 import {
   strongKey,
   verifyDevice,
@@ -1352,11 +1353,18 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return stateFor(db).presence.sweep(now);
     },
     rotateEpoch(db) {
-      if (!hasV3Root(db)) return;
-      stateFor(db).db.run(
-        `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-        [SYNC_EPOCH_SALT_KEY, JSON.stringify(globalThis.crypto.randomUUID())],
-      );
+      if (!hasV3Root(db)) {
+        rotateStreamEpoch(db);
+        return;
+      }
+      const target = stateFor(db).db;
+      target.transaction(() => {
+        rotateStreamEpoch(target);
+        target.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [SYNC_EPOCH_SALT_KEY, JSON.stringify(globalThis.crypto.randomUUID())],
+        );
+      });
     },
     onPush(listener) {
       if (hostClosed) return () => undefined;
