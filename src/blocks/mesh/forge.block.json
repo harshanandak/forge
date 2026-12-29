@@ -125,6 +125,29 @@
       "callers": ["human"],
       "stability": "experimental",
       "cli": "mesh.tools.on"
+    },
+    "mesh.invite": {
+      "input": "schemas/tools-empty.json",
+      "output": "schemas/listen-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 2147483647,
+      "effects": ["files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.join": {
+      "input": "schemas/join.json",
+      "output": "schemas/listen-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 2147483647,
+      "effects": ["files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "join"
     }
   },
   "docs": "docs.json"
