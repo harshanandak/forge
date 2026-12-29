@@ -326,7 +326,6 @@ async function dispatchRaw(
   if (
     options.readOnly &&
     op !== "catalog.call" &&
-    op !== "catalog.batch" &&
     discoveryOperations.some(
       (entry) => entry.op === op && entry.declaration.effects.length > 0,
     )

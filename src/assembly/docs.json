@@ -52,7 +52,7 @@
     },
     "catalog.batch": {
       "title": "Run tools in order",
-      "summary": "Local MCP only with FORGE_MCP_BATCH=1. Stops on error. No nesting.",
+      "summary": "Local MCP reads only (FORGE_MCP_BATCH=1). Returns result.results in order. Stops on error. No nesting.",
       "examples": [{ "input": { "calls": [{ "name": "catalog_list" }] } }]
     },
     "catalog.call": {

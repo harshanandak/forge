@@ -2449,6 +2449,15 @@ module.exports = {
       const newTags = input.tags ?? old.tags;
       const dropped = removedOwnerTags(old.tags, newTags, config);
       const removed = dropped[0];
+      if (
+        input.approval !== undefined &&
+        removed === undefined &&
+        old.status !== undefined
+      )
+        fail(
+          "INPUT_INVALID",
+          "Edit without approval, then use memory accept to approve the proposed note.",
+        );
       const approval =
         removed === undefined || old.status === undefined
           ? old.approval
@@ -2975,15 +2984,17 @@ module.exports = {
         });
       }
     }
+    const countsFor = ({ text, tags, proposal }: NoteValue) =>
+      countTerms(
+        `${text} ${tags.join(" ")} ${proposal?.text ?? ""} ${proposal?.tags.join(" ") ?? ""}`,
+        wantedSet,
+      );
     const documents =
       (fts && input.scope === undefined) || wanted.length === 0
         ? []
         : candidates.map((candidate) => ({
             ...candidate,
-            ...countTerms(
-              `${candidate.note.value.text} ${candidate.note.value.tags.join(" ")} ${candidate.note.value.proposal?.text ?? ""} ${candidate.note.value.proposal?.tags.join(" ") ?? ""}`,
-              wantedSet,
-            ),
+            ...countsFor(candidate.note.value),
           }));
     const createdTimes = new Map<Note, number>();
     const createdTime = (document: { note: Note; source: Source }) => {
@@ -3005,16 +3016,39 @@ module.exports = {
             ),
           )
         : undefined;
-    const scored = (
-      fts
-        ? candidates.map((document) => ({
-            document,
-            score: scopedScores
-              ? (scopedScores.get(document.note) ?? 0)
-              : fts.matches.get(document.note.id)!.score,
-          }))
-        : scoreDocuments(documents, termStatistics(documents, wanted))
-    ).sort((a, b) => {
+    const scored = fts
+      ? candidates.map((document) => ({
+          document,
+          score: scopedScores
+            ? (scopedScores.get(document.note) ?? 0)
+            : fts.matches.get(document.note.id)!.score,
+        }))
+      : scoreDocuments(documents, termStatistics(documents, wanted));
+    const ranks = new Map<Note, number>();
+    if (wanted.length > 1) {
+      const phrase = new RegExp(
+        "(?<![\\p{L}\\p{N}])" +
+          RegExp.escape(input.query.trim()) +
+          "(?![\\p{L}\\p{N}+#])",
+        "iu",
+      );
+      for (const { note, counts } of documents) ranks.set(note, counts.size);
+      for (const {
+        document: { note },
+      } of scored) {
+        const { text, proposal } = note.value;
+        if (phrase.test(text) || (proposal && phrase.test(proposal.text)))
+          ranks.set(note, wanted.length + 1);
+        else if (!ranks.has(note))
+          ranks.set(note, countsFor(note.value).counts.size);
+      }
+    }
+    scored.sort((a, b) => {
+      if (wanted.length > 1) {
+        const difference =
+          ranks.get(b.document.note)! - ranks.get(a.document.note)!;
+        if (difference) return difference;
+      }
       if (b.score !== a.score) return b.score - a.score;
       const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;

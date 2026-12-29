@@ -1,8 +1,10 @@
+import { deniedPlacements, type RoutingScope } from "./routing-scope.ts";
 import type { JsonSchema } from "../../contract/schema.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
 import {
   BLOCKS_SCHEMA,
+  HARNESSES,
   MANIFEST_SCHEMA,
   MCP_SCHEMA,
   SECRETS_SCHEMA,
@@ -38,10 +40,7 @@ export interface AgentConfigManifest {
     readonly forgeMandate?: boolean;
     readonly instructions?: readonly string[];
     readonly routing?: string;
-    readonly routingScope?: Omit<
-      import("./resolve-route.ts").VerifiedScope,
-      "restrictions"
-    >;
+    readonly routingScope?: RoutingScope;
     readonly skills?: readonly string[];
     readonly mcp?: string;
     readonly workflows?: readonly string[];
@@ -70,16 +69,19 @@ export interface BundleSkill {
   readonly files: readonly BundleFile[];
 }
 
-export type McpServer =
+export type McpServer = { readonly harnesses?: readonly string[] } & (
   | {
-      readonly command: string;
+      readonly command:
+        | string
+        | Readonly<Partial<Record<"linux" | "darwin" | "win32", string>>>;
       readonly args?: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
     }
   | {
       readonly url: string;
       readonly headers?: Readonly<Record<string, string>>;
-    };
+    }
+);
 
 export interface ListedBlock {
   readonly id: string;
@@ -125,7 +127,15 @@ export function compileBundle(
   ): unknown => {
     const parsed = parseSource(path, text, schema, codec);
     if (parsed.ok) return parsed.value;
-    problems.push(...parsed.problems);
+    for (const problem of parsed.problems)
+      problems.push(
+        schema === MCP_SCHEMA && /\/harnesses(?:\/\d+)?$/.test(problem.at)
+          ? {
+              ...problem,
+              message: `Choose one or more distinct harnesses from ${HARNESSES.join(", ")}.`,
+            }
+          : problem,
+      );
     return undefined;
   };
 
@@ -133,6 +143,14 @@ export function compileBundle(
   if (decoded === undefined) return { ok: false, problems };
   const manifest = decoded as AgentConfigManifest;
   const { profile } = manifest;
+  if (profile.routingScope && profile.deniedProviders)
+    problems.push(
+      ...deniedPlacements(
+        profile.routingScope,
+        profile.deniedProviders,
+        MANIFEST_PATH,
+      ),
+    );
   const refs = new Set<string>();
   const values = new Map<string, unknown>();
 

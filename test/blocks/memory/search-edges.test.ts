@@ -269,3 +269,46 @@ test("a decision id keeps a prefix that contains N and measures only the trailin
   }
   expect(caught).toMatchObject({ error: { code: "INPUT_INVALID" } });
 });
+
+test("topic coverage outranks repetition and exact phrases outrank reordered words", async () => {
+  const { state, search } = setup();
+  const queries = [
+    "slack broke failed",
+    "cache write timeout",
+    "invoice export stalled",
+    "mobile login blocked",
+    "calendar sync delayed",
+    "image upload denied",
+    "runner queue full",
+    "proxy route missing",
+    "editor save frozen",
+    "backup restore slow",
+    "email delivery bounced",
+    "printer spool jammed",
+  ];
+  let number = 0;
+  const seed = (text: string) =>
+    state.put(
+      "note/" + String(++number).padStart(9, "0"),
+      { text, tags: [], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  for (const [index, query] of queries.entries()) {
+    const [topic, action, symptom] = query.split(" ");
+    seed(
+      `Incident report from the afternoon shift with detailed reproduction steps and a workaround for ${query} after maintenance`,
+    );
+    seed(
+      index % 2
+        ? `${topic} ${action} ${action}`
+        : `${symptom} ${action} ${topic}`,
+    );
+    if (index % 2 === 0) seed(`checkout ${symptom} ${symptom} ${symptom}`);
+  }
+  const missed = [];
+  for (const query of queries) {
+    const { hits } = await search({ query });
+    if (!hits[0]?.snippet.text.includes(query)) missed.push(query);
+  }
+  expect(missed).toEqual([]);
+}, 30_000);

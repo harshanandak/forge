@@ -125,6 +125,7 @@ test("structure runs the public compile once after parallel guards", () => {
   const path = "test/structure/team-boundary.integration.test.ts";
   const groups = pkg.scripts["test:structure"]!.split(" && ");
   expect(groups).toHaveLength(2);
+  expect(groups[0]!.split(" ")).toContain("--parallel=2");
   expect(new Bun.Glob(groups[0]!.split("'")[1]!).match(path)).toBe(true);
   expect(groups[1]).toBe(`bun test --timeout 30000 ${path}`);
 }, 1000);

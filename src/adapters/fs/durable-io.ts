@@ -25,7 +25,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -930,4 +930,70 @@ export function removePrivateTreeNow(path: string): void {
 
 export function removePrivateTree(path: string): Promise<void> {
   return rm(path, { recursive: true, force: true });
+}
+
+interface FolderEntry {
+  name: string;
+  kind: "file" | "folder" | "link" | "other";
+  size?: number;
+  modifiedMs?: number;
+}
+type EntryKind = Pick<
+  import("node:fs").Stats,
+  "isFile" | "isDirectory" | "isSymbolicLink"
+>;
+export function folderEntryKind(
+  entry: EntryKind,
+  info?: EntryKind,
+): FolderEntry["kind"] {
+  const item = info ?? entry;
+  return item.isSymbolicLink()
+    ? "link"
+    : item.isDirectory()
+      ? "folder"
+      : item.isFile()
+        ? "file"
+        : "other";
+}
+export async function folderPage(
+  folder: string,
+  after: string,
+  limit: number,
+): Promise<{ entries: FolderEntry[]; cursor?: string }> {
+  let kinds: Promise<import("node:fs").Dirent[]> | undefined;
+  const found = (await readdir(folder, { encoding: "buffer" }))
+    .map((raw) => {
+      const name = raw.toString();
+      if (Buffer.from(name).equals(raw)) return { name, valid: true };
+      const escaped = raw
+        .toString("latin1")
+        .replace(
+          /[^\x20-\x5b\x5d-\x7e]/g,
+          (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+        );
+      return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
+    })
+    .filter(({ name }) => name > after)
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  const entries = await Promise.all(
+    found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
+      const { name } = item;
+      if (!item.valid) return { name, kind: "other" };
+      const info = await lstat(join(folder, name)).catch(() => undefined);
+      const entry =
+        info ??
+        (await (kinds ??= readdir(folder, { withFileTypes: true }))).find(
+          (e) => e.name === name,
+        );
+      return {
+        name,
+        kind: entry ? folderEntryKind(entry) : "other",
+        ...(info && { size: info.size, modifiedMs: info.mtimeMs }),
+      };
+    }),
+  );
+  return {
+    entries,
+    ...(found.length > limit && { cursor: found[limit - 1]!.name }),
+  };
 }

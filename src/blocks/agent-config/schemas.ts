@@ -7,7 +7,8 @@ import { SECRET_PROVIDERS } from "./mcp.ts";
 const EXPERIMENTAL = Object.entries(SECRET_PROVIDERS)
   .filter(([, provider]) => provider.experimental)
   .map(([name]) => name);
-const HARNESSES = "claude codex opencode antigravity pi hermes t3".split(" ");
+export const HARNESSES: string[] =
+  "claude codex opencode antigravity pi hermes t3".split(" ");
 const fileIn = (folder: string): SchemaObject => ({
   type: "string",
   maxLength: 256,
@@ -33,6 +34,29 @@ export function closed(
   return { type: "object", additionalProperties: false, required, properties };
 }
 
+const placements = {
+  type: "object",
+  maxProperties: 512,
+  propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+  additionalProperties: closed(
+    {
+      zoneOrOrg: NAME,
+      provider: {
+        enum: [
+          "codex",
+          "claude",
+          "opencode",
+          "antigravity",
+          "acpRegistry_devin",
+          "pi",
+        ],
+      },
+      model: { type: "string", minLength: 1 },
+    },
+    ["zoneOrOrg", "provider", "model"],
+  ),
+};
+
 export const MANIFEST_SCHEMA: SchemaObject = closed(
   {
     schemaVersion: { const: "forge.agent-config/1" },
@@ -46,36 +70,30 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           forgeMandate: { type: "boolean" },
           instructions: list(fileIn("instructions")),
           routing: fileIn("routing"),
-          routingScope: closed(
-            {
-              user: NAME,
-              zoneOrOrg: NAME,
-              project: NAME,
-              placements: {
-                type: "object",
-                maxProperties: 512,
-                propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
-                additionalProperties: closed(
-                  {
-                    zoneOrOrg: NAME,
-                    provider: {
-                      enum: [
-                        "codex",
-                        "claude",
-                        "opencode",
-                        "antigravity",
-                        "acpRegistry_devin",
-                        "pi",
-                      ],
-                    },
-                    model: { type: "string", minLength: 1 },
+          routingScope: {
+            anyOf: [
+              closed(
+                { user: NAME, zoneOrOrg: NAME, project: NAME, placements },
+                ["user", "zoneOrOrg", "project", "placements"],
+              ),
+              closed(
+                {
+                  user: NAME,
+                  zoneOrOrg: NAME,
+                  projects: {
+                    type: "object",
+                    minProperties: 1,
+                    maxProperties: 512,
+                    propertyNames: NAME,
+                    additionalProperties: closed({ placements }, [
+                      "placements",
+                    ]),
                   },
-                  ["zoneOrOrg", "provider", "model"],
-                ),
-              },
-            },
-            ["user", "zoneOrOrg", "project", "placements"],
-          ),
+                },
+                ["user", "zoneOrOrg", "projects"],
+              ),
+            ],
+          },
           skills: list({
             type: "string",
             pattern: "^skills/(?:\\*|[a-z0-9][a-z0-9-]*)$",
@@ -128,16 +146,30 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
   ["schemaVersion", "profile"],
 );
 
+const serverHarnesses = list({ enum: HARNESSES }, 1);
+
 export const MCP_SCHEMA: SchemaObject = closed(
   {
     mcpServers: {
       type: "object",
       propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" },
       additionalProperties: {
+        properties: { harnesses: serverHarnesses },
         anyOf: [
           closed(
             {
-              command: { type: "string", minLength: 1 },
+              harnesses: { type: "array" },
+              command: {
+                anyOf: [
+                  { type: "string", minLength: 1 },
+                  {
+                    type: "object",
+                    minProperties: 1,
+                    propertyNames: { enum: ["linux", "darwin", "win32"] },
+                    additionalProperties: { type: "string", pattern: "\\S" },
+                  },
+                ],
+              },
               args: { type: "array", items: { type: "string" } },
               env: TEXTS,
             },
@@ -145,6 +177,7 @@ export const MCP_SCHEMA: SchemaObject = closed(
           ),
           closed(
             {
+              harnesses: { type: "array" },
               url: { type: "string", pattern: "^https?://" },
               headers: TEXTS,
             },

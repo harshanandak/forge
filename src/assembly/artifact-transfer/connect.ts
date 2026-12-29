@@ -40,7 +40,7 @@ export async function fetchFromDevice(
   checkActive: () => void,
   onCleanup?: ServiceScope["onCleanup"],
 ): Promise<FetchedArtifact> {
-  let release: (() => void) | undefined;
+  let handedOff = false;
   let removal: Promise<boolean> | undefined;
   const remove = (key: string) =>
     (removal ??= Promise.resolve().then(() => asked.store.delete(key)));
@@ -50,7 +50,14 @@ export async function fetchFromDevice(
       const write = Promise.resolve().then(() =>
         asked.store.put(key, body, options),
       );
-      release = onCleanup?.(async () => {
+      onCleanup?.(async (succeeded) => {
+        if (handedOff)
+          return succeeded
+            ? undefined
+            : {
+                code: "SERVICE_CLEANUP_FAILED",
+                message: `The fetched copy was kept on this device under the key ${key}.`,
+              };
         await write.catch(() => undefined);
         try {
           await remove(key);
@@ -105,6 +112,6 @@ export async function fetchFromDevice(
     }
     throw stop;
   }
-  release?.();
+  handedOff = true;
   return saved;
 }

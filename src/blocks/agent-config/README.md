@@ -31,9 +31,24 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 - `servers` lists the MCP servers each agent would get. They are not compared with your settings yet.
 - `skills` lists the skills the folder holds.
 - `variables` lists the environment variables that remote MCP servers need. Forge does not read their values.
-- `unsupported` lists the agents that get no MCP servers from this folder.
+- `unsupported` lists targeted agents without MCP support.
+- `excluded` appears only when a server selects no agent in the profile and lists those servers.
 - `blocks` lists the optional blocks named by the bundle and whether this device has approved each one.
 - `trust` reports whether this bundle matches the device's trusted pin or a valid signed `bundle.pin.json`.
+
+In `mcp/servers.json`, each HTTP or stdio server can select a subset of the profile's harnesses. Omit `harnesses` to target the whole profile. A stdio command can be a string or a map keyed by `linux`, `darwin` and `win32`. The current OS needs its own entry when a supported agent is targeted. All platforms share `args` and `env`.
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "harnesses": ["claude"],
+      "command": { "linux": "docs", "darwin": "docs", "win32": "docs.exe" },
+      "args": ["serve"]
+    }
+  }
+}
+```
 
 `forge setup init` binds this device to the folder's profile and optionally pins an Ed25519 owner public key under `FORGE_DEVICE_ROOT`. It requires attended owner confirmation and refuses cross-profile rebinding.
 
@@ -73,6 +88,18 @@ routingScope:
   project: demo
   placements:
     main: { zoneOrOrg: personal, provider: codex, model: alpha }
+```
+
+With a single project, omit `--project` or pass its exact name. To configure several projects, replace `project` and `placements` with the following map under `routingScope`. Run `forge setup route --role build --project demo --json` or supply `project` in the MCP request. Only the selected project's placements apply, even for explicit targets. Projects can share targets. Editing any project changes the digest and makes the whole file untrusted until you trust and apply it again.
+
+```yaml
+projects:
+  demo:
+    placements:
+      main: { zoneOrOrg: personal, provider: codex, model: alpha }
+  tools:
+    placements:
+      main: { zoneOrOrg: personal, provider: codex, model: alpha }
 ```
 
 For this example, save the following policy in `routing/policy.json` before trusting and applying the bundle.

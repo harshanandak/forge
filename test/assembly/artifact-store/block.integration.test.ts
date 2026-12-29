@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseCommand } from "../../../cloud/src/issue-commands.ts";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
+import * as folder from "../../../src/assembly/artifact-folder.ts";
 import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
 import type { DeviceConnection } from "../../../src/assembly/artifact-transfer/connect.ts";
 import { createAssembly, localContext } from "../../../src/assembly/index.ts";
@@ -95,8 +96,11 @@ function writeBlock(root: string, name: string, strict: boolean) {
     }, "${share}": async ({ input, services: { store } }) => {
       if (input.key) await store.offer(input.key, input.digest, ["laptop"]);
       return { offers: await store.offers() };
-    }, "${fetch}": ({ input, services: { store } }) =>
-      store.fetch(input.digest, "hub", { maxBytes: 100 })
+    }, "${fetch}": async ({ input, services: { store } }) => {
+      const saved = await store.fetch(input.digest, "hub", { maxBytes: 100 });
+      if (input.again) await store.fetch(input.digest, "hub", { maxBytes: 100 });
+      return saved;
+    }
     };`,
   );
 }
@@ -157,19 +161,22 @@ async function project(
   });
   const network = spyOn(globalThis, "fetch").mockImplementation(fetch);
   let sequence = 0;
-  const invoke = (op: string, value: unknown) =>
-    assembly.catalog.invoke({
-      schemaVersion: "forge.invocation/1",
-      requestId: `artifact-${++sequence}`,
-      op,
-      input: value,
-      caller: "human",
-      context: localContext(
-        assembly,
-        { kind: "human", id: "fixture" },
-        "fixture",
-      ),
-    });
+  const invoke = (op: string, value: unknown, signal?: AbortSignal) =>
+    assembly.catalog.invoke(
+      {
+        schemaVersion: "forge.invocation/1",
+        requestId: `artifact-${++sequence}`,
+        op,
+        input: value,
+        caller: "human",
+        context: localContext(
+          assembly,
+          { kind: "human", id: "fixture" },
+          "fixture",
+        ),
+      },
+      signal,
+    );
   const install = async (name: string) => {
     const path = `./${name}`;
     const checked = await invoke("block.check", { path });
@@ -335,6 +342,66 @@ test("an installed block fetches through the host's device connection, and is re
   });
   expect(asked).toEqual(["hub"]);
 }, 30_000);
+
+for (const handedOff of [false, true])
+  test(`cancelled installed fetch reports the key ${handedOff ? "after handler receipt" : "when removal fails"}`, async () => {
+    const cancel = new AbortController();
+    let attempts = 0;
+    const connect: DeviceConnection = async (_device, _signal, use) => {
+      if (++attempts === 2) {
+        cancel.abort();
+        throw new Error("stopped");
+      }
+      const reply = `forge-artifact/1 ${digest} ${bytes.length}\n`;
+      const saved = await use({
+        exchange: () =>
+          Promise.resolve(Buffer.concat([Buffer.from(reply), bytes])),
+      });
+      if (!handedOff) cancel.abort();
+      return saved;
+    };
+    await using f = await project(false, undefined, connect);
+    await (
+      await f.install("first")
+    )(fetching);
+    const store = privateArtifactStore(join(f.deviceRoot, "copies"));
+    let published = "";
+    const deleted: string[] = [];
+    const open = spyOn(folder, "privateArtifactStore").mockReturnValue({
+      ...store,
+      async put(key, body, options) {
+        const result = await store.put(key, body, options);
+        published = key;
+        return result;
+      },
+      delete(key) {
+        deleted.push(key);
+        return Promise.reject(new Error("cannot remove copy"));
+      },
+    });
+    try {
+      const result = await f.invoke(
+        "first.fetch",
+        { digest, again: handedOff },
+        cancel.signal,
+      );
+      expect(published).not.toBe("");
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INVOCATION_CANCELLED" },
+      });
+      const warning = result.warnings.find(
+        (entry) => entry.code === "SERVICE_CLEANUP_FAILED",
+      );
+      expect(warning?.message).toContain(published);
+      expect(deleted).toEqual(handedOff ? [] : [published]);
+      expect((await store.get(published, { maxBytes: 100 })).body).toEqual(
+        bytes,
+      );
+    } finally {
+      open.mockRestore();
+    }
+  }, 30_000);
 
 test("a cloud-connected project stores bytes on this device and sends nothing", async () => {
   await using f = await project(true);

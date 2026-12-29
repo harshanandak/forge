@@ -541,3 +541,28 @@ test("integration: scope changes retain the notice but exclude pending text", as
   const sidecar = memoryFtsPath(h.deviceRoot, "device");
   expect(existsSync(sidecar)).toBe(true);
 }, 60_000);
+
+test("indexed search puts phrases before reordered terms and partial hits", async () => {
+  const h = await harness();
+  const ids = [];
+  for (const text of [
+    "Incident log covering slack broke failed during the morning shift",
+    "failed slack broke",
+    "slack broke",
+    "checkout failed failed failed",
+  ]) {
+    const added = done(
+      await h.call(
+        "memory.add",
+        { level: "device", text, tags: ["fact"] },
+        agent,
+      ),
+    ) as { id: string };
+    ids.push(added.id);
+  }
+  const found = done(
+    await h.call("memory.search", { query: "slack broke failed" }, agent),
+  ) as { hits: { id: string }[] };
+  expect(found.hits.map((hit) => hit.id)).toEqual(ids);
+  expect(existsSync(memoryFtsPath(h.deviceRoot, "device"))).toBe(true);
+}, 60_000);

@@ -5,7 +5,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
@@ -366,6 +366,63 @@ test.if(posix)(
     expect(await ask(laptop)).toMatchObject({
       error: { code: "AUTH_FORBIDDEN" },
     });
+    await listener.stop();
+  },
+);
+
+test.if(posix)(
+  "listing changes live and turning it off restores the old settings",
+  async () => {
+    const port = await pickFreePort();
+    await trustBothWays(port);
+    const before = settings();
+    const home = join(fleet.folder, "desk-home");
+    const folder = join(home, "two words");
+    mkdirSync(folder, { recursive: true });
+    const names = Array.from({ length: 1063 }, (_, i) => String(i));
+    for (const name of names) writeFileSync(join(folder, name), "abc");
+    symlinkSync("missing", join(folder, "लिंक"));
+    const listener = await desk.listen("--port", String(port));
+    const list = (...args: string[]) =>
+      laptop.run("mesh", "list", "desk", ...args);
+    const files = ["mesh", "files", "on"];
+    const off = {
+      error: {
+        message: expect.stringContaining("turned off on that device") as string,
+      },
+    };
+    expect(await list()).toMatchObject(off);
+    expect(await desk.run(...files)).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(await desk.typed(files)).toMatchObject({ ok: true });
+    expect(await list()).toMatchObject({
+      result: { entries: [{ name: "two words", kind: "folder" }] },
+    });
+    const page = await list("~/two words");
+    const entries = (page.result as { entries: { name: string }[] }).entries;
+    expect(entries.map((item) => item.name)).toEqual([...names, "लिंक"].sort());
+    expect(entries.at(-1)).toMatchObject({ kind: "link" });
+    expect(entries[0]).toMatchObject({ kind: "file", size: 3 });
+    for (const [path, message] of [
+      ["two words/0", "Not a folder"],
+      ["missing", "not found"],
+    ] as const)
+      expect(await list(path)).toMatchObject({
+        error: { message: expect.stringContaining(message) as string },
+      });
+    expect(await laptop.run("mesh", "status", "desk")).toMatchObject({
+      result: answer,
+    });
+    expect(await desk.typed(["mesh", "files", "off"])).toMatchObject({
+      ok: true,
+    });
+    expect(settings()).toBe(before);
+    expect(await list(folder)).toMatchObject(off);
+    expect(await desk.typed(files)).toMatchObject({ ok: true });
+    expect((await list(folder)).ok).toBe(true);
+    expect(await desk.typed(removeLaptop)).toMatchObject({ ok: true });
+    expect((await list(folder)).ok).toBe(false);
     await listener.stop();
   },
 );

@@ -102,20 +102,26 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         const metadata = assembly.mcpMetadata();
         const { candidates, exposure, revision } = metadata;
         const catalog = { ...assembly.mcpCatalog, list: () => candidates };
-        const handlers = createMcpHandlers(catalog, exposure, {
+        const options = {
           context,
           resolveContext,
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
-          ...(enabled
+          compactOperations: COMPACT_MCP_OPERATIONS,
+        };
+        const reads = enabled
+          ? createMcpHandlers(catalog, { ...exposure, readOnly: true }, options)
+          : undefined;
+        const handlers = createMcpHandlers(catalog, exposure, {
+          ...options,
+          ...(reads
             ? {
                 batch: {
                   pending,
-                  callTool: (...args) => value.handlers.callTool(...args),
+                  callTool: (...args) => reads.callTool(...args),
                 },
               }
             : {}),
-          compactOperations: COMPACT_MCP_OPERATIONS,
         });
         return { revision, candidates, catalog, exposure, handlers };
       };

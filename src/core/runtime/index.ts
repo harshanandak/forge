@@ -76,7 +76,9 @@ function onlyPendingLockCleanup(error: unknown, depth = 0): boolean {
 }
 
 type CleanupWarning = { readonly code: string; readonly message: string };
-type ServiceCleanup = () => Promise<CleanupWarning | undefined>;
+type ServiceCleanup = (
+  succeeded: boolean,
+) => Promise<CleanupWarning | undefined>;
 
 export interface ServiceScope {
   readonly onCleanup?: (cleanup: ServiceCleanup) => () => void;
@@ -745,7 +747,7 @@ export class Runtime {
     const cleanupWarnings = await Promise.all(
       Array.from(cleanups, async (cleanup) => {
         try {
-          return await cleanup();
+          return await cleanup(result.ok);
         } catch {
           return {
             code: "SERVICE_CLEANUP_FAILED",

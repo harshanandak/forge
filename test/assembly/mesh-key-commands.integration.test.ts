@@ -60,6 +60,7 @@ test("mesh key makes one key, keeps it and turns nothing on", async () => {
   );
   const { key } = first.result as { key: string };
   expect(first.result).toEqual({
+    files: false,
     name: "desk",
     role: "hub",
     key: expect.stringMatching(
