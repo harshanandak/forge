@@ -8,7 +8,10 @@ import { privateArtifactStore } from "../../../src/assembly/artifact-folder.ts";
 import { answerArtifactRequests } from "../../../src/assembly/artifact-transfer/answer.ts";
 import { fetchArtifact } from "../../../src/assembly/artifact-transfer/fetch.ts";
 import { ARTIFACT_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
-import { createArtifactOffers } from "../../../src/assembly/artifact-transfer/offers.ts";
+import {
+  createArtifactOffers,
+  deviceKey,
+} from "../../../src/assembly/artifact-transfer/offers.ts";
 import {
   acceptMeshExchange,
   createMeshExchange,
@@ -45,8 +48,15 @@ await holder.put(key, bytes, options);
 const offers = createArtifactOffers(
   LocalState.deviceRecords(join(base, "records")),
   () => holder,
+  {
+    deviceKeys: () => new Map([["laptop", deviceKey(worker.publicKey)]]),
+    approvedSince: () => Promise.resolve(1),
+  },
 );
-const mine = offers.forBlock(asked, signal);
+const mine = offers.forBlock(asked, signal, {
+  root: base,
+  block: "one",
+});
 await mine.offer(asked.digest, key, ["laptop"]);
 const answer = answerArtifactRequests(offers.lookup);
 

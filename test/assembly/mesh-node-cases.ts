@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { once } from "node:events";
 import { connect as dial, createServer, type Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import type { MeshExchangeChannel } from "../../src/assembly/mesh-exchange.ts";
 import {
+  createMeshExchange,
+  type MeshExchangeChannel,
+} from "../../src/assembly/mesh-exchange.ts";
+import {
+  deviceShare,
   listenMesh,
   peerRoutes,
   withPeer,
@@ -551,7 +555,8 @@ check("a load sample that fails is refused without its reason", async () => {
     Promise.reject(new Error("/home/secret")),
   );
   const { signal: connection } = new AbortController();
-  const peer = { nodeId: "laptop", role: "worker" } as const;
+  const { publicKey } = laptop;
+  const peer = { nodeId: "laptop", role: "worker", publicKey } as const;
   const reply = await handle(encodeStatusRequest(), peer, connection);
   assert.equal(Buffer.from(reply).toString(), '{"refused":"load_unavailable"}');
 });
@@ -697,6 +702,65 @@ check("each request goes to the answerer named at its start", async () => {
   });
   await listener.close();
 });
+
+check("connections that already ended take no place from their device", () => {
+  const admit = deviceShare();
+  for (let ended = 0; ended < 8; ended++)
+    assert.throws(() => admit("laptop", AbortSignal.abort()));
+  for (let live = 0; live < 8; live++)
+    admit("laptop", new AbortController().signal);
+  assert.throws(
+    () => admit("laptop", new AbortController().signal),
+    /Too many/,
+  );
+});
+check("one device can hold at most half of the connections", async () => {
+  const settings = deskSettings(laptop.publicKey, {
+    peers: [
+      ...deskSettings().peers,
+      {
+        nodeId: "phone",
+        role: "worker",
+        publicKeyPem: pem(stranger.publicKey),
+      },
+    ],
+  });
+  const listener = await listening(settings);
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const release = Promise.withResolvers<void>();
+  const use = async (channel: MeshExchangeChannel) => {
+    await echo(channel);
+    await release.promise;
+  };
+  const ask = (then = echo as (c: MeshExchangeChannel) => Promise<unknown>) =>
+    withPeer(config, "desk", self, deps, signal, then);
+  const held = Array.from({ length: 8 }, () => ask(use));
+  while (listener.seen.length < 24) await delay(10);
+  await assert.rejects(ask(), failure);
+  const phone = { ...config, nodeId: "phone" };
+  const own = { privateKey: stranger.privateKey };
+  assert.equal(await withPeer(phone, "desk", own, deps, signal, echo), "used");
+  release.resolve();
+  await Promise.all(held);
+  await delay(50);
+  assert.equal(await ask(), "used");
+  await listener.close();
+});
+check(
+  "a caller that never says who it is loses its place in 5 seconds",
+  async () => {
+    const listener = await listening();
+    const socket = await silent(listener.port);
+    const channel = await createMeshExchange(socket, signal, 1500);
+    await channel.prove(randomBytes(32), signal);
+    const started = performance.now();
+    await gone(socket);
+    const waited = performance.now() - started;
+    assert(waited > 4000 && waited < 7000, String(waited));
+    await listener.close();
+  },
+);
 
 check("removal aborts a request while the handler is waiting", async () => {
   let settings = deskSettings();
