@@ -232,8 +232,10 @@ export function runProcessTree(
   supervision: SupervisionOptions,
   started: number,
 ): Promise<ProcessResult> {
-  if (useBun) return runBunProcessTree(plan, options, supervision, started);
-  if (options.tunnel && process.platform === "linux") {
+  if (
+    (options.toolServer || (options.tunnel && !useBun)) &&
+    process.platform === "linux"
+  ) {
     const launcher = linuxTunnelLauncher();
     plan = {
       ...plan,
@@ -241,6 +243,7 @@ export function runProcessTree(
       args: [launcher, String(process.pid), plan.file, ...plan.args],
     };
   }
+  if (useBun) return runBunProcessTree(plan, options, supervision, started);
   return new Promise((resolveRun, rejectRun) => {
     const spawned = performance.now();
     const now = () => performance.now() - spawned;

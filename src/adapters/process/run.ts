@@ -16,13 +16,13 @@ import {
 import { captureStreams } from "./capture.ts";
 import { lingers, runProcessTree } from "./process-tree.ts";
 import {
+  active,
   MAX_SUPERVISORS,
   validateSupervision,
   type SupervisionOptions,
 } from "./supervision.ts";
 
 const MAX_TIMER_MS = 2147483647;
-const active = { command: 0, tunnel: 0 };
 
 function validate(options: SpawnOptions): void {
   const bad = (what: string): never => {
@@ -77,7 +77,11 @@ export async function runProcess(
       "INVALID_OPTIONS",
       "Process invocation is cancelled",
     );
-  const slot = options.tunnel ? "tunnel" : "command";
+  const slot = options.toolServer
+    ? "toolServer"
+    : options.tunnel
+      ? "tunnel"
+      : "command";
   if (
     active[slot] >= Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
   )

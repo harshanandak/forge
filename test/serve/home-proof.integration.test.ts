@@ -291,15 +291,15 @@ test("two devices race for twenty separate issues and exactly one holds each lea
   });
 }, 120000);
 
-test("two devices can hold sixteen live claims and reuse a slot after the seventeenth is refused", async () => {
+test("two devices can hold 64 live claims and reuse a slot after the 65th is refused", async () => {
   await home(async ({ a, b }) => {
     const held = [];
-    for (let index = 0; index < 16; index++) {
+    for (let index = 0; index < 64; index++) {
       const owner = index % 2 === 0 ? a : b;
       const { id } = await owner.create("held " + index);
       held.push({ id, owner, grant: await owner.claim(id) });
     }
-    const { id } = await a.create("seventeenth");
+    const { id } = await a.create("65th");
     const refused = await b.invoke("claim", { id, ttlSeconds: 600 });
     expect(refused.ok ? "won" : refused.error.code).toBe(
       "STORAGE_LIMIT_EXCEEDED",

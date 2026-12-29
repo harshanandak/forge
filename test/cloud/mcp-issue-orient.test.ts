@@ -13,6 +13,7 @@ import { mcpRpc, type McpRun } from "../../cloud/src/mcp-rpc.ts";
 import { commentAuthorTrust } from "../../cloud/src/v3-author-trust.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { orientMcpV3Issue } from "../../cloud/src/v3-orient.ts";
+import { orientSnapshot } from "../../cloud/src/v3-orient-claim.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import {
   fixture,
@@ -1112,4 +1113,162 @@ test("overflow refuses a cursor offset inside a character", async () => {
   expect((split.body as { error: { code: string } }).error.code).toBe(
     "INPUT_INVALID",
   );
+});
+
+type Delta = Orient & { hashes: Record<string, string>; unchanged: string[] };
+
+test("since skips only matching text and leaves legacy bytes and live facts intact", async () => {
+  const mcp = await openProject();
+  const id = "forge-1";
+  resultOf(
+    await mcp(holder, "issue.create", { title: "Repeat", body: "original" }),
+  );
+  resultOf(await mcp(holder, "issue.comment", { id, body: "first" }));
+  const read = async (input: object) =>
+    resultOf<Delta>(await mcp(other, "issue.orient", { id, ...input }));
+  const plain = await read({});
+  const first = await read({ since: {} });
+  expect(JSON.stringify(plain)).toBe(JSON.stringify({ id, pack: first.pack }));
+  expect(Object.keys(first.hashes)).toEqual(["body", "comments"]);
+  resultOf(await mcp(holder, "issue.claim", { id, ttlSeconds: 60 }));
+  const same = await read({ since: first.hashes });
+  expect(same.unchanged).toEqual(["body", "comments"]);
+  expect(same.pack).toContain("Claim: " + holder);
+  expect(same.pack).toContain("Status: open");
+  expect(same.pack).toContain("Depends on:");
+  expect(same.pack).not.toContain("##");
+  resultOf(await mcp(holder, "issue.comment", { id, body: "second" }));
+  const next = await read({ since: same.hashes });
+  expect(next.unchanged).toEqual(["body"]);
+  expect(next.pack).toContain("second");
+  expect(next.pack).not.toContain("original");
+  const full = await read({
+    since: { body: "old", comments: 42, future: "?" },
+  });
+  expect(full.pack).toContain("original");
+  expect(full.pack).toContain("second");
+  for (const input of [
+    { since: {}, cursor: "body:0:00000000" },
+    { since: { ["x".repeat(33)]: "hash" } },
+    { since: { body: "x".repeat(129) } },
+    {
+      since: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [i, "x"])),
+    },
+  ]) {
+    const reply = await mcp(other, "issue.orient", { id, ...input });
+    expect(reply.body).toMatchObject({ error: { code: "INPUT_INVALID" } });
+  }
+});
+
+test("a cut section has no hash and metadata fits the requested bytes", async () => {
+  const mcp = await openProject();
+  resultOf(
+    await mcp(holder, "issue.create", { title: "Cut", body: "x".repeat(1800) }),
+  );
+  const packet = resultOf<Delta>(
+    await mcp(other, "issue.orient", {
+      id: "forge-1",
+      maxBytes: 1024,
+      since: {},
+    }),
+  );
+  expect(packet.omitted?.[0]?.section).toBe("body");
+  expect(packet.hashes).toEqual({});
+  expect(bytes(packet)).toBeLessThanOrEqual(1024);
+});
+
+test("edits, deletions and proof changes invalidate only visible comment hashes", async () => {
+  const { f, db, image } = await trustImage(mixedComments);
+  try {
+    const read = (since: object = {}, minTrust = "unknown") =>
+      orientMcpV3Issue(
+        db,
+        image,
+        { id: "forge-1", since, minTrust },
+        time,
+        "forge",
+      );
+    const first = read();
+    const members = read({}, "member");
+    image.entries.comment.set("c1.3", {
+      revision: 2,
+      value: {
+        id: "work-1",
+        body: "edited",
+        updatedAt: new Date(time + 3).toISOString(),
+      },
+    });
+    image.head++;
+    const edited = read(first.hashes);
+    expect(edited.pack).toContain("edited");
+    expect(read(members.hashes, "member").unchanged).toEqual(["comments"]);
+    image.entries.comment.delete("c1.3");
+    image.head++;
+    const deleted = read(edited.hashes);
+    expect(deleted.pack).not.toContain("edited");
+    expect(deleted.pack).toContain("[member]");
+    image.entries.outcome.delete("o1");
+    image.head++;
+    expect(read(deleted.hashes).pack).toContain("[claimed] comment:work-1:1");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a write requested after the image check waits until packet reads finish", async () => {
+  const { f, db, image } = await trustImage(mixedComments);
+  try {
+    let pending = false;
+    const write = () => {
+      image.entries.comment.delete("c1.3");
+      image.head++;
+    };
+    const transaction = f.storage.transactionSync.bind(f.storage);
+    f.storage.transactionSync = (body) => {
+      const result = transaction(body);
+      if (pending) write();
+      return result;
+    };
+    const response = orientSnapshot(
+      db,
+      f.seal(),
+      () => {
+        if (f.db.inTransaction) pending = true;
+        else write();
+        return image;
+      },
+      JSON.stringify({
+        op: "issue.orient",
+        requestId: "snapshot-test",
+        input: { id: "forge-1", since: {} },
+        context: {
+          actor: { kind: "agent", id: holder },
+          session: { id: holder },
+        },
+      }),
+      {
+        project: "a",
+        device: holder,
+        principal: ["owner", holder, holder],
+        prefix: "forge",
+        expiresAt: time + 60000,
+        now: time,
+        mcp: true,
+      },
+    );
+    const { result } = (await response.json()) as { result: Delta };
+    expect(result.pack).toContain("anonymous note");
+    expect(image.entries.comment.has("c1.3")).toBe(false);
+    expect(
+      orientMcpV3Issue(
+        db,
+        image,
+        { id: "forge-1", since: result.hashes },
+        time,
+        "forge",
+      ).pack,
+    ).toContain("member note");
+  } finally {
+    f.db.close();
+  }
 });

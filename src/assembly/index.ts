@@ -838,6 +838,11 @@ async function assemble(
       pendingIngests.add(run);
       return run;
     },
+    async drain() {
+      await captureQueue;
+      await Promise.allSettled([...pendingIngests]);
+      await loadedCapture?.drain();
+    },
     async close() {
       captureClosed = true;
       await captureQueue.catch(() => undefined);
@@ -3065,8 +3070,8 @@ async function assemble(
       );
       if (
         !result.ok &&
-        process.env.T3CODE_CLI_PATH &&
-        !process.env.FORGE_SESSION?.trim() &&
+        env.T3CODE_CLI_PATH &&
+        !env.FORGE_SESSION?.trim() &&
         result.error.lease?.holder?.session.id.startsWith("t3:") &&
         (result.error.code === "LEASE_HELD" ||
           result.error.code === "LEASE_NOT_HELD")
@@ -3401,7 +3406,7 @@ async function assemble(
               (process.stdin.isTTY !== true ||
                 process.stdin.destroyed ||
                 process.stdin.readableEnded ||
-                agentSession(process.env))
+                agentSession(env))
             )
               throw new ForgeFailure({
                 ...foregroundRequired,
@@ -4453,7 +4458,7 @@ async function assemble(
               stateRoot,
               deviceRoot,
               scope: ownContext,
-              env: options.providers?.env ?? process.env,
+              env,
               cloud: options.providers?.cloudLogin,
               ...(cloudSignal === undefined ? {} : { signal: cloudSignal }),
               localState: () => projectState.acquire(false, signal),
@@ -4526,10 +4531,14 @@ async function assemble(
         const routed = route === "cloud" || route === "coordinator";
         const traceable =
           workOperation === "issue.show" && request.dryRun !== true;
-        if (
+        let orientDeadline: ReturnType<typeof invocationDeadline> | undefined;
+        for (
+          let pass = 0;
+          pass < 2 &&
           target?.admitted === true &&
           target.blockId === "forge/work" &&
-          target.declaredOp === "issue.orient"
+          target.declaredOp === "issue.orient";
+          pass++
         ) {
           if (!target.declaration.callers.includes(request.caller))
             refuse(
@@ -4542,6 +4551,14 @@ async function assemble(
           const { block, operation } = current.catalog.resolve(request.op);
           if (!block.validate(operation.declaration.input, request.input))
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
+          if (record(request.input)?.since !== undefined) {
+            if (record(request.input)?.cursor !== undefined)
+              refuse("INPUT_INVALID", "since and cursor cannot be combined");
+            refuse(
+              "UNSUPPORTED",
+              "since requires issue_orient on the MCP home",
+            );
+          }
           const id = record(request.input)?.id;
           if (typeof id !== "string" || id === "")
             refuse("INPUT_INVALID", `Invalid ${request.op} input`);
@@ -4562,7 +4579,7 @@ async function assemble(
                   "Call the cloud /mcp issue_orient tool for the cloud issue packet, or issue.show and issue.links, and read its linked Context Docs from the local docs/context folder.",
               },
             );
-          const deadline = invocationDeadline(
+          const deadline = (orientDeadline ??= invocationDeadline(
             {
               declared: target.declaration.timeoutMs,
               configured:
@@ -4572,7 +4589,7 @@ async function assemble(
               embedding: undefined,
             },
             { now: Date.now },
-          );
+          ));
           deadline.remaining();
           checkCancellation(signal);
           const invokeNested = async (
@@ -4619,6 +4636,23 @@ async function assemble(
             orientLinksFromRecords,
             projectOrientPacket,
           } = await loadIssueOrient();
+          const generation = async () => {
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const snapshot = lease.value?.readSnapshot(() => undefined);
+              return snapshot && snapshot.identity + "/" + snapshot.generation;
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                error.message === "no such table: state_store_generation"
+              )
+                return undefined;
+              throw error;
+            } finally {
+              await lease.close();
+            }
+          };
+          const before = await generation();
           const item = orientItemFromShow(await nested("issue.show"));
           if (item === undefined)
             refuse("INTERNAL", "issue.show returned an unreadable issue");
@@ -4717,7 +4751,16 @@ async function assemble(
             recheck,
           );
           deadline.remaining();
-          const result = { id: item.id, pack };
+          const changed =
+            before !== undefined && before !== (await generation());
+          deadline.remaining();
+          checkCancellation(signal);
+          if (changed && pass === 0) continue;
+          const result = {
+            id: item.id,
+            pack,
+            ...(changed ? { inconsistent: true } : {}),
+          };
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.orient result.");
           return success(request.op, result);
@@ -5124,6 +5167,23 @@ async function assemble(
                       },
                     },
                   };
+                  continue;
+                }
+                if (
+                  interfaceSatisfies(
+                    "forge.routing-source@1.0.0",
+                    binding.interface,
+                  )
+                ) {
+                  const block = current.blocks.get(instance);
+                  if (!block?.shipped || block.manifest.id !== "forge/routing")
+                    refuse(
+                      "PROVIDER_MISSING",
+                      "Routing input is reserved for the shipped forge/routing block.",
+                    );
+                  if (!providers.routingSource)
+                    refuse("PROVIDER_MISSING", "Routing input unavailable");
+                  clients[binding.slot] = providers.routingSource(scope);
                   continue;
                 }
                 const provided = providedServices.find(([id]) =>
@@ -6018,6 +6078,7 @@ async function assemble(
             );
           const noted = await deviceNoteWarnings(
             {
+              env,
               root,
               stateRoot,
               localState: () => projectState.acquire(false, signal),
@@ -6347,6 +6408,7 @@ export function localContext(
   assembly: Assembly,
   actor: Actor,
   session?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): AmbientContext {
   return {
     actor,
@@ -6357,8 +6419,8 @@ export function localContext(
       : {
           session: {
             id: session.trim(),
-            harness: localHarness(),
-            agent: process.env.FORGE_AGENT?.trim() || localHarness(),
+            harness: harnessIdentity(env),
+            agent: env.FORGE_AGENT?.trim() || harnessIdentity(env),
           },
         }),
   };
@@ -6591,9 +6653,6 @@ function terminalReply(
     }
   });
 }
-function localHarness(): string {
-  return harnessIdentity(process.env);
-}
 export const localDevices =
   (deviceRoot: string): DeviceConnection =>
   async (...asked) => {
@@ -6625,6 +6684,7 @@ export async function withLocalCommandAssembly<T>(
 export function localCall(
   assembly: Assembly,
   capture = true,
+  env: NodeJS.ProcessEnv = process.env,
 ): import("../surface/dispatch.ts").CallOptions {
   if (capture) void assembly.reportCapture.ingest();
   return {
@@ -6635,7 +6695,7 @@ export function localCall(
         process.stdin.isTTY !== true ||
         process.stdin.destroyed ||
         process.stdin.readableEnded ||
-        agentSession(process.env)
+        agentSession(env)
       )
         return Promise.resolve(false);
       return typedConfirmation(op);
@@ -6648,11 +6708,12 @@ export function localCall(
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },
-      localSession("local-cli"),
+      sessionIdentity(env, "local-cli"),
+      env,
     ),
     resolveContext: localIdentityResolver(
       assembly.deviceRoot,
-      { ...process.env },
+      { ...env },
       process.stdin.isTTY === true,
     ),
   };

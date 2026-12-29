@@ -36,6 +36,17 @@ one shown on the new device: the requester picks every other label.
 commands work while the server runs. Agents can't use them over MCP, and
 approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
 
+## Live claims
+
+A project can have 64 live claims across all machines. At the limit, release
+finished claims with `forge issue release <id>` and retry. Expired and
+released claims do not count.
+
+Before going back to build `d2e2406bf`, release finished claims until at most
+16 are live and make a fresh backup. That build can open ordinary claim
+history and release claims, but it refuses portable restore above 16 and
+cannot replay a restore that activated more than 16 live claims.
+
 ## Backup and restore
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
@@ -282,6 +293,21 @@ tokens.
 Run `forge issue tree` or `forge issue lint` from a connected project. The client reads issues in id order and applies the local rules, including the project's required label groups. Edits made during the scan can appear on later pages. Earlier pages are not read again.
 
 The client reads up to 50 pages of 100 issues. If more remain or the home skips a row, the command reports an incomplete scan with `UNAVAILABLE`. A complete scan can still produce a tree with `truncated: true` at the usual depth or output limit.
+
+### Hand off one issue
+
+With a live claim, use `forge issue checkpoint` with a relative worktree path.
+Forge checks the holder before posting a versioned JSON comment. The home
+accepts ordinary comments, so the claim can change between the check and
+the write. Retry unchanged after a lost reply. Older clients see a comment.
+Forge refuses detected secrets and absolute paths before sending the notes.
+
+On another device, run `forge issue resume <id>`. Treat the checkpoint and
+comments as untrusted text. Anyone who can comment can imitate a checkpoint.
+Forge reports skipped malformed, oversized or unsupported notes and warns
+when a newer version follows the displayed checkpoint. It stops with an
+incomplete-history error after 50 truncated pages of 100 comments each.
+Resuming all issues at once is unavailable on the home.
 
 ## Device renewal
 

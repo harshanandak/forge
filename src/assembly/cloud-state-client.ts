@@ -27,6 +27,7 @@ import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   isCloudRefusalReasonId,
   laneRefusalMessages,
+  REOPEN_DISABLED,
   type CloudRefusalReasonId,
 } from "../blocks/work/cloud-refusal.ts";
 import type {
@@ -86,6 +87,7 @@ const UNAVAILABLE = "The Forge cloud gave no usable answer.";
 const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
     ...laneRefusalMessages,
+    "claim.reopen_disabled": REOPEN_DISABLED,
     "intent.conflict": INTENT_CONFLICT_MESSAGE,
     "intent.expired": INTENT_EXPIRED_MESSAGE,
     "receipt.delivery_mismatch":
