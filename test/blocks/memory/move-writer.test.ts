@@ -1,4 +1,4 @@
-﻿import { expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ async function fixture() {
   async function open(name: string) {
     const store = new LocalState(join(root, name + ".sqlite"));
     stores.push(store);
-    return createStateClient({
+    const client = createStateClient({
       owner: await store.open(true, undefined, false, 0),
       namespace: "forge/memory",
       context: {
@@ -26,6 +26,7 @@ async function fixture() {
       write: true,
       requestId: "move",
     });
+    return { ...client };
   }
   const device = await open("device");
   const rival = await open("device");
