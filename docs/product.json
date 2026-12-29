@@ -1378,6 +1378,12 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.device-list",
+          "cli": "forge serve device list",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.device-mint",
           "cli": "forge serve device mint",
           "mcp": { "exposure": "human-only" }
