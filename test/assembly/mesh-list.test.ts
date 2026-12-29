@@ -1,6 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as io from "../../src/adapters/fs/durable-io.ts";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +18,8 @@ import {
 } from "../../src/adapters/fs/durable-io.ts";
 import {
   readMeshTools,
+  checkToolServer,
+  disableMeshTools,
   writeMeshTools,
   writeMeshNodeConfig,
 } from "../../src/assembly/mesh-config.ts";
@@ -167,11 +178,82 @@ test.if(process.platform === "linux")(
   5000,
 );
 
+const server = { name: "desk", program: process.execPath, args: [] };
+test("sensitive flag values are refused without disclosure", () => {
+  for (const name of [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api-key",
+    "apikey",
+    "access-token",
+  ]) {
+    for (const args of [[`--${name}`, "plum"], [`--${name}=plum`]]) {
+      expect(() => checkToolServer({ ...server, args })).toThrow(
+        /^INPUT_INVALID: Secrets do not belong in tool arguments\.$/,
+      );
+    }
+  }
+  checkToolServer({ ...server, args: ["--color", "plum"] });
+  for (const arg of ["MY_TOKEN=plum", "API_KEY=plum"])
+    expect(() => checkToolServer({ ...server, args: [arg] })).toThrow(
+      /^INPUT_INVALID: Secrets do not belong in tool arguments\.$/,
+    );
+}, 5000);
+
+for (const kind of ["hard link", "folder"])
+  test(`tools refuse a ${kind} and off removes only a file entry`, () => {
+    const fleet = devices();
+    try {
+      const { root } = fleet.device("desk");
+      const file = join(root, "mesh-tools.json");
+      const other = join(root, "other");
+      writeMeshTools(root, server, true);
+      if (kind === "folder") {
+        rmSync(file);
+        mkdirSync(file);
+      } else linkSync(file, other);
+      expect(readMeshTools(root)).toBeUndefined();
+      expect(() => readMeshTools(root, true)).toThrow(/mesh-tools.json/);
+      if (kind === "folder") {
+        expect(() => disableMeshTools(root)).toThrow(/access may still be on/);
+        expect(existsSync(file)).toBe(true);
+      } else {
+        expect(disableMeshTools(root)).toBe("removed");
+        expect(existsSync(other)).toBe(true);
+        rmSync(other);
+        expect(existsSync(file)).toBe(false);
+      }
+    } finally {
+      fleet.remove();
+    }
+  }, 15000);
+
+test("a transient read error cannot restore access after off", () => {
+  const fleet = devices();
+  try {
+    const { root } = fleet.device("desk");
+    writeMeshTools(root, server, true);
+    const read = spyOn(io, "readPrivateText").mockImplementationOnce(() => {
+      throw Object.assign(new Error(), { code: "EACCES" });
+    });
+    try {
+      expect(disableMeshTools(root)).toBe("removed");
+    } finally {
+      read.mockRestore();
+    }
+    expect(readMeshTools(root)).toBeUndefined();
+  } finally {
+    fleet.remove();
+  }
+}, 15000);
+
 test("tool settings record the supplied clock and fail closed on damage", () => {
   const fleet = devices();
   try {
     const { root } = fleet.device("desk");
-    const server = { name: "desk", program: process.execPath, args: [] };
+    expect(disableMeshTools(root)).toBeUndefined();
     writeMeshTools(root, server, true, () => 0);
     expect(readMeshTools(root)).toEqual({
       ...server,
@@ -183,6 +265,8 @@ test("tool settings record the supplied clock and fail closed on damage", () => 
       JSON.stringify({ ...server, enabled: true, since: "invalid" }),
     );
     expect(readMeshTools(root)).toBeUndefined();
+    expect(disableMeshTools(root)).toBe("removed");
+    expect(existsSync(join(root, "mesh-tools.json"))).toBe(false);
   } finally {
     fleet.remove();
   }

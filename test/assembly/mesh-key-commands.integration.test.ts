@@ -6,7 +6,19 @@ import {
   test,
 } from "bun:test";
 import { once } from "node:events";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { powerShellArgs } from "../powershell.ts";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
+import {
+  readMeshTools,
+  writeMeshTools,
+} from "../../src/assembly/mesh-config.ts";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { withMeshLock } from "../../src/assembly/mesh-identity.ts";
@@ -174,6 +186,91 @@ test.if(posix)(
 );
 
 const tools = ["mesh", "tools"];
+test("invalid server names point to the nested command", async () => {
+  expect(
+    await desk.run(...tools, "add", "bad!", "--program", node),
+  ).toMatchObject({
+    error: { message: "Invalid arguments. See forge mesh tools add --help." },
+  });
+});
+test("off distinguishes missing, damaged and irremovable settings", async () => {
+  const file = join(desk.root, "mesh-tools.json");
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: true,
+    result: { enabled: false },
+    warnings: [],
+  });
+  expect(existsSync(file)).toBe(false);
+  await Bun.write(file, "{");
+  for (const args of [add, [...tools, "on"]])
+    expect(await desk.run(...args)).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("mesh-tools.json") as string,
+      },
+    });
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: true,
+    result: { enabled: false },
+    warnings: [{ message: expect.stringMatching(/removed.*add/i) as string }],
+  });
+  expect(existsSync(file)).toBe(false);
+  mkdirSync(file);
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      message: expect.stringMatching(/access may still be on/i) as string,
+    },
+  });
+});
+test.if(process.platform === "linux" || process.platform === "win32")(
+  "off handles an inaccessible enabled file",
+  async () => {
+    const file = join(desk.root, "mesh-tools.json");
+    writeMeshTools(desk.root, { name: "desk", program: node, args: [] }, true);
+    if (posix) {
+      chmodSync(file, 0);
+      expect(readMeshTools(desk.root)).toBeUndefined();
+      expect(await desk.run(...tools, "off")).toMatchObject({
+        ok: true,
+        result: { enabled: false },
+      });
+      expect(existsSync(file)).toBe(false);
+      return;
+    }
+    const child = spawn(
+      "powershell.exe",
+      powerShellArgs(
+        "$f=[IO.File]::Open($env:SETTINGS,'Open','Read','None'); try { if ($f) { [Console]::WriteLine('ready'); [Console]::ReadLine() } } finally { $f.Dispose() }",
+      ),
+      { windowsHide: true, env: { ...process.env, SETTINGS: file } },
+    );
+    const exited = once(child, "exit");
+    try {
+      await Promise.race([once(child.stdout, "data"), exited]);
+      expect(child.exitCode).toBeNull();
+      expect(readMeshTools(desk.root)).toBeUndefined();
+      expect(await desk.run(...tools, "off")).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: expect.stringMatching(/access may still be on/i) as string,
+        },
+      });
+    } finally {
+      child.stdin.end("\n");
+      await exited;
+    }
+    expect(readMeshTools(desk.root)?.enabled).toBe(true);
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      ok: true,
+      result: { enabled: false },
+    });
+    expect(readMeshTools(desk.root)?.enabled).toBe(false);
+  },
+);
 const add = [
   ...tools,
   "add",

@@ -3,15 +3,9 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "enabled": {
-      "type": "boolean"
-    },
-    "name": {
-      "type": "string"
-    },
-    "since": {
-      "type": "string"
-    }
+    "enabled": { "type": "boolean" },
+    "name": { "type": "string" },
+    "since": { "type": "string" }
   },
   "required": ["enabled"]
 }

@@ -23,6 +23,7 @@ import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
   checkToolServer,
+  disableMeshTools,
   readMeshTools,
   writeMeshTools,
   readLiveMeshNodeConfig,
@@ -85,7 +86,7 @@ const handler =
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse(
         "INPUT_INVALID",
-        `Invalid arguments. See forge ${op.replace(".", " ")} --help.`,
+        `Invalid arguments. See forge ${(target.declaration.cli ?? op).replaceAll(".", " ")} --help.`,
       );
     const warnings: Warning[] = [];
     const args = input as Record<string, unknown>;
@@ -117,16 +118,20 @@ function toolsStatus(server: ReturnType<typeof readMeshTools>) {
   const { enabled, name, since } = server;
   return { enabled, name, since };
 }
-const changeTools: Run = async (args, { request, paths }) => {
+const changeTools: Run = async (args, { request, paths, warnings }) => {
   const { deviceRoot } = paths;
   if (request.op === "mesh.tools-off")
     return withMeshLock(deviceRoot, () => {
-      const current = readMeshTools(deviceRoot);
-      return toolsStatus(
-        current?.enabled ? writeMeshTools(deviceRoot, current, false) : current,
-      );
+      const current = disableMeshTools(deviceRoot);
+      if (current !== "removed") return toolsStatus(current);
+      warnings.push({
+        code: "TOOLS_REMOVED",
+        message:
+          "Unreadable settings removed. Add the server again with forge mesh tools add.",
+      });
+      return { enabled: false };
     });
-  const before = readMeshTools(deviceRoot);
+  const before = readMeshTools(deviceRoot, true);
   const add = request.op === "mesh.tools-add";
   if (add && before && args.replace !== true)
     refuse(
@@ -156,7 +161,7 @@ const changeTools: Run = async (args, { request, paths }) => {
       "Only a person in a terminal can add or enable a tool server.",
     );
   return withMeshLock(deviceRoot, () => {
-    if (!isDeepStrictEqual(before, readMeshTools(deviceRoot)))
+    if (!isDeepStrictEqual(before, readMeshTools(deviceRoot, true)))
       refuse(
         "INPUT_CONFLICT",
         "Tool settings changed while you were confirming. Run it again.",

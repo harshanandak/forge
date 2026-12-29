@@ -4,12 +4,16 @@ import {
   errorCode,
   inspect as pathInfo,
   readPrivateText,
+  removeDurable,
   sameFile,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
-import { secretShape } from "../blocks/agent-config/secrets.ts";
+import {
+  isCredentialName,
+  secretShape,
+} from "../blocks/agent-config/secrets.ts";
 import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
@@ -213,13 +217,24 @@ function validServer(server: Server) {
     Buffer.byteLength(JSON.stringify(server)) <= 32768
   );
 }
+function sensitiveArgs(args: string[]) {
+  return args.some((arg, i) => {
+    const equal = arg.indexOf("=");
+    return (
+      secretShape(arg) ||
+      (equal >= 0
+        ? isCredentialName(arg.slice(0, equal))
+        : arg.startsWith("-") && i + 1 < args.length && isCredentialName(arg))
+    );
+  });
+}
 export function checkToolServer(server: Server): void {
   if (!validServer(server))
     refuse(
       "INPUT_INVALID",
       "Use an absolute program path and at most 32 KiB of server settings.",
     );
-  if (server.args.some((arg) => secretShape(arg)))
+  if (sensitiveArgs(server.args))
     refuse("INPUT_INVALID", "Secrets do not belong in tool arguments.");
   try {
     if (pathInfo(server.program)?.isFile()) return;
@@ -228,30 +243,53 @@ export function checkToolServer(server: Server): void {
   }
   refuse("INPUT_INVALID", "Choose an existing ordinary file as the program.");
 }
-export function readMeshTools(deviceRoot: string): Tools | undefined {
+export function readMeshTools(root: string, strict = false): Tools | undefined {
   try {
-    const path = join(deviceRoot, toolsFile);
+    const path = join(root, toolsFile);
     const held = inspect(path);
     if (!held) return;
-    checkDeviceDirectory(deviceRoot);
+    checkDeviceDirectory(root);
     if (process.platform === "win32") windowsGuard(true).file(path);
     const value = parseJsonWithUniqueNames(
-      readPrivateText(deviceRoot, path, limit, held, undefined, true, false),
+      readPrivateText(root, path, limit, held, undefined, true, false),
     ) as Tools;
     const { name, program, args, enabled, since } = value;
     if (
       Object.keys(value).length === 5 &&
       validServer({ name, program, args }) &&
-      !args.some((arg) => secretShape(arg)) &&
+      !sensitiveArgs(args) &&
       typeof enabled === "boolean" &&
       typeof since === "string" &&
       new Date(since).toISOString() === since
     )
       return value;
+    invalidMeshConfig();
   } catch {
-    return undefined;
+    if (!strict) return;
+    refuse(
+      "UNAVAILABLE",
+      "Cannot read mesh-tools.json. Repair it or run forge mesh tools off to remove it.",
+    );
   }
-  return undefined;
+}
+export function disableMeshTools(
+  deviceRoot: string,
+): Tools | "removed" | undefined {
+  try {
+    const current = readMeshTools(deviceRoot);
+    if (current?.enabled) return writeMeshTools(deviceRoot, current, false);
+    if (current) return current;
+    const path = join(deviceRoot, toolsFile);
+    if (!pathInfo(path)) return;
+    checkDeviceDirectory(deviceRoot);
+    removeDurable(path);
+    return "removed";
+  } catch {
+    refuse(
+      "UNAVAILABLE",
+      "Tool access may still be on. Close programs using mesh-tools.json, check permissions and retry forge mesh tools off.",
+    );
+  }
 }
 export function writeMeshTools(
   deviceRoot: string,
@@ -260,13 +298,8 @@ export function writeMeshTools(
   now: () => number = Date.now,
 ): Tools {
   const { name, program, args } = server;
-  const value = {
-    name,
-    program,
-    args,
-    enabled,
-    since: new Date(now()).toISOString(),
-  };
+  const since = new Date(now()).toISOString();
+  const value = { name, program, args, enabled, since };
   writeSettings(deviceRoot, toolsFile, value);
   return value;
 }

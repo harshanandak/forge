@@ -19,12 +19,11 @@ argument, in order. Use `--arg=--json` for an option Forge would otherwise
 read as its own. Keep secrets out of arguments. Built-in guard rules know
 only desktop-commander tools.
 
-One device can save one server. Add `--replace` to change it. Both adding
-and replacing leave tools off. Run `forge mesh tools on` to confirm the
-program and arguments. Adding and enabling require a person in a terminal
-outside an agent session. Any agent can run `forge mesh tools off` without
-confirmation. Check `forge mesh key` for the server name, whether tools
-are on and when that setting took effect.
+Each device saves one server. Adding or replacing it with `--replace` leaves
+tools off. Add and `forge mesh tools on` require personal confirmation in a
+terminal outside an agent session. Check status with `forge mesh key`.
+Any agent can run `forge mesh tools off`. If settings are unreadable, off
+removes them. Add the server again before enabling it.
 
 **These commands only save settings for now.** Forge starts no program and
 sends no tool requests. Once remote use is available, enabling tools gives
