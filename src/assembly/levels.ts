@@ -325,6 +325,11 @@ export function openLevels(options: {
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
   readonly captureRules?: (owner: StateOwner | undefined, id: string) => void;
+  readonly registrationStatus?: (
+    owner: StateOwner | undefined,
+    id: string,
+    known: boolean,
+  ) => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
@@ -491,12 +496,19 @@ export function openLevels(options: {
       recorded !== manifest.id
     )
       throw projectIdConflict(recorded, manifest.id);
+    if (options.write && owner) id ??= mint(owner);
+    if (!id) return undefined;
+    if (options.registrationStatus && (options.write || options.captureRules)) {
+      const device = await deviceOwner();
+      const known = registered(
+        device?.get(REGISTRY_NAMESPACE, REGISTRY_PREFIX + id)?.value,
+      );
+      options.registrationStatus(owner, id, !!known);
+    }
     if (options.write && owner) {
-      id ??= mint(owner);
       await register(id, name);
       if (manifest && !recorded) recordProjectId(owner, manifest.id);
     }
-    if (!id) return undefined;
     options.captureRules?.(owner, id);
     options.onStorePath?.(
       `project/${id}`,

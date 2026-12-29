@@ -34,6 +34,7 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { publishMemoryRecord } from "./memory-record.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
@@ -385,7 +386,7 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
 
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
-function memoryUpgrade(root: string) {
+function memoryUpgrade(root: string, registration: { known: boolean }) {
   const paths = [join(root, "memory-rules-device"), ""];
   const cached = new Map<string, Record<string, unknown> | null>();
   function capture(
@@ -399,7 +400,9 @@ function memoryUpgrade(root: string) {
     if (!write || !owner || existsSync(file) || existsSync(file + ".strict"))
       return;
     const rules: Record<string, string> = {};
-    for (const { key, value } of owner.list("forge/memory", "note/")) {
+    for (const { key, value } of local && !registration.known
+      ? []
+      : owner.list("forge/memory", "note/")) {
       const v = value as Record<string, string> & { tags?: string[] };
       if (
         !v?.tags?.includes("rule") ||
@@ -411,13 +414,13 @@ function memoryUpgrade(root: string) {
       const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
       if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
     }
-    writePrivateTextAtomic(file, JSON.stringify(rules), undefined, "exclusive");
+    publishMemoryRecord(file, JSON.stringify(rules));
   }
   function legacy(local: boolean, key: string, stamp: string) {
     const file = paths[Number(local)]!;
     if (existsSync(file + ".strict")) return false;
     if (!cached.has(file)) {
-      if (!existsSync(file)) return true;
+      if (!existsSync(file)) return !local || registration.known;
       try {
         const rules = record(JSON.parse(readFileSync(file, "utf8")));
         cached.set(
@@ -5145,7 +5148,8 @@ async function assemble(
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
             const traceSessions: { finish(): void }[] = [];
-            const upgrade = memoryUpgrade(deviceRoot);
+            const registration = { known: false };
+            const upgrade = memoryUpgrade(deviceRoot, registration);
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
@@ -5383,6 +5387,11 @@ async function assemble(
                     ...retryInput,
                     onCommitted: () => {
                       call.didCommit = true;
+                    },
+                    registrationStatus: (owner, id, known) => {
+                      registration.known = known;
+                      if (!known && write)
+                        upgrade.capture(true, owner, true, id);
                     },
                     ...(namespace === "forge/memory" && {
                       captureRules: (owner, id) =>
