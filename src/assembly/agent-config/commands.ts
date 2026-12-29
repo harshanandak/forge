@@ -1068,8 +1068,8 @@ async function completeSync(
       result,
       warnings: [
         {
-          code: "UPSTREAM_RECORD_FAILED",
-          message: `Setup ${operation} succeeded, but Forge could not save the accepted upstream commit ${commit} locally. Run forge setup ${operation} again to update the record.`,
+          code: "UNAVAILABLE",
+          message: `Setup ${operation} succeeded, but Forge could not save the accepted upstream commit ${commit} locally. Run ${operation === "push" ? "forge setup push --message retry" : "forge setup pull"} again to update the record.`,
         },
       ],
     };
@@ -1239,7 +1239,7 @@ async function push(
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message: committed
-        ? "git push failed after the local commit was created; run `forge setup push` again to upload it."
+        ? "git push failed after the local commit was created; run `forge setup push --message retry` again to upload it."
         : "git push failed.",
       observed: { commit, committed, pushed: false },
       retry: "never",

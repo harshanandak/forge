@@ -465,7 +465,10 @@ function upstreamRoot(root: string): string {
   try {
     return realpath(root);
   } catch {
-    return root;
+    refuse(
+      "UNAVAILABLE",
+      "Cannot resolve the configuration root to check the accepted upstream commit.",
+    );
   }
 }
 

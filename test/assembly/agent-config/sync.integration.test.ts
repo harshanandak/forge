@@ -1271,9 +1271,11 @@ for (const operation of ["push", "pull"] as const) {
           : { before: w.seedSha, after: commit, changed: true },
       warnings: [
         {
-          code: "UPSTREAM_RECORD_FAILED",
+          code: "UNAVAILABLE",
           message: expect.stringContaining(
-            `Run forge setup ${operation} again`,
+            operation === "push"
+              ? "Run forge setup push --message retry again"
+              : "Run forge setup pull again",
           ) as string,
         },
       ],
