@@ -10,7 +10,7 @@ directly, with no cloud. The commands work in any folder.
 the name, role, public key and a `trustCommand` for your other devices. Later,
 `forge mesh key` shows them again. The role is `worker` unless you give one.
 
-For renewable access, run the returned `mintCommand` on the home after adjusting the data directory, project, device and session. It passes the public coordinate (`publicKey`) to `forge serve device mint --public-key`. Connect with the issued token and `--expires-at` set to its ISO expiry.
+For renewable access, run the returned `mintCommand` on the home after adjusting the data directory, project, device and session. It passes the public coordinate (`publicKey`) to `forge serve device mint --public-key`. Connect with the issued token and `--expires-at` set to its ISO expiry. Once renewal is due, any writing command renews access. Reads, checks and dry runs only warn.
 
 ## Listen
 

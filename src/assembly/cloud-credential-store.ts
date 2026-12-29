@@ -1,7 +1,4 @@
-import {
-  privateRoot,
-  privateLocation,
-} from "../adapters/fs/private-location.ts";
+import { privateLocation } from "../adapters/fs/private-location.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import { createProcessPort } from "../adapters/process/index.ts";
 import type { Unavailable } from "../generated/types.ts";
@@ -66,7 +63,6 @@ export function cloudCredentialStore(
       files: createDeviceFiles(privateLocation(input.env, input.home)!),
     });
   return credentialStore(files, {
-    renewal: { root: privateRoot(privateLocation(input.env, input.home)!) },
     ...options,
     handles: isUnavailable(handles) ? handles : serialized(handles),
   });

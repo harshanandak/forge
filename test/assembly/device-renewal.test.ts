@@ -117,7 +117,7 @@ async function fixture(
       value: { id: initial.id, expiresAt: state.time + 7 * DAY },
     });
   };
-  const store = () =>
+  const store = (mayWrite = true) =>
     credentialStore(files, {
       ...(secrets
         ? {
@@ -137,6 +137,7 @@ async function fixture(
         : {}),
       renewal: {
         root: s.deviceRoot,
+        mayWrite,
         key: () => pair.privateKey,
         fetch,
         warn: (message) => warnings.push(message),
@@ -160,6 +161,10 @@ async function fixture(
 test("the profile stages a secret at half life and sends only a signed digest", async () => {
   const f = await fixture();
   try {
+    const before = f.saved();
+    await resolveCredential(f.store(false), f.initial, f.state.time);
+    expect(f.warnings[0]).toContain("forge issue create");
+    expect(f.saved()).toEqual(before);
     f.state.time--;
     expect((await f.resolve()).token).toBe(f.initial.token);
     expect(f.state.requests).toEqual([]);

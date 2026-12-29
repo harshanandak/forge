@@ -182,6 +182,7 @@ export interface CredentialStoreOptions {
   readonly wait?: (ms: number) => Promise<void>;
   readonly attempts?: number;
   readonly renewal?: {
+    mayWrite?: boolean;
     root: string;
     fetch?: CloudFetch;
     key?: () => crypto.KeyObject;
@@ -1011,6 +1012,10 @@ export function credentialStore(
           return r;
       };
       if (!due(load())) return;
+      if (!opts.mayWrite)
+        return void warn(
+          "Device access expires soon. Run a writing command such as forge issue create to renew it.",
+        );
       let held, accepted: DeviceCredential | undefined;
       try {
         held = files.lock();

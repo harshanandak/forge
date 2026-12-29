@@ -494,6 +494,7 @@ export async function selectCloud(
         operation.declaration.output,
         memory ? memory.answer(value) : value,
       );
+    const flags = request.input as { check?: boolean; dryRun?: boolean };
     const credentials = cloudCredentialStore(
       openCloudFiles(location, security, {}),
       {
@@ -507,9 +508,14 @@ export async function selectCloud(
       {
         renewal: {
           root: deps.deviceRoot,
+          mayWrite:
+            !request.dryRun &&
+            !flags?.check &&
+            !flags?.dryRun &&
+            operation.declaration.effects.some((e) => e.endsWith(":write")),
           ...(fetch ? { fetch } : {}),
           warn: (message) =>
-            cacheWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message }),
+            orderWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message }),
         },
       },
     );
@@ -558,10 +564,8 @@ export async function selectCloud(
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
       if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
-        const cached = { ...credentials };
-        delete cached.renew;
         await resolveCredential(
-          cached,
+          credentials,
           { origin, identity, project },
           clockNow(),
         );
