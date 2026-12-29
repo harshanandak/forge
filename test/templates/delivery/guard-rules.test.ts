@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { powerShellArgs } from "../../powershell.ts";
 import { commandRule, pathRule } from "#guard-rules";
 
 test("command and path guards agree on credential files", () => {
@@ -7,3 +8,55 @@ test("command and path guards agree on credential files", () => {
   expect(pathRule("readme.txt")).toBeUndefined();
   expect(commandRule("cat readme.txt")).toBeUndefined();
 }, 5000);
+
+for (const [rule, commands] of Object.entries({
+  "secret-file": [
+    "type .env",
+    "Get-Content -Path .\\.env",
+    'gc -LiteralPath "C:\\my files\\credentials.json"',
+    "Select-String -Pattern token -Path .env.local",
+    "more < .\\.env",
+    ["powershell", ...powerShellArgs("'Get-Content .env'")].join(" "),
+    'pwsh -c "gc .env"',
+    "cmd.exe /C type .\\.env",
+    "cmd /k more .env",
+  ],
+  "rm-root": [
+    "Remove-Item -Recurse C:\\",
+    'Remove-Item -LiteralPath "C:\\" -Recurse',
+    "ri -r ~",
+    "rd /s /q C:\\",
+    'rmdir /S "%USERPROFILE%\\"',
+    "del /s C:\\*",
+    "erase /s %USERPROFILE%\\*",
+    "Remove-Item -rec -Path $env:USERPROFILE\\*",
+    "ri -Recurse '$HOME/'",
+    ["pwsh", ...powerShellArgs('"ri -r $HOME"')].join(" "),
+    "powershell -c Remove-Item -Recurse C:\\",
+    'cmd /c rd /s /q "D:\\"',
+    "cmd /k pwsh -c cmd /c rd /s C:/",
+  ],
+  allow: [
+    "type README.md",
+    "Remove-Item -Recurse .\\dist",
+    "rd /s /q build",
+    "del *.log",
+    "Get-Content package.json",
+    "npm run type",
+    "echo type .env",
+    "Remove-Item C:\\",
+    "ri -r $env:USERPROFILE\\build",
+    "cmd /c echo type .env",
+    "cmd /k pwsh -c cmd /c pwsh -c type .env",
+  ],
+})) {
+  for (const command of commands) {
+    test(
+      command,
+      () => {
+        expect(rule === "allow" ? undefined : rule).toBe(commandRule(command));
+      },
+      5000,
+    );
+  }
+}
