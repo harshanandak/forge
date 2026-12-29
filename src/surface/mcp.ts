@@ -123,6 +123,84 @@ function publishing<T>(
   }
 }
 
+function shareParts(
+  root: SchemaObject,
+  reserved: ReadonlyMap<string, unknown>,
+): SchemaObject {
+  const defs: Record<string, unknown> = { ...(root.$defs as SchemaObject) };
+  let index = 0;
+  let result = root;
+  for (;;) {
+    const groups = new Map<string, Record<string, unknown>[]>();
+    const active = new Set<string>();
+    const done = new Set<string>();
+    let unsafe = false;
+    const visit = (part: unknown, depth = 0): void => {
+      if (!isObject(part)) return;
+      if (depth > 32) {
+        unsafe = true;
+        return;
+      }
+      if (typeof part.$ref === "string") {
+        const name = part.$ref.slice("#/$defs/".length);
+        if (!part.$ref.startsWith("#/$defs/") || active.has(name))
+          unsafe = true;
+        else if (!done.has(name)) {
+          active.add(name);
+          visit(defs[name], depth + 1);
+          active.delete(name);
+          done.add(name);
+        }
+      }
+      const next = (child: unknown) => visit(child, depth + 1);
+      for (const [key, value] of Object.entries(part)) {
+        if (DIRECT_SUBSCHEMAS.has(key)) next(value);
+        else if (COMPOSITIONS.has(key) && Array.isArray(value))
+          value.forEach(next);
+        else if (key !== "$defs" && MAPS.has(key) && isObject(value))
+          Object.values(value).forEach(next);
+      }
+      if (!depth || (part.$ref && Object.keys(part).length === 1)) return;
+      const key = JSON.stringify(part, (_, value: unknown) =>
+        isObject(value)
+          ? Object.fromEntries(
+              Object.keys(value)
+                .sort()
+                .map((k) => [k, value[k]]),
+            )
+          : value,
+      );
+      const entries = groups.get(key);
+      if (entries) entries.push(part);
+      else groups.set(key, [part]);
+    };
+    visit(result);
+    if (unsafe) return result;
+    while (reserved.has(index.toString(36))) index++;
+    const name = (index++).toString(36);
+    const ref = { $ref: `#/$defs/${name}` };
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    const cost = bytes(JSON.stringify(ref));
+    const overhead = bytes(
+      result.$defs ? `,"${name}":` : `,"$defs":{"${name}":}`,
+    );
+    const best = [...groups]
+      .filter(([, parts]) => parts.length > 1)
+      .map(([key, parts]) => ({ key, parts, size: bytes(key) }))
+      .filter(
+        ({ size, parts }) => (size - cost) * parts.length > size + overhead,
+      )
+      .sort((a, b) => b.size - a.size || (a.key < b.key ? -1 : 1))[0];
+    if (!best) return result;
+    defs[name] = { ...best.parts[0] };
+    for (const part of best.parts) {
+      for (const key of Object.keys(part)) delete part[key];
+      Object.assign(part, ref);
+    }
+    result = { ...root, $defs: defs };
+  }
+}
+
 function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
   const single = new Set<string>();
   const seen = new Set<string>();
@@ -173,13 +251,13 @@ function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
     );
   };
   const original = trim(schema) as SchemaObject;
-  if (single.size === 0) return original;
+  if (single.size === 0) return shareParts(original, definitions);
   inlining = true;
   const compact = trim(schema) as SchemaObject;
   if (tooDeep) return original;
-  if (single.size !== definitions.size) return compact;
+  if (single.size !== definitions.size) return shareParts(compact, definitions);
   const { $defs, ...root } = compact;
-  return root;
+  return shareParts(root, definitions);
 }
 
 function project(
@@ -256,7 +334,7 @@ function enveloped(candidate: McpCandidate): McpCandidate {
   };
 }
 
-function publishable(candidate: McpCandidate): McpCandidate {
+export function publishable(candidate: McpCandidate): McpCandidate {
   return enveloped(published(candidate));
 }
 

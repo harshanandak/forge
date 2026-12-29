@@ -373,6 +373,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for human only renames coverage.",
   "test/surface/memory-times.integration.test.ts":
     "Launches selected Node for memory times coverage.",
+  "test/surface/mcp-schema-sharing.test.ts":
+    "Configures a check block whose sample command is Node.",
   "test/surface/move-approval.integration.test.ts":
     "Launches selected Node for move approval coverage.",
   "test/templates/delivery/command-guard.integration.test.ts":

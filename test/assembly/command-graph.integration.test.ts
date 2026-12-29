@@ -556,7 +556,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "report_create",
   "skills_sync",
 ];
-const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_899;
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 143_970;
 
 test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
   const { root, env } = project();
@@ -661,7 +661,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   try {
     const defaultListing = await mcpTools(root, env);
     expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "1c5fb469cf75b2c58345ea4c9441d38e62cd00849a94748ec7fa0da98c9b5385",
+      "8cc2800c08350ac4d58be14dbde2a4df12f5200550613b4de63451a205ef5279",
     );
 
     const listed = (json: string) =>
