@@ -6938,6 +6938,23 @@ const cleanup = {
             "INPUT_CONFLICT",
             "Resolve conflicts and submodules before setting work aside",
           );
+        const tracked = entries.replaceAll(/(?:^|\0)[^\t]*\t/g, "\0").slice(1);
+        const args = ["check-attr", "-z", "--stdin", "working-tree-encoding"];
+        const cells = (
+          await git([...args, "filter", "ident"], undefined, tracked)
+        ).split("\0");
+        const bad = cells.find(
+          (f, i) =>
+            !(i % 3) &&
+            f &&
+            !changed.has(f) &&
+            !/^(unset|unspecified)$/.test(cells[i + 2] ?? ""),
+        );
+        if (bad)
+          refuse(
+            "INPUT_CONFLICT",
+            `Save lane work with converted file ${bad} by hand`,
+          );
         const temp = files.temporaryIndex?.();
         if (!temp) return refuse("UNAVAILABLE", "Temporary index unavailable");
         try {

@@ -1013,6 +1013,59 @@ test("set aside restores changed bytes without checkout conversions", async () =
   }
 }, 30000);
 
+test.each([
+  [
+    "encoded.txt",
+    "working-tree-encoding=UTF-16LE",
+    Buffer.from("hello\n", "utf16le"),
+  ],
+  ["filtered.txt", "filter=laneproof", Buffer.from("spaces   \n")],
+  ["ident.txt", "ident", Buffer.from("$Id$\n")],
+])(
+  "an unchanged %s refuses set aside and leaves the lane untouched",
+  async (name, attr, bytes) => {
+    const { id, lane } = await closeFixture();
+    const dir = String(lane.worktree);
+    git(["config", "filter.laneproof.smudge", "git stripspace"]);
+    try {
+      writeFileSync(join(dir, ".gitattributes"), `${name} ${attr}\n`);
+      writeFileSync(join(dir, name), bytes);
+      git(["add", "--", ".gitattributes", name], dir);
+      git(["commit", "-m", "Track converted file"], dir);
+      const saved = readFileSync(join(dir, name));
+      writeFileSync(join(dir, "draft"), "keep me");
+      const result = close(id, asideInput);
+      expect(result.ok, JSON.stringify(result)).toBe(false);
+      expect(result.error?.code).toBe("INPUT_CONFLICT");
+      expect(result.error?.message).toContain(name);
+      expect(result.error?.message).toContain("by hand");
+      expect(git(["for-each-ref", "refs/forge/set-aside/" + id])).toBe("");
+      expect(existsSync(dir)).toBe(true);
+      expect(readFileSync(join(dir, "draft"), "utf8")).toBe("keep me");
+      expect(readFileSync(join(dir, name))).toEqual(saved);
+      expect((await call("issue.show", { id })).result.status).toBe("open");
+    } finally {
+      git(["config", "--unset", "filter.laneproof.smudge"]);
+    }
+  },
+  30000,
+);
+
+test("set aside still works with unchanged text and eol attributes", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  writeFileSync(join(dir, ".gitattributes"), "* text=auto eol=lf\n");
+  writeFileSync(join(dir, "plain.txt"), "one\ntwo\n");
+  git(["add", "--", ".gitattributes", "plain.txt"], dir);
+  git(["commit", "-m", "Track line ending attributes"], dir);
+  writeFileSync(join(dir, "draft"), "saved");
+  const result = close(id, asideInput);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const ref = String(result.result.setAside);
+  expect(git(["show", ref + ":draft"])).toBe("saved");
+  expect(existsSync(dir)).toBe(false);
+}, 30000);
+
 test("external checkout attributes refuse set aside before removal", async () => {
   const { id, lane } = await closeFixture();
   const dir = String(lane.worktree);
