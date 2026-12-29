@@ -34,6 +34,7 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
@@ -387,7 +388,24 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
 
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
-function memoryUpgrade(root: string, registration: { known: boolean }) {
+export function memoryUpgrade(
+  root: string,
+  registration: { known: boolean },
+): {
+  capture: (
+    local: boolean,
+    owner: import("../core/state/index.ts").StateOwner | undefined,
+    write: boolean,
+    id?: string,
+  ) => void;
+  legacy: (
+    local: boolean,
+    key: string,
+    stamp: string,
+  ) => boolean | "baseline" | "damaged";
+  seal: (local: boolean, kept: Record<string, string>) => void;
+  remember: (key: string, stamp: string) => void;
+} {
   const confirmed = (stamp: string) => digest("owner-confirmed:" + stamp);
   const paths = [join(root, "memory-rules-device"), ""];
   const cached = new Map<string, Record<string, unknown> | null>();
@@ -450,25 +468,51 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
     }
     return cached.get(file);
   }
-  function remember(key: string, stamp: string) {
-    const file = paths[1]!;
-    cached.delete(file);
-    const rules = { ...readRules(file), [key]: confirmed(stamp) };
-    writePrivateTextAtomic(file, JSON.stringify(rules));
-    cached.set(file, rules);
+  function writeRules(
+    file: string,
+    entries: Record<string, string>,
+    held = "",
+  ) {
+    const stop = Date.now() + 2000;
+    let lock: ReturnType<typeof lockDirectory> | undefined;
+    while (!lock)
+      try {
+        lock = lockDirectory(file + ".lock");
+      } catch (e) {
+        if (!(e instanceof ForgeFailure) || e.error.code !== "INPUT_CONFLICT")
+          throw e;
+        if (Date.now() < stop)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        else if (held)
+          refuse("INPUT_CONFLICT", held, { retry: "reconcile_first" });
+        else throw e;
+      }
+    try {
+      cached.delete(file);
+      const rules = { ...readRules(file), ...entries };
+      writePrivateTextAtomic(file, JSON.stringify(rules));
+      cached.set(file, rules);
+    } finally {
+      lock.release();
+    }
   }
+  const remember = (key: string, stamp: string) =>
+    writeRules(
+      paths[1]!,
+      { [key]: confirmed(stamp) },
+      "The note was saved, but the rule list is locked; the rule waits for confirmation. Retry.",
+    );
   function seal(local: boolean, kept: Record<string, string>) {
+    const file = paths[Number(local)]!;
     if (local)
-      writePrivateTextAtomic(
-        paths[1]!,
-        JSON.stringify(
-          Object.fromEntries(
-            Object.entries(kept).map(([key, stamp]) => [key, confirmed(stamp)]),
-          ),
+      writeRules(
+        file,
+        Object.fromEntries(
+          Object.entries(kept).map(([k, s]) => [k, confirmed(s)]),
         ),
       );
-    const file = paths[Number(local)]! + ".strict";
-    if (!existsSync(file)) writePrivateTextIfAbsent(file, "");
+    if (!existsSync(file + ".strict"))
+      writePrivateTextIfAbsent(file + ".strict", "");
   }
   return { capture, legacy, seal, remember };
 }
