@@ -176,7 +176,9 @@ test("startup notes reread edits and tombstones, and general scope never duplica
     { expectRevision: 1 },
   );
   expect((await read()).text.text).not.toContain("live after");
-  expect((await read()).text.text).toContain("1 unconfirmed");
+  expect((await read()).text.text).toContain(
+    "1 rules await owner confirmation",
+  );
   state.put(
     "note/000000001",
     { ...value, deleted: true },
@@ -360,7 +362,7 @@ test("an owner confirms an unstamped rule once and scope and text stay on one li
         text: { text: string };
       }
     ).text.text;
-  expect(await read()).toContain("1 unconfirmed");
+  expect(await read()).toContain("1 rules await owner confirmation");
   expect(await read()).not.toContain("forged");
   await entry["memory.accept"]!({
     services,

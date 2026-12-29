@@ -69,6 +69,11 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels & {
+    legacy?: (
+      local: boolean,
+      key: string,
+      stamp: string,
+    ) => boolean | "damaged";
     memoryProblem?: (note: unknown) => string | undefined;
     confirmRule?: (ask: string) => Promise<boolean>;
   };
@@ -1939,8 +1944,9 @@ module.exports = {
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
-    let unstamped = 0;
-    let firstRule = "";
+    let unstamped = 0,
+      damaged = false;
+
     const rules: {
       scope: string;
       text: string;
@@ -1994,8 +2000,13 @@ module.exports = {
             continue;
           if (!confirmedRule(note.value)) {
             unstamped++;
-            firstRule ||= note.id;
-            continue;
+            const status = services.levels.legacy?.(
+              source.level === "project",
+              note.record.key,
+              ruleStamp(note.value),
+            );
+            if (status === "damaged") damaged = true;
+            if (status !== true) continue;
           }
           rules.push({
             scope: noteScope,
@@ -2083,10 +2094,9 @@ module.exports = {
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
     if (unstamped)
       lines.push(
-        unstamped +
-          " unconfirmed rules omitted. Owner: forge memory show " +
-          firstRule +
-          " then forge memory accept --input with items containing the shown id, revision and text.",
+        (damaged ? "Damaged memory-rules record. " : "") +
+          unstamped +
+          " rules await owner confirmation. Review active rules with forge memory list.",
       );
     const packet = fence([...lines, text].join("\n"), "memory:rules");
     let utf8Bytes = 0;
