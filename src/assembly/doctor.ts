@@ -13,7 +13,15 @@ import { redactDoctorReport } from "./doctor-redactor.ts";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
-import type { ResultEnvelope } from "../generated/types.ts";
+import { lstatSync, readdirSync } from "node:fs";
+import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
+import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
+import {
+  LocalState,
+  openPrivateDeviceRoot,
+  StateUnavailable,
+} from "./state.ts";
+import type { ForgeError, ResultEnvelope } from "../generated/types.ts";
 
 const unfinished = "not finished",
   unavailable = "not available on this system";
@@ -21,13 +29,147 @@ type Reading = {
   status: "pass" | "failed" | typeof unfinished | typeof unavailable;
   detail?: string;
 };
-export function outcome(checks: Record<string, Reading>): ResultEnvelope {
+const uninitialized: Reading = {
+  status: unavailable,
+  detail: "uninitialized, writes untested",
+};
+const uncertain: Reading = {
+  status: unfinished,
+  detail:
+    "Could not verify device storage. Check access and retry when the store is idle.",
+};
+const unsafe: Reading = {
+  status: "failed",
+  detail:
+    "Use a private local device folder outside Git work trees, accessible only to your account.",
+};
+
+function inspectRoot(device: string, absent: boolean): Reading {
+  try {
+    const held = openPrivateDeviceRoot(device);
+    try {
+      if (!absent && process.geteuid) {
+        const file = lstatSync(join(held.root, "records.sqlite"), {
+          throwIfNoEntry: false,
+        });
+        if (
+          file &&
+          (!file.isFile() ||
+            file.uid !== process.geteuid() ||
+            (file.mode & 0o077) !== 0)
+        )
+          return unsafe;
+      }
+      return absent && readdirSync(held.root).length === 0
+        ? uninitialized
+        : uncertain;
+    } finally {
+      held.close();
+    }
+  } catch (error) {
+    if (absent && error instanceof MissingDeviceRoot) return uninitialized;
+    if (error instanceof NonPrivateDeviceFolder) return unsafe;
+    return uncertain;
+  }
+}
+
+async function storageReading(
+  device: string,
+  signal: AbortSignal | undefined,
+  remaining: () => number,
+): Promise<Reading> {
+  const state = LocalState.deviceRecords(device, true);
+  try {
+    const timeout = Math.min(1000, Math.floor(remaining()));
+    if (signal?.aborted || timeout <= 0) return uncertain;
+    const owner = await state.open(false, signal, true, timeout);
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    if (owner) return { status: "pass" };
+    return inspectRoot(device, true);
+  } catch (error) {
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    if (error instanceof StateUnavailable) {
+      const { reason, remedy } = error.unavailable;
+      if (
+        reason.startsWith(
+          "Device record store refused an unsafe Windows ancestor: ",
+        )
+      )
+        return {
+          status: reason.includes("cannot verify") ? unfinished : "failed",
+          detail: reason + ". " + remedy,
+        };
+    }
+    return inspectRoot(device, false);
+  } finally {
+    await state.close();
+  }
+}
+
+async function checkStorage(
+  device: string,
+  signal: AbortSignal | undefined,
+  remaining: () => number,
+): Promise<Reading> {
+  try {
+    const reading = await storageReading(device, signal, remaining);
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    if (reading.status === unfinished && process.geteuid) {
+      const root = lstatSync(device, { throwIfNoEntry: false });
+      if (
+        root &&
+        (!root.isDirectory() ||
+          root.uid !== process.geteuid() ||
+          (root.mode & 0o077) !== 0)
+      )
+        return unsafe;
+    }
+    return reading;
+  } catch {
+    return uncertain;
+  }
+}
+
+function configDetail(problem: string) {
+  const location =
+    /^\.forge\/config\.yaml: config is not valid strict YAML: [^\r\n]*? at line (\d+), column (\d+)\b/.exec(
+      problem,
+    );
+  return (
+    ".forge/config.yaml" +
+    (location ? `, line ${location[1]}, column ${location[2]}` : "")
+  );
+}
+
+export function outcome(
+  checks: Record<string, Reading>,
+  config?: ForgeError,
+): ResultEnvelope {
   const result = {
     checks,
     otherMcpServers: "Other MCP servers were not checked.",
   };
   const values = Object.values(checks).map((c) => c.status);
-  const base = { op: "doctor.run", warnings: [], result };
+  const skipped = Object.keys(checks).filter(
+    (name) => !name.includes("/") && checks[name]!.status === unavailable,
+  );
+  const warnings = skipped.length
+    ? [
+        {
+          code: "UNAVAILABLE",
+          message: `Skipped ${skipped.length} local checks: ${skipped.join(", ")}.`,
+        },
+      ]
+    : [];
+  const incomplete = Object.keys(checks).filter(
+    (name) => !name.includes("/") && checks[name]!.status === unfinished,
+  );
+  if (incomplete.length)
+    warnings.push({
+      code: "UNAVAILABLE",
+      message: `Unfinished local checks (${incomplete.length}): ${incomplete.join(", ")}.`,
+    });
+  const base = { op: "doctor.run", warnings, result };
   if (values.includes("failed"))
     return {
       ...base,
@@ -35,6 +177,10 @@ export function outcome(checks: Record<string, Reading>): ResultEnvelope {
       status: "FAIL",
       error: {
         code: "DOCTOR_FAILED",
+        ...(config?.repair ? { repair: config.repair } : {}),
+        ...(config?.reconcileWith
+          ? { reconcileWith: config.reconcileWith }
+          : {}),
         message: "Local checks failed.",
         retry: "never",
       },
@@ -61,6 +207,7 @@ export async function doctor(
   now: () => number = () => performance.now(),
   signal?: AbortSignal,
   hosts: readonly string[] = [],
+  readConfig?: () => { problem: string; error: ForgeError } | undefined,
 ): Promise<ResultEnvelope> {
   const end = now() + 20000;
   if (hosts.length && validateWithSchema(inputSchema, { host: hosts }).length)
@@ -69,6 +216,27 @@ export async function doctor(
       "Use up to 16 distinct SSH destinations (name or user@name).",
     );
   const checks: Record<string, Reading> = {};
+  let config: ForgeError | undefined;
+  checks.settings = { status: unfinished };
+  if (readConfig && !signal?.aborted && now() < end) {
+    try {
+      const issue = readConfig();
+      if (issue) {
+        config = issue.error;
+        checks.settings = {
+          status: "failed",
+          detail: configDetail(issue.problem),
+        };
+      } else if (!signal?.aborted && now() < end)
+        checks.settings = { status: "pass" };
+    } catch {
+      checks.settings = {
+        status: unfinished,
+        detail: "Could not read project settings. Check access and retry.",
+      };
+    }
+  }
+  checks.storage = await checkStorage(device, signal, () => end - now());
   const isolated = join(root, ".doctor-" + randomUUID());
   const env = {
     PATH: "/usr/bin:/bin",
@@ -222,8 +390,8 @@ export async function doctor(
       ? { detail: "Parent 1, intent unknown: " + info.join(", ") }
       : {}),
   };
-  if (!hosts.length) return outcome(checks);
-  const local = outcome(checks);
+  const local = outcome(checks, config);
+  if (!hosts.length) return local;
   const limit = 65536;
   async function launch(host: string, command: string) {
     try {
@@ -288,10 +456,9 @@ export async function doctor(
       const raw = (parsed.value.result as { checks: Record<string, Reading> })
         .checks;
       const known = Object.fromEntries(
-        outputSchema.properties.checks.required.map((name) => [
-          name,
-          { status: raw[name]!.status },
-        ]),
+        [...outputSchema.properties.checks.required, "settings", "storage"]
+          .filter((name) => Object.hasOwn(raw, name))
+          .map((name) => [name, { status: raw[name]!.status }]),
       );
       const summary = outcome(known);
       if (
@@ -331,7 +498,7 @@ export async function doctor(
           "Could not read a complete report from that program. It may be too old to have doctor; update it there.",
       };
   }
-  const combined = outcome(checks);
+  const combined = outcome(checks, config);
   if (!combined.ok && combined.status !== local.status)
     return {
       ...combined,

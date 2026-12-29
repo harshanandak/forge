@@ -118,6 +118,7 @@ test("doctor preserves every initialized project and device file byte for byte",
           const path = join(sandbox, name);
           return [
             name,
+            statSync(path).mode,
             statSync(path).isDirectory() ? null : readFileSync(path),
           ];
         });
@@ -370,3 +371,53 @@ test("doctor --share saves a local copy and names it only in the CLI response", 
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 30000);
+
+test("doctor reports only the relative config label and genuine YAML coordinates", () => {
+  const cwd = realpathSync(
+    mkdtempSync(join(tmpdir(), "doctor-secret-project-")),
+  );
+  try {
+    mkdirSync(join(cwd, ".forge"));
+    for (const [source, location] of [
+      ["blocks: [private-value, }", true],
+      ["blocks: private-value", false],
+    ] as const) {
+      const file = join(cwd, ".forge", "config.yaml");
+      writeFileSync(file, source);
+      const child = spawnSync(
+        "node",
+        [resolve("bin/forge.ts"), "doctor", "--json"],
+        {
+          cwd,
+          env: { ...process.env, FORGE_DEVICE_ROOT: join(cwd, "missing") },
+          encoding: "utf8",
+          timeout: 26000,
+        },
+      );
+      expect(child.error).toBeUndefined();
+      expect(child.status).toBe(1);
+      const report = JSON.parse(child.stdout) as {
+        error: { repair: string };
+        result: { checks: { settings: { detail: string } } };
+      };
+      expect(report).toMatchObject({
+        status: "FAIL",
+        error: { reconcileWith: "config.show" },
+        result: { checks: { settings: { status: "failed" } } },
+      });
+      expect(report.error.repair).toContain("forge config show");
+      const detail = report.result.checks.settings.detail;
+      if (location)
+        expect(detail).toMatch(
+          /^\.forge\/config\.yaml, line 1, column [0-9]+$/,
+        );
+      else expect(detail).toBe(".forge/config.yaml");
+      expect(child.stdout + child.stderr).not.toMatch(
+        /private-value|doctor-secret-project-/,
+      );
+      expect(readFileSync(file, "utf8")).toBe(source);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 60000);
