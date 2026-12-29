@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -802,3 +802,127 @@ test(
   },
   TIMEOUT,
 );
+
+for (const mode of ["terminal Ctrl-C", "parent SIGINT"]) {
+  test.if(process.platform !== "win32")(
+    `${mode} stops at the prompt and cleans up before exit`,
+    async () => {
+      const base = mkdtempSync(join(folder, "stop-"));
+      const work = join(base, "work");
+      mkdirSync(work);
+      const out = join(base, "report.json");
+      const ready = join(base, "prompt");
+      const later = join(base, "rollback");
+      const launcher = `
+      const fs = require("node:fs");
+      if (process.argv[3] === "admit" && process.argv[4]?.startsWith("sha256:")) {
+        if (process.env.HOLD_TERM) process.on("SIGTERM", () => {});
+        setTimeout(() => process.exit(1), 20000);
+        fs.writeFileSync(process.env.READY, String(process.pid));
+      } else import(${JSON.stringify(pathToFileURL(fake).href)});
+    `;
+      const npm = `#!/usr/bin/env node
+      const fs = require("node:fs");
+      const root = "node_modules/@southbrick/forge";
+      fs.mkdirSync(root + "/dist/bin", { recursive: true });
+      fs.mkdirSync(root + "/examples/external-hello", { recursive: true });
+      fs.writeFileSync(root + "/examples/external-hello/server.mjs", process.cwd());
+      fs.writeFileSync(root + "/dist/bin/forge.js", ${JSON.stringify(launcher)});
+    `;
+      writeFileSync(join(base, "npm"), npm, { mode: 0o755 });
+      writeFileSync(join(base, "git"), "#!/usr/bin/env node\n", {
+        mode: 0o755,
+      });
+      const preload = `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const mkdir = fs.mkdirSync;
+        fs.mkdirSync = (path, ...args) => {
+          if (path.endsWith("/rollback")) fs.writeFileSync(process.env.LATER, "");
+          return mkdir(path, ...args);
+        };
+        syncBuiltinESMExports();
+      `;
+      const args = {
+        forge: fake,
+        tarball,
+        "previous-tarball": tarball,
+        "expect-sha256": hash("sha256", readFileSync(tarball)),
+        commit,
+        machine: "test",
+        "work-dir": work,
+        out,
+      };
+      const flags = Object.entries(args).flatMap(([key, value]) => [
+        "--" + key,
+        value,
+      ]);
+      let output = "";
+      const child = Bun.spawn(
+        [
+          node,
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          script,
+          "run",
+          "--with-person",
+          ...flags,
+        ],
+        {
+          env: {
+            ...process.env,
+            PATH: base + ":" + process.env.PATH,
+            READY: ready,
+            LATER: later,
+            HOLD_TERM: mode === "parent SIGINT" ? "1" : "",
+          },
+          terminal: {
+            data(_, bytes) {
+              output += Buffer.from(bytes).toString();
+            },
+          },
+        },
+      );
+      const deadline = performance.now() + 25000;
+      let pid = 0;
+      try {
+        await until(
+          deadline,
+          "held prompt",
+          () =>
+            child.exitCode !== null ||
+            (existsSync(ready) && !!readFileSync(ready, "utf8")),
+        );
+        expect(child.exitCode, output).toBeNull();
+        pid = Number(readFileSync(ready, "utf8"));
+        expect(pid).toBeGreaterThan(1);
+        if (mode === "terminal Ctrl-C") child.terminal!.write("\x03");
+        else process.kill(child.pid, "SIGINT");
+        await until(
+          deadline,
+          "stopped canary",
+          () => child.exitCode !== null || child.signalCode !== null,
+        );
+        expect(child.exitCode, output).toBe(2);
+        expect(output).toContain("Stopped. No result was saved.");
+        expect(() => process.kill(pid, 0)).toThrow();
+        pid = 0;
+        expect(existsSync(later)).toBe(false);
+        expect(existsSync(out)).toBe(false);
+        expect(readdirSync(work)).toEqual([]);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        if (pid > 1) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch (error) {
+            expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
+          }
+        }
+        child.terminal?.close();
+      }
+    },
+    TIMEOUT,
+  );
+}
