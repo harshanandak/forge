@@ -1,0 +1,263 @@
+import { Database } from "bun:sqlite";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { storageOf } from "../../cloud/conformance/storage.ts";
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
+import { Project } from "../../cloud/src/project.ts";
+import { writableStore } from "../../cloud/src/store.ts";
+import {
+  appendStreams,
+  BATCH_SIZE,
+  BODY_BYTES,
+  LIVE_KEYS,
+  PAGE_BYTES,
+  pruneStreams,
+  readStreams,
+  RevisionConflict,
+  type StreamItem,
+} from "../../cloud/src/stream-store.ts";
+import { checkpointV3 } from "../../cloud/src/v3-checkpoint.ts";
+import { exportV3 } from "../../cloud/src/v3-export.ts";
+import { hasPriorV3RestoreState } from "../../cloud/src/v3-store.ts";
+
+setDefaultTimeout(10000);
+const on = { FORGE_HOME_STREAMS: "1" };
+const record = {
+  scope: "project",
+  block: "io.example/test",
+  name: "some-keys",
+  device: "a",
+  sequence: 1,
+  author: "owner",
+  body: '{ "unknown": [9007199254740993, "🐈"] }',
+  kind: "record",
+  key: "k",
+  base: 0,
+} as const;
+const log = {
+  scope: "user",
+  block: record.block,
+  name: "events",
+  device: "b",
+  sequence: 1,
+  author: "owner",
+  body: "null",
+  kind: "log",
+} as const;
+function fixture(before?: (sql: string) => void) {
+  const sql = new Database(":memory:");
+  const { storage } = storageOf(sql, undefined, before);
+  const db = writableStore(storage);
+  const write = (...items: StreamItem[]) => appendStreams(db, on, items);
+  const read = (since?: Parameters<typeof readStreams>[1], bytes?: number) => {
+    const page = readStreams(db, since, bytes);
+    if (page.restart) throw new Error("Unexpected restart");
+    return page;
+  };
+  return { db, storage, sql, write, read };
+}
+
+test("disabled writes touch nothing and reads leave the SQLite image unchanged", () => {
+  let calls = 0;
+  const { sql, db, read } = fixture(() => calls++);
+  const before = sql.serialize();
+  expect(() => appendStreams(db, {}, [record])).toThrow("disabled");
+  expect(() => pruneStreams(db, {})).toThrow("disabled");
+  expect(calls).toBe(0);
+  expect(read().changes).toEqual([]);
+  expect(sql.serialize()).toEqual(before);
+});
+
+test("crash on item two rolls back schema, marker, receipt and position", () => {
+  let inserts = 0;
+  const { db, storage, write, read } = fixture((s) => {
+    if (s.startsWith("INSERT INTO stream_changes") && ++inserts === 2)
+      throw new Error("crash");
+  });
+  expect(() => write(record, log)).toThrow("crash");
+  expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+  expect(checkStoredFormat(storage, 3).ok).toBe(true);
+  expect(write(record, log).map((r) => r.txSeq)).toEqual([1, 2]);
+  expect(read().changes.map((c) => c.item)).toEqual([record, log]);
+  expect(checkStoredFormat(storage, 3).ok).toBe(false);
+  expect(checkStoredFormat(storage)).toEqual({ ok: true, requiredVersion: 4 });
+});
+
+test("competing bases return the winning opaque JSON and roll back the losing batch", () => {
+  const { write, read } = fixture();
+  write(record);
+  try {
+    write(log, { ...record, device: "b", sequence: 2, body: "false" });
+    throw new Error("accepted");
+  } catch (error) {
+    expect(error).toBeInstanceOf(RevisionConflict);
+    expect(error).toMatchObject({ revision: 1, body: record.body });
+    expect(String(error)).not.toContain("unknown");
+  }
+  expect(read().changes).toHaveLength(1);
+  expect(write(log)[0]?.txSeq).toBe(2);
+});
+
+test("lost answer survives reopening and later revisions, changed requests and decreasing ids fail", () => {
+  const { storage, write, read } = fixture();
+  const first = write(record);
+  write({ ...record, sequence: 3, base: 1, body: "true" });
+  expect(appendStreams(writableStore(storage), on, [record])).toEqual(first);
+  expect(() => write({ ...record, body: "null" })).toThrow("reused");
+  expect(() => write({ ...record, sequence: 2 })).toThrow("increase");
+  expect(read().changes).toHaveLength(2);
+});
+
+test("stream identity separates scope, publisher and name and fixes kind", () => {
+  const { write } = fixture();
+  expect(
+    write(
+      record,
+      { ...record, sequence: 2, scope: "user" },
+      { ...record, sequence: 3, block: "io.other/test" },
+      { ...record, sequence: 4, name: "other" },
+    ).map((r) => r.revision),
+  ).toEqual([1, 1, 1, 1]);
+  expect(() =>
+    write({ ...log, name: record.name, scope: record.scope }),
+  ).toThrow("kind");
+  for (const bad of [
+    { block: "bad" },
+    { name: "bad/name" },
+    { name: "bad--name" },
+    { sequence: 0 },
+    { author: "" },
+  ])
+    expect(() => write({ ...record, ...bad })).toThrow("Invalid");
+  expect(() => write({ ...record, body: "secret" })).toThrow(
+    /^Invalid stream JSON$/,
+  );
+});
+
+test("two devices append logs across bounded pages, foreign epochs and gaps restart", () => {
+  const { db, write, read } = fixture();
+  const receipts = write(
+    ...Array.from({ length: 20 }, (_, i) => ({
+      ...log,
+      device: String(i % 2),
+      sequence: i + 1,
+      body: JSON.stringify("x".repeat(300)),
+    })),
+  );
+  let page = read(undefined, 850);
+  const seen: number[] = [];
+  for (;;) {
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(850);
+    seen.push(...page.changes.map((c) => c.txSeq));
+    if (!page.more) break;
+    page = read(page.next, 850);
+  }
+  expect(seen).toEqual(receipts.map((r) => r.txSeq));
+  expect(page.next.txSeq).toBe(receipts.at(-1)!.txSeq);
+  expect(readStreams(db, { ...page.next, epoch: "old" }).restart).toBe(true);
+  db.run("DELETE FROM stream_changes WHERE txSeq=3");
+  expect(readStreams(db, receipts[0]).restart).toBe(true);
+});
+
+test("pruning advances the floor atomically, full pages retain logs without resurrecting records", () => {
+  let crash = true;
+  const { db, write, read } = fixture((s) => {
+    if (crash && s.startsWith("UPDATE stream_home SET floor"))
+      throw new Error("crash");
+  });
+  const [first] = write(record, log, { ...log, sequence: 2 });
+  const deletion = {
+    ...record,
+    sequence: 2,
+    base: 1,
+    deleted: true,
+    body: "null",
+  };
+  const answer = write(deletion);
+  expect(read(first).changes.at(-1)).toEqual({
+    txSeq: 4,
+    revision: 2,
+    item: deletion,
+  });
+  expect(() => pruneStreams(db, on)).toThrow("crash");
+  expect(read().tombstoneWatermarkSeq).toBe(0);
+  crash = false;
+  expect(pruneStreams(db, on)).toBe(1);
+  expect(pruneStreams(db, on)).toBe(0);
+  expect(readStreams(db, first)).toEqual({
+    restart: true,
+    tombstoneWatermarkSeq: 4,
+  });
+  const start = read(undefined, 490);
+  expect(start.changes.map((c) => c.txSeq)).toEqual([2]);
+  expect(read(start.next).changes.map((c) => c.txSeq)).toEqual([3]);
+  expect(write(deletion)).toEqual(answer);
+  expect(write({ ...record, sequence: 3, base: 2 })[0]?.revision).toBe(3);
+});
+
+test("body, batch, page and live key limits fail explicitly and deletion frees capacity", () => {
+  const { write, read } = fixture();
+  expect(() =>
+    write({ ...record, body: JSON.stringify("é".repeat(BODY_BYTES / 2)) }),
+  ).toThrow("body byte");
+  expect(() =>
+    write(...Array.from({ length: BATCH_SIZE + 1 }, () => log)),
+  ).toThrow("batch size");
+  expect(() => read(undefined, PAGE_BYTES + 1)).toThrow("page byte");
+  for (let i = 0; i < LIVE_KEYS; i += BATCH_SIZE)
+    write(
+      ...Array.from({ length: BATCH_SIZE }, (_, j) => ({
+        ...record,
+        key: String(i + j),
+        sequence: i + j + 1,
+      })),
+    );
+  expect(() => read(undefined, 300)).toThrow("page byte");
+  expect(() => write({ ...record, sequence: LIVE_KEYS + 1 })).toThrow(
+    "live key",
+  );
+  write(
+    { ...record, key: "0", deleted: true, base: 1, sequence: LIVE_KEYS + 1 },
+    { ...record, sequence: LIVE_KEYS + 2 },
+  );
+});
+
+test("checkpoint and portable export refuse streams and restore sees occupied storage", async () => {
+  const { db, write, storage } = fixture();
+  write(record);
+  const seal = {
+    scope: "a",
+    keys: [{ id: "a", bytes: Buffer.alloc(32) }],
+  } as const;
+  expect(hasPriorV3RestoreState(db)).toBe(true);
+  expect(() => exportV3(db, seal, "a", Project.admitLeaseRequest)).toThrow(
+    "cannot include home streams",
+  );
+  await expect(
+    checkpointV3(
+      db,
+      seal,
+      storage,
+      undefined,
+      () => {},
+      Project.admitLeaseRequest,
+    ),
+  ).rejects.toThrow("cannot include home streams");
+});
+
+test("one removal takes at most a batch and subsequent floors never retreat", () => {
+  const { db, write, read } = fixture();
+  const deletion = { ...record, deleted: true, body: "null" };
+  write(
+    ...Array.from({ length: BATCH_SIZE }, (_, i) => ({
+      ...deletion,
+      key: String(i),
+      sequence: i + 1,
+    })),
+  );
+  write({ ...deletion, sequence: BATCH_SIZE + 1 });
+  expect(pruneStreams(db, on)).toBe(BATCH_SIZE);
+  expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE);
+  expect(pruneStreams(db, on)).toBe(1);
+  expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE + 1);
+  expect(read().changes).toEqual([]);
+});
