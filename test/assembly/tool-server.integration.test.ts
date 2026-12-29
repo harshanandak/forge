@@ -1,3 +1,6 @@
+import { afterAll } from "bun:test";
+import { mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { basename, join } from "node:path";
 import {
@@ -17,6 +20,8 @@ const port = createProcessPort({
   },
 });
 const program = Bun.which("node")!;
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tool-server-")));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
 const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
   open(
@@ -26,6 +31,7 @@ const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
     AbortSignal.timeout(15000),
     adapter,
     clock,
+    root,
   );
 async function usingServer(
   run: (
@@ -64,7 +70,12 @@ test("reverse replies and an oversized result stay isolated by id", () =>
     const first = call("hold");
     const large = call("large");
     await Promise.allSettled([first, large]);
-    await expect(large).rejects.toThrow("did run");
+    const info = (await large).structuredContent as {
+      message: string;
+      path: string;
+    };
+    expect(info.message).toContain("did run");
+    expect(typeof info.path).toBe("string");
     expect(await first).toEqual({ first: true });
     expect((await call("count")).count).toBe(1);
   }));
@@ -115,16 +126,45 @@ test("a noisy server drains stderr before answering", () =>
   usingServer(async (call) => {
     expect(await call("stderr")).toEqual({ done: true });
   }));
+for (const [name, limit] of [
+  ["deep", "maxDepth"],
+  ["nodes", "maxNodes"],
+] as const)
+  test(name + " answer reports the parse limit", () =>
+    usingServer(async (call) => {
+      const pending = call("hold");
+      const result = call(name);
+      await Promise.allSettled([pending, result]);
+      await expect(pending).rejects.toThrow(
+        "outcome unknown, do not retry blindly",
+      );
+      await expect(result).rejects.toThrow(
+        "tool did run but its answer exceeds",
+      );
+      await expect(result).rejects.toMatchObject({
+        error: { code: "LIMIT_EXCEEDED" },
+      });
+      await expect(result).rejects.toThrow(limit);
+    }),
+  );
 for (const name of ["crash", "overflow"])
   test(name + " fails all requests and closes", () =>
     usingServer(async (call, server) => {
       const results = await Promise.allSettled([call("hold"), call(name)]);
-      for (const result of results) {
+      for (const [index, result] of results.entries()) {
         expect(result.status).toBe("rejected");
         if (result.status === "rejected") {
           expect(String(result.reason)).toContain(basename(program));
+          if (name === "overflow") {
+            expect(String(result.reason)).toContain(
+              index === 1
+                ? "tool did run"
+                : "outcome unknown, do not retry blindly",
+            );
+            if (!index) expect(String(result.reason)).not.toContain("did run");
+          }
           expect(String(result.reason)).toContain(
-            name === "overflow" ? "2 MiB" : "tool server ended",
+            name === "overflow" ? "16 MiB" : "tool server ended",
           );
         }
       }
@@ -234,3 +274,17 @@ test("the tool server receives only its supplied environment", async () => {
     else process.env.FORGE_TEST_PRIVATE_MARKER = previous;
   }
 });
+test("a full 16 MiB message leaves the connection usable", () =>
+  usingServer(async (call) => {
+    const info = (await call("maximum")).structuredContent as { path: string };
+    expect(typeof info.path).toBe("string");
+    expect((await call("count")).count).toBe(1);
+  }));
+
+test("an oversized result with only a nested id leaves both outcomes unknown", () =>
+  usingServer(async (call) => {
+    const calls = [call("hold"), call("unidentified")];
+    await Promise.allSettled(calls);
+    for (const pending of calls)
+      await expect(pending).rejects.toThrow("outcome unknown");
+  }));

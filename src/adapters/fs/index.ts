@@ -135,7 +135,8 @@ function pathParts(path: string): string[] {
   return path.split(process.platform === "win32" ? /[\\/]/ : "/");
 }
 
-function intendedPath(path: string): string {
+type LinkCheck = (link: string) => void;
+export function followLinks(path: string, check?: LinkCheck): string {
   const absolute = resolve(path);
   let current = parse(absolute).root;
   const pending = pathParts(absolute.slice(current.length));
@@ -155,11 +156,17 @@ function intendedPath(path: string): string {
     followed += 1;
     if (followed > MAX_LINKS_FOLLOWED)
       throw escape(path, "too many symlinks to follow");
+    check?.(next);
     const target = readlinkSync(next);
     const root = isAbsolute(target) ? parse(target).root : "";
     if (root !== "") current = root;
     pending.unshift(...pathParts(target.slice(root.length)));
   }
+  return current;
+}
+
+function intendedPath(path: string): string {
+  let current = followLinks(path);
   const missing: string[] = [];
   while (!existsSync(current) && dirname(current) !== current) {
     missing.unshift(basename(current));
