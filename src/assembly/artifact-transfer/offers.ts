@@ -238,7 +238,10 @@ export function createArtifactOffers(
           }
           return made;
         });
-        const saved = { ...offer, devices: [...new Set(devices)].sort() };
+        const saved = {
+          ...offer,
+          devices: offer.devices.map(({ nodeId }) => nodeId),
+        };
         const [shown] = await readable(owner, [offer], signal).catch(() => [
           saved,
         ]);

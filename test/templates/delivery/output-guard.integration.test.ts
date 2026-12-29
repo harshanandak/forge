@@ -1,10 +1,10 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runBounded } from "../../integration/fixtures/run.ts";
-import { spawnCapture } from "../../spawn-capture.ts";
+import { type CapturedProcess, spawnCapture } from "../../spawn-capture.ts";
 
 setDefaultTimeout(30_000);
 const script = resolve(
@@ -20,21 +20,122 @@ const env = Object.fromEntries(
 );
 const CONCURRENCY = 6;
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+type Timing = {
+  events: string[];
+  timerMs: number | null;
+  stdinEndMs: number | null;
+  exitCode: number | null;
+  exitMs: number | null;
+};
+type Run = CapturedProcess & { elapsedMs: number; timing: Timing | null };
+let spawned = 0;
+function timingProbe(file: string) {
+  const source = `import { writeFileSync } from "node:fs";
+const events = [];
+const t = { events, timerMs: null, stdinEndMs: null, exitCode: null, exitMs: null };
+const up = () => Math.round(process.uptime() * 1000);
+const setTimer = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...rest) =>
+  ms !== 1000
+    ? setTimer(fn, ms, ...rest)
+    : setTimer((...args) => { events.push("timer"); t.timerMs = up(); return fn(...args); }, ms);
+process.stdin.once("end", () => { events.push("stdin-end"); t.stdinEndMs = up(); });
+process.once("exit", (code) => { t.exitCode = code; t.exitMs = up(); writeFileSync(${JSON.stringify(file)}, JSON.stringify(t)); });
+`;
+  return `data:text/javascript,${encodeURIComponent(source)}`;
+}
+function childArgs(harness: string, file: string, preload?: string) {
+  return [
+    "--import",
+    timingProbe(file),
+    ...(preload ? ["--import", preload] : []),
+    script,
+    harness,
+  ];
+}
+function readTiming(file: string): Timing | null {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Timing;
+  } catch {
+    return null;
+  }
+}
 function invoke(
   harness: string,
   input: unknown,
   raw = false,
   preload?: string,
-) {
-  const args = preload
-    ? ["--import", preload, script, harness]
-    : [script, harness];
-  return spawnCapture(node, args, {
+): Promise<Run> {
+  const file = join(root, `timing-${spawned++}.json`);
+  const started = performance.now();
+  return spawnCapture(node, childArgs(harness, file, preload), {
     cwd: root,
     env,
     timeout: 10_000,
     input: raw ? String(input) : JSON.stringify(input),
+  }).then((result) => ({
+    ...result,
+    elapsedMs: performance.now() - started,
+    timing: readTiming(file),
+  }));
+}
+function invokeHoldingStdin(harness: string): Promise<Run> {
+  const file = join(root, `timing-${spawned++}.json`);
+  const started = performance.now();
+  return new Promise((done, reject) => {
+    const child = spawn(node, childArgs(harness, file), {
+      cwd: root,
+      env,
+      windowsHide: true,
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.write("{");
+    child.once("error", reject);
+    child.once("close", (status, signal) =>
+      done({
+        status,
+        signal,
+        stdout,
+        stderr,
+        error: null,
+        elapsedMs: performance.now() - started,
+        timing: readTiming(file),
+      }),
+    );
   });
+}
+function order(timing: Timing | null): string {
+  if (!timing) return "no timing file";
+  const timer = timing.events.indexOf("timer");
+  const stdin = timing.events.indexOf("stdin-end");
+  if (timer !== -1 && (stdin === -1 || timer < stdin))
+    return "timer fired before stdin ended";
+  if (stdin !== -1) return "stdin ended first";
+  return "neither fired before exit";
+}
+function diagnostic(run: Run): string {
+  const timing = run.timing;
+  return [
+    `output guard timing: ${order(timing)}`,
+    `timer ms=${timing?.timerMs ?? "none"}, stdin end ms=${timing?.stdinEndMs ?? "none"}, exit ms=${timing?.exitMs ?? "none"}`,
+    `exit code=${timing?.exitCode ?? "none"}, status=${run.status}, signal=${run.signal}`,
+    `spawn to close ms=${Math.round(run.elapsedMs)}, stdout bytes=${Buffer.byteLength(run.stdout)}, stderr bytes=${Buffer.byteLength(run.stderr)}`,
+  ].join("\n");
+}
+function diagnosed(run: Run, check: () => void) {
+  try {
+    check();
+  } catch {
+    throw new Error(diagnostic(run));
+  }
 }
 const payload = (
   tool_response: unknown,
@@ -88,12 +189,13 @@ test("near-limit output still warns across fields with an advancing clock", asyn
       clock,
     ),
   );
-  for (const [index, result] of results.entries()) {
-    expect(result.status).toBe(0);
-    expect(result.stdout + result.stderr).toBe(
-      expected(["claude", "codex"][index]!),
-    );
-  }
+  for (const [index, result] of results.entries())
+    diagnosed(result, () => {
+      expect(result.status).toBe(0);
+      expect(result.stdout + result.stderr).toBe(
+        expected(["claude", "codex"][index]!),
+      );
+    });
 });
 const uri = (password: string) => `postgres://user:${password}@host/db`;
 const positives: unknown[] = [];
@@ -194,27 +296,29 @@ for (const harness of ["claude", "codex"])
         payload(fixture.response, "mcp__example__read"),
       ),
     }));
-    for (const { fixture, result } of results) {
-      const output = result.stdout + result.stderr;
-      expect(result.status).toBe(0);
-      expect(["", expected(harness)].includes(output)).toBe(true);
-      // Valid, bounded positive fixtures must actually warn; empty is not success.
-      expect(output === expected(harness)).toBe(true);
-      expect(result.stdout + result.stderr === expected(harness)).toBe(true);
-      expect(JSON.stringify(fixture.response)).toBe(fixture.original);
-    }
+    for (const { fixture, result } of results)
+      diagnosed(result, () => {
+        const output = result.stdout + result.stderr;
+        expect(result.status).toBe(0);
+        expect(["", expected(harness)].includes(output)).toBe(true);
+        expect(output === expected(harness)).toBe(true);
+        expect(result.stdout + result.stderr === expected(harness)).toBe(true);
+        expect(JSON.stringify(fixture.response)).toBe(fixture.original);
+      });
   });
 
 test("Codex envelope pins UI warning and model context", async () => {
   const result = await invoke("codex", payload({ stdout: providers[0] }));
-  expect(result.status).toBe(0);
-  expect(result.stderr).toBe("");
-  expect(JSON.parse(result.stdout)).toEqual({
-    systemMessage: warning,
-    hookSpecificOutput: {
-      hookEventName: "PostToolUse",
-      additionalContext: warning,
-    },
+  diagnosed(result, () => {
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({
+      systemMessage: warning,
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse",
+        additionalContext: warning,
+      },
+    });
   });
 });
 
@@ -239,12 +343,13 @@ test("Claude failure paths retain the fixed warning even for warning-word passwo
   const results = await runBounded(inputs, CONCURRENCY, (input) =>
     invoke("claude", input),
   );
-  for (const result of results) {
-    expect(result.status).toBe(0);
-    expect(result.stdout + result.stderr === expected("claude", true)).toBe(
-      true,
-    );
-  }
+  for (const result of results)
+    diagnosed(result, () => {
+      expect(result.status).toBe(0);
+      expect(result.stdout + result.stderr === expected("claude", true)).toBe(
+        true,
+      );
+    });
 });
 
 test("round-1 and round-2 negative cases remain silent", async () => {
@@ -337,3 +442,15 @@ test("an open stdin pipe is bounded without waiting for EOF", async () => {
   expect(output + error).toBe("");
   expect(performance.now() - started < 3000).toBe(true);
 }, 5000);
+
+test("timing diagnostic tells a timer exit from a stdin-first exit", async () => {
+  const held = await invokeHoldingStdin("codex");
+  expect(held.status).toBe(0);
+  expect(order(held.timing)).toBe("timer fired before stdin ended");
+  const ended = await invoke(
+    "codex",
+    payload({ stdout: "ordinary", stderr: "" }),
+  );
+  expect(ended.status).toBe(0);
+  expect(order(ended.timing)).toBe("stdin ended first");
+});

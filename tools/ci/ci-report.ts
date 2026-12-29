@@ -67,6 +67,15 @@ export function report(attempts: Run[]): string {
     .filter((g) => g.at(-1)!.conclusion === "cancelled")
     .flat()
     .reduce((sum, a) => sum + cost(a), 0);
+  const slowFiles = new Map<string, number>();
+  for (const attempt of attempts) {
+    for (const [name, { durationMs }] of fileRows(attempt)) {
+      if (durationMs === null) continue;
+      const value = durationMs / 60000;
+      if (value > (slowFiles.get(name) ?? -Infinity))
+        slowFiles.set(name, value);
+    }
+  }
   const slow = (rows: [string, number][]) =>
     JSON.stringify(rows.toSorted((a, b) => b[1] - a[1]).slice(0, 10));
   return `Sources: GitHub job metadata for wall/runner minutes; ci-record artifacts for file wall durations; runner cost, cancellations and slowest lists have no numeric target in forge-832. Wall: first runner start to completed CI Gate per attempt, grouped by event/head; cancelled/incomplete gates excluded.
@@ -76,13 +85,7 @@ Flaky runs per 100: ${rate?.toFixed(2) ?? "unknown"}, target <= 2: ${verdict(rat
 ${flakes.map((a) => `Flake ${a.id}: ${[...new Set(fileRows(a).flatMap(([name, f]) => (f.status === "fail" ? [name] : [])))].join(", ") || "unknown (no failing-file artifact)"}`).join("\n")}
 Cancelled-run minutes: ${cancelled.toFixed(2)} (all attempts of ultimately cancelled runs)
 Slow jobs (minutes): ${slow(attempts.flatMap((a) => a.jobs.map((j): [string, number] => [j.name ?? "unknown", minutes(j)])))}
-Slow files (minutes): ${slow(
-    attempts.flatMap((a) =>
-      fileRows(a)
-        .filter(([, f]) => f.durationMs !== null)
-        .map(([name, f]): [string, number] => [name, f.durationMs! / 60000]),
-    ),
-  )}
+Slow files (minutes): ${slow([...slowFiles])}
 File coverage: ${attempts.filter((a) => a.records.length).length}/${attempts.length} attempts with artifacts; older/missing records have metadata only, no inferred file attribution.`;
 }
 const gh = (command: string, args: string[] = []) =>

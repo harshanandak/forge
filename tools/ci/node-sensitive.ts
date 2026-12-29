@@ -13,6 +13,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to kill a put before it publishes.",
   "test/assembly/artifact-transfer/mesh.integration.test.ts":
     "Moves an artifact between two verified devices in a Node process.",
+  "test/blocks/artifacts/artifacts.integration.test.ts":
+    "Launches selected Node to kill or race a put in another process.",
   "test/assembly/status.integration.test.ts":
     "Checks local project status under Node.",
   "test/assembly/laws-check-contention.integration.test.ts":

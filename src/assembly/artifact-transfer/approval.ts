@@ -13,7 +13,7 @@ import { LocalState } from "../state.ts";
 import type { ArtifactRequest } from "./format.ts";
 
 const SHIPPED = "shipped";
-const GRANT_EVENTS = 1000;
+const GRANT_PAGE = 100;
 
 export type Owner = Pick<ArtifactRequest, "namespace" | "project">;
 export interface OfferSource {
@@ -70,14 +70,21 @@ function grantedSince(
   digest: string,
   effect: string,
 ): number | undefined {
-  const options = { key: digest, limit: GRANT_EVENTS };
   let since: number | undefined;
-  for (const { data, revision } of trust.history(TRUST_NAMESPACE, options)) {
-    const record = data as Partial<TrustRecord> | undefined;
-    if (record?.admitted !== true || !record.effects?.includes(effect)) break;
-    since = revision;
+  for (;;) {
+    const page = trust.history(TRUST_NAMESPACE, {
+      key: digest,
+      limit: GRANT_PAGE,
+      ...(since === undefined ? {} : { before: since }),
+    });
+    for (const { data, revision } of page) {
+      const record = data as Partial<TrustRecord> | undefined;
+      if (record?.admitted !== true || !record.effects?.includes(effect))
+        return since;
+      since = revision;
+    }
+    if (page.length < GRANT_PAGE) return since;
   }
-  return since;
 }
 
 export async function approvedSince(

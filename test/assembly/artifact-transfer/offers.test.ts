@@ -341,6 +341,7 @@ test("an offer saved without device keys serves nobody and is replaced by the ne
 }, 5000);
 
 test("an offer cancelled after it was saved still says which devices it reached", async () => {
+  await mine().offer(asked.digest, key, ["tablet"]);
   const cancel = new AbortController();
   const late = createArtifactOffers(
     state,
@@ -361,6 +362,7 @@ test("an offer cancelled after it was saved still says which devices it reached"
   );
   const block = late.forBlock(owner, cancel.signal, from);
   const offer = await block.offer(asked.digest, key, ["phone", "laptop"]);
-  expect(offer.devices).toEqual(["laptop", "phone"]);
-  expect(await allowed("laptop", "phone")).toEqual(["laptop", "phone"]);
+  const all = ["laptop", "phone", "tablet"];
+  expect(offer.devices).toEqual(all);
+  expect(await allowed(...all)).toEqual(all);
 }, 5000);
