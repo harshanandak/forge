@@ -16,10 +16,11 @@ From that folder, run `forge serve up --data-dir ../my-home --project my-project
 Wait for **Forge ready**. Forge checks health and project access on
 `127.0.0.1:8787`. Press Ctrl+C to stop. Run the same command to restart
 or finish interrupted setup. Use `--port` to change ports. Set `--host`
-only if you intend to listen on another interface.
+to one address of this device. Use `forge serve start` to listen on all addresses.
 
 Keep `admin.token` inside the home private and outside version control.
-On Unix the home must have mode 0700 and the file 0600. For a home
+On Windows, only your account may access the folder and file. On Unix,
+you must own both, with mode 0700 for the folder and 0600 for the file. For a home
 created with standalone `serve init`, save its original token there first.
 Forge cannot recover a missing token from its hash.
 

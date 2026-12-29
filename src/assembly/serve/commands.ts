@@ -1,7 +1,11 @@
 import {
+  inspect,
   readPrivateText,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
+import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
+import { writeToken } from "../private-token.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
@@ -692,6 +696,17 @@ function serverOperations({
   ];
 }
 
+const addressHelp =
+  "Give one address of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
+
+function exactAddress(host: string) {
+  const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
+  return (
+    URL.canParse(url) &&
+    !["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(new URL(url).hostname)
+  );
+}
+
 async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   if (agentSession(process.env))
     refuse(
@@ -699,25 +714,51 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       "Run forge serve up yourself outside an agent session.",
     );
   const args = call[0].input as Record<string, unknown>;
+  if (typeof args.host === "string" && !exactAddress(args.host))
+    refuse("INPUT_INVALID", addressHelp);
+  const project = requireProjectName(stringArg(args, "project"));
   let step = "open home";
   let resumeProject: string | undefined;
   let done = "nothing";
   let reason = "Check that the data directory is writable.";
   const run = handler(async (meta, input, signal) => {
-    step = "validate project";
-    reason = "Use a valid project name.";
-    const project = requireProjectName(stringArg(input, "project"));
     const { registry, dataDir } = meta;
     step = "init";
-    reason = "Check that the data directory is writable.";
+    reason = "Check the private admin.token file and directory permissions.";
     const file = join(dataDir, "admin.token");
+    const security =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), {
+            requireOwner: true,
+            verifyOnly: pathExists(file),
+          })
+        : undefined;
+    if (security) security.directory(dataDir);
+    else {
+      const folder = inspect(dataDir);
+      if (
+        !folder?.isDirectory() ||
+        folder.uid !== BigInt(process.geteuid!()) ||
+        (folder.mode & 0o7777n) !== 0o700n
+      )
+        throw new Error();
+    }
     if (!registry.initialized)
       meta.transaction(() => {
-        if (!registry.initialized && !pathExists(file))
-          writePrivateTextAtomic(file, randomToken("forge_admin_"));
+        if (registry.initialized || pathExists(file)) return;
+        const secret = randomToken("forge_admin_");
+        if (security)
+          writeToken(dataDir, "admin.token", Buffer.from(secret)).release();
+        else writePrivateTextAtomic(file, secret);
       });
-    reason = "Check the private admin.token file and directory permissions.";
-    const token = readPrivateText(dataDir, file, 128).trim();
+    const identity = inspect(file);
+    if (!identity) {
+      reason =
+        "Save the original token from forge serve init as admin.token in that folder.";
+      throw new Error();
+    }
+    security?.file(file);
+    const token = readPrivateText(dataDir, file, 128, identity).trim();
     if (!/^forge_admin_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
     if (!registry.initialized) initialize(meta, token);
     if (!registry.isAdmin(token)) throw new Error();
@@ -743,9 +784,11 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       signal,
       async ({ host, port }) => {
         done += ", listening";
-        const ip =
-          host === "::" ? "::1" : host === "0.0.0.0" ? "127.0.0.1" : host;
-        const origin = `http://${ip.includes(":") ? "[" + ip + "]" : ip}:${port}`;
+        if (!exactAddress(host)) {
+          reason = addressHelp;
+          throw new Error();
+        }
+        const origin = `http://${host.includes(":") ? "[" + host + "]" : host}:${port}`;
         step = "health";
         reason = "The listener failed its health check.";
         const probe = async (path: string, credential?: string) => {

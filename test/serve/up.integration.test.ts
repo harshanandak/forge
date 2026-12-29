@@ -13,6 +13,8 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { freePort } from "./support.ts";
 
@@ -59,6 +61,7 @@ function fixture() {
     project = "proj",
     interrupt = "",
     agent = false,
+    host?: string,
   ) => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -85,6 +88,7 @@ function fixture() {
         project,
         "--port",
         String(port),
+        ...(host === undefined ? [] : ["--host", host]),
       ],
       {
         cwd: root,
@@ -130,6 +134,7 @@ function fixture() {
   };
   return {
     run,
+    root,
     data,
     file,
     async cleanup() {
@@ -253,3 +258,97 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
   30000,
 );
+
+for (const host of ["0.0.0.0", "::", "::ffff:0.0.0.0", "0"]) {
+  test(
+    "wildcard " + host + " cannot probe another listener",
+    async () => {
+      const f = fixture();
+      let requests = 0;
+      const server = createServer((_request, response) => {
+        requests++;
+        response.end('{"ok":true,"value":{"members":[]}}');
+      });
+      try {
+        server.listen(0, host === "::" ? "::1" : "127.0.0.1");
+        try {
+          await once(server, "listening");
+        } catch (error) {
+          if (
+            host === "::" &&
+            ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(
+              (error as NodeJS.ErrnoException).code ?? "",
+            )
+          )
+            return;
+          throw error;
+        }
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error();
+        const result = await f.run(address.port, "proj", "", false, host)
+          .closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("one address");
+        expect(requests).toBe(0);
+        expect(existsSync(f.data)).toBeFalse();
+      } finally {
+        server.close();
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+}
+
+test("invalid project leaves no home", async () => {
+  const f = fixture();
+  try {
+    expect((await f.run(0, "../bad").closed).code).toBe(1);
+    expect(existsSync(f.data)).toBeFalse();
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+test.skipIf(process.platform === "win32")(
+  "a shared Unix folder never receives a token",
+  async () => {
+    const f = fixture();
+    try {
+      mkdirSync(f.data);
+      chmodSync(f.data, 0o755);
+      expect((await f.run(0).closed).code).toBe(1);
+      expect(existsSync(f.file)).toBeFalse();
+    } finally {
+      await f.cleanup();
+    }
+  },
+  30000,
+);
+
+test("only the owner can read the token and wider access prevents restart", async () => {
+  const f = fixture();
+  try {
+    const native =
+      process.platform === "win32" ? windowsPrivateFiles() : undefined;
+    native?.protect(f.root, `D:P(A;OICI;FA;;;${native.sid})(A;OICI;FR;;;BU)`);
+    const port = await freePort();
+    const first = f.run(port, "proj", "", false, "localhost");
+    await first.wait();
+    await first.stop();
+    if (native) {
+      const guard = privateFileGuard(native, {
+        requireOwner: true,
+        verifyOnly: true,
+      });
+      guard.directory(f.data);
+      guard.file(f.file);
+      native.protect(f.file, `D:P(A;;FA;;;${native.sid})(A;;FR;;;BU)`);
+    } else chmodSync(f.file, 0o644);
+    const result = await f.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("permissions");
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
