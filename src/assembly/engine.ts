@@ -34,6 +34,7 @@ export type EngineReply =
   | { readonly v: 1; readonly kind: "decline"; readonly reason: string };
 
 export const ENGINE_WORKSPACE_LIMIT = 12;
+const WORKSPACE_CALLER_LIMIT = 8;
 const DECLINED_MESSAGE = "Not served by the warm engine.";
 
 export interface ForgeEngine {
@@ -175,6 +176,8 @@ export function createForgeEngine(
 ): ForgeEngine {
   interface Workspace {
     users: number;
+    links: number;
+    pending: Set<() => Promise<void>>;
     tail: Promise<void>;
     assembly?: Assembly;
   }
@@ -184,6 +187,7 @@ export function createForgeEngine(
 
   function acquire(key: string): Workspace | undefined {
     let entry = workspaces.get(key);
+    if (entry && entry.users >= WORKSPACE_CALLER_LIMIT) return;
     if (entry) workspaces.delete(key);
     else {
       let tail = ready;
@@ -191,13 +195,28 @@ export function createForgeEngine(
         const idle = [...workspaces].find(([, slot]) => !slot.users);
         if (!idle) return;
         workspaces.delete(idle[0]);
-        tail = idle[1].tail.then(() => idle[1].assembly?.close());
+        tail = idle[1].tail
+          .then(() => idle[1].assembly?.close())
+          .catch(() => undefined);
       }
-      entry = { users: 0, tail };
+      entry = { users: 0, links: 0, pending: new Set(), tail };
     }
     entry.users++;
     workspaces.set(key, entry);
     return entry;
+  }
+
+  function schedule(slot: Workspace) {
+    if (slot.links >= slot.pending.size) return;
+    slot.links++;
+    slot.tail = slot.tail.then(async () => {
+      slot.links--;
+      const next = slot.pending.values().next().value;
+      if (next) {
+        slot.pending.delete(next);
+        await next();
+      }
+    });
   }
 
   function serve(call: EngineCall): Promise<EngineReply> | EngineReply {
@@ -262,7 +281,11 @@ export function createForgeEngine(
     const result = Promise.withResolvers<EngineReply>();
     const wait = deadline();
     const busy: EngineReply = { v: 1, kind: "decline", reason: "busy" };
-    const expired = () => result.resolve(busy);
+    const expired = () => {
+      detach();
+      if (slot.pending.delete(task)) slot.users--;
+      result.resolve(busy);
+    };
     wait.addEventListener("abort", expired, { once: true });
     call.signal?.addEventListener("abort", expired, { once: true });
     const detach = () => {
@@ -271,52 +294,58 @@ export function createForgeEngine(
     };
     const context = { cwd, env: caller, temp, busy: false };
     let started = false;
-    const running = slot.tail
-      .then(() =>
-        storeCaller.run(context, () =>
-          withCallerResolution(
-            context,
-            home,
-            temp,
-            env.SYSTEMROOT,
-            async () => {
-              if (wait.aborted || call.signal?.aborted) return busy;
-              slot.assembly ??= await open({
-                root: cwd,
-                deviceRoot,
-                providers: { env: caller },
-                singleFlight: true,
-              });
-              if (wait.aborted || call.signal?.aborted || context.busy)
-                return busy;
-              detach();
-              started = true;
-              const assembly = slot.assembly;
-              const reply = await assembly.warmCall(() =>
-                command(assembly).finally(() => assembly.reportCapture.drain()),
-              );
-              return context.busy ? busy : reply;
-            },
+    const task = () =>
+      Promise.resolve()
+        .then(() =>
+          storeCaller.run(context, () =>
+            withCallerResolution(
+              context,
+              home,
+              temp,
+              env.SYSTEMROOT,
+              async () => {
+                if (wait.aborted || call.signal?.aborted) return busy;
+                slot.assembly ??= await open({
+                  root: cwd,
+                  deviceRoot,
+                  providers: { env: caller },
+                  singleFlight: true,
+                });
+                if (wait.aborted || call.signal?.aborted || context.busy)
+                  return busy;
+                detach();
+                started = true;
+                const assembly = slot.assembly;
+                const reply = await assembly.warmCall(() =>
+                  command(assembly).finally(() =>
+                    assembly.reportCapture.drain(),
+                  ),
+                );
+                return context.busy ? busy : reply;
+              },
+            ),
           ),
-        ),
-      )
-      .catch((): EngineReply =>
-        context.busy
-          ? busy
-          : started
-            ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
-            : { v: 1, kind: "decline", reason: "error" },
-      )
-      .finally(async () => {
-        detach();
-        if (context.busy && slot.assembly) {
-          const stale = slot.assembly;
-          delete slot.assembly;
-          await stale.close().catch(() => undefined);
-        }
-        slot.users--;
-      });
-    slot.tail = running.then(result.resolve);
+        )
+        .catch((): EngineReply =>
+          context.busy
+            ? busy
+            : started
+              ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
+              : { v: 1, kind: "decline", reason: "error" },
+        )
+        .finally(async () => {
+          detach();
+          if (context.busy && slot.assembly) {
+            const stale = slot.assembly;
+            delete slot.assembly;
+            await stale.close().catch(() => undefined);
+          }
+          slot.users--;
+        })
+        .then(result.resolve);
+    slot.pending.add(task);
+    schedule(slot);
+    if (wait.aborted || call.signal?.aborted) expired();
     return result.promise;
   }
 

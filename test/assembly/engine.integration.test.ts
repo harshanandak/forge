@@ -982,6 +982,7 @@ function controlledEngine(limit = 12, beforeRead?: (name: string) => void) {
             await releaseClose.promise;
           }
           await assembly.close();
+          if (name === "reject-close") throw new Error("close failed");
         },
       };
     },
@@ -1005,10 +1006,11 @@ function controlledEngine(limit = 12, beforeRead?: (name: string) => void) {
     releases.push(gate.resolve);
     return { started: started.promise, release: gate.resolve };
   }
-  const run = (name: string) => {
+  const run = (name: string, signal?: AbortSignal) => {
     const cwd = configured(name, workConfig(true));
     const home = join(root, name);
     return engine.run({
+      ...(signal && { signal }),
       cwd,
       argv: ["issue", "list", "--json"],
       env: {
@@ -1092,7 +1094,7 @@ test("integration: twelve active projects keep their slots and the thirteenth ru
   const f = controlledEngine();
   const names = Array.from({ length: 12 }, (_, i) => String(i));
   const gates = names.map(f.block);
-  const calls = names.map(f.run);
+  const calls = names.map((name) => f.run(name));
   await Promise.all(gates.map((gate) => gate.started));
   expect(await f.run("overflow")).toMatchObject({
     kind: "decline",
@@ -1189,3 +1191,63 @@ for (const outcome of ["busy", "failure"]) {
     );
   }, 30000);
 }
+
+test("integration: eight callers share a workspace and cancelled waiters release capacity", async () => {
+  const f = controlledEngine();
+  const gate = f.block("a");
+  const first = f.run("a");
+  await gate.started;
+  const disconnected = new AbortController();
+  const waiting = Array.from({ length: 7 }, (_, i) =>
+    f.run("a", i === 0 ? disconnected.signal : undefined),
+  );
+  const busy = { v: 1, kind: "decline", reason: "busy" } as const;
+  const ninth = f.run("a");
+  expect(f.clocks).toHaveLength(8);
+  expect(await ninth).toEqual(busy);
+  expect(await f.run("b")).toMatchObject({ kind: "done" });
+  disconnected.abort();
+  f.clocks[2]!.abort();
+  expect(await waiting[0]).toEqual(busy);
+  expect(await waiting[1]).toEqual(busy);
+  const replacements = [f.run("a"), f.run("a")];
+  expect(await f.run("a")).toEqual(busy);
+  expect(f.starts).toEqual(["a", "b"]);
+  gate.release();
+  for (const reply of await Promise.all([
+    first,
+    ...waiting.slice(2),
+    ...replacements,
+  ]))
+    expect(reply).toMatchObject({ kind: "done" });
+  expect(f.starts.filter((name) => name === "a")).toHaveLength(8);
+  expect(await f.run("a")).toMatchObject({ kind: "done" });
+}, 30000);
+
+test("integration: an idle close failure does not decline a replacement workspace", async () => {
+  const f = controlledEngine(1);
+  await f.run("reject-close");
+  expect(await f.run("replacement")).toMatchObject({ kind: "done" });
+  expect(f.closed).toEqual(["reject-close"]);
+}, 30000);
+
+test("integration: drain tolerates a rejected capture queue", async () => {
+  const { root, device } = fixture();
+  const assembly = await createAssembly({ root, deviceRoot: device });
+  cleanups.push(() => assembly.close());
+  let attempted = false;
+  assembly.reportCapture.capture(
+    {
+      op: "issue.list",
+      kind: "bug",
+      code: "INTERNAL",
+      get message(): string {
+        attempted = true;
+        throw new Error("capture failed");
+      },
+    },
+    "cli",
+  );
+  await assembly.reportCapture.drain();
+  expect(attempted).toBe(true);
+}, 30000);

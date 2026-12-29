@@ -839,7 +839,7 @@ async function assemble(
       return run;
     },
     async drain() {
-      await captureQueue;
+      await captureQueue.catch(() => undefined);
       await Promise.allSettled([...pendingIngests]);
       await loadedCapture?.drain();
     },
