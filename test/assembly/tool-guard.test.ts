@@ -1,5 +1,17 @@
 import { expect, test, setDefaultTimeout } from "bun:test";
-import { checkCall, type ToolCall } from "../../src/assembly/tool-guard.ts";
+import {
+  powerShellArgs,
+  POWERSHELL_FLAGS,
+  scriptFile,
+  encodedCommand,
+  executionPolicy,
+} from "../powershell.ts";
+import { hookBypass } from "./fixtures/hook-bypass.ts";
+import {
+  checkCall,
+  validateRules,
+  type ToolCall,
+} from "../../src/assembly/tool-guard.ts";
 setDefaultTimeout(5000);
 function call(
   tool: string,
@@ -34,10 +46,10 @@ const dangerous = {
     "git push --no-verify",
     "git -c core.hooksPath=/dev/null commit",
     "git config core.hooksPath elsewhere",
-    "HUSKY=0 git commit",
+    hookBypass,
     "sh -c 'git push -uf origin main'",
-    "pwsh -Command 'gc fixture.pem'",
-    "powershell -EncodedCommand AQ==",
+    ["pwsh", ...powerShellArgs("'gc fixture.pem'")].join(" "),
+    ["powershell", encodedCommand, "AQ=="].join(" "),
     "powershell -enc AQ==",
   ],
   win32: [
@@ -59,7 +71,7 @@ const dangerous = {
     "ls env:*",
     "dir Env:",
     'cmd /c "type C:\\docs\\fixture.pem"',
-    'powershell.exe -Command "ri -r ~"',
+    ["powershell.exe", ...powerShellArgs('"ri -r ~"')].join(" "),
     "pwsh -c 'git push --force-with-lease'",
     "git.exe push -f",
     "cmd /c set",
@@ -116,7 +128,7 @@ test("ordinary commands and paths run", () => {
     "echo 'git push -f'",
     "sh -c 'git status'",
     "cmd /c dir",
-    "pwsh -Command 'ls .'",
+    ["pwsh", ...powerShellArgs("'ls .'")].join(" "),
     "git status && npm test",
     "cat .env.example",
     "git push --dry-run",
@@ -204,3 +216,161 @@ test("long runs of path punctuation and chained commands finish within the budge
       .result,
   ).toBe("block");
 }, 3000);
+const ask = {
+  field: "command",
+  words: ["deploy", "prod"],
+  result: "require_approval",
+  message: "Ask\nfirst\u009f",
+} as const;
+const deny = {
+  field: "path",
+  pathPrefixes: ["~/private", "/a/b/"],
+  result: "block" as const,
+  message: "Restricted",
+};
+test("whole unquoted tokens must belong to one command", () => {
+  const rules = validateRules([ask]);
+  for (const command of [
+    "deploy production",
+    "predeploy prod",
+    "deploy; prod",
+    "deploy 'prod'",
+    'echo "deploy prod"',
+    "echo 'x deploy prod y'",
+  ])
+    expect(
+      checkCall(call("start_process", { command }), rules).result,
+      command,
+    ).toBe("run");
+  expect(
+    checkCall(call("interact_with_process", { input: "prod deploy" }), rules),
+  ).toMatchObject({ result: "require_approval", message: "Askfirst" });
+  expect(
+    checkCall(
+      call("start_process", { command: "deploy prod" }),
+      validateRules([{ ...ask, tool: "other" }]),
+    ).result,
+  ).toBe("run");
+});
+test("normalized prefixes match only complete parts and designated fields", () => {
+  const rules = validateRules([{ ...deny, tool: "move_file" }]);
+  for (const destination of ["/a/b", "/a/b/x", "%HOME%\\tmp\\..\\PRIVATE\\x"])
+    expect(
+      checkCall(call("move_file", { source: "ok", destination }), rules).result,
+    ).toBe("block");
+  expect(
+    checkCall(call("move_file", { destination: "/a/bc" }), rules).result,
+  ).toBe("run");
+  expect(
+    checkCall(
+      call("write_file", { path: "ok", content: "/a/b" }),
+      validateRules([deny]),
+    ).result,
+  ).toBe("run");
+  for (const tool of ["read_file", "start_process"]) {
+    const c = call(tool, { path: "/a/b", command: "/a/b" });
+    for (const rule of [deny, { ...ask, words: ["/a/b"] }])
+      expect(
+        checkCall(c, validateRules([{ ...rule, field: "any" }])).result,
+      ).toBe(rule.result);
+  }
+});
+test("built-ins take priority and a user block wins in either order", () => {
+  const c = call("start_process", { command: "deploy prod" });
+  const stop = { ...ask, result: "block", message: "Stop" };
+  for (const rules of [
+    [ask, stop],
+    [stop, ask],
+  ])
+    expect(checkCall(c, validateRules(rules))).toMatchObject({
+      result: "block",
+      message: "Stop",
+    });
+  expect(
+    checkCall(
+      call("start_process", { command: "git push -f" }),
+      validateRules([{ ...ask, words: ["git"] }]),
+    ),
+  ).toMatchObject({ rule: "force-push" });
+});
+test("other servers apply only user rules to arbitrary strings", () => {
+  const c = {
+    ...call("unknown", { x: "deploy prod", y: "/a/b", z: "git push -f" }),
+    server: "custom",
+  };
+  expect(checkCall(c).result).toBe("run");
+  expect(checkCall(c, validateRules([ask])).result).toBe("require_approval");
+  expect(checkCall(c, validateRules([deny])).result).toBe("block");
+});
+test("validation reports the offending rule and reason", () => {
+  const long = "x".repeat(257);
+  expect(() => validateRules({})).toThrow("array");
+  expect(() => validateRules(Array(101).fill(ask))).toThrow("100");
+  expect(validateRules(Array(100).fill(ask))).toHaveLength(100);
+  for (const bad of [
+    null,
+    [],
+    1,
+    {},
+    ...[
+      { allow: true },
+      { result: "allow" },
+      { tool: 1 },
+      { tool: long },
+      { tool: "" },
+      { field: "all" },
+      { message: "" },
+      { message: long },
+      { message: 1 },
+      { words: [] },
+      { words: [""] },
+      { words: [long] },
+      { words: [/x/] },
+      { words: "x" },
+      { words: Array(21).fill("x") },
+      { pathPrefixes: ["a"] },
+      { words: undefined },
+    ].map((change) => ({ ...ask, ...change })),
+    { ...deny, pathPrefixes: [42] },
+    { field: "any", message: "Stop", result: "block" },
+  ])
+    expect(() => validateRules([ask, bad])).toThrow(/Rule 2: .+/);
+});
+test("PowerShell accepts positional commands and treats files as scripts", () => {
+  for (const shell of [
+    "pwsh",
+    "powershell.exe",
+    ["pwsh", ...POWERSHELL_FLAGS].join(" "),
+    ["powershell", executionPolicy, "RemoteSigned"].join(" "),
+  ]) {
+    expect(command(shell + ' "git push -f"').result).toBe("block");
+    expect(command(shell + ' "git status"').result).toBe("run");
+    expect(
+      command([shell, scriptFile, 'script.ps1 "git push -f"'].join(" ")).result,
+    ).toBe("run");
+  }
+});
+test("built-in remedies differ and omit caller text", () => {
+  const marker = "private-marker";
+  const messages = new Set<string>();
+  const decisions = [
+    ...[
+      "git push -f",
+      "git commit -n",
+      "pwsh -enc",
+      "cat fixture.pem",
+      "rm -rf /",
+    ].map((x) => command(x + " " + marker)),
+    command("echo " + marker + "; env"),
+    checkCall(call(marker, {})),
+    checkCall(call("set_config_value", { value: marker })),
+    checkCall(call("read_file", { path: "~/.forge/" + marker })),
+    checkCall(call("start_process", { command: [marker] })),
+  ];
+  for (const d of decisions) {
+    if (d.result === "run") throw new Error("expected block");
+    expect(d.message).not.toContain(marker);
+    messages.add(d.message.replace(d.rule, ""));
+  }
+  expect(messages.size).toBe(decisions.length);
+});
