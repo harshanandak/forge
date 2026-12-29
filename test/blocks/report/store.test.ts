@@ -729,3 +729,36 @@ test("forge-1964 recordOccurrence does not retry non-conflict errors", () => {
   expect(gets).toBe(1);
   expect(put).toHaveBeenCalledTimes(1);
 });
+
+test("forge-1963 keeps Support UTF-8 and Support UTF-16 as separate report rows", () => {
+  const rows = new Map<string, { value: unknown; revision: number }>();
+  const services: ReportServices = {
+    crypto: {
+      sha256: (text) => createHash("sha256").update(text).digest("hex"),
+    },
+    state: {
+      host: { labels: [], context: {}, now: () => Date.parse(at) },
+      get: (key) => rows.get(key) as never,
+      put: (key, value, options) => {
+        const current = rows.get(key)?.revision ?? 0;
+        if (options.expectRevision !== current) throw revisionConflict();
+        rows.set(key, { value, revision: current + 1 });
+        return { key, value, revision: current + 1, updatedAt: at } as never;
+      },
+    },
+  };
+  const first = recordOccurrence({ message: "Support UTF-8" }, services);
+  const second = recordOccurrence({ message: "Support UTF-16" }, services);
+  expect(second.fingerprint).not.toBe(first.fingerprint);
+  expect(first.count).toBe(1);
+  expect(second.count).toBe(1);
+  expect(rows.size).toBe(2);
+  expect(rows.get(first.fingerprint)?.value).toMatchObject({
+    summary: "Support UTF-8",
+    count: 1,
+  });
+  expect(rows.get(second.fingerprint)?.value).toMatchObject({
+    summary: "Support UTF-16",
+    count: 1,
+  });
+});
