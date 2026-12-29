@@ -36,7 +36,7 @@ type Workflow = {
 
 function workflow(name: string): Workflow {
   const path = new URL(`../../.github/workflows/${name}`, import.meta.url);
-  return parse(readFileSync(path, "utf8"), { maxAliasCount: 200 }) as Workflow;
+  return Bun.YAML.parse(readFileSync(path, "utf8")) as Workflow;
 }
 
 function verifySetup(
