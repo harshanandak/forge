@@ -18,6 +18,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { createAssembly, type Assembly } from "./index.ts";
 
 export interface EngineCall {
+  readonly signal?: AbortSignal;
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
@@ -32,7 +33,8 @@ export type EngineReply =
     }
   | { readonly v: 1; readonly kind: "decline"; readonly reason: string };
 
-export const ENGINE_WORKSPACE_LIMIT = 4;
+export const ENGINE_WORKSPACE_LIMIT = 12;
+const WORKSPACE_CALLER_LIMIT = 8;
 const DECLINED_MESSAGE = "Not served by the warm engine.";
 
 export interface ForgeEngine {
@@ -169,41 +171,57 @@ function shippedOperations() {
 export function createForgeEngine(
   limit: number = ENGINE_WORKSPACE_LIMIT,
   ready: Promise<void> = Promise.resolve(),
+  open: typeof createAssembly = (options) => createAssembly(options),
+  deadline: () => AbortSignal = () => AbortSignal.timeout(1000),
 ): ForgeEngine {
-  const workspaces = new Map<string, Promise<Assembly>>();
+  interface Workspace {
+    users: number;
+    links: number;
+    pending: Set<() => Promise<() => void>>;
+    tail: Promise<void>;
+    assembly?: Assembly;
+  }
+  const workspaces = new Map<string, Workspace>();
   const declineReason = shippedOperations();
-  let queue: Promise<unknown> = ready;
+  let closing: Promise<void> | undefined;
 
-  async function workspace(
-    root: string,
-    deviceRoot: string,
-    env: Readonly<Record<string, string>>,
-  ) {
-    const key = engineWorkspaceKey(root, deviceRoot, env);
-    let opened = workspaces.get(key);
-    workspaces.delete(key);
-    if (opened === undefined) {
-      const created = createAssembly({
-        root,
-        deviceRoot,
-        providers: { env },
-        singleFlight: true,
-      });
-      created.catch(() => {
-        if (workspaces.get(key) === created) workspaces.delete(key);
-      });
-      opened = created;
+  function acquire(key: string): Workspace | undefined {
+    let entry = workspaces.get(key);
+    if (entry && entry.users >= WORKSPACE_CALLER_LIMIT) return;
+    if (entry) workspaces.delete(key);
+    else {
+      let tail = ready;
+      if (workspaces.size >= limit) {
+        const idle = [...workspaces].find(([, slot]) => !slot.users);
+        if (!idle) return;
+        workspaces.delete(idle[0]);
+        tail = idle[1].tail
+          .then(() => idle[1].assembly?.close())
+          .catch(() => undefined);
+      }
+      entry = { users: 0, links: 0, pending: new Set(), tail };
     }
-    workspaces.set(key, opened);
-    for (const [stale, evicted] of workspaces) {
-      if (workspaces.size <= limit) break;
-      workspaces.delete(stale);
-      void evicted.then((assembly) => assembly.close()).catch(() => undefined);
-    }
-    return await opened;
+    entry.users++;
+    workspaces.set(key, entry);
+    return entry;
   }
 
-  async function serve(call: EngineCall): Promise<EngineReply> {
+  function schedule(slot: Workspace) {
+    if (slot.links >= slot.pending.size) return;
+    slot.links++;
+    slot.tail = slot.tail
+      .then(() => {
+        slot.links--;
+        const next = slot.pending.values().next().value;
+        if (next) {
+          slot.pending.delete(next);
+          return next();
+        }
+      })
+      .then((finish) => finish?.());
+  }
+
+  function serve(call: EngineCall): Promise<EngineReply> | EngineReply {
     const command = async (assembly: Assembly): Promise<EngineReply> => {
       let declined: string | undefined;
       const decline = (reason: string): void => {
@@ -222,6 +240,7 @@ export function createForgeEngine(
         ...options,
         call: {
           ...local,
+          ...(call.signal && { signal: call.signal }),
           resolveContext(declaration, context, explicit) {
             if (declaration.context === "leased") {
               decline("leased");
@@ -259,14 +278,77 @@ export function createForgeEngine(
             join(env.SYSTEMROOT || env.WINDIR || "C:\\Windows", "temp")
         : env.TMPDIR || env.TMP || env.TEMP || "/tmp",
     );
-    return storeCaller.run({ cwd, env: caller, temp }, () =>
-      withCallerResolution(home, temp, env.SYSTEMROOT, async () => {
-        const assembly = await workspace(cwd, deviceRoot, caller);
-        return await assembly.warmCall(() =>
-          command(assembly).finally(() => assembly.reportCapture.drain()),
-        );
-      }),
-    );
+    const slot = acquire(engineWorkspaceKey(cwd, deviceRoot, caller));
+    if (!slot) return { v: 1, kind: "decline", reason: "busy" };
+    const result = Promise.withResolvers<EngineReply>();
+    const wait = deadline();
+    const busy: EngineReply = { v: 1, kind: "decline", reason: "busy" };
+    const expired = () => {
+      detach();
+      if (slot.pending.delete(task)) slot.users--;
+      result.resolve(busy);
+    };
+    wait.addEventListener("abort", expired, { once: true });
+    call.signal?.addEventListener("abort", expired, { once: true });
+    const detach = () => {
+      wait.removeEventListener("abort", expired);
+      call.signal?.removeEventListener("abort", expired);
+    };
+    const context = { cwd, env: caller, temp, busy: false };
+    let started = false;
+    const task = () =>
+      Promise.resolve()
+        .then(() =>
+          storeCaller.run(context, () =>
+            withCallerResolution(
+              context,
+              home,
+              temp,
+              env.SYSTEMROOT,
+              async () => {
+                if (wait.aborted || call.signal?.aborted) return busy;
+                slot.assembly ??= await open({
+                  root: cwd,
+                  deviceRoot,
+                  providers: { env: caller },
+                  singleFlight: true,
+                });
+                if (wait.aborted || call.signal?.aborted || context.busy)
+                  return busy;
+                detach();
+                started = true;
+                const assembly = slot.assembly;
+                const reply = await assembly.warmCall(() =>
+                  command(assembly).finally(() =>
+                    assembly.reportCapture.drain(),
+                  ),
+                );
+                return context.busy ? busy : reply;
+              },
+            ),
+          ),
+        )
+        .catch((): EngineReply =>
+          context.busy
+            ? busy
+            : started
+              ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
+              : { v: 1, kind: "decline", reason: "error" },
+        )
+        .finally(async () => {
+          detach();
+          if (context.busy && slot.assembly) {
+            const stale = slot.assembly;
+            delete slot.assembly;
+            await stale.close().catch(() => undefined);
+          }
+          slot.users--;
+        })
+        .then((reply) => () => result.resolve(reply));
+    slot.pending.add(task);
+    schedule(slot);
+    if (wait.aborted || call.signal?.aborted) expired();
+    return result.promise;
   }
 
   return {
@@ -282,25 +364,22 @@ export function createForgeEngine(
           delete env[name];
         }
       }
-      const snapshot = { ...call, env };
-      const next = queue.then(
-        () => serve(snapshot),
-        () => serve(snapshot),
-      );
-      queue = next.catch(() => undefined);
-      return next.catch((): EngineReply => ({
-        v: 1,
-        kind: "decline",
-        reason: "error",
-      }));
+      if (closing)
+        return Promise.resolve({ v: 1, kind: "decline", reason: "closing" });
+      try {
+        return Promise.resolve(serve({ ...call, env }));
+      } catch {
+        return Promise.resolve({ v: 1, kind: "decline", reason: "error" });
+      }
     },
-    async close() {
-      await queue;
-      const open = [...workspaces.values()];
-      workspaces.clear();
-      await Promise.allSettled(
-        open.map(async (assembly) => (await assembly).close()),
-      );
+    close() {
+      closing ??= Promise.allSettled(
+        [...workspaces.values()].map(async (slot) => {
+          await slot.tail;
+          await slot.assembly?.close();
+        }),
+      ).then(() => workspaces.clear());
+      return closing;
     },
   };
 }
