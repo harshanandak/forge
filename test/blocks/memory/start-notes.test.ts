@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
-import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
+import {
+  fixtureRuleStamp,
+  loadEntry,
+  memoryState,
+  ownerApproval,
+} from "./lib.ts";
 
 const stamp = (text: string, scope?: string) =>
-  JSON.stringify([text, ["rule"], scope, null]);
+  fixtureRuleStamp({
+    text,
+    tags: ["rule"],
+    ...(scope === undefined ? {} : { scope }),
+  });
 
 test("startup notes include only live rule text in scope order, with the legacy pointer intact", async () => {
   const project = memoryState();

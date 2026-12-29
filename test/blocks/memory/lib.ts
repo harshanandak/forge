@@ -261,6 +261,20 @@ export function loadEntry(
   return module.exports;
 }
 
+let stampHandler: Handler | undefined;
+export function fixtureRuleStamp(input: {
+  text: string;
+  tags: string[];
+  scope?: string;
+  validTo?: string;
+}) {
+  stampHandler ??= loadEntry("memory", {
+    from: "module.exports = {",
+    to: "module.exports = { stamp: ({ input }) => ruleStamp(input),",
+  }).stamp!;
+  return stampHandler({ input, services: {} }) as string;
+}
+
 export interface CallOptions {
   readonly caller?: "agent" | "human";
   readonly context?: AmbientContext;
