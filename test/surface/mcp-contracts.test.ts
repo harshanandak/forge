@@ -145,6 +145,25 @@ test("admission refuses a nested type array and keeps a type list", () => {
   expect(list({ text: 1 })).toMatchObject({ valid: false });
 });
 
+test("admission refuses duplicate type members and keeps distinct unions", () => {
+  const schema = (type: unknown) => ({
+    $id: "https://contracts.invalid/input",
+    type: "object",
+    properties: { text: { type } },
+  });
+  expect(() => new SchemaRegistry([schema(["string", "string"])])).toThrow(
+    'https://contracts.invalid/input#/properties/text/type: type has duplicate member "string"',
+  );
+  expect(() =>
+    validateWithSchema({ type: ["number", "string", "number"] }, 1),
+  ).toThrow('#/type: type has duplicate member "number"');
+  const control = schema(["string", "null"]);
+  expect(() => new SchemaRegistry([control])).not.toThrow();
+  expect(validateWithSchema(control, { text: "ok" })).toEqual([]);
+  expect(validateWithSchema(control, { text: null })).toEqual([]);
+  expect(validateWithSchema(control, { text: 1 })).not.toEqual([]);
+});
+
 for (const era of ["2025-11-25", "2026-07-28"]) {
   test(`MCP ${era} date-time assertions match Forge`, async () => {
     await withWire(era, (tool) => {
