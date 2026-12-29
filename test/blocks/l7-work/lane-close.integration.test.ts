@@ -933,6 +933,56 @@ test("set aside restores raw bytes, staged content and deletions without moving 
   }
 }, 30000);
 
+test("set aside restores changed bytes without checkout conversions", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  const files = {
+    "encoded.txt": Buffer.from("changed\n", "utf16le"),
+    "lines.txt": Buffer.from("one\ntwo\n"),
+    "filtered.txt": Buffer.from("spaces   \n"),
+  };
+  git(["config", "filter.laneproof.smudge", "git stripspace"]);
+  try {
+    writeFileSync(
+      join(dir, ".gitattributes"),
+      "encoded.txt working-tree-encoding=UTF-16LE\nlines.txt text eol=crlf\nfiltered.txt filter=laneproof\n",
+    );
+    for (const [name, bytes] of Object.entries(files)) {
+      writeFileSync(join(dir, name), bytes);
+      git(["add", "--", name], dir);
+      writeFileSync(join(dir, name), Buffer.concat([bytes, bytes]));
+    }
+    const result = close(id, asideInput);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    git((result.result.restore as string[]).slice(1));
+    for (const [name, bytes] of Object.entries(files))
+      expect(readFileSync(join(dir, name))).toEqual(
+        Buffer.concat([bytes, bytes]),
+      );
+    git(["worktree", "remove", "--force", dir]);
+  } finally {
+    git(["config", "--unset", "filter.laneproof.smudge"]);
+  }
+}, 30000);
+
+test("external checkout attributes refuse set aside before removal", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  const attributes = join(repo, ".git/info/attributes");
+  writeFileSync(join(dir, "draft"), "line\n");
+  writeFileSync(attributes, "draft text eol=crlf\n");
+  try {
+    expect(close(id, asideInput).error?.message).toContain(
+      "External Git attributes",
+    );
+    expect(readFileSync(join(dir, "draft"), "utf8")).toBe("line\n");
+    expect(git(["for-each-ref", "refs/forge/set-aside/" + id])).toBe("");
+    expect((await call("issue.show", { id })).result.status).toBe("open");
+  } finally {
+    unlinkSync(attributes);
+  }
+}, 30000);
+
 test("sensitive paths stop set aside before publishing or closing", async () => {
   const { id, lane } = await closeFixture();
   const dir = String(lane.worktree);

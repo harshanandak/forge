@@ -6862,6 +6862,10 @@ const cleanup = {
           !/^\d+$/.test(asideRef.slice(prefix.length)))
       )
         refuse("INPUT_CONFLICT", "Invalid lane recovery ref");
+      const attributes = input.setAside
+        ? "--attr-source=" +
+          (await run(["hash-object", "-t", "tree", "--stdin"]))
+        : "";
       const snapshot = async () => {
         const git = async (args: string[], index?: string, stdin?: string) => {
           const result = await execute(
@@ -6903,6 +6907,22 @@ const cleanup = {
               "INPUT_CONFLICT",
               "Refusing to set aside a sensitive or unsafe path",
             );
+        const applied = await git(
+          [attributes, "check-attr", "-z", "--stdin", "--all"],
+          undefined,
+          [...changed].map((path) => path + "\0").join(""),
+        );
+        const conversion =
+          /^(working-tree-encoding|text|eol|crlf|ident|filter)$/;
+        if (
+          applied
+            .split("\0")
+            .some((key, i) => i % 3 === 1 && conversion.test(key))
+        )
+          refuse(
+            "INPUT_CONFLICT",
+            "External Git attributes could change restored lane bytes",
+          );
         const ignoredCount = (
           await paths([
             "ls-files",
@@ -7517,6 +7537,7 @@ const cleanup = {
                 "git",
                 "-c",
                 "core.autocrlf=false",
+                attributes,
                 "worktree",
                 "add",
                 "--detach",
