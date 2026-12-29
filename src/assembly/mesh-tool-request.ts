@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { parseUntrustedJson } from "../contract/untrusted.ts";
+import {
+  DEFAULT_PARSE_LIMITS,
+  parseUntrustedJson,
+} from "../contract/untrusted.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { Warning } from "../generated/types.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
-import { validToolName } from "./tool-server.ts";
+import { toolResultLimits, validToolName } from "./tool-server.ts";
 
 export const toolsPrefix = "forge.mesh-tools/1 ";
 export const toolBytes = 262144;
@@ -53,7 +56,12 @@ export async function askTools(
     if (sent) return unknownResult();
     throw error;
   });
-  const parsed = parseUntrustedJson(reply);
+  const parsed = parseUntrustedJson(reply, {
+    ...DEFAULT_PARSE_LIMITS,
+    maxDepth: toolResultLimits.maxDepth + 1,
+    maxNodes: toolResultLimits.maxNodes + 4,
+    maxStringLength: toolResultLimits.maxStringLength,
+  });
   if (!parsed.ok || !object(parsed.value)) return unknownResult();
   const value = parsed.value;
   if (value.refused === "unknown_kind" || value.refused === "unknown_version")

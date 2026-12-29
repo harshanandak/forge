@@ -949,3 +949,47 @@ test("tree kill failure on startup timeout warns the caller and refuses a restar
     spy.mockRestore();
   }
 });
+
+test("a 110000-value result arrives whole through askTools", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const reply = await d.ask("wide");
+    expect((reply.result?.data as unknown[]).length).toBe(110000);
+    const connect = async (
+      _device: string,
+      _signal: AbortSignal,
+      use: (channel: {
+        exchange: (request: Uint8Array) => Promise<Uint8Array>;
+      }) => Promise<Uint8Array>,
+    ) =>
+      use({
+        exchange: (request) => {
+          const { id } = JSON.parse(
+            Buffer.from(request).subarray(toolsPrefix.length).toString(),
+          ) as { id: string };
+          return Promise.resolve(Buffer.from(JSON.stringify({ ...reply, id })));
+        },
+      });
+    const received = (await askTools(
+      connect as Parameters<typeof askTools>[0],
+      "desk",
+      "wide",
+      {},
+      new AbortController().signal,
+    )) as { answer: { data: number[] } };
+    expect(received.answer.data).toHaveLength(110000);
+    expect(received.answer.data[109999]).toBe(0);
+  } finally {
+    await d.close();
+  }
+});
+
+test("one node over the result budget is refused on the answering side", () =>
+  usingServer(async (call) => {
+    const result = call("nodes-over");
+    await result.catch(() => undefined);
+    await expect(result).rejects.toThrow(
+      /tool did run but its answer exceeds.*maxNodes/,
+    );
+  }));

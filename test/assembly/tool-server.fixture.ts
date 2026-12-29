@@ -114,6 +114,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "nodes":
         reply(id, { data: Array(2 ** 21).fill(0) });
         break;
+      case "nodes-over":
+        reply(id, { data: Array(2 ** 21 - 4).fill(0) });
+        break;
+      case "wide":
+        reply(id, { data: Array(110000).fill(0) });
+        break;
       case "unidentified":
         send({ result: { id: held, data: "x".repeat(2 ** 24) }, id });
         break;

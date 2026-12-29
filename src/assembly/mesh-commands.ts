@@ -530,9 +530,12 @@ export async function answerDevices(
   const artifacts = openArtifactRequests(deviceRoot, records);
   const tools = answerTools(deviceRoot);
   async function release() {
-    await tools.close();
-    artifacts.close();
-    await records.close();
+    try {
+      await tools.close();
+    } finally {
+      artifacts.close();
+      await records.close();
+    }
   }
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),

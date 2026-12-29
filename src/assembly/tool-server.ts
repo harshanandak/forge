@@ -13,6 +13,7 @@ import {
   parseUntrustedJson,
 } from "../contract/untrusted.ts";
 import { hello, MCP_VERSIONS } from "../core/runtime/mcp-hello.ts";
+import type { ParseLimits } from "../generated/types.ts";
 import type { ProcessInput, ProcessPort } from "../ports/process.ts";
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -36,14 +37,14 @@ export const validToolName = (name: unknown): name is string =>
 const maxBytes = 2 ** 21;
 const answerBytes = 2 ** 24;
 const requestWindowMs = 60000;
-const bounds = {
+export const toolResultLimits: ParseLimits = {
   ...DEFAULT_PARSE_LIMITS,
   maxBytes,
   maxStringLength: maxBytes,
   maxNodes: maxBytes,
 };
 const answerBounds = {
-  ...bounds,
+  ...toolResultLimits,
   maxBytes: answerBytes,
   maxStringLength: answerBytes,
 };
@@ -181,7 +182,10 @@ export async function open(
     );
   }
   function receive(line: Uint8Array) {
-    const parsed = parseUntrustedJson(line, ready ? answerBounds : bounds);
+    const parsed = parseUntrustedJson(
+      line,
+      ready ? answerBounds : toolResultLimits,
+    );
     if (!parsed.ok && parsed.error.code === "LIMIT_EXCEEDED")
       return ready
         ? oversized(
