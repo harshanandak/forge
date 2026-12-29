@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
+import { ProcessSpawnError } from "../adapters/process/index.ts";
 import { CREDENTIAL_ENV } from "../core/catalog/index.ts";
 import { readMeshNodeConfig, readMeshTools } from "./mesh-config.ts";
 import { open } from "./tool-server.ts";
+
+export const isKillFailure = (error: unknown): boolean =>
+  error instanceof ProcessSpawnError && error.code === "TREE_KILL_FAILED";
 
 function environment() {
   const env: Record<string, string> = {};
@@ -61,8 +65,12 @@ export function launch(
   }
   const timer = setInterval(live, 100);
   const closed = ready
-    .then((s) => s.closed)
-    .catch(() => undefined)
+    .then(
+      (s) => s.closed.then(() => s.close()),
+      (error: unknown) => {
+        if (isKillFailure(error)) throw error;
+      },
+    )
     .finally(() => clearInterval(timer));
   return { ready, live, closed, stop };
 }

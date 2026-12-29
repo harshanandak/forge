@@ -6,7 +6,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
 import { readMeshTools } from "./mesh-config.ts";
-import { access, launch } from "./mesh-tool-server.ts";
+import { access, isKillFailure, launch } from "./mesh-tool-server.ts";
 import { toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
 import { checkCall, validateRules } from "./tool-guard.ts";
@@ -88,11 +88,16 @@ export function answerTools(
     }
     const fail = (error: string, code = "UNAVAILABLE") =>
       finish("failed", { error, code }, code);
-    const cancelled = () =>
+    const ended = () =>
       fail(
         "Tool access stopped. Running commands for all devices have ended.",
         "INVOCATION_CANCELLED",
       );
+    const ref: { current?: ReturnType<typeof launch> } = {};
+    const unended = () =>
+      fail("Tool program may still be running.", "INVOCATION_CANCELLED");
+    const cancelled = (wait = ref.current?.stop.signal.aborted) =>
+      wait && ref.current ? ref.current.closed.then(ended, unended) : ended();
     const expired = () =>
       fail(
         "No answer yet. The command may still be running." +
@@ -142,11 +147,12 @@ export function answerTools(
     if (!slot) {
       const next = launch(root, allowed, startupMs);
       slot = next;
-      void next.closed.then(() => {
-        if (slot === next) slot = undefined;
-      });
+      void next.closed.then(
+        () => (slot === next ? (slot = undefined) : undefined),
+        () => next.stop.abort(),
+      );
     }
-    const current = slot;
+    const current = (ref.current = slot);
     if (!current.live()) return cancelled();
     const left = () => Math.max(0, Math.ceil(callMs + start - clock()));
     try {
@@ -188,7 +194,8 @@ export function answerTools(
         );
       return finish(result.isError === true ? "error" : "ok", { result });
     } catch (error) {
-      if (current.stop.signal.aborted) return cancelled();
+      if (current.stop.signal.aborted || isKillFailure(error))
+        return cancelled(true);
       if (connection.aborted) return lost();
       if (error instanceof ForgeFailure)
         return fail(

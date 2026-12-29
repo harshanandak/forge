@@ -7,6 +7,7 @@ import {
   createProcessPort,
   ProcessSpawnError,
 } from "../../src/adapters/process/index.ts";
+import * as toolServer from "../../src/assembly/tool-server.ts";
 import { open, type ToolServer } from "../../src/assembly/tool-server.ts";
 import { waitUntilGone } from "../node-fixtures/process/liveness.ts";
 
@@ -844,5 +845,107 @@ test("unwritable log before a call sends nothing and fails", async () => {
   } finally {
     spy.mockRestore();
     await d.close();
+  }
+});
+
+function failingPort() {
+  const failure = new ProcessSpawnError("TREE_KILL_FAILED", "still running");
+  const state = { starts: 0, failure };
+  const fakePort: typeof port = {
+    ...port,
+    async run(...args) {
+      state.starts++;
+      await port.run(...args);
+      throw failure;
+    },
+  };
+  const realOpen = toolServer.open;
+  const spy = spyOn(toolServer, "open").mockImplementation(
+    (prog, args, env, signal, _p, clock, deviceRoot, startupMs) =>
+      realOpen(prog, args, env, signal, fakePort, clock, deviceRoot, startupMs),
+  );
+  return { state, spy };
+}
+
+test("tree kill failure rejects shutdown and refuses to start a new program", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    expect((await d.ask("count")).result?.count).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure during tools off warns the caller and refuses a restart", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    d.access(false);
+    const reply = await held;
+    expect(reply.code).toBe("INVOCATION_CANCELLED");
+    expect(reply.error).toMatch(/may still be running/i);
+    expect(reply.error).not.toMatch(/have ended/i);
+    d.access(true);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure during startup rejects shutdown and refuses a restart", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const { state, spy } = failingPort();
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["3000", pidFile],
+    callMs: 4000,
+    startupMs: 5000,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    await waitForPids(pidFile);
+    d.access(false);
+    const reply = await pending;
+    expect(reply.error).toMatch(/may still be running/i);
+    expect(reply.error).not.toMatch(/have ended/i);
+    d.access(true);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure on startup timeout warns the caller and refuses a restart", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const { state, spy } = failingPort();
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 3000,
+    startupMs: 300,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    await waitForPids(pidFile);
+    const reply = await pending;
+    expect(reply.error).toMatch(/may still be running/i);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
   }
 });
