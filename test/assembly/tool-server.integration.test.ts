@@ -288,3 +288,28 @@ test("an oversized result with only a nested id leaves both outcomes unknown", (
     for (const pending of calls)
       await expect(pending).rejects.toThrow("outcome unknown");
   }));
+
+test("owner close cancels pending calls and rejects writes to closed input", () =>
+  usingServer(async (call, server) => {
+    const held = call("hold").catch((e: unknown) => e);
+    await server.close();
+    expect(await held).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+    expect(await call("count").catch((e: unknown) => e)).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+  }));
+test("names and argument byte counts are checked before writing", () =>
+  usingServer(async (call, server) => {
+    for (const name of ["", "x".repeat(129), "no\n", "x\u0085"])
+      await expect(call(name)).rejects.toThrow("invalid tool");
+    await expect(
+      server.call(
+        "count",
+        { value: "\u00e9".repeat(131072) },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("256 KiB");
+    expect((await call("count")).count).toBe(1);
+  }));
