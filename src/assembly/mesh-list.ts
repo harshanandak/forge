@@ -18,6 +18,7 @@ const messages = {
 };
 const encode = (value: object) => Buffer.from(JSON.stringify(value));
 export function meshPath(path: string): string {
+  if (sep === "\\" && /^[a-z]:$/i.test(path)) return path + sep;
   const relative =
     path === "~"
       ? ""
