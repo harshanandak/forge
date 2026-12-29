@@ -97,6 +97,10 @@ export async function coordinateLane(
       throw new ForgeFailure({
         code: "CONTEXT_MISSING",
         message: "A bound lane needs this device and session.",
+        missing: [
+          ...(local ? [] : (["device"] as const)),
+          ...(flight.request.context.session ? [] : (["session"] as const)),
+        ],
         retry: "never",
       });
     const save = async (

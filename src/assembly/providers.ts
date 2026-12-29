@@ -582,6 +582,7 @@ export function projectAuthorityRoots(
       code: "CONTEXT_MISSING",
       message:
         "Cannot verify the checkout that owns this project's shared state.",
+      missing: ["project"],
       retry: "never",
       repair:
         "Check the Git worktree metadata and reopen Forge from the checkout.",

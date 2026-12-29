@@ -96,6 +96,7 @@ export function localIdentityResolver(
         code: "CONTEXT_MISSING",
         message:
           "Non-interactive leased operations require FORGE_SESSION; set it to a stable session identifier.",
+        missing: ["session"],
         retry: "never",
       });
     if (explicitContext && context.session?.device?.trim())
@@ -137,6 +138,7 @@ export function localIdentityResolver(
           error instanceof Error
             ? error.message
             : "Device identity unavailable; set FORGE_DEVICE_ID.",
+        missing: ["device"],
         retry: "never",
       });
     }

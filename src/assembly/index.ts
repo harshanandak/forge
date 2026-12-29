@@ -70,6 +70,7 @@ import {
   escapeDisplayText,
   quoteDisplayText,
 } from "../contract/display-text.ts";
+import { boundWarnings } from "../contract/warnings.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
   proveAttendance,
@@ -1283,7 +1284,10 @@ async function assemble(
           const upgraded = [...unclaimedNotices.splice(0), ...notices.list];
           return upgraded.length === 0
             ? result
-            : { ...result, warnings: [...upgraded, ...result.warnings] };
+            : {
+                ...result,
+                warnings: boundWarnings([...upgraded, ...result.warnings]),
+              };
         } finally {
           notices.open = false;
           invoking -= 1;
@@ -1854,6 +1858,7 @@ async function assemble(
         envelope.warnings,
         call.workMap,
       );
+    envelope.warnings = boundWarnings(envelope.warnings);
     return envelope;
   }
   function collectCompatibilityWarnings(
@@ -6021,7 +6026,10 @@ async function assemble(
             result.result,
           );
           if (noted.length > 0)
-            result = { ...result, warnings: [...result.warnings, ...noted] };
+            result = {
+              ...result,
+              warnings: boundWarnings([...result.warnings, ...noted]),
+            };
         }
         const configured = options.providers;
         const open = (root: string, guard: TrackerGuard) =>

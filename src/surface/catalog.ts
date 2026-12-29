@@ -1,3 +1,4 @@
+import { boundWarnings } from "../contract/warnings.ts";
 import { renamedOperation, type McpCandidate } from "../contract/mcp.ts";
 import type {
   ForgeError,
@@ -60,13 +61,13 @@ export function warnFormer(
   if (!target) return result;
   return {
     ...result,
-    warnings: [
+    warnings: boundWarnings([
       {
         code: "OPERATION_DEPRECATED",
         message: `This name is deprecated. Use ${name}.`,
       },
-      ...result.warnings.slice(0, 31),
-    ],
+      ...result.warnings,
+    ]),
   };
 }
 
