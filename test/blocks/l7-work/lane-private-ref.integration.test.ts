@@ -361,6 +361,7 @@ function fixture() {
     },
     files: {
       root: "/project",
+      reserveLane: () => ({ owned: () => false, abandon() {} }),
       canonicalDirectory: (path: string) => path,
       read: (path: string) =>
         path === "forge-lanes.json" ? undefined : briefText,
@@ -488,7 +489,7 @@ test("a failed cleanup does not replace the original error", async () => {
 
 for (const [step, label] of [
   ["list", "git worktree list --porcelain -z failed: no diagnostic"],
-  ["add", "git worktree add -b failed: no diagnostic"],
+  ["add", "git worktree add failed: no diagnostic"],
 ] as const)
   test(`a silent worktree ${step} failure names the step without paths or branch`, async () => {
     const f = fixture();

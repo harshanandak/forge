@@ -92,6 +92,10 @@ export interface CloneFilesService {
   write(path: string, text: string, options?: CloneFileWriteOptions): void;
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
+  reserveLane?(
+    path: string,
+    lanes: string,
+  ): { owned(): boolean; abandon(): void };
   lane(path: string, lanes: string): CloneLaneState;
   laneDiscard(
     path: string,
@@ -1353,6 +1357,30 @@ function createCloneFilesAccess(
           regularFile &&
           (process.platform === "win32" || (info.mode & 0o111n) !== 0n),
         size: Number(info.size),
+      };
+    },
+    reserveLane(path: string, lanes: string) {
+      checkActive();
+      if (!options.write || !options.read)
+        failure("EFFECT_UNDECLARED", "Lane creation requires file access");
+      laneChecks(path, lanes);
+      if (stat(lanes) === null) createPrivateDirectory(lanes);
+      if (stat(path) !== null)
+        failure("INPUT_CONFLICT", "Lane directory already exists");
+      const target = laneTarget(path, lanes);
+      createPrivateDirectory(target);
+      const identity = lstatSync(target, { bigint: true });
+      const owned = () => {
+        const current = stat(path);
+        return (
+          !!current && current.isDirectory() && sameFile(identity, current)
+        );
+      };
+      return {
+        owned,
+        abandon() {
+          if (owned()) removePrivateDirectory(target);
+        },
       };
     },
     lane(path: string, lanes: string): CloneLaneState {

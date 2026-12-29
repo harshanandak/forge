@@ -1703,6 +1703,25 @@ function briefProblems(text: string): string[] {
 
 const registryPath = "forge-lanes.json";
 const registryLock = "forge-lanes-registry.lock";
+function acquireRegistry(files: FilesService, command: string) {
+  try {
+    return files.lock([registryLock], { recoverDeadOwner: true });
+  } catch {
+    let owner = "";
+    try {
+      const marker = files
+        .list(registryLock, 2, "common")
+        .find((name) => /^owner-\d+-/.test(name));
+      if (marker) owner = " by PID " + marker.split("-")[1];
+    } catch {
+      owner = "";
+    }
+    fail(
+      "INPUT_CONFLICT",
+      `Lane registry is locked${owner}; inspect ${registryLock}, then retry forge lane ${command}`,
+    );
+  }
+}
 const ENV_CORE = ["PATH", "PATHEXT", "SystemRoot", "windir", "ComSpec"];
 const ENV_HOME = ["HOME", "USERPROFILE"];
 const ENV_TEMP = ["TEMP", "TMP", "TMPDIR"];
@@ -5481,15 +5500,7 @@ const laneOperations = {
       await dropPrivateRefs(executor, git, files.root, env, [baseRef]);
       releaseRefLock(baseLock);
     }
-    let lock: ReturnType<FilesService["lock"]>;
-    try {
-      lock = files.lock([registryLock], { recoverDeadOwner: true });
-    } catch {
-      fail(
-        "INPUT_CONFLICT",
-        `Lane registry is locked; inspect ${files.roots.common}/${registryLock} before retrying`,
-      );
-    }
+    const lock = acquireRegistry(files, input.attempt ? "attempt" : "start");
     try {
       fence();
       const saved = laneRegistry(files);
@@ -5574,8 +5585,34 @@ const laneOperations = {
           "INPUT_CONFLICT",
           `Worktree ${worktree} belongs to a different branch`,
         );
-      if (!adopted)
-        await run(["worktree", "add", "-b", input.branch, worktree, base]);
+      if (!adopted) {
+        if (!files.reserveLane)
+          fail("UNAVAILABLE", "Lane creation unavailable");
+        const folder = files.reserveLane(
+          worktree,
+          `${slash(trees[0]!.path)}/.worktrees`,
+        );
+        const ref = "refs/heads/" + input.branch;
+        let created = false;
+        try {
+          await run(["branch", "--no-track", input.branch, base]);
+          created = true;
+          await run(["worktree", "add", worktree, input.branch]);
+        } catch (error) {
+          if (
+            created &&
+            folder.owned() &&
+            (await run(["-C", worktree, "symbolic-ref", "HEAD"], true)) ===
+              ref &&
+            (await run(["-C", worktree, "rev-parse", "HEAD"], true)) === base &&
+            folder.owned()
+          )
+            await run(["worktree", "remove", worktree]);
+          if (created) await run(["update-ref", "--no-deref", "-d", ref, base]);
+          folder.abandon();
+          throw error;
+        }
+      }
       const lane: Lane = {
         issue: issue.id,
         issueId,
@@ -5655,7 +5692,7 @@ const laneOperations = {
         "INPUT_CONFLICT",
         "Lane release cannot see the caller's folder; run it from another folder outside the lane worktree",
       );
-    const lock = files.lock([registryLock], { recoverDeadOwner: true });
+    const lock = acquireRegistry(files, "release");
     let runLock: LaneLock | undefined;
     let reservation: StateRecord | undefined;
     let removalStopped = true;
@@ -6272,15 +6309,8 @@ const cleanup = {
       }
       return result.stdout.trim();
     };
-    let lock: LaneLock, runLock: LaneLock | undefined;
-    try {
-      lock = files.lock([registryLock], { recoverDeadOwner: true });
-    } catch {
-      fail(
-        "INPUT_CONFLICT",
-        `Lane registry is locked; inspect ${registryLock}`,
-      );
-    }
+    let runLock: LaneLock | undefined;
+    const lock = acquireRegistry(files, "close");
     try {
       const saved = laneRegistry(files);
       if ("worktree" in input) {
