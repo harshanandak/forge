@@ -4,6 +4,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fsyncSync,
   fstatSync,
@@ -139,6 +140,14 @@ export function writeAllSync(
     const progress = write(fd, buffer, written, buffer.length - written);
     if (progress <= 0) throw new Error("Private file write made no progress");
     written += progress;
+  }
+}
+
+export function writePrivateTextIfAbsent(file: string, contents: string): void {
+  try {
+    writePrivateTextAtomic(file, contents, undefined, "exclusive");
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST" || !existsSync(file)) throw error;
   }
 }
 

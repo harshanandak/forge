@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { publishMemoryRecord } from "../../../src/assembly/memory-record.ts";
+import { writePrivateTextIfAbsent } from "../../../src/adapters/fs/durable-io.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { done, openHarness, type Harness } from "./lib.ts";
 let h: Harness | undefined;
@@ -15,7 +15,7 @@ test("a competing first publisher keeps its memory record", async () => {
   const file = join(h.work, "memory-rules-device");
   expect(existsSync(file)).toBe(false);
   writeFileSync(file, "winner");
-  publishMemoryRecord(file, "{}");
+  writePrivateTextIfAbsent(file, "{}");
   expect(readFileSync(file, "utf8")).toBe("winner");
 }, 30000);
 
