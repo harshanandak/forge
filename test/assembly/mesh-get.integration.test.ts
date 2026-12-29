@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   destination,
   safeName,
-  windowsDevice,
+  windowsFilePath,
   removeDurable,
 } from "../../src/adapters/fs/durable-io.ts";
 import type { DeviceConnection } from "../../src/assembly/artifact-transfer/connect.ts";
@@ -377,22 +377,37 @@ test("Windows devices and pipe shares are rejected before opening", () => {
     String.raw`C:\dir\NUL`,
     "CON",
     "C:NUL",
-    "//?/GLOBALROOT/Device/NamedPipe/x",
     "//host//PIPE/x",
     "//?/UNC/host/pipe/x",
     "/??/pipe/x",
+    "//?/PhysicalDrive0",
+    "//?/Volume{01234567-89ab-cdef-0123-456789abcdef}/file",
+    "//?/C:",
+    "//?/GLOBALROOT/Device/NamedPipe/x",
+    "//host//pIpE. //x/",
+    "//?/UNC/host/IpC$ . /x",
+    "//?/UNC/./share/x",
+    "//?/UNC/?/share/x",
+    "//host",
+    "C:/dir/CON. /",
+    "//?/C:/NUL.txt",
+    "//host/ipc$/",
     String.raw`\\.\PhysicalDrive0`,
     String.raw`\\.\pipe\x`,
     String.raw`\\?\pipe\x`,
     String.raw`\\localhost\pipe\x`,
     String.raw`\\?\UNC\host\PIPE\x`,
   ])
-    expect(windowsDevice(path)).toBe(true);
+    expect(windowsFilePath(path)).toBe(false);
   for (const path of [
     String.raw`\\host\share\file`,
     String.raw`\\?\UNC\host\share\file`,
+    "C:/data/日本語.txt",
+    "//?/C:/" + "長い/".repeat(120) + "file",
+    "//?/UNC//host//share//файл/",
+    "//host//share. /file",
   ])
-    expect(windowsDevice(path)).toBe(false);
+    expect(windowsFilePath(path)).toBe(true);
 }, 5000);
 
 test.if(process.platform === "win32")(
@@ -455,3 +470,84 @@ test.if(process.platform === "win32")(
   },
   5000,
 );
+
+test("turning sharing off during the first read withholds that piece", async () => {
+  const f = setup();
+  try {
+    writeFileSync(f.source, "private");
+    const pending = f.copy();
+    expect(f.offsets).toEqual([0]);
+    writeMeshNodeConfig(f.root, { v: 1, files: false });
+    await expect(pending).rejects.toThrow("turned off");
+    expect(readdirSync(f.folder)).toEqual([]);
+  } finally {
+    f.remove();
+  }
+}, 5000);
+
+test("parent sync failure preserves the published path and warns about power loss", async () => {
+  const f = setup();
+  try {
+    writeFileSync(f.source, "saved");
+    const warnings: string[] = [];
+    const prepare: typeof destination = (
+      local,
+      replace,
+      protect,
+      retry,
+      warn,
+    ) =>
+      destination(
+        local,
+        replace,
+        protect,
+        retry,
+        warn,
+        undefined,
+        undefined,
+        () => {
+          throw new Error("sync");
+        },
+      );
+    const result = await f.copy(
+      undefined,
+      false,
+      undefined,
+      undefined,
+      prepare,
+      (message) => warnings.push(message),
+    );
+    expect(result.path).toBe(f.target);
+    expect(readFileSync(result.path, "utf8")).toBe("saved");
+    expect(warnings).toEqual([
+      "File saved, but a power cut could still lose it.",
+    ]);
+  } finally {
+    f.remove();
+  }
+}, 5000);
+
+test("EISDIR during publication reports the competing folder", async () => {
+  const f = setup();
+  try {
+    writeFileSync(f.source, "saved");
+    const prepare: typeof destination = (
+      local,
+      replace,
+      protect,
+      retry,
+      warn,
+    ) =>
+      destination(local, replace, protect, retry, warn, (from, to) => {
+        if (to !== f.target) return linkSync(from, to);
+        mkdirSync(f.target);
+        throw Object.assign(new Error(), { code: "EISDIR" });
+      });
+    await expect(
+      f.copy(undefined, false, undefined, undefined, prepare),
+    ).rejects.toThrow("already exists as a folder");
+    expect(readdirSync(f.target)).toEqual([]);
+  } finally {
+    f.remove();
+  }
+}, 5000);

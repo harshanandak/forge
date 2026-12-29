@@ -28,7 +28,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
@@ -967,9 +967,13 @@ export async function folderPage(
   folder: string,
   after: string,
   limit: number,
+  names: () => Promise<Buffer[]> = () =>
+    readdir(folder, { encoding: "buffer" }),
+  types: () => Promise<import("node:fs").Dirent[]> = () =>
+    readdir(folder, { withFileTypes: true }),
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
-  const found = (await readdir(folder, { encoding: "buffer" }))
+  const found = (await names())
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
@@ -990,7 +994,7 @@ export async function folderPage(
       const info = await lstat(join(folder, name)).catch(() => undefined);
       const entry =
         info ??
-        (await (kinds ??= readdir(folder, { withFileTypes: true }))).find(
+        (await (kinds ??= types().catch(() => []))).find(
           (e) => e.name === name,
         );
       return {
@@ -1020,16 +1024,16 @@ export function safeName(name: string, windows: boolean): boolean {
   );
 }
 
-export function windowsDevice(path: string): boolean {
-  const normalized = win32.normalize(path);
-  return (
-    reserved.test(win32.basename(normalized)) ||
-    normalized.split(/\\+/).some((part) => reserved.test(part)) ||
-    /^\\+\?\?\\|^\\\\\?\\(?!UNC\\|[a-z]:\\|Volume\{[^}]+\}\\)/i.test(
-      normalized,
-    ) ||
-    /^\\\\(?:\.\\|(?:\?\\UNC\\)?[^\\]+\\pipe(?:\\|$))/i.test(normalized)
+export function windowsFilePath(path: string): boolean {
+  const normalized = path.replace(/[\\/]+/g, (run, i) =>
+    !i && run.length > 1 ? "//" : "/",
   );
+  const parts = normalized.split("/").map((part) => part.replace(/[ .]+$/, ""));
+  if (parts.some((part) => reserved.test(part))) return false;
+  if (/^(?:\/\/\?\/)?[a-z]:\//i.test(normalized)) return true;
+  if (!normalized.startsWith("//")) return false;
+  const [host, share] = parts.slice(/^\/\/\?\/unc\//i.test(normalized) ? 4 : 2);
+  return !!host && host !== "?" && !!share && !/^(pipe|ipc\$)$/i.test(share);
 }
 export async function readPiece(
   path: string,
@@ -1038,7 +1042,7 @@ export async function readPiece(
 ): Promise<Buffer> {
   const name = basename(path);
   const windows = process.platform === "win32";
-  if ((windows && windowsDevice(path)) || !(await stat(path)).isFile())
+  if ((windows && !windowsFilePath(path)) || !(await stat(path)).isFile())
     return Buffer.from("file");
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = constants;
   const file = await open(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOCTTY ?? 0));
@@ -1082,10 +1086,12 @@ export function destination(
   warn: (message: string) => void,
   link: typeof linkSync = linkSync,
   remove: typeof removeDurable = removeDurable,
+  sync: typeof syncParentDirectory = syncParentDirectory,
 ): {
   identity(): BigIntStats;
   select(name: string): void;
   write(data: Buffer): void;
+  published(): boolean;
   verify(size: number, digest: string, check?: () => void): boolean;
   finish(check?: () => void): string;
   dispose(): void;
@@ -1127,6 +1133,7 @@ export function destination(
       cleanup(temp);
     }
   }
+  let saved = false;
   function publish(to: string, check?: () => void) {
     try {
       retry(() => {
@@ -1136,7 +1143,7 @@ export function destination(
       });
     } catch (error) {
       if (
-        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EISDIR)$/.test(
+        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/.test(
           errorCode(error) ?? "",
         )
       )
@@ -1175,6 +1182,7 @@ export function destination(
         throw new Error("File exists. Use --replace to replace it.");
     },
     write: (data: Buffer) => writeAllSync(fd, data),
+    published: () => saved,
     verify: (size, digest, check) => matchesContents(fd, size, digest, check),
     finish(check) {
       fsyncSync(fd);
@@ -1187,11 +1195,14 @@ export function destination(
           renameSync(temp, path);
         });
         moved = true;
-      } else {
-        publish(path, check);
-        dispose();
+      } else publish(path, check);
+      saved = true;
+      dispose();
+      try {
+        sync(path);
+      } catch {
+        warn("File saved, but a power cut could still lose it.");
       }
-      syncParentDirectory(path);
       return path;
     },
     dispose,
@@ -1203,9 +1214,9 @@ export function uploadTarget(path: string, replace: boolean): string {
   };
   if (
     process.platform === "win32" &&
-    (windowsDevice(path) ||
+    (!windowsFilePath(path) ||
       path
-        .slice(/^[a-z]:/i.test(path) ? 2 : 0)
+        .replace(/^(?:[\\/]{2}\?[\\/](?:unc[\\/])?)?(?:[a-z]:)?/i, "")
         .split(/[\\/]/)
         .some((part) => part && !safeName(part, true)))
   )

@@ -23,7 +23,6 @@ const messages = {
   EPERM: "Permission denied.",
   EEXIST: "File exists. Use --replace to replace it.",
   EBUSY: "File in use.",
-  EISDIR: "Target is a folder.",
   ENOTDIR: "Not a folder.",
   EROFS: "Permission denied.",
   EINVAL: "Name not allowed.",
@@ -31,6 +30,7 @@ const messages = {
   disk: io.diskProtection,
   private: io.privateAccess,
   digest: "File verification failed.",
+  EISDIR: "Target already exists as a folder.",
   ENOSPC: "Disk full.",
   failed: "Could not copy this file.",
 };
@@ -54,7 +54,8 @@ export function answerGet(root: string): MeshAnswer["handle"] {
         offset < 0
       )
         return Buffer.from("failed");
-      return await io.readPiece(meshPath(path), offset, length);
+      const piece = await io.readPiece(meshPath(path), offset, length);
+      return readLiveMeshNodeConfig(root).files ? piece : Buffer.from("off");
     } catch (error) {
       return Buffer.from(io.errorCode(error) ?? "failed");
     }

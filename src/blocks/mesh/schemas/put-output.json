@@ -3,5 +3,9 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["bytes"],
-  "properties": { "bytes": { "type": "integer", "minimum": 0 } }
+  "properties": {
+    "path": { "type": "string" },
+    "warning": { "type": "string" },
+    "bytes": { "type": "integer", "minimum": 0 }
+  }
 }

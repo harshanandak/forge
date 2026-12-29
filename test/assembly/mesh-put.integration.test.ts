@@ -16,7 +16,17 @@ import {
   writeFileSync,
 } from "./mesh-devices.ts";
 
-for (const fault of ["unsupported", "race", "abort", "off"]) {
+for (const fault of [
+  "unsupported",
+  "race",
+  "abort",
+  "off",
+  "sync",
+  "replaceSync",
+  "cleanup",
+  "beforeWrite",
+  ...(process.platform === "win32" ? ["drive", "namespace"] : []),
+]) {
   test(
     "mesh put protects the destination during " + fault,
     async () => {
@@ -56,13 +66,21 @@ for (const fault of ["unsupported", "race", "abort", "off"]) {
                   throw Object.assign(new Error(), { code: "ENOTSUP" });
                 }
               : undefined,
+            undefined,
+            ["sync", "replaceSync"].includes(fault)
+              ? () => {
+                  throw new Error();
+                }
+              : undefined,
           );
           return {
             ...output,
             finish(check) {
               if (fault === "off")
                 writeMeshNodeConfig(root, { ...config, files: false });
-              return output.finish(check);
+              const saved = output.finish(check);
+              if (fault === "cleanup") throw new Error();
+              return saved;
             },
           };
         },
@@ -72,6 +90,8 @@ for (const fault of ["unsupported", "race", "abort", "off"]) {
         use({
           async exchange(request) {
             sent += request.length - request.indexOf(10) - 1;
+            if (sent && fault === "beforeWrite")
+              writeMeshNodeConfig(root, { ...config, files: false });
             const reply = await receiver.handle(request, peer, signal);
             if (
               sent &&
@@ -87,21 +107,43 @@ for (const fault of ["unsupported", "race", "abort", "off"]) {
         writeMeshNodeConfig(root, config);
         mkdirSync(folder);
         writeFileSync(local, "send");
-        const replace = fault === "off" || fault === "abort";
+        const replace =
+          ["replaceSync", "beforeWrite"].includes(fault) ||
+          fault === "off" ||
+          fault === "abort";
         if (replace) writeFileSync(remote, "keep");
         const pending = putFile(connect, controller.signal, {
           name: "desk",
           local,
-          remote,
+          remote:
+            fault === "drive"
+              ? remote.slice(0, 2)
+              : fault === "namespace"
+                ? "//?/GLOBALROOT/Device/NamedPipe/x"
+                : remote,
           replace,
         });
-        if (fault === "unsupported") {
+        if (["drive", "namespace"].includes(fault)) {
+          await expect(pending).rejects.toThrow(
+            fault === "drive" ? "folder" : "Name not allowed",
+          );
+          expect(sent).toBe(0);
+        } else if (["sync", "replaceSync", "cleanup"].includes(fault)) {
+          expect(await pending).toEqual({
+            bytes: 4,
+            path: remote,
+            warning: expect.stringContaining(
+              fault === "cleanup" ? "File saved" : "power cut",
+            ) as string,
+          });
+          expect(readFileSync(remote, "utf8")).toBe("send");
+        } else if (fault === "unsupported") {
           await expect(pending).rejects.toThrow(diskProtection);
           expect(sent).toBe(0);
           expect(readdirSync(folder)).toEqual([]);
         } else {
           await expect(pending).rejects.toThrow(
-            fault === "off"
+            ["off", "beforeWrite"].includes(fault)
               ? "turned off"
               : fault === "race"
                 ? "--replace"

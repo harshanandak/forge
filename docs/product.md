@@ -242,7 +242,7 @@ Record check results against a commit. The merge gate requires the newest verifi
 Name and trust your own devices, listen, ask one for its status and copy the files it offers, with no cloud.
 
 - ID `forge.mesh`
-- Support limitation: The commands require a human caller and are outside the supported release.
+- Support limitation: Agents can run mesh list and mesh get from the CLI. Changing file sharing and trust requires a person. Mesh is outside the supported release.
 - Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
 - Docs `docs/mesh.md`
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
