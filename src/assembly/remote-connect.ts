@@ -115,6 +115,8 @@ const CONNECT_SCHEMA = {
   properties: {
     url: { type: "string", minLength: 1, maxLength: 500 },
     project: { type: "string", minLength: 1, maxLength: 64 },
+    prepareKey: { type: "boolean" },
+    expiresAt: { type: "string" },
     tokenStdin: { type: "boolean" },
     tokenFile: { type: "string", minLength: 1, maxLength: 500 },
     insecure: { type: "boolean" },
@@ -1410,8 +1412,8 @@ export function readSecretFile(
   return token;
 }
 
-async function proveToken(
-  deps: RemoteDeps,
+export async function proveToken(
+  deps: Pick<RemoteDeps, "signal" | "fetch" | "now">,
   key: CredentialKey,
   credential: DeviceCredential,
 ): Promise<void> {
@@ -1470,6 +1472,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const given = normalized as {
       url: string;
       project?: string;
+      prepareKey?: boolean;
+      expiresAt?: string;
       tokenStdin?: boolean;
       tokenFile?: string;
       insecure?: boolean;
@@ -1487,6 +1491,21 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         retry: "never",
         repair: "Run forge project init, commit the file, then connect.",
       });
+    if (given.prepareKey || given.expiresAt !== undefined) {
+      const { meshIdentity } = await import("./mesh-identity.ts");
+      const key = await meshIdentity(deps.deviceRoot).acquire();
+      const { createPublicKey } = await import("node:crypto");
+      openCloudFiles(remoteLocation(deps), deps.security).write(
+        "renewal.pub",
+        createPublicKey(key.privateKey).export({ format: "jwk" }).x!,
+      );
+      if (given.prepareKey)
+        throw invalidInput(
+          "Public key saved in the device cloud folder as renewal.pub. Use its contents with forge serve device mint --public-key, then connect with --expires-at and the token.",
+        );
+      if (!(Date.parse(given.expiresAt!) > now()))
+        throw invalidInput("Provide the future expiry from the keyed mint.");
+    }
     const token = await readToken(given, deps);
     const tokenId = TOKEN.exec(token)?.[1] ?? "";
     const resolved = await resolveRemote(
@@ -1618,7 +1637,17 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         store.associations(manifest.id),
       );
       const key = { ...target, identity: manifest.id };
-      const credential = { id: tokenId, token, device: wireDeviceId(local) };
+      const credential = {
+        id: tokenId,
+        token,
+        device: wireDeviceId(local),
+        ...(given.expiresAt
+          ? {
+              expiresAt: new Date(given.expiresAt).toISOString(),
+              renewal: { since: now() },
+            }
+          : {}),
+      };
       await proveToken(deps, key, credential);
       const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);

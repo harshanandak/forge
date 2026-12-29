@@ -504,6 +504,14 @@ export async function selectCloud(
         ...(platform === undefined ? {} : { platform }),
         ...(handles === undefined ? {} : { handles }),
       },
+      {
+        renewal: {
+          root: deps.deviceRoot,
+          ...(fetch ? { fetch } : {}),
+          warn: (message) =>
+            cacheWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message }),
+        },
+      },
     );
     const startRefresher = () => {
       const launch = refresherOptions(deps);
@@ -550,8 +558,10 @@ export async function selectCloud(
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
       if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
+        const cached = { ...credentials };
+        delete cached.renew;
         await resolveCredential(
-          credentials,
+          cached,
           { origin, identity, project },
           clockNow(),
         );

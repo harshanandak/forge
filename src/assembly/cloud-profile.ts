@@ -55,7 +55,14 @@ export interface CredentialKey {
   readonly identity: string;
   readonly project: string;
 }
+export interface Renewal {
+  since: number;
+  pending?: string;
+  sent?: number;
+  retry?: number;
+}
 export interface DeviceCredential {
+  readonly renewal?: Renewal;
   readonly id: string;
   readonly token: string;
   readonly device: string;
@@ -97,6 +104,10 @@ export interface CredentialStore {
     readonly project: string;
   }): HostPin | undefined;
   readonly handles?: ForgeHandleStore | Unavailable;
+  renew?(
+    key: CredentialKey,
+    now: number,
+  ): Promise<DeviceCredential | undefined>;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
@@ -166,6 +177,7 @@ export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
   readonly wait?: (ms: number) => Promise<void>;
   readonly attempts?: number;
+  readonly renewal?: import("./device-renewal.ts").RenewOptions;
   readonly handles?: ForgeHandleStore | Unavailable;
 }
 
@@ -543,6 +555,8 @@ function parseEntry(
   allowTrailingDot = false,
 ): CredentialEntry {
   const fields = record(value);
+  if (fields && !Object.hasOwn(fields, "expiresAt"))
+    fields.expiresAt = UNKNOWN_EXPIRY_OLDER_FORGE_READS;
   if (
     fields === undefined ||
     !exactly(fields, [
@@ -550,6 +564,7 @@ function parseEntry(
       "identity",
       "project",
       "localDevice",
+      ...(Object.hasOwn(fields, "renewal") ? ["renewal"] : []),
       ...(Object.hasOwn(fields, "enrollment") ? ["enrollment"] : []),
       "device",
       "id",
@@ -592,6 +607,21 @@ function parseEntry(
       keyOf({ origin, identity, project }) !== key
     )
       throw integrity();
+    const r = record(fields.renewal);
+    if (
+      fields.renewal !== undefined &&
+      (!r ||
+        !Number.isSafeInteger(r.since) ||
+        fields.enrollment ||
+        ![r.retry, r.sent].every(
+          (x) => x === undefined || Number.isSafeInteger(x),
+        ) ||
+        (r.pending !== undefined &&
+          (typeof r.pending !== "string" ||
+            !storedCloudToken(r.pending, id) ||
+            r.sent === undefined)))
+    )
+      throw integrity();
     const enrollment =
       fields.enrollment === undefined
         ? undefined
@@ -599,6 +629,7 @@ function parseEntry(
             throw integrity();
           });
     return {
+      ...(r ? { renewal: r as unknown as Renewal } : {}),
       ...(enrollment === undefined ? {} : { enrollment }),
       origin,
       identity,
@@ -924,6 +955,45 @@ export function credentialStore(
         ? undefined
         : pinFor(parseHostPinFile(text), key);
     },
+    async renew(key, now) {
+      const name = keyOf(key);
+      const opts = options.renewal;
+      const first = load()[name];
+      if (!first?.renewal || !opts || !first.expiresAt) return;
+      const { renewDevice } = await import("./device-renewal.ts");
+      return renewDevice(first, now, opts, async (run) => {
+        let held;
+        try {
+          held = files.lock();
+        } catch {
+          return;
+        }
+        try {
+          const all = loadAll();
+          const entry = all[name];
+          if (!entry?.renewal || entry.token !== first.token) return;
+          const result = await run(
+            entry,
+            async (next) => {
+              const staged = await referenced({ [name]: next });
+              if (!staged && !inlineCloudToken(entry.token, entry.id))
+                throw integrity();
+              return staged?.[name]?.token ?? next.token;
+            },
+            (next) => {
+              all[name] = next;
+              persist(files.read(CREDENTIAL_FILE), all);
+            },
+            options.handles,
+          );
+          const old = credentialTokenHandle(entry.token, entry.id);
+          if (old && all[name]?.token !== entry.token) await dropStaged([old]);
+          return result;
+        } finally {
+          held.release();
+        }
+      });
+    },
     lookup(key, nowMs) {
       const found = load()[keyOf(key)];
       if (
@@ -932,6 +1002,7 @@ export function credentialStore(
       )
         return undefined;
       return {
+        ...(found.renewal ? { renewal: found.renewal } : {}),
         id: found.id,
         token: found.token,
         device: found.device,
