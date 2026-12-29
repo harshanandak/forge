@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -11,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { memoryUpgrade } from "../../../src/assembly/index.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const stampOf = (text: string) =>
@@ -150,3 +152,107 @@ test("seal runs its check callback inside the lock and refuses without sealing w
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("two first registrations together keep the rule the first process confirmed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-register-"));
+  const root = join(dir, "project");
+  const deviceRoot = join(dir, "device");
+  const id = "0123456789abcdef";
+  const file = join(deviceRoot, "memory-rules-" + id);
+  const stamp = stampOf("first rule");
+  const actor = { kind: "agent" as const, id: "fixture" };
+  const levelsMod = join(import.meta.dir, "../../../src/assembly/levels.ts");
+  const stateMod = join(import.meta.dir, "../../../src/assembly/state.ts");
+  const indexMod = join(import.meta.dir, "../../../src/assembly/index.ts");
+  const spawnRegistration = (name: string, confirmRule: boolean) => {
+    const ready = join(dir, `${name}.ready`);
+    const go = join(dir, `${name}.go`);
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openLevels } from ${JSON.stringify(levelsMod)};
+import { LocalState } from ${JSON.stringify(stateMod)};
+import { memoryUpgrade } from ${JSON.stringify(indexMod)};
+const root = ${JSON.stringify(root)};
+const deviceRoot = ${JSON.stringify(deviceRoot)};
+const id = ${JSON.stringify(id)};
+const projectState = new LocalState(join(root, ".forge", "state.sqlite"));
+const deviceState = LocalState.deviceRecords(deviceRoot);
+let calls = 0;
+const opened = openLevels({
+  root,
+  stateRoot: root,
+  projectState,
+  deviceState,
+  namespace: "forge/memory",
+  actor: ${JSON.stringify(actor)},
+  servesProject: true,
+  caller: "agent",
+  write: true,
+  requestId: ${JSON.stringify(name)},
+  beforeRegistration() {
+    if (++calls !== 2) return;
+    writeFileSync(${JSON.stringify(ready)}, "");
+    const stop = Date.now() + 10000;
+    while (!existsSync(${JSON.stringify(go)})) {
+      if (Date.now() > stop) throw new Error("registration gate timed out");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  },
+});
+try {
+  await opened.levels.project();
+  if (${confirmRule}) {
+    const upgrade = memoryUpgrade(deviceRoot, { known: true });
+    upgrade.capture(true, undefined, false, id);
+    upgrade.remember("note/000000001", ${JSON.stringify(stamp)});
+  }
+} finally {
+  await opened.close();
+  await projectState.close();
+  await deviceState.close();
+}`,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    return { child, ready, go };
+  };
+  try {
+    mkdirSync(join(root, ".forge"), { recursive: true });
+    mkdirSync(deviceRoot, { recursive: true });
+    const projectState = new LocalState(join(root, ".forge", "state.sqlite"));
+    try {
+      const owner = (await projectState.open(true))!;
+      owner.put("forge/core-project", "identity", { id }, actor, {
+        expectRevision: 0,
+      });
+    } finally {
+      await projectState.close();
+    }
+    const first = spawnRegistration("first", true);
+    const second = spawnRegistration("second", false);
+    try {
+      await waitForFile(first.ready);
+      await waitForFile(second.ready);
+      writeFileSync(first.go, "");
+      expect(await first.child.exited).toBe(0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        "note/000000001": sha("owner-confirmed:" + stamp),
+      });
+      writeFileSync(second.go, "");
+      expect(await second.child.exited).toBe(0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        "note/000000001": sha("owner-confirmed:" + stamp),
+      });
+    } finally {
+      writeFileSync(first.go, "");
+      writeFileSync(second.go, "");
+      await Promise.allSettled([first.child.exited, second.child.exited]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);

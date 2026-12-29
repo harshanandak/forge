@@ -1,5 +1,8 @@
 import { basename, isAbsolute, join, relative } from "node:path";
-import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
+import {
+  writePrivateTextAtomic,
+  writePrivateTextIfAbsent,
+} from "../adapters/fs/durable-io.ts";
 import { realpathSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
@@ -421,7 +424,8 @@ export function openLevels(options: {
     ) {
       const file = projectRulesFile(directory, id);
       try {
-        writePrivateTextAtomic(file, "{}");
+        if (known) writePrivateTextAtomic(file, "{}");
+        else writePrivateTextIfAbsent(file, "{}");
       } catch {
         refuse(
           "UNAVAILABLE",

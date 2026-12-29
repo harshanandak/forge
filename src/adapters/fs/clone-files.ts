@@ -274,6 +274,7 @@ export function lockHostIdentity(
 function validHostIdentity(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
 }
+const reportedLockOwners = new Set<string>();
 function refuseLockOwner(
   code: string,
   reason: string,
@@ -282,8 +283,10 @@ function refuseLockOwner(
 ): never {
   const directory = dirname(paths[0]!).split("\\").join("/");
   const message = `${reason}, remove the named ${kind} file${paths.length === 1 ? "" : "s"} ${paths.join(", ")} and then its now-empty lock directory ${directory}`;
-  // Readers may catch the refusal to keep the ref; stderr still reports why.
-  process.emitWarning(message, { code });
+  if (!reportedLockOwners.has(message)) {
+    reportedLockOwners.add(message);
+    process.emitWarning(message, { code });
+  }
   failure(code, message);
 }
 export function checkUnpublishedLockOwner(
