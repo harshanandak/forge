@@ -45,13 +45,21 @@ function verifySetup(
   inputs?: Record<string, string>,
 ): string[] {
   const found: string[] = [];
+  const journeys = new Map<string, boolean>();
+  function isJourney(run: string): boolean {
+    const cached = journeys.get(run);
+    if (cached !== undefined) return cached;
+    const result = runsPackedJourney(run);
+    journeys.set(run, result);
+    return result;
+  }
   for (const [id, job] of Object.entries(source.jobs)) {
     const steps = job.steps ?? [];
     const commands = steps.map((step) =>
-      stepCommands(step.run ?? "", job.strategy?.matrix),
+      step.run ? stepCommands(step.run, job.strategy?.matrix) : [],
     );
     const journeyIndexes = commands.flatMap((variants, index) =>
-      variants.some((run) => runsPackedJourney(run)) ? [index] : [],
+      variants.some(isJourney) ? [index] : [],
     );
     if (journeyIndexes.length === 0) continue;
     found.push(id);
@@ -94,7 +102,7 @@ function verifySetup(
           undefined,
           `${location}: unexpected journey step ${key}`,
         );
-    for (const run of commands.flat())
+    for (const run of new Set(commands.flat()))
       assert.doesNotMatch(
         run,
         /\bGITHUB_(?:ENV|PATH)\b|tools[\\/]ci[\\/]preserve-lint-runtime\.ts\b/i,
