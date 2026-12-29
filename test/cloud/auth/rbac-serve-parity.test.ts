@@ -16,6 +16,7 @@ import {
   type MemberRole,
 } from "../../../cloud/src/auth/directory.ts";
 import { createV3Host, type V3Call } from "../../../cloud/src/serve-bridge.ts";
+import { pruneStreams } from "../../../cloud/src/stream-store.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
 import { approverOf } from "../../../cloud/src/tokens.ts";
 import {
@@ -258,7 +259,10 @@ const upgradeReply = (origin: string, token: string): Promise<Reply> =>
     probe.end();
   });
 
-async function serveBackend(now = Date.now): Promise<Backend> {
+async function serveBackend(
+  now = Date.now,
+  streams = false,
+): Promise<Backend & { prune(): number; opened(): number }> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
   registry.init(ADMIN_TOKEN);
@@ -269,13 +273,18 @@ async function serveBackend(now = Date.now): Promise<Backend> {
     (db as unknown as { close(): void }).close();
   });
   const host = createV3Host({
-    env: { CLERK_ISSUER: ISSUER, FORGE_OWNER_SUBJECT: "user_BootstrapOwner" },
+    env: {
+      CLERK_ISSUER: ISSUER,
+      FORGE_OWNER_SUBJECT: "user_BootstrapOwner",
+      ...(streams ? { FORGE_HOME_STREAMS: "1" } : {}),
+    },
   });
   const server = createServeServer({
     registry,
     now,
     projects,
     handler: host.handler,
+    streams: host.streams,
     tokens: host.tokens,
     sync: host.sync,
     sockets: createWsServerPort({ maxPayload: 64 * 1024 }),
@@ -290,6 +299,8 @@ async function serveBackend(now = Date.now): Promise<Backend> {
   };
   return {
     serve: true,
+    opened: () => opener.byPath.size,
+    prune: () => pruneStreams(projectDb(), { FORGE_HOME_STREAMS: "1" }),
     send: async (path, input) => {
       const response = await fetch(`${origin}${path}`, requestInit(input));
       return {
@@ -999,3 +1010,185 @@ test("serve preserves active membership for expired and revoked invites without 
     await f.close();
   }
 }, 30000);
+
+const streamItem = {
+  scope: "project",
+  block: "io.example/test",
+  name: "notes",
+  kind: "record",
+  sequence: 1,
+  key: "a",
+  base: 0,
+  body: '"winner"',
+};
+const appendPath = "/p/p/streams/append";
+const readPath = "/p/p/streams/read";
+
+test("disabled streams match unknown routes before opening a project", async () => {
+  const f = await serveBackend();
+  try {
+    const input = { token: ADMIN_TOKEN, json: {} };
+    const unknown = await f.send("/p/p/not/known", input);
+    expect(unknown.status).toBe(404);
+    for (const path of [appendPath, readPath]) {
+      const reply = await f.send(path, input);
+      expect([reply.status, reply.text]).toEqual([
+        unknown.status,
+        unknown.text,
+      ]);
+    }
+    expect(f.opened()).toBe(0);
+  } finally {
+    await f.close();
+  }
+}, 10000);
+
+test("streams bind project, device, author, write permission and owner-only user data", async () => {
+  const f = await serveBackend(Date.now, true);
+  try {
+    await provision(f.send);
+    const subject = "user_BootstrapOwner";
+    const token = await issue(f, subject);
+    const viewer = await enroll(f, "viewer");
+    const bare = await issue(f, "bare", "p", false);
+    const json = { items: [streamItem] };
+    await f.send("/p/q/provision", { token: ADMIN_TOKEN, json: {} });
+    for (const path of [appendPath, readPath]) {
+      expect((await f.send(path, { json })).status).toBe(401);
+      expect(
+        (await f.send(path.replace("/p/p/", "/p/q/"), { token, json })).status,
+      ).toBe(401);
+    }
+    expectDenied(
+      "viewer",
+      await f.send(appendPath, { token: viewer.token, json }),
+    );
+    for (const extra of [
+      { device: "other" },
+      { author: "other" },
+      { project: "q" },
+    ]) {
+      for (const forged of [
+        { ...json, ...extra },
+        { items: [{ ...streamItem, ...extra }] },
+      ])
+        expect((await f.send(appendPath, { token, json: forged })).status).toBe(
+          400,
+        );
+    }
+    const personal = {
+      items: [
+        { ...streamItem, scope: "user", sequence: 2, body: '"personal"' },
+      ],
+    };
+    expectDenied(
+      "unattributed",
+      await f.send(appendPath, { token: bare, json: personal }),
+    );
+    const first = await f.send(appendPath, { token, json });
+    expect(first.status).toBe(200);
+    expect((await f.send(appendPath, { token, json })).text).toBe(first.text);
+    expect((await f.send(appendPath, { token, json: personal })).status).toBe(
+      200,
+    );
+    const page = await f.send(readPath, { token, json: { txSeq: 2 } });
+    expect(jsonOf(page.text).value?.changes).toMatchObject([
+      {
+        item: {
+          device: "dev-" + subject,
+          author: await approverOf({ issuer: ISSUER, subject }),
+        },
+      },
+      { item: { scope: "user" } },
+    ]);
+    const visible = await f.send(readPath, { token: viewer.token, json: {} });
+    expect(visible.status).toBe(200);
+    expect(visible.text).not.toContain("personal");
+    expect(jsonOf(visible.text).value?.changes).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+}, 10000);
+
+test("streams bound malformed requests and pages, redact conflicts and expose lag and restart", async () => {
+  const f = await serveBackend(Date.now, true);
+  try {
+    await provision(f.send);
+    const token = await issue(f, "owner", "p", false);
+    const append = (items: unknown[]) =>
+      f.send(appendPath, { token, json: { items } });
+    const read = (json: unknown) => f.send(readPath, { token, json });
+    for (const body of [
+      "broken",
+      '"' + "x".repeat(32768) + '"',
+      "[".repeat(65) + "0" + "]".repeat(65),
+      "x".repeat(524288),
+    ]) {
+      expect((await append([{ ...streamItem, body }])).status).toBe(400);
+    }
+    for (const items of [
+      [],
+      [null],
+      [{ ...streamItem, kind: "log", key: "x".repeat(262144) }],
+      Array(65).fill(streamItem),
+    ])
+      expect((await append(items)).status).toBe(400);
+    for (const input of [
+      { txSeq: -1 },
+      { since: { epoch: "", txSeq: 1.5 } },
+      { x: Array(100001).fill(0) },
+    ])
+      expect((await read(input)).status).toBe(400);
+    const behind = await read({ txSeq: 1 });
+    expect(behind.status).toBe(409);
+    expect(behind.text).toContain("behind");
+    expect((await append([streamItem])).status).toBe(200);
+    const since = jsonOf((await read({})).text).value?.next;
+    const conflict = await append([
+      { ...streamItem, sequence: 2, key: "b", body: '"unrelated"' },
+      { ...streamItem, sequence: 3, body: '"loser"' },
+    ]);
+    expect(conflict.status).toBe(409);
+    expect(JSON.parse(conflict.text)).toEqual({
+      ok: false,
+      error: {
+        code: "REVISION_CONFLICT",
+        message: "Stream revision conflict",
+        retry: "never",
+        revision: 1,
+        body: streamItem.body,
+      },
+    });
+    expect(
+      (await append([{ ...streamItem, sequence: 2, base: 1, deleted: true }]))
+        .status,
+    ).toBe(200);
+    expect(f.prune()).toBe(2);
+    expect(jsonOf((await read({ since })).text).value).toEqual({
+      restart: true,
+      tombstoneWatermarkSeq: 2,
+    });
+    expect(
+      (
+        await append(
+          Array.from({ length: 10 }, (_, i) => ({
+            ...streamItem,
+            key: "k" + i,
+            sequence: i + 3,
+            body: '"' + "x".repeat(30000) + '"',
+          })),
+        )
+      ).status,
+    ).toBe(200);
+    const page = jsonOf((await read({ txSeq: 12 })).text).value;
+    expect(page?.more).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(
+      256 * 1024,
+    );
+    expect(jsonOf((await read({ since: page?.next })).text).value?.more).toBe(
+      false,
+    );
+  } finally {
+    await f.close();
+  }
+}, 10000);

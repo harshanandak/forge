@@ -137,6 +137,7 @@ export interface ServeOptions {
     readonly handle: typeof handleDeviceRequest;
     readonly isPrivateOriginHost: (host: string) => boolean;
   };
+  readonly streams?: boolean;
   readonly testV3?: boolean;
   readonly now?: () => number;
   readonly closeRegistry?: () => Promise<void> | void;
@@ -1125,7 +1126,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     const pathname = rawUrl.split("?", 1)[0] ?? "";
     const queryAt = rawUrl.indexOf("?");
     const search = queryAt >= 0 ? rawUrl.slice(queryAt) : "";
-    const route = parseRoute(request.method ?? "", pathname);
+    const route = parseRoute(request.method ?? "", pathname, options.streams);
     if (
       options.deviceRequests &&
       (rawUrl === "/device/request" || rawUrl === "/device/redeem")
