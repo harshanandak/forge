@@ -1358,3 +1358,136 @@ for (const mode of ["file", "handles"]) {
     },
   );
 }
+
+for (const mode of ["file", "handles"]) {
+  test(
+    "a read succeeds during an in-flight renewal using the pending token in " +
+      mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        f.state.extra = async (_url, init) => {
+          const { newHash } = JSON.parse(init.body!) as { newHash: string };
+          f.state.live = newHash;
+          started.resolve();
+          await release.promise;
+          return Response.json({
+            ok: true,
+            value: { id: f.initial.id, expiresAt: half + 7 * DAY },
+          });
+        };
+        const renewing = f.resolve();
+        await started.promise;
+        let writes = 0;
+        const write = f.files.write.bind(f.files);
+        f.files.write = (name, text) => {
+          writes++;
+          write(name, text);
+        };
+        const sent: string[] = [];
+        const http = createCloudHttp({
+          ...f.initial,
+          fetch: (_url, init) => {
+            const token = init.headers.authorization!.slice(7);
+            sent.push(token);
+            return Promise.resolve(
+              hash(token) === f.state.live ? success() : denied(),
+            );
+          },
+        });
+        const client = createCloudLeaseClient({
+          credentials: f.store(false),
+          key: f.initial,
+          now: () => half - 1,
+          http,
+        });
+        try {
+          const result = await client.command(
+            {
+              op: "issue.list",
+              input: {},
+              requestId: randomUUID(),
+              context: {
+                actor: { kind: "human", id: "test" },
+                device: { id: f.initial.device },
+              },
+            },
+            () => true,
+          );
+          expect(result).toEqual({ items: [] });
+          expect(sent).toHaveLength(2);
+          expect(sent[0]).toBe(f.initial.token);
+          expect(hash(sent[1]!)).toBe(f.state.live);
+          expect(writes).toBe(0);
+        } finally {
+          release.resolve();
+          await renewing;
+        }
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+for (const scenario of ["no pending", "unknown pending", "unreadable handle"]) {
+  test(
+    "a read refused with AUTH_INVALID and " + scenario + " stops cleanly",
+    async () => {
+      const secrets =
+        scenario === "unreadable handle"
+          ? new Map<string, string>()
+          : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        if (scenario !== "no pending") {
+          f.state.fault = "before send";
+          await f.resolve();
+          f.state.fault = "";
+          if (scenario === "unreadable handle") {
+            const pending = f
+              .store()
+              .lookup(f.initial, half)!
+              .renewal!.pending!.slice("forge-handle/1/".length);
+            secrets!.delete(pending);
+          }
+        }
+        const sent: string[] = [];
+        const http = createCloudHttp({
+          ...f.initial,
+          fetch: (_url, init) => {
+            sent.push(init.headers.authorization!.slice(7));
+            return Promise.resolve(denied());
+          },
+        });
+        const client = createCloudLeaseClient({
+          credentials: f.store(false),
+          key: f.initial,
+          now: () => half - 1,
+          http,
+        });
+        await expect(
+          client.command(
+            {
+              op: "issue.list",
+              input: {},
+              requestId: randomUUID(),
+              context: {
+                actor: { kind: "human", id: "test" },
+                device: { id: f.initial.device },
+              },
+            },
+            () => true,
+          ),
+        ).rejects.toMatchObject({ error: { code: "AUTH_INVALID" } });
+        expect(sent).toHaveLength(scenario === "unknown pending" ? 2 : 1);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}

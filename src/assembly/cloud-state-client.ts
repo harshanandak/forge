@@ -41,6 +41,7 @@ import {
   requireCredential,
   resolveCredential,
   resolveProjectCredential,
+  resolveStoredCredential,
 } from "./cloud-credential.ts";
 import type { CredentialKey, CredentialStore } from "./cloud-profile.ts";
 import type * as State from "../ports/state-protocol.ts";
@@ -48,7 +49,7 @@ import type * as State from "../ports/state-protocol.ts";
 export interface CloudLeaseOptions {
   /** The exact origin, project UUID and cloud project name the credential was saved under. */
   readonly key: CredentialKey;
-  readonly credentials: Pick<CredentialStore, "lookup" | "handles">;
+  readonly credentials: Pick<CredentialStore, "lookup" | "handles" | "pending">;
   readonly now: () => number;
   readonly http: Pick<
     CloudHttp,
@@ -267,16 +268,23 @@ function cloudExchange(
     send: (token: string) => Promise<T>,
   ) {
     const answer = await send(credential.token);
-    if (answer.code !== "AUTH_INVALID" || !credential.renewal) return answer;
+    if (answer.code !== "AUTH_INVALID") return answer;
     const current = await stored();
-    if (
-      current.id !== credential.id ||
-      current.device !== credential.device ||
-      current.token === credential.token
-    )
+    if (current.id !== credential.id || current.device !== credential.device)
       return answer;
-    Object.assign(credential, { token: current.token });
-    return send(current.token);
+    let next = current.token;
+    if (next === credential.token) {
+      const pending = current.renewal?.pending ?? credentials.pending?.(key);
+      if (!pending) return answer;
+      const resolved = await resolveStoredCredential(
+        { ...current, token: pending },
+        credentials.handles,
+      ).catch(() => undefined);
+      if (!resolved || resolved.token === credential.token) return answer;
+      next = resolved.token;
+    }
+    Object.assign(credential, { token: next });
+    return send(next);
   }
   return { stored, exchange, wired, contextFor, retryRead };
 }

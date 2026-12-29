@@ -111,6 +111,7 @@ export interface CredentialStore {
     now: number,
   ): Promise<DeviceCredential | undefined>;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
+  pending?(key: CredentialKey): string | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
   lookupProject(
@@ -819,6 +820,17 @@ export function credentialStore(
       return {};
     }
   }
+  const renewalOf = (all: Entries, name: string) => {
+    const e = all[name];
+    if (!e) return;
+    const states = renewals(all),
+      r = states[name],
+      peer = Object.keys(all)
+        .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
+        .map((k) => states[k])
+        .find((s) => s?.pending);
+    return r?.pending ? r : peer ? (r ? { ...peer, since: r.since } : peer) : r;
+  };
   function writeRenewal(
     all: Entries,
     name: string,
@@ -1019,17 +1031,11 @@ export function credentialStore(
         name = keyOf(key);
       if (!opts) return;
       const due = (all: Entries) => {
-        const e = all[name];
-        if (!e) return;
-        const states = renewals(all),
-          r = states[name],
-          peer = Object.keys(all)
-            .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
-            .map((k) => states[k])
-            .find((s) => s?.pending);
-        if (r?.pending) return r;
-        if (peer) return r ? { ...peer, since: r.since } : peer;
-        if (!e.expiresAt || !r) return;
+        const e = all[name],
+          r = renewalOf(all, name);
+        if (!e || !r) return;
+        if (r.pending) return r;
+        if (!e.expiresAt) return;
         const end = Date.parse(e.expiresAt);
         if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
           return r;
@@ -1217,6 +1223,11 @@ export function credentialStore(
           : { expiresAt: found.expiresAt }),
         ...(found.session === undefined ? {} : { session: found.session }),
       };
+    },
+    pending(key) {
+      return options.renewal
+        ? renewalOf(load(), keyOf(key))?.pending
+        : undefined;
     },
     lookupProject(key, nowMs) {
       const text = files.read(PROJECT_CREDENTIAL_FILE);
