@@ -107,10 +107,18 @@ export async function resolveCredential(
 ): Promise<DeviceCredential> {
   const renewed = await credentials.renew?.(key, nowMs);
   if (renewed) return renewed;
-  return resolveStoredCredential(
-    requireCredential(credentials, key, nowMs),
-    credentials.handles,
-  );
+  const found = requireCredential(credentials, key, nowMs);
+  try {
+    return await resolveStoredCredential(found, credentials.handles);
+  } catch (error) {
+    if (!(
+      error instanceof ForgeFailure && error.error.code === "AUTH_REQUIRED"
+    ))
+      throw error;
+    const again = requireCredential(credentials, key, nowMs);
+    if (again.token === found.token) throw error;
+    return resolveStoredCredential(again, credentials.handles);
+  }
 }
 
 export async function resolveProjectCredential(

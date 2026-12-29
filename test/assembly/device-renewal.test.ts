@@ -1102,3 +1102,113 @@ test("replacing a sibling pending handle with a different token drops the old ha
     f.close();
   }
 });
+
+test("resolveCredential re-reads a saved entry once when a concurrent renewal deletes the old handle", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const base = f.store();
+    const oldEntry = base.lookup(f.initial, half - 1)!;
+    const oldHandle = oldEntry.token.slice("forge-handle/1/".length);
+    const newHandle = `cloud-token/${f.initial.id}/fedcba0123456789`;
+    const newRef = `forge-handle/1/${newHandle}`;
+    const newToken = `fct_${f.initial.id}.${"N".repeat(43)}`;
+    const asked: string[] = [];
+    let lookups = 0;
+    const store = {
+      lookup(
+        key: Parameters<typeof base.lookup>[0],
+        nowMs: Parameters<typeof base.lookup>[1],
+      ) {
+        lookups++;
+        return base.lookup(key, nowMs);
+      },
+      handles: {
+        backend: "memory" as const,
+        get(name: string) {
+          asked.push(name);
+          if (name === oldHandle) {
+            secrets.set(newHandle, newToken);
+            secrets.delete(oldHandle);
+            const raw = JSON.parse(f.files.read(CREDENTIAL_FILE)!) as {
+              schema: number;
+              entries: Record<string, CredentialEntry>;
+            };
+            const key = [
+              f.initial.origin,
+              f.initial.identity,
+              f.initial.project,
+            ].join("|");
+            raw.entries[key] = { ...raw.entries[key]!, token: newRef };
+            f.files.write(CREDENTIAL_FILE, JSON.stringify(raw));
+            return Promise.resolve(undefined);
+          }
+          return Promise.resolve(secrets.get(name));
+        },
+        set: (name: string, value: string) => {
+          secrets.set(name, value);
+          return Promise.resolve(true as const);
+        },
+        delete: (name: string) => {
+          secrets.delete(name);
+          return Promise.resolve(true as const);
+        },
+      },
+      renew: (key: Parameters<typeof base.lookup>[0], now: number) =>
+        base.renew!(key, now),
+    };
+    const resolved = await resolveCredential(store, f.initial, half - 1);
+    expect(resolved.token).toBe(newToken);
+    expect(asked).toEqual([oldHandle, newHandle]);
+    expect(lookups).toBe(2);
+  } finally {
+    f.close();
+  }
+});
+
+test("resolveCredential still fails with AUTH_REQUIRED after one re-read when a handle is gone", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const base = f.store();
+    const oldHandle = base
+      .lookup(f.initial, half - 1)!
+      .token.slice("forge-handle/1/".length);
+    secrets.delete(oldHandle);
+    const asked: string[] = [];
+    let lookups = 0;
+    const store = {
+      lookup(
+        key: Parameters<typeof base.lookup>[0],
+        nowMs: Parameters<typeof base.lookup>[1],
+      ) {
+        lookups++;
+        return base.lookup(key, nowMs);
+      },
+      handles: {
+        backend: "memory" as const,
+        get(name: string) {
+          asked.push(name);
+          return Promise.resolve(secrets.get(name));
+        },
+        set: (name: string, value: string) => {
+          secrets.set(name, value);
+          return Promise.resolve(true as const);
+        },
+        delete: (name: string) => {
+          secrets.delete(name);
+          return Promise.resolve(true as const);
+        },
+      },
+    };
+    await expect(
+      resolveCredential(store, f.initial, half - 1),
+    ).rejects.toMatchObject({
+      error: { code: "AUTH_REQUIRED" },
+    });
+    expect(asked).toEqual([oldHandle]);
+    expect(lookups).toBe(2);
+  } finally {
+    f.close();
+  }
+});
