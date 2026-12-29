@@ -178,19 +178,21 @@ test("attach recovers only matching device notes when project config breaks", as
   const place = fixture();
   try {
     place.config("blocks:\n  memory: {}\n");
+    const ids: string[] = [];
     for (const [level, scope, text] of [
       ["device", "general", "shared heron"],
       ["device", "elsewhere", "foreign heron"],
       ["project", "general", "local heron"],
     ]) {
-      await place.local([
+      const added = await place.local([
         "memory",
         "add",
         "--input",
         JSON.stringify({ level, scope, text, tags: ["on:bird"] }),
       ]);
+      ids.push((added.envelope.result as { note: { id: string } }).note.id);
     }
-    const input = { labels: ["bird"] };
+    const input = { ids };
     const args = ["memory", "attach", "--input", JSON.stringify(input)];
     const healthy = await place.local(args);
     expect(healthy.stdout).toContain("local heron");
