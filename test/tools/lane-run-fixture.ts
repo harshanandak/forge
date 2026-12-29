@@ -722,11 +722,16 @@ ${["builder", "fixer", "tester", "reviewer"]
         }
       }
       if (watchers.length === 0 && !signal) return;
+      const controller = new AbortController();
+      const waitMs = Math.max(0, deadline - Date.now());
+      const timer = setTimeout(
+        () => controller.abort(),
+        process.platform === "win32" ? Math.min(50, waitMs) : waitMs,
+      );
       try {
         if (settled()) return;
-        const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
         const wakes = watchers.map((watcher) =>
-          once(watcher, "change", { signal: timeout }).then(
+          once(watcher, "change", { signal: controller.signal }).then(
             () => true,
             () => false,
           ),
@@ -734,6 +739,7 @@ ${["builder", "fixer", "tester", "reviewer"]
         if (signal) wakes.push(once(signal, "abort").then(() => false));
         await Promise.race(wakes);
       } finally {
+        clearTimeout(timer);
         for (const watcher of watchers) watcher.close();
       }
       return rest();
