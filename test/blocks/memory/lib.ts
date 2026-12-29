@@ -163,7 +163,39 @@ export function decisionItem(id: string, shown: Shown) {
     ...changedScope,
   };
 }
-/** The items memory.accept and memory.reject bind the owner's approval to, read with a direct call. */
+export function legacyStatus(
+  state: ReturnType<typeof memoryState>,
+  id: string,
+  status: "withdrawn" | "rejected" | "history",
+) {
+  const key = "note/" + id.split("-").at(-1)!.padStart(9, "0");
+  const record = state.get(key)!;
+  const { proposal, ...value } = record.value as Record<string, unknown>;
+  const at = "2026-10-01T00:00:00.000Z";
+  state.put(
+    key,
+    {
+      ...value,
+      ...(status === "history"
+        ? { rejectedProposals: [proposal] }
+        : { status }),
+      ...(status === "withdrawn"
+        ? {
+            rejectedProposals: [
+              {
+                text: value.text,
+                tags: value.tags,
+                links: [],
+                at,
+                withdrawn: { by: "agent", reason: "dup of note-9", at },
+              },
+            ],
+          }
+        : {}),
+    },
+    { expectRevision: record.revision },
+  );
+}
 export async function decisionItems(
   call: (op: string, input: object) => unknown,
   ids: readonly string[],

@@ -164,11 +164,7 @@ test("edits and decisions keep deferred provenance", { timeout }, async () => {
   const updated = { status: "updated" };
   expect(await edit("wren edit", "fact")).toMatchObject(updated);
   await check();
-  for (const [op, status] of [
-    ["accept", "accepted"],
-    ["reject", "rejected"],
-    ["withdraw", "withdrawn"],
-  ]) {
+  for (const [op, status] of [["accept", "accepted"]]) {
     const text = `wren ${op} proposal`;
     expect(await edit(text, "rule")).toMatchObject(updated);
     await check();
@@ -179,9 +175,6 @@ test("edits and decisions keep deferred provenance", { timeout }, async () => {
     });
     await check();
   }
-  const proposal = await call("memory.propose-forget", { id });
-  expect(proposal).toMatchObject({ status: "proposed" });
-  await check();
 });
 
 test("forget and undo preserve deferred provenance", { timeout }, async () => {

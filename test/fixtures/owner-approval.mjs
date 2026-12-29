@@ -13,7 +13,6 @@ const memoryGated = new Set([
   "memory.forget",
   "memory.restore",
   "memory.accept",
-  "memory.reject",
   "decision.adopt",
   "decision.supersede",
 ]);

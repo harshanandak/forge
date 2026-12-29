@@ -145,8 +145,12 @@ test("rule lines carry ids and UTC creation/change dates while ignoring metadata
     links: ["device/note-2"],
   });
   for (let n = 0; n < 4; n++) {
-    await call("memory.propose-forget", { id: "note-1" });
-    await call("memory.propose-forget", { id: "note-1", withdraw: true });
+    await call("memory.forget", { id: "note-1", approval: ownerApproval });
+    await call("memory.forget", {
+      id: "note-1",
+      undo: true,
+      approval: ownerApproval,
+    });
   }
   await call("memory.forget", { id: "note-1", approval: ownerApproval });
   await call("memory.forget", {
@@ -277,8 +281,12 @@ test("show retains every version timestamp and only its approval after metadata 
   await call("memory.add", { id: "note-1", text: "third" });
   setDay(4);
   for (let n = 0; n < 4; n++) {
-    await call("memory.propose-forget", { id: "note-1" });
-    await call("memory.propose-forget", { id: "note-1", withdraw: true });
+    await call("memory.forget", { id: "note-1", approval: ownerApproval });
+    await call("memory.forget", {
+      id: "note-1",
+      undo: true,
+      approval: ownerApproval,
+    });
   }
   const shown = (await call("memory.show", { id: "note-1" })) as {
     note: { versions: { revision: number; at: string; approval?: unknown }[] };

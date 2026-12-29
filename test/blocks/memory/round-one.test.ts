@@ -67,7 +67,7 @@ function setup() {
 }
 
 for (const change of ["marker", "links", "text", "tags", "scope"] as const)
-  test(`legacy rule dates distinguish ${change} from subsequent proposal metadata`, async () => {
+  test(`legacy rule dates distinguish ${change} from subsequent verification`, async () => {
     const { state, call, line, setDay } = setup();
     const original = {
       text: "legacy owner rule",
@@ -105,7 +105,11 @@ for (const change of ["marker", "links", "text", "tags", "scope"] as const)
       );
     }
     setDay(4);
-    await call("memory.propose-forget", { id: "device/note-1" });
+    await call("memory.add", {
+      id: "device/note-1",
+      verify: true,
+      expectRevision: state.get("note/000000001")!.revision,
+    });
     const writes = state.counts.put + state.counts.putMany;
     const changed =
       change === "text" || change === "tags" || change === "scope";
@@ -117,7 +121,7 @@ for (const change of ["marker", "links", "text", "tags", "scope"] as const)
   });
 
 test("a new-format rule marker retains creation without a spurious updated date", async () => {
-  const { call, line, setDay } = setup();
+  const { call, line, setDay, state } = setup();
   await accepted(call, {
     level: "device",
     scope: "general",
@@ -125,7 +129,11 @@ test("a new-format rule marker retains creation without a spurious updated date"
     tags: ["rule"],
   });
   setDay(4);
-  await call("memory.propose-forget", { id: "device/note-1" });
+  await call("memory.add", {
+    id: "device/note-1",
+    verify: true,
+    expectRevision: state.get("note/000000001")!.revision,
+  });
   expect(await line()).toBe(
     "- [general] device/note-1 (created 2026-10-01) new owner rule",
   );

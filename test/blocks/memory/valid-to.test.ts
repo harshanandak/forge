@@ -424,10 +424,9 @@ test("editing validTo on an accepted owner-tagged note creates a pending proposa
   expect(rulesBefore.receipt.selected.map((s) => s.id)).toContain(rule.id);
 
   async function confirmExpiry(changedValidTo: string | null) {
-    const queue = (await call("memory.proposals")) as {
-      groups: { items: { changedValidTo?: string | null }[] }[];
-    };
-    expect(queue.groups[0]?.items[0]?.changedValidTo).toBe(changedValidTo);
+    expect(await call("memory.show", { id: rule.id })).toMatchObject({
+      note: { proposal: { validTo: changedValidTo } },
+    });
     const items = await decisionItems(call, [rule.id]);
     await expect(
       Promise.resolve().then(() =>

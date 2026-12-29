@@ -619,37 +619,13 @@ test("a shared add cancelled after the save says the note may exist and how to r
   );
 });
 
-test("a cancelled shared proposal asks for a mark check, and a missing shared note is not an outage", () => {
-  const cancel = new AbortController();
-  let armed = false;
-  return pair(
-    cloudHost,
-    async (a) => {
-      const { id } = done(
-        await a.call("memory.add", { ...note, text: "cancelled proposal" }),
-      ) as { id: string };
-      armed = true;
-      const input = { id, source: "shared" };
-      expect(
-        await a.call("memory.propose-forget", input, cancel.signal),
-      ).toMatchObject({
-        ok: false,
-        error: { code: "INVOCATION_CANCELLED", retry: "reconcile_first" },
-      });
-      expect(done(await a.call("memory.show", input))).toMatchObject({
-        note: { proposedForget: true },
-      });
-      expect(
-        await a.call("memory.show", { ...input, id: `${PREFIX}/note-99` }),
-      ).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
-    },
-    (fetch) => async (url, init) => {
-      const reply = await fetch(url, init);
-      if (!armed || cancel.signal.aborted) return reply;
-      cancel.abort();
-      throw new Error("reply lost");
-    },
-  );
+test("a missing shared note is not an outage", () => {
+  return pair(cloudHost, async (a) => {
+    const input = { source: "shared" };
+    expect(
+      await a.call("memory.show", { ...input, id: `${PREFIX}/note-99` }),
+    ).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  });
 });
 
 test("a full page of shared hits says more remain and offers no next page", () =>
@@ -927,24 +903,21 @@ const forgetCli = (m: Machine, id: string) =>
     JSON.stringify({ id, approval: forgetApproval }),
   );
 
-test("CLI forget refuses a shared note and gives a working proposal command", () =>
+test("CLI forget refuses a shared note without changing it", () =>
   pair(serveHost, async (a, b) => {
     const id = await added(a, note);
-    const command = ["propose-forget", id, "--source", "shared"];
     expect(await forgetCli(b, id)).toMatchObject({
       ok: false,
       error: {
         code: "INPUT_INVALID",
-        message: `This note is shared. Run forge memory ${command.join(" ")}. Nothing was changed.`,
+        message:
+          "This note is shared. Forgetting shared notes is unavailable. Nothing was changed.",
       },
     });
     expect(
       done(await b.call("memory.show", { id, source: "shared" })),
     ).toMatchObject({
       status: "found",
-    });
-    expect(done(await memoryCli(b, ...command))).toMatchObject({
-      status: "proposed",
     });
   }));
 
@@ -1030,7 +1003,7 @@ test("every local answer that shows an older project note says it is only on thi
     expect(done(await m.call("memory.show", { id: rule }))).toMatchObject({
       note: { revision: 1, tags: ["preference"] },
     });
-    const proposed = await proposedRule(m, {
+    await proposedRule(m, {
       text: "prefer short branch names",
       level: "project",
       tags: ["rule"],
@@ -1040,7 +1013,6 @@ test("every local answer that shows an older project note says it is only on thi
     const reads = [
       ["memory.search", { query: "heron" }, { hits: [{ id }] }],
       ["memory.attach", { ids: [id] }, { receipt: { selected: [{ id }] } }],
-      ["memory.proposals", {}, { groups: [{ items: [{ id: proposed }] }] }],
     ] as const;
     for (const [op, input] of reads)
       expect([op, memoryCodes(await m.call(op, input))]).toEqual([op, []]);
@@ -1058,7 +1030,6 @@ test("every local answer that shows an older project note says it is only on thi
     }
     const kept = await stateRows(m.store, "forge/memory");
     for (const [op, input] of [
-      ["memory.propose-forget", { id }],
       ["memory.forget", { id, approval }],
       ["memory.forget", { id, undo: true, approval }],
     ] as const) {
@@ -1124,7 +1095,6 @@ test("local answers that show no project note carry no warning while older proje
         { ids: [id], seen: [{ id, revision: 1 }] },
         { receipt: { selected: [], omitted: [{ id, reason: "seen" }] } },
       ],
-      ["memory.proposals", {}, { total: 1 }],
     ] as const) {
       const answer = await m.call(op, input);
       expect(done(answer)).toMatchObject(shown);
@@ -1270,7 +1240,7 @@ for (const [name, open] of [
   ["forge serve", serveHost],
 ] as const)
   test(
-    `shared show and proposal round trip across two clients through ${name}`,
+    `shared show round trip across two clients through ${name}`,
     () =>
       pair(open, async (a, b) => {
         const input = { id: SHARED_ID, source: "shared" };
@@ -1288,9 +1258,6 @@ for (const [name, open] of [
           status: "found",
           note: { id: SHARED_ID, text: { text: "shared kestrel" } },
         });
-        expect(
-          done(await b.call("memory.propose-forget", input)),
-        ).toMatchObject({ status: "proposed" });
         const show = async () =>
           done(
             (await createMcpHandlers(
@@ -1299,20 +1266,13 @@ for (const [name, open] of [
               { context: a.context },
             ).callTool("catalog_call", { op: "memory.show", input }))!,
           );
-        expect(await show()).toMatchObject({ note: { proposedForget: true } });
-        expect(
-          done(
-            await a.call("memory.propose-forget", { ...input, withdraw: true }),
-          ),
-        ).toMatchObject({ status: "withdrawn" });
-        expect(done(await b.call("memory.show", input))).not.toHaveProperty(
-          "note.proposedForget",
-        );
+        expect(await show()).toMatchObject({
+          note: { id: SHARED_ID, text: { text: "shared kestrel" } },
+        });
         const count = b.calls.length;
-        for (const op of ["memory.show", "memory.propose-forget"])
-          expect(
-            await b.call(op, { ...input, id: "device/note-1" }),
-          ).toMatchObject({ ok: false });
+        expect(
+          await b.call("memory.show", { ...input, id: "device/note-1" }),
+        ).toMatchObject({ ok: false });
         expect(b.calls).toHaveLength(count);
       }),
     30000,
@@ -1422,47 +1382,19 @@ test(
 );
 
 test(
-  "an explicit shared proposal never marks an unconnected local note",
+  "an explicit shared read never changes an unconnected local note",
   () =>
     unconnected(async (m) => {
       const id = await added(m, { ...note, text: "unconnected local" });
       const before = await stateRows(m.store, "forge/memory");
-      for (const op of ["memory.show", "memory.propose-forget"])
-        expect(await m.call(op, { id, source: "shared" })).toMatchObject({
-          ok: false,
-          error: { code: "UNAVAILABLE" },
-        });
+      expect(
+        await m.call("memory.show", { id, source: "shared" }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE" },
+      });
       expect(await stateRows(m.store, "forge/memory")).toEqual(before);
       expect(m.calls).toEqual([]);
-    }),
-  30000,
-);
-
-test(
-  "an uncertain proposal or withdrawal asks for a mark check first",
-  () =>
-    lone(never, async (m) => {
-      for (const withdraw of [false, true]) {
-        const result = await m.call("memory.propose-forget", {
-          id: SHARED_ID,
-          source: "shared",
-          withdraw,
-        });
-        expect(result).toMatchObject({
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            retry: "reconcile_first",
-            message: withdraw
-              ? "The server did not confirm the withdrawal."
-              : "The server did not confirm the proposal.",
-          },
-        });
-        if (!result.ok)
-          expect(result.error.repair).toContain(
-            "check whether it is marked for forgetting",
-          );
-      }
     }),
   30000,
 );
@@ -2268,7 +2200,7 @@ test("a sent note timeout keeps reconcile_first with a recovery warning", async 
   }
 }, 30000);
 
-test("shared forget suggests the configured memory noun", () =>
+test("shared forget refuses a configured memory noun", () =>
   pair(serveHost, async (a, b) => {
     const id = await added(a, note);
     const config = JSON.parse(CONFIG) as {
@@ -2286,7 +2218,8 @@ test("shared forget suggests the configured memory noun", () =>
       ok: false,
       error: {
         code: "INPUT_INVALID",
-        message: `This note is shared. Run forge notes propose-forget ${id} --source shared. Nothing was changed.`,
+        message:
+          "This note is shared. Forgetting shared notes is unavailable. Nothing was changed.",
       },
     });
   }));
