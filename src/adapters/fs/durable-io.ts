@@ -938,6 +938,23 @@ interface FolderEntry {
   size?: number;
   modifiedMs?: number;
 }
+type EntryKind = Pick<
+  import("node:fs").Stats,
+  "isFile" | "isDirectory" | "isSymbolicLink"
+>;
+export function folderEntryKind(
+  entry: EntryKind,
+  info?: EntryKind,
+): FolderEntry["kind"] {
+  const item = info ?? entry;
+  return item.isSymbolicLink()
+    ? "link"
+    : item.isDirectory()
+      ? "folder"
+      : item.isFile()
+        ? "file"
+        : "other";
+}
 export async function folderPage(
   folder: string,
   after: string,
@@ -949,17 +966,10 @@ export async function folderPage(
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
       const { name } = item;
-      const kind = item.isSymbolicLink()
-        ? "link"
-        : item.isDirectory()
-          ? "folder"
-          : item.isFile()
-            ? "file"
-            : "other";
       const info = await lstat(join(folder, name)).catch(() => undefined);
       return {
         name,
-        kind,
+        kind: folderEntryKind(item, info),
         ...(info && { size: info.size, modifiedMs: info.mtimeMs }),
       };
     }),
