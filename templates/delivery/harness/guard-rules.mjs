@@ -1,4 +1,12 @@
-function segments(text, body = false) {
+const windowsReader = /^(type|get-content|gc|select-string|more)$/;
+const windowsRemove = /^(remove-item|ri|rd|rmdir|del|erase)$/;
+const windowsShell = /^(powershell|pwsh|cmd)$/;
+function windowsCommand(cmd) {
+  return (
+    windowsReader.test(cmd) || windowsRemove.test(cmd) || windowsShell.test(cmd)
+  );
+}
+export function segments(text, body = false, windows = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
@@ -36,6 +44,7 @@ function segments(text, body = false) {
       next = text[i + 1];
     if (
       c === "\\" &&
+      !(windows && windowsCommand(name(words[0]?.text))) &&
       quote !== "'" &&
       (!quote || (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
     ) {
@@ -195,6 +204,25 @@ function rootOrHome(path) {
 }
 function readerFiles(cmd, args, inputs) {
   const files = [...inputs];
+  if (/^(select-string|get-content|gc)$/.test(cmd)) {
+    const search = cmd === "select-string";
+    const values = search
+      ? /^-(pattern|encoding|context|include|exclude|culture|inputobject)$/i
+      : /^-(totalcount|tail|encoding|delimiter|include|exclude|filter|readcount|stream|credential)$/i;
+    let pattern = !search || args.some((arg) => /^-pattern(?::|$)/i.test(arg));
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      const path = arg.match(/^-(?:literal)?path:(.+)$/i);
+      if (path) files.push(path[1]);
+      else if (/^-(?:literal)?path:?$/i.test(arg)) files.push(args[++i] ?? "");
+      else if (values.test(arg.replace(/:$/, ""))) i++;
+      else if (!arg.startsWith("-")) {
+        if (pattern) files.push(arg);
+        pattern = true;
+      }
+    }
+    return files;
+  }
   const values = {
     grep: /^(?:-[efmABCdD]|--(?:regexp|file|max-count|after-context|before-context|context|group-separator|include|exclude|exclude-from|exclude-dir|label|binary-files|devices|directories))$/,
     rg: /^(?:-[efgtTmABCMjErd]|--(?:regexp|file|glob|iglob|type|type-not|type-add|type-clear|max-count|after-context|before-context|context|context-separator|max-columns|threads|encoding|max-depth|maxdepth|max-filesize|ignore-file|replace|sort|sortr|color|colors|engine|pre|pre-glob|path-separator|dfa-size-limit|regex-size-limit|field-context-separator|field-match-separator|generate|hostname-bin|hyperlink-format))$/,
@@ -313,6 +341,12 @@ function check(tokens, depth) {
     if (option >= 0 && args[option + 1] !== undefined)
       return inspect(args[option + 1], depth + 1);
   }
+  if (windowsShell.test(cmd) && depth < 3) {
+    const flag = cmd === "cmd" ? /^\/[ck]$/i : /^-(command|c)$/i;
+    const option = args.findIndex((arg) => flag.test(arg));
+    if (option >= 0)
+      return inspect(args.slice(option + 1).join(" "), depth + 1);
+  }
   const operands = args.filter((arg) => !arg.startsWith("-"));
   if (
     (cmd === "printenv" && operands.length === 0) ||
@@ -337,6 +371,32 @@ function check(tokens, depth) {
     readerFiles(cmd, args, inputs).some(secretPath)
   )
     return "secret-file";
+  if (windowsReader.test(cmd) || windowsRemove.test(cmd)) {
+    const paths = args.map((arg) => arg.replace(/^-(?:literal)?path:/i, ""));
+    if (
+      windowsReader.test(cmd) &&
+      readerFiles(cmd, /^(type|more)$/.test(cmd) ? paths : args, inputs).some(
+        secretPath,
+      )
+    )
+      return "secret-file";
+    if (
+      windowsRemove.test(cmd) &&
+      args.some(
+        (arg) =>
+          /^\/s$/i.test(arg) ||
+          (arg.length >= 2 && "-recurse".startsWith(arg.toLowerCase())),
+      ) &&
+      paths.some(
+        (path) =>
+          !/^\/[a-z]$/i.test(path) &&
+          !/^~[^\\/]/.test(path) &&
+          (rootOrHome(path) ||
+            /^(?:\$env:userprofile|%userprofile%)$/i.test(normalized(path))),
+      )
+    )
+      return "rm-root";
+  }
   const provider = operands.join(" ");
   if (
     (cmd === "convex" && /^env (list|get)( |$)/.test(provider)) ||
@@ -367,9 +427,11 @@ function check(tokens, depth) {
   }
 }
 function inspect(text, depth = 0) {
-  for (const words of segments(text)) {
-    const rule = check(words, depth);
-    if (rule) return rule;
+  for (const windows of text.includes("\\") ? [false, true] : [false]) {
+    for (const words of segments(text, false, windows)) {
+      const rule = check(words, depth);
+      if (rule) return rule;
+    }
   }
 }
 
