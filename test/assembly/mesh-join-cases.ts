@@ -225,6 +225,40 @@ await check(
   },
   () => (broken ? { ...j.own, publicKeyPem: "broken" } : undefined),
 );
+await check(
+  "broken stored device at claim",
+  async ({ wire, invite, client }) => {
+    const a = await wire();
+    assert.deepEqual(
+      await a.send(
+        encode({
+          ...a.claim,
+          signature: Buffer.alloc(64).toString("base64url"),
+        }),
+      ),
+      invalid,
+    );
+    assert.equal(invite.confirm("00000000"), "none waiting");
+    await assert.rejects(join(client), { message: "invalid" });
+    assert.equal(invite.confirm("00000000"), "over");
+    await assert.rejects(invite.result, { message: "invalid" });
+  },
+  () => ({ ...j.own, publicKeyPem: "broken" }),
+);
+await check("broken stored device after done", async ({ invite, client }) => {
+  let broken = false;
+  await assert.rejects(
+    join({
+      ...client,
+      lookup: () => (broken ? { ...i.own, publicKeyPem: "broken" } : undefined),
+      showCode: (value) => {
+        broken = true;
+        invite.confirm(value);
+      },
+    }),
+    { message: "invalid" },
+  );
+});
 await check("good join", async ({ invite, client, codes }) => {
   assert.deepEqual((await join(client)).peer, i.own);
   assert.deepEqual((await invite.result).peer, j.own);

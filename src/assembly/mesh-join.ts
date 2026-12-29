@@ -57,7 +57,7 @@ type JoinResult = {
   requestedRole: JoinPeer["role"];
   repair: boolean;
 };
-function existing(d: JoinDevice, peer: JoinPeer) {
+function existingRaw(d: JoinDevice, peer: JoinPeer) {
   if (
     d.own.nodeId === peer.nodeId ||
     canonicalJoinPeer(d.own).publicKeyPem === peer.publicKeyPem
@@ -73,6 +73,13 @@ function existing(d: JoinDevice, peer: JoinPeer) {
     }).publicKeyPem === peer.publicKeyPem
     ? known
     : "conflict";
+}
+function existing(d: JoinDevice, peer: JoinPeer) {
+  try {
+    return existingRaw(d, peer);
+  } catch {
+    throw invalid;
+  }
 }
 const grantBytes = (g: GrantBody) =>
   encode([
@@ -232,7 +239,8 @@ export function openInvite(d: InviteOptions): LiveInvite {
     let reply: JoinReply;
     try {
       reply = check(raw, b, n);
-    } catch {
+    } catch (error) {
+      if (error === invalid) finish(refused("invalid"));
       reply = refused("invalid");
     }
     if (reply.status === "pending") {
