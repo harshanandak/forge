@@ -415,6 +415,21 @@ export function linkApproval(
     write(db, seal, entries, now, { ...entry, tokenHash });
   });
 }
+export function rotateApproval(
+  db: SqlDatabase,
+  seal: string,
+  old: string,
+  hash: string,
+  now: number,
+) {
+  const entries = read(db, seal);
+  for (const entry of entries.values()) {
+    if (entry.status !== "approved") continue;
+    if (entry.tokenHash === hash) refuse();
+    if (entry.tokenHash === old)
+      write(db, seal, entries, now, { ...entry, tokenHash: hash });
+  }
+}
 export function hasApproval(
   db: SqlDatabase,
   seal: string,

@@ -90,12 +90,16 @@ export function parseRoute(method: string, pathname: string): Route {
   if (match === null || !isServeProjectName(match[1]))
     return { kind: "unknown", state };
   const route = match[3] === undefined ? match[2]! : `${match[2]}/${match[3]}`;
-  if (route === INVITE_REDEEM_ROUTE && method !== "POST")
+  if (
+    (route === INVITE_REDEEM_ROUTE || route === "token/renew") &&
+    method !== "POST"
+  )
     return { kind: "unknown", state };
   if (BROWSER.has(match[2]!) || LOGIN.test(route))
     return { kind: "unknown", state };
   if (
     match[3] !== undefined &&
+    route !== "token/renew" &&
     !ADMIN_ROUTES.has(route) &&
     !DIRECTORY_ROUTES.has(route) &&
     !state

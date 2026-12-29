@@ -1,3 +1,4 @@
+import { strongKey } from "../../src/contract/strong-key.ts";
 import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
@@ -11,7 +12,12 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { fail, statusOf, type ServeReply } from "../../src/serve/errors.ts";
+import {
+  RenewalUnavailable,
+  fail,
+  statusOf,
+  type ServeReply,
+} from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
   DeviceTokenIssuer,
@@ -87,14 +93,18 @@ import {
   serveAdminPromotionMatches,
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
-import { requestDevice, redeemDevice } from "./serve-device-requests.ts";
-import { forgetApprovals } from "./serve-approvals.ts";
+import {
+  verifyDevice,
+  requestDevice,
+  redeemDevice,
+} from "./serve-device-requests.ts";
+import { rotateApproval, forgetApprovals } from "./serve-approvals.ts";
 export {
   approve as approveDevice,
   deny as denyDevice,
   pending as pendingDevices,
 } from "./serve-approvals.ts";
-import { sealOf, type Seal } from "./v3-seal.ts";
+import { signToken, sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
   isDigest,
@@ -102,6 +112,7 @@ import {
   RESUME_OPERATION,
 } from "./v3-authority.ts";
 import {
+  V3_TOKENS,
   COMMITS,
   ROOT,
   hasV3Root,
@@ -120,6 +131,8 @@ import {
   authorizeV3Token,
   insertV3Token,
   authorizeV3TokenReadOnly,
+  liveV3Token,
+  renewal,
   issueV3Token,
   prepareV3Token,
   type RetireTokens,
@@ -184,6 +197,7 @@ export interface SyncPush {
 export interface SyncRevoke {
   readonly project: string | undefined;
   readonly db: SqlDatabase;
+  readonly replaced?: boolean;
   readonly tokenIds: readonly string[];
 }
 
@@ -1032,6 +1046,18 @@ async function freshToken(
   return authorizeV3Token(db, seal, parts, now);
 }
 
+export function listDevices(raw: SqlDatabase, text: string) {
+  const db = savepointTransactions(raw);
+  const seal = sealFor(text);
+  if (!hasV3Root(db)) return [];
+  return tokenInventoryReadOnly(db, seal).map(({ fields: t }) => ({
+    id: t.id,
+    name: t.device,
+    created: object(renewal(db, seal, t.id) ?? "{}").created ?? null,
+    expires: t.expiresAt,
+    revoked: t.revokedAt,
+  }));
+}
 export function createV3Host(options: V3HostOptions = {}): V3Host {
   installSubtleTimingSafeEqual();
   const commandRateLimits = new Map<
@@ -1147,9 +1173,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const seal = sealFor(sealText);
       const state = stateFor(db);
       ensureRoot(state.db, seal, state);
-      const issued = await issueV3Token(
+      if (input.publicKey !== undefined && !strongKey(input.publicKey))
+        throw fail("INPUT_INVALID", "Invalid device public key");
+      const issued = insertV3Token(
         state.db,
         seal,
+        await prepareV3Token(),
         {
           device: input.device,
           session: input.session,
@@ -1160,6 +1189,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         null,
         retireFor(state.db, seal),
+        input.publicKey === undefined
+          ? undefined
+          : () =>
+              JSON.stringify({
+                publicKey: input.publicKey,
+                created: now,
+                epoch: epochFor(state, imageFor(state.db, seal, state)),
+              }),
       );
       return {
         id: String(issued.id),
@@ -1352,6 +1389,81 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     const db = state.db;
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
+    if (route === "token/renew") {
+      const invalid = () => fail("AUTH_INVALID", "Token is not valid");
+      try {
+        if (
+          call.method !== "POST" ||
+          call.auth.kind !== "device" ||
+          !call.presented
+        )
+          throw invalid();
+        const { id, hash } = await tokenParts(call.presented);
+        const rate = commandRateLimitFor(call.project).take(id, now, true);
+        if (!rate.allowed)
+          return mcpServeReply(commandRateLimitResponse(rate.retryAfter));
+        const input = object(body);
+        const { newHash, time, signature } = input;
+        if (
+          Object.keys(input).length !== 3 ||
+          typeof newHash !== "string" ||
+          !/^[a-f0-9]{64}$/.test(newHash) ||
+          hash === newHash ||
+          typeof time !== "number" ||
+          !Number.isSafeInteger(time) ||
+          Math.abs(time - now) > 120000
+        )
+          throw invalid();
+        const expiresAt = now + V3_MAX_TTL_MS;
+        db.transaction(() => {
+          const token = liveV3Token(db, seal, id, now, hash);
+          const binding = object(renewal(db, seal, id) ?? "{}");
+          if (
+            !strongKey(binding.publicKey) ||
+            binding.epoch !== epochFor(state, imageFor(db, seal, state))
+          )
+            throw invalid();
+          verifyDevice(
+            binding.publicKey,
+            signature,
+            Buffer.from(
+              JSON.stringify([
+                "forge/serve/token-renew/v1",
+                call.project,
+                id,
+                hash,
+                newHash,
+                time,
+              ]),
+            ),
+          );
+          const mac = signToken(seal, { ...token, hash: newHash, expiresAt });
+          if (
+            db.run(
+              `UPDATE ${V3_TOKENS} SET hash=?, expires_at=?, mac=? WHERE id=? AND hash=? AND revoked_at IS NULL AND expires_at>?`,
+              [newHash, expiresAt, mac, id, hash, now],
+            ).changes !== 1
+          )
+            throw invalid();
+          rotateApproval(db, call.seal, hash, newHash, now);
+        });
+        emitRevoke({
+          project: call.project,
+          db: call.db,
+          tokenIds: [id],
+          replaced: true,
+        });
+        return okReply(200, { id, expiresAt });
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          (error.error.code.startsWith("AUTH_") ||
+            error.error.code === "INPUT_INVALID")
+        )
+          throw invalid();
+        throw new RenewalUnavailable();
+      }
+    }
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
     if (route === "mcp") {

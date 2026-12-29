@@ -90,11 +90,24 @@ function proven(project: string, input: unknown) {
   const { id, publicKey, signature } = input;
   if (!canonical(id, 32) || !strongKey(publicKey) || !canonical(signature, 64))
     refuse();
+  verifyDevice(
+    publicKey,
+    signature,
+    deviceLoginMessage(project, id, publicKey),
+  );
+  return { id, fingerprint: fingerprintOf(publicKey) };
+}
+export function verifyDevice(
+  publicKey: string,
+  signature: unknown,
+  message: Buffer,
+) {
+  if (!canonical(signature, 64) || !strongKey(publicKey)) refuse();
   let valid = false;
   try {
     valid = verify(
       null,
-      deviceLoginMessage(project, id, publicKey),
+      message,
       createPublicKey({
         format: "jwk",
         key: { kty: "OKP", crv: "Ed25519", x: publicKey },
@@ -105,7 +118,6 @@ function proven(project: string, input: unknown) {
     refuse();
   }
   if (!valid) refuse();
-  return { id, fingerprint: fingerprintOf(publicKey) };
 }
 
 type Terms = Pick<
