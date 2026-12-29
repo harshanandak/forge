@@ -869,3 +869,227 @@ test("integration: project status watch stays in the foreground", async () => {
     await call(cwd, ["project", "status", "--watch", "--json"]),
   ).toMatchObject({ kind: "decline", reason: "foreground" });
 }, 120000);
+
+const callerModule = (await import(
+  new URL("../../dist/src/adapters/store-sqlite/caller.js", import.meta.url)
+    .href
+)) as typeof import("../../src/adapters/store-sqlite/caller.ts");
+
+function controlledEngine(limit = 12) {
+  const { root, device, configured } = fixture();
+  const gates = new Map<string, Promise<void>>();
+  const entered = new Map<
+    string,
+    ReturnType<typeof Promise.withResolvers<void>>
+  >();
+  const starts: string[] = [];
+  const closed: string[] = [];
+  const seen: unknown[] = [];
+  const clocks: AbortController[] = [];
+  const closing = Promise.withResolvers<void>();
+  const releaseClose = Promise.withResolvers<void>();
+  const engine = createForgeEngine(
+    limit,
+    undefined,
+    async (options) => {
+      const assembly = await createAssembly(options);
+      const name = options.providers!.env!.FORGE_SESSION!;
+      return {
+        ...assembly,
+        catalog: {
+          ...assembly.catalog,
+          async invoke(...args) {
+            starts.push(name);
+            entered.get(name)?.resolve();
+            await gates.get(name);
+            const { Readable } = await import("node:stream");
+            await new Promise<void>((done) => setImmediate(done));
+            for await (const value of Readable.from([name])) {
+              const caller = callerModule.storeCaller.getStore()!;
+              seen.push([
+                value,
+                caller.cwd,
+                caller.env.PATH,
+                caller.env.HOME,
+                caller.env.FORGE_SESSION,
+              ]);
+            }
+            return assembly.catalog.invoke(...args);
+          },
+        },
+        async close() {
+          closed.push(name);
+          if (name === "evict") {
+            closing.resolve();
+            await releaseClose.promise;
+          }
+          await assembly.close();
+        },
+      };
+    },
+    () => {
+      const clock = new AbortController();
+      clocks.push(clock);
+      return clock.signal;
+    },
+  );
+  const releases: (() => void)[] = [];
+  cleanups.push(async () => {
+    for (const release of releases) release();
+    releaseClose.resolve();
+    await engine.close();
+  });
+  function block(name: string) {
+    const gate = Promise.withResolvers<void>();
+    gates.set(name, gate.promise);
+    const started = Promise.withResolvers<void>();
+    entered.set(name, started);
+    releases.push(gate.resolve);
+    return { started: started.promise, release: gate.resolve };
+  }
+  const run = (name: string) => {
+    const cwd = configured(name, workConfig(true));
+    const home = join(root, name);
+    return engine.run({
+      cwd,
+      argv: ["issue", "list", "--json"],
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        PATH: home,
+        FORGE_SESSION: name,
+        FORGE_DEVICE_ROOT: device,
+      },
+    });
+  };
+  return {
+    engine,
+    run,
+    block,
+    starts,
+    seen,
+    closed,
+    root,
+    clocks,
+    closing,
+    releaseClose,
+  };
+}
+
+test("integration: B finishes while A waits, A stays ordered and shutdown drains both A calls", async () => {
+  const f = controlledEngine();
+  const a = f.block("a");
+  const first = f.run("a");
+  await a.started;
+  const second = f.run("a");
+  expect(await f.run("b")).toMatchObject({ kind: "done" });
+  expect(f.starts).toEqual(["a", "b"]);
+  const closing = f.engine.close();
+  expect(await f.run("c")).toMatchObject({ kind: "decline" });
+  expect(f.closed).not.toContain("a");
+  a.release();
+  await Promise.all([first, second, closing]);
+  expect(f.starts).toEqual(["a", "b", "a"]);
+  expect(f.seen).toEqual(
+    ["b", "a", "a"].map((name) => {
+      const path = join(f.root, name);
+      return [name, path, path, path, name];
+    }),
+  );
+  expect(f.closed.sort()).toEqual(["a", "b"]);
+}, 30000);
+
+test("integration: a queue deadline skips the waiting command permanently and cannot decline the running command", async () => {
+  const f = controlledEngine();
+  const a = f.block("a");
+  const first = f.run("a");
+  await a.started;
+  const waiting = f.run("a");
+  for (const clock of f.clocks) clock.abort();
+  expect(await waiting).toMatchObject({ kind: "decline", reason: "busy" });
+  a.release();
+  expect(await first).toMatchObject({ kind: "done" });
+  await f.engine.close();
+  expect(f.starts).toEqual(["a"]);
+}, 30000);
+
+test("integration: eviction skips an active older user and waits for the idle assembly to close", async () => {
+  const f = controlledEngine(2);
+  const a = f.block("a");
+  const first = f.run("a");
+  await a.started;
+  await f.run("evict");
+  const next = f.run("c");
+  await f.closing.promise;
+  expect(f.closed).toEqual(["evict"]);
+  expect(f.starts).toEqual(["a", "evict"]);
+  f.releaseClose.resolve();
+  await next;
+  a.release();
+  await first;
+  expect(f.starts).toEqual(["a", "evict", "c"]);
+}, 30000);
+
+test("integration: twelve active projects keep their slots and the thirteenth runs locally", async () => {
+  const f = controlledEngine();
+  const names = Array.from({ length: 12 }, (_, i) => String(i));
+  const gates = names.map(f.block);
+  const calls = names.map(f.run);
+  await Promise.all(gates.map((gate) => gate.started));
+  expect(await f.run("overflow")).toMatchObject({
+    kind: "decline",
+    reason: "busy",
+  });
+  expect(f.closed).toEqual([]);
+  for (const gate of gates) gate.release();
+  await Promise.all(calls);
+}, 30000);
+
+test("integration: a locked project declines a warm read with the shorter SQLite wait", async () => {
+  const { project, call } = fixture();
+  const cwd = await project("locked", ["one"]);
+  const { loadBinding } = (await import(
+    new URL("../../dist/src/adapters/store-sqlite/index.js", import.meta.url)
+      .href
+  )) as typeof import("../../src/adapters/store-sqlite/index.ts");
+  const db = (await loadBinding())(join(cwd, ".forge", "state.sqlite"), false);
+  expect(callerModule.storeTimeout()).toBe(5000);
+  expect(
+    callerModule.storeCaller.run({ cwd, env: {}, temp: cwd }, () =>
+      callerModule.storeTimeout(),
+    ),
+  ).toBe(250);
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    expect(await call(cwd, ["issue", "list", "--json"])).toMatchObject({
+      kind: "decline",
+      reason: "busy",
+    });
+  } finally {
+    db.close();
+  }
+  expect(await call(cwd, ["issue", "list", "--json"])).toMatchObject({
+    kind: "done",
+    exitCode: 0,
+  });
+}, 30000);
+
+test("integration: a failed workspace open leaves the next caller free to retry", async () => {
+  const { root, device } = fixture();
+  let attempts = 0;
+  const engine = createForgeEngine(1, undefined, async (options) => {
+    if (++attempts === 1) throw new Error("open failed");
+    return createAssembly(options);
+  });
+  cleanups.push(() => engine.close());
+  const call = {
+    cwd: root,
+    env: { HOME: root, USERPROFILE: root, FORGE_DEVICE_ROOT: device },
+    argv: ["--help"],
+  };
+  const failed = engine.run(call);
+  const next = engine.run(call);
+  expect(await failed).toMatchObject({ kind: "decline" });
+  expect(await next).toMatchObject({ kind: "done", exitCode: 0 });
+  expect(attempts).toBe(2);
+}, 30000);

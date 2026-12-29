@@ -173,11 +173,17 @@ export async function startDaemonServer(
         active += 1;
         busy.add(socket);
         clearTimeout(idle);
-        return options.engine.run({ argv, cwd, env }).finally(() => {
-          active -= 1;
-          busy.delete(socket);
-          rearm();
-        });
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        socket.once("close", cancel);
+        return options.engine
+          .run({ argv, cwd, env, signal: controller.signal })
+          .finally(() => {
+            socket.off("close", cancel);
+            active -= 1;
+            busy.delete(socket);
+            rearm();
+          });
       },
       () => !closing,
     );
