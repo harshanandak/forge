@@ -1937,6 +1937,9 @@ test("pull apply refuses a different compiled digest after fast-forward before t
   const result = await b.run("setup.pull", receive, approve, signal);
   expect(result).toMatchObject({ ok: false });
   expect(JSON.stringify(result)).toContain("approved digest");
+  expect(JSON.stringify(result)).toContain(w.seedSha);
+  expect(JSON.stringify(result)).toContain(commit);
+  expect(JSON.stringify(result)).toContain("moved the folder");
   expect(readDeviceTrust(b.deviceRoot)).toEqual(trust);
   expect(readAppliedState(b.deviceRoot)).toBeUndefined();
   expect(readdirSync(b.home)).toEqual([]);

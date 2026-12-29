@@ -1549,39 +1549,41 @@ async function pullApply(
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
       await fastForward(tree.git, probeGit(root), before, commit, signal);
-    if ((await commitSha(tree.git)) !== commit)
-      refuse("INPUT_CONFLICT", "Checkout changed during pull. Retry.");
-    signal?.throwIfAborted();
-    const { bundle, files } = loadAndRender(root);
-    const profile = bundle.manifest.profile.name;
-    if (bundle.bundleDigest !== digest || profile !== trust.profile)
-      refuse(
-        "INPUT_CONFLICT",
-        "Checkout does not match the approved digest. Retry.",
-      );
-    const floor = Math.max(trust.revision, previous?.revision ?? 0);
-    let revision =
-      trust.pinnedDigest === digest && trust.revision >= floor
-        ? trust.revision
-        : floor + 1;
-    if (trust.publicKey) {
-      const verified = verifyBundleTrust({
-        trust,
-        profile,
-        bundleDigest: digest,
-        pinBytes: files.get(PIN_PATH),
-        appliedRevision: floor,
-      });
-      if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
-      revision = verified.revision;
-    }
-    if (revision > MAX_TRUST_REVISION)
-      refuse(
-        "INPUT_CONFLICT",
-        "Trust revision exceeds the maximum allowed revision.",
-      );
-    let step = "saving trust";
+    let step = "checking the pulled checkout";
     try {
+      if ((await commitSha(tree.git)) !== commit)
+        refuse("INPUT_CONFLICT", "Checkout changed during pull. Retry.");
+      signal?.throwIfAborted();
+      const { bundle, files } = loadAndRender(root);
+      const profile = bundle.manifest.profile.name;
+      if (bundle.bundleDigest !== digest || profile !== trust.profile)
+        refuse(
+          "INPUT_CONFLICT",
+          "Checkout does not match the approved digest. Retry.",
+        );
+      const floor = Math.max(trust.revision, previous?.revision ?? 0);
+      let revision =
+        trust.pinnedDigest === digest && trust.revision >= floor
+          ? trust.revision
+          : floor + 1;
+      if (trust.publicKey) {
+        const verified = verifyBundleTrust({
+          trust,
+          profile,
+          bundleDigest: digest,
+          pinBytes: files.get(PIN_PATH),
+          appliedRevision: floor,
+        });
+        if (!verified.ok)
+          refuse(trustErrorCode(verified.code), verified.message);
+        revision = verified.revision;
+      }
+      if (revision > MAX_TRUST_REVISION)
+        refuse(
+          "INPUT_CONFLICT",
+          "Trust revision exceeds the maximum allowed revision.",
+        );
+      step = "saving trust";
       if (trust.pinnedDigest !== digest || revision !== trust.revision)
         writeDeviceTrust(device, {
           ...trust,
