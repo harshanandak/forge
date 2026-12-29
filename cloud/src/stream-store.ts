@@ -1,30 +1,24 @@
+import {
+  BATCH_SIZE,
+  RevisionConflict,
+  type StreamItem,
+  validateStreamItem,
+} from "../../src/contract/stream.ts";
+export {
+  BODY_BYTES,
+  BATCH_SIZE,
+  RevisionConflict,
+  type StreamItem,
+} from "../../src/contract/stream.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
-import { validateBlockId } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { stampFormat } from "./format-guard.ts";
 import { TABLE_PROBE } from "./store.ts";
 
-export const BODY_BYTES = 32 * 1024;
-export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
 const HOME = "stream_home";
-const segment = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-
-export type StreamItem = {
-  scope: "project" | "user";
-  block: string;
-  name: string;
-  device: string;
-  sequence: number;
-  author: string;
-  body: string;
-} & (
-  | { kind: "log" }
-  | { kind: "record"; key: string; base: number; deleted?: boolean }
-);
-
 type Position = { epoch: string; txSeq: number };
 type Switch = { FORGE_HOME_STREAMS?: string };
 const present = (db: SqlDatabase) => !!db.get(TABLE_PROBE, [HOME]);
@@ -61,49 +55,6 @@ function initialize(db: SqlDatabase) {
   db.exec("CREATE TABLE stream_kinds(stream TEXT PRIMARY KEY, kind TEXT)");
 }
 
-const label = (s: string) =>
-  typeof s === "string" && s.length > 0 && s.length <= 256;
-
-function validate(item: StreamItem) {
-  if (
-    !["user", "project"].includes(item.scope) ||
-    !validateBlockId(item.block).ok ||
-    !label(item.name) ||
-    !segment.test(item.name) ||
-    !label(item.device) ||
-    !label(item.author) ||
-    !Number.isSafeInteger(item.sequence) ||
-    item.sequence < 1 ||
-    (item.kind !== "log" &&
-      (item.kind !== "record" ||
-        !label(item.key) ||
-        !Number.isSafeInteger(item.base) ||
-        item.base < 0 ||
-        (item.deleted !== undefined && typeof item.deleted !== "boolean")))
-  )
-    throw new Error("Invalid stream item");
-  if (
-    typeof item.body !== "string" ||
-    Buffer.byteLength(item.body) > BODY_BYTES
-  )
-    throw new Error("Stream body byte limit");
-  try {
-    JSON.parse(item.body);
-  } catch {
-    throw new Error("Invalid stream JSON");
-  }
-}
-
-export class RevisionConflict extends Error {
-  constructor(revision: number, body: string | null) {
-    super("Stream revision conflict");
-    this.revision = revision;
-    this.body = body;
-  }
-  readonly revision: number;
-  readonly body: string | null;
-}
-
 function recordRevision(
   db: SqlDatabase,
   stream: string,
@@ -131,7 +82,7 @@ function recordRevision(
 }
 
 function append(db: SqlDatabase, item: StreamItem, epoch: string) {
-  validate(item);
+  validateStreamItem(item);
   const id = [item.device, item.sequence];
   const digest = digestValue(item);
   const prior = db.get(
