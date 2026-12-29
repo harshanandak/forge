@@ -1144,6 +1144,9 @@ function evidence(value: NoteValue) {
     ? { evidence: "saved without the owner's confirmation" as const }
     : {};
 }
+function noteSourceId(value: NoteValue, id: string) {
+  return `memory:${value.restored?.sourceId ?? id}`;
+}
 function present(
   source: Source,
   id: string,
@@ -1184,7 +1187,7 @@ function present(
           ),
         }
       : {}),
-    text: fence(text, `memory:${id}`, record.updatedAt),
+    text: fence(text, noteSourceId(value, id), record.updatedAt),
     updatedAt: record.updatedAt,
     ...dates(source.state, record, value),
     versions,
@@ -1242,6 +1245,7 @@ function shown(
   state: ExtendedStateClient,
   record: StateRecord,
   value: NoteValue,
+  includeApproval = true,
 ) {
   return versionsOf(record, value).map(({ revision, at, approval }) => {
     const event =
@@ -1251,7 +1255,9 @@ function shown(
     return {
       revision,
       at: at ?? (event?.revision === revision ? event.at : record.updatedAt),
-      ...audit(approval, `memory:${record.key}:version-${revision}`),
+      ...(includeApproval
+        ? audit(approval, `memory:${record.key}:version-${revision}`)
+        : {}),
     };
   });
 }
@@ -1262,7 +1268,9 @@ function dates(
 ) {
   return {
     createdAt:
-      value.createdAt ?? shown(state, record, value)[0]?.at ?? record.updatedAt,
+      value.createdAt ??
+      shown(state, record, value, false)[0]?.at ??
+      record.updatedAt,
     ...(value.createdAt === undefined || value.createdAtApprox
       ? { createdAtApprox: true as const }
       : {}),
@@ -1412,6 +1420,23 @@ interface Fact {
 
 const dayMs = 86_400_000;
 
+function verifiedAt(source: Source, number: number, record: StateRecord) {
+  const key = numberKey("verified/", number);
+  const mark = source.state.count(key)
+    ? (source.state.get(key)?.value as
+        { revision: number; last_verified_at: number } | undefined)
+    : undefined;
+  return mark?.revision === record.revision &&
+    Number.isFinite(mark.last_verified_at)
+    ? mark.last_verified_at
+    : undefined;
+}
+
+function verification(source: Source, note: Note) {
+  const at = verifiedAt(source, note.number, note.record);
+  return at === undefined ? {} : { last_verified_at: at };
+}
+
 function freshness(
   source: Source,
   { record, value, number }: Note,
@@ -1421,15 +1446,9 @@ function freshness(
   const changed = Date.parse(value.changedAt ?? record.updatedAt);
   if (now < changed + 90 * dayMs) return { next: changed + 90 * dayMs };
   if (!Number.isFinite(changed)) return {};
-  const key = numberKey("verified/", number);
-  const mark = source.state.count(key)
-    ? (source.state.get(key)?.value as
-        { revision: number; last_verified_at: number } | undefined)
-    : undefined;
+  const verified = verifiedAt(source, number, record);
   const checked =
-    mark?.revision === record.revision && Number.isFinite(mark.last_verified_at)
-      ? Math.max(changed, mark.last_verified_at)
-      : changed;
+    verified !== undefined ? Math.max(changed, verified) : changed;
   if (now < checked + 90 * dayMs) return { next: checked + 90 * dayMs };
   if (now < checked + 180 * dayMs)
     return { age: "stale" as const, next: checked + 180 * dayMs };
@@ -3601,7 +3620,7 @@ module.exports = {
           trust: served.trust,
           snippet: fence(
             snippet(served.text, wanted),
-            `memory:${note.id}`,
+            noteSourceId(note.value, note.id),
             note.record.updatedAt,
           ),
         };
@@ -3681,7 +3700,11 @@ module.exports = {
           ...row(source, note),
           ...(age ? { age } : {}),
           ...(value.kind === undefined ? {} : { kind: value.kind }),
-          text: fence(value.text, `memory:${note.id}`, note.record.updatedAt),
+          text: fence(
+            value.text,
+            noteSourceId(value, note.id),
+            note.record.updatedAt,
+          ),
         };
         const size = serializedBytes(entry) + 1;
         if (
@@ -4548,6 +4571,13 @@ module.exports = {
       notes: chosen.map((note) => ({
         id: note.id,
         revision: note.record.revision,
+        history: {
+          ...dates(source.state, note.record, note.value),
+          changedAt: contentTime(source.state, note.record, note.value),
+          textAt: note.value.textAt ?? note.record.updatedAt,
+          ...verification(source, note),
+          versions: shown(source.state, note.record, note.value, false),
+        },
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
         ...(note.value.validTo === undefined
           ? {}
@@ -4563,7 +4593,7 @@ module.exports = {
         ...(note.value.from === undefined ? {} : { from: note.value.from }),
         text: {
           kind: "untrusted" as const,
-          source: `memory:${note.id}`,
+          source: noteSourceId(note.value, note.id),
           text: note.value.text,
         },
         ...(note.value.status === undefined
@@ -4605,6 +4635,14 @@ module.exports = {
       approval?: Approval;
       notes: readonly {
         id: string;
+        history?: {
+          createdAt: string;
+          createdAtApprox?: true;
+          changedAt: string;
+          textAt: string;
+          last_verified_at?: number;
+          versions: { revision: number; at: string }[];
+        };
         scope?: string;
         validTo?: string;
         kind?: "note" | "brainstorm";
@@ -4629,7 +4667,26 @@ module.exports = {
       input.format === "forge.memory.export/1"
         ? "device"
         : (input.level ?? "device");
+    const now = services.now?.() ?? Date.now();
     const notes = input.notes.map((note) => {
+      const problem = services.levels.memoryProblem?.(note);
+      if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+      const h = note.history;
+      if (
+        h &&
+        ([
+          h.createdAt,
+          h.changedAt,
+          h.textAt,
+          ...h.versions.map((v) => v.at),
+        ].some((at) => !validUtcIso(at) || Date.parse(at) > now) ||
+          (h.last_verified_at !== undefined &&
+            (!Number.isFinite(h.last_verified_at) || h.last_verified_at > now)))
+      )
+        fail(
+          "INPUT_INVALID",
+          "Invalid or future memory history for " + note.id,
+        );
       if (note.date !== undefined && !validDay(note.date))
         fail(
           "INPUT_INVALID",
@@ -4674,13 +4731,23 @@ module.exports = {
     const sourceProject = input.project?.id ?? notes[0]?.ref?.project;
     const fromSource = ({ ref }: (typeof notes)[number]) =>
       ref?.level === level && ref.project === sourceProject;
-    if (paged && !notes.every(fromSource))
+    if ((paged || level === "project") && !notes.every(fromSource))
       fail("INPUT_INVALID", "The restore page contains other source notes");
     if (continuation !== undefined && input.approval?.by !== "owner")
       approved(input.approval, "memory.restore", "a restore continuation");
     const target = await writeTarget(services, level);
     const { state } = target;
-    const restoreId = continuation ?? services.crypto.randomUUID();
+    const firstKey =
+      paged && continuation === undefined
+        ? "restore-page/" +
+          services.crypto.sha256(canonical([level, sourceProject, input.notes]))
+        : undefined;
+    const priorPage = firstKey ? state.get(firstKey)?.value : undefined;
+    const restoreId =
+      continuation ??
+      (typeof priorPage === "string"
+        ? priorPage
+        : services.crypto.randomUUID());
     const restoreKey = `restore/${restoreId}`;
     const origin = sourceProject ?? level;
     const exportedProject = paged ? sourceProject : input.project?.id;
@@ -4701,12 +4768,13 @@ module.exports = {
       const read: { key: string; expectRevision: number }[] = [];
       const conflicts: string[] = [];
       const entries: BatchEntry[] = [];
-      if (continuation !== undefined) {
+      if (continuation !== undefined || priorPage !== undefined) {
         const issued = state.get(restoreKey);
         if (!issued || issued.value !== origin)
           fail("INPUT_INVALID", "Unknown restore ID for this source and store");
         read.push({ key: restoreKey, expectRevision: issued.revision });
-      } else if (paged) {
+      } else if (firstKey) {
+        entries.push({ key: firstKey, value: restoreId, expectRevision: 0 });
         entries.push({ key: restoreKey, value: origin, expectRevision: 0 });
       }
       const queued = new Set<string>();
@@ -4804,7 +4872,7 @@ module.exports = {
         ...(entry.kind === undefined ? {} : { kind: entry.kind }),
         ...(entry.date === undefined ? {} : { date: entry.date }),
         ...(entry.rawTrail === undefined ? {} : { rawTrail: entry.rawTrail }),
-        tags: entry.tags,
+        tags: entry.tags.filter((tag) => tag !== "rule"),
         links: relinked(entry.links, owner),
         at: entry.at,
         ...(entry.withdrawn === undefined
@@ -4878,18 +4946,19 @@ module.exports = {
           key,
           value: {
             text: note.text.text,
-            createdAt: approval.at,
-            changedAt: approval.at,
-            textAt: approval.at,
-            ...(status === undefined
-              ? { versionApproval: approval, approval }
-              : { status }),
+            createdAt: note.history?.createdAt ?? approval.at,
+            ...(!note.history || note.history.createdAtApprox
+              ? { createdAtApprox: true }
+              : {}),
+            changedAt: note.history?.changedAt ?? approval.at,
+            textAt: note.history?.textAt ?? approval.at,
+            ...(status === undefined ? {} : { status }),
             ...(note.scope === undefined ? {} : { scope: note.scope }),
             ...(note.validTo === undefined ? {} : { validTo: note.validTo }),
             ...(note.kind === undefined ? {} : { kind: note.kind }),
             ...(note.date === undefined ? {} : { date: note.date }),
             ...(note.rawTrail === undefined ? {} : { rawTrail: note.rawTrail }),
-            tags: note.tags,
+            tags: note.tags.filter((tag) => tag !== "rule"),
             links: relinked(note.links, number),
             ...(note.from === undefined ? {} : { from: qualified(note.from) }),
             ...(replaces.length ? { replaces } : {}),

@@ -43,6 +43,7 @@
               "id": {
                 "$ref": "defs.json#/$defs/NoteId"
               },
+              "history": { "$ref": "defs.json#/$defs/ExportHistory" },
               "revision": {
                 "type": "integer",
                 "minimum": 1
@@ -137,6 +138,7 @@
               "id": {
                 "$ref": "defs.json#/$defs/NoteId"
               },
+              "history": { "$ref": "defs.json#/$defs/ExportHistory" },
               "revision": {
                 "type": "integer",
                 "minimum": 1

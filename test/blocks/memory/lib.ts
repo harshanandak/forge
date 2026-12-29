@@ -237,27 +237,22 @@ export function loadEntry(
     },
   ) as (module: unknown, exports: unknown) => void;
   wrapped(module, module.exports);
-  const restore = module.exports["memory.restore"];
-  if (restore)
-    module.exports["memory.restore"] = (args) =>
-      restore({
-        ...args,
-        services: { crypto: { randomUUID }, ...(args.services as object) },
-      });
-  const search = module.exports["memory.search"];
-  if (search)
-    module.exports["memory.search"] = (args) =>
-      search({
-        ...args,
-        services: {
-          crypto: {
-            randomUUID,
-            sha256: (text: string) =>
-              createHash("sha256").update(text).digest("hex"),
+  for (const operation of ["memory.search", "memory.restore"]) {
+    const handler = module.exports[operation];
+    if (handler)
+      module.exports[operation] = (args) =>
+        handler({
+          ...args,
+          services: {
+            crypto: {
+              randomUUID,
+              sha256: (text: string) =>
+                createHash("sha256").update(text).digest("hex"),
+            },
+            ...(args.services as object),
           },
-          ...(args.services as object),
-        },
-      });
+        });
+  }
   return module.exports;
 }
 
