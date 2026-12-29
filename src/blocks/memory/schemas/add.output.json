@@ -3,7 +3,14 @@
   "type": "object",
   "properties": {
     "status": {
-      "enum": ["added", "updated", "exists", "not_found", "read_only"]
+      "enum": [
+        "verified",
+        "added",
+        "updated",
+        "exists",
+        "not_found",
+        "read_only"
+      ]
     },
     "id": {
       "$ref": "defs.json#/$defs/NoteId"

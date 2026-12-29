@@ -52,6 +52,19 @@ test("a store written by main's memory block shows, exports, edits and searches 
     state,
     levels: { ...state, inProject: true, defaultScope: "repo:forge" },
   };
+  const before = state.get("note/000000002");
+  await entry["memory.add"]!({
+    input: { id: "device/note-2", expectRevision: 2, verify: true },
+    services,
+  });
+  expect(state.get("note/000000002")).toEqual(before);
+  const released = loadEntry("memory", undefined, {}, MAIN_ENTRY);
+  expect(
+    await released["memory.show"]!({
+      input: { id: "note-2" },
+      services: { state },
+    }),
+  ).toMatchObject({ status: "found" });
   const shown = await entry["memory.show"]!({
     input: { id: "device/note-2" },
     services,
