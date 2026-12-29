@@ -1,4 +1,4 @@
-function segments(text, body = false) {
+export function segments(text, body = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
