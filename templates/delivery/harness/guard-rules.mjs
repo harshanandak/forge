@@ -1,4 +1,4 @@
-function segments(text, body = false) {
+export function segments(text, body = false, escape = "\\") {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
@@ -35,16 +35,18 @@ function segments(text, body = false) {
     const c = text[i],
       next = text[i + 1];
     if (
-      c === "\\" &&
+      c === escape &&
       quote !== "'" &&
-      (!quote || (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
+      (!quote ||
+        escape !== "\\" ||
+        (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
     ) {
       if (next === "\n") {
         i++;
         continue;
       }
       started = true;
-      word += next ?? "\\";
+      word += next ?? escape;
       expanded += " ";
       i++;
       continue;
@@ -61,7 +63,7 @@ function segments(text, body = false) {
       i++;
       continue;
     }
-    if (c === "`") {
+    if (c === "`" && escape !== "^") {
       if (frames.at(-1)?.close === "`") leave();
       else enter("`");
       continue;
@@ -80,7 +82,7 @@ function segments(text, body = false) {
       expanded += " ";
       continue;
     }
-    if (!quote && (c === "'" || c === '"')) {
+    if (!quote && ((c === "'" && escape !== "^") || c === '"')) {
       quote = c;
       expanded += " ";
       started = true;
@@ -247,7 +249,8 @@ function readerFiles(cmd, args, inputs) {
   }
   return files.filter((file) => file !== undefined);
 }
-function check(tokens, depth) {
+export { name as executable };
+export function parse(tokens) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -287,10 +290,11 @@ function check(tokens, depth) {
       i++;
       flags(["-u", "--unset"]);
       while (assignment(words[i])) i++;
-      if (i === words.length) return "env-dump";
+      if (i === words.length) return { words, i, rule: "env-dump" };
       continue;
     }
-    if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? "")) return;
+    if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? ""))
+      return { words, i: words.length, lookup: true };
     if (/^(sudo|doas|command|builtin|exec|nohup|time|npx|bunx)$/.test(cmd)) {
       i++;
       flags(["-u", "-g", "--user", "--group"]);
@@ -306,6 +310,11 @@ function check(tokens, depth) {
     }
     break;
   }
+  return { words, i, inputs, tokens };
+}
+function check(segment, depth) {
+  let { words, i, inputs, tokens, rule, lookup } = parse(segment);
+  if (lookup || rule) return rule;
   const cmd = name(words[i++]),
     args = words.slice(i);
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
