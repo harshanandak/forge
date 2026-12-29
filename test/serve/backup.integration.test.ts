@@ -94,7 +94,9 @@ const invoke = async (
   };
   const paths = { root: "", stateRoot: "", manifestRoot: "", deviceRoot: "" };
   const run = () => handler(request, targetFor(op), paths, options?.signal);
-  return op === "serve.device-approve" || op === "serve.device-deny"
+  return op === "serve.up" ||
+    op === "serve.device-approve" ||
+    op === "serve.device-deny"
     ? withoutAgentEnv(run)
     : run();
 };
