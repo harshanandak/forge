@@ -1441,6 +1441,18 @@
         },
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.copy",
+          "cli": "forge mesh copy",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.move",
+          "cli": "forge mesh move",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.key",
           "cli": "forge mesh key",
           "mcp": { "exposure": "human-only" }

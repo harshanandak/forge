@@ -27,18 +27,7 @@ export function answerPut(
 } {
   const active = new Map<AbortSignal, Upload>();
   const handle: MeshAnswer["handle"] = (request, peer, signal) => {
-    function check() {
-      signal.throwIfAborted();
-      const config = readLiveMeshNodeConfig(root);
-      const pinned = resolvePinnedPeer(config, peer.nodeId);
-      if (
-        !config.files ||
-        config.role === "off" ||
-        pinned?.role !== peer.role ||
-        !pinned.publicKey.equals(peer.publicKey)
-      )
-        throw Object.assign(new Error("off"), { code: "off" });
-    }
+    const check = () => checkSharing(root, peer, signal);
     const upload = active.get(signal);
     try {
       check();
@@ -190,4 +179,20 @@ export async function putFile(
     if (failure !== undefined) refuse("UNAVAILABLE", message(failure));
     return { bytes };
   }
+}
+export function checkSharing(
+  root: string,
+  peer: Parameters<MeshAnswer["handle"]>[1],
+  signal: AbortSignal,
+): void {
+  signal.throwIfAborted();
+  const config = readLiveMeshNodeConfig(root);
+  const pinned = resolvePinnedPeer(config, peer.nodeId);
+  if (
+    !config.files ||
+    config.role === "off" ||
+    pinned?.role !== peer.role ||
+    !pinned.publicKey.equals(peer.publicKey)
+  )
+    throw Object.assign(new Error("off"), { code: "off" });
 }

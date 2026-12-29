@@ -60,13 +60,13 @@ If the other device cannot be reached, the error lists the routes tried.
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
 can then see names, kinds, sizes and modification times in **any folder your
-account can access**. They can also read, create and replace files wherever your account has access. Sharing starts off. Check it with `forge mesh key`.
+account can access**. They can also read, create, move and replace files wherever your account has access. Sharing starts off. Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
-Confirm `forge mesh files off` on the desk to stop listing and copying immediately.
+Confirm `forge mesh files off` on the desk to stop file access immediately.
 
 ## Copy a file from another device
 
@@ -84,3 +84,13 @@ Without hard links the desk requires `--replace` before it accepts file data.
 Windows still requires private access lists, so FAT and exFAT are unsuitable even with `--replace`.
 If the connection drops before the final request, a retry starts from the beginning.
 If the final reply is lost, check the destination before trying again.
+
+## Copy or move a file on another device
+
+Run `forge mesh copy desk notes.txt archive/notes.txt` or
+`forge mesh move desk notes.txt archive/notes.txt`. Both names refer to files on
+the desk. Relative paths start at its home folder. Give the full destination
+file name and use `--replace` to overwrite. The same disk requirements as put apply.
+Copy follows a source symlink. Move refuses one and removes the original only
+after publishing the destination. If removal fails or the reply is lost, check
+both paths with `forge mesh list desk` and `forge mesh list desk archive` before retrying.

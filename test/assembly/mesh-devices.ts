@@ -15,6 +15,7 @@ import { spawnCapture } from "../spawn-capture.ts";
 export {
   appendFileSync,
   linkSync,
+  symlinkSync,
   mkdirSync,
   readdirSync,
   readFileSync,

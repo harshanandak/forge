@@ -439,11 +439,17 @@ const incomplete = (detail: string) =>
     `Private file cleanup incomplete: ${detail}`,
     "private-create-cleanup-incomplete",
   );
-function matchesContents(fd: number, size: number, digest: string): boolean {
+function matchesContents(
+  fd: number,
+  size: number,
+  digest: string,
+  check?: () => void,
+): boolean {
   if (fstatSync(fd, { bigint: true }).size !== BigInt(size)) return false;
   const hash = createHash("sha256");
   const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
   for (let offset = 0; offset < size;) {
+    check?.();
     const count = readSync(
       fd,
       chunk,
@@ -1077,9 +1083,10 @@ export function destination(
   link: typeof linkSync = linkSync,
   remove: typeof removeDurable = removeDurable,
 ): {
+  identity(): BigIntStats;
   select(name: string): void;
   write(data: Buffer): void;
-  verify(size: number, digest: string): boolean;
+  verify(size: number, digest: string, check?: () => void): boolean;
   finish(check?: () => void): string;
   dispose(): void;
 } {
@@ -1157,6 +1164,7 @@ export function destination(
     throw error;
   }
   return {
+    identity: () => fstatSync(fd, { bigint: true }),
     select(name: string) {
       if (folder) {
         if (!safeName(name, process.platform === "win32"))
@@ -1167,7 +1175,7 @@ export function destination(
         throw new Error("File exists. Use --replace to replace it.");
     },
     write: (data: Buffer) => writeAllSync(fd, data),
-    verify: (size, digest) => matchesContents(fd, size, digest),
+    verify: (size, digest, check) => matchesContents(fd, size, digest, check),
     finish(check) {
       fsyncSync(fd);
       closed = true;
@@ -1210,4 +1218,31 @@ export function uploadTarget(path: string, replace: boolean): string {
   if (!info.isFile()) throwFileError("file");
   if (!replace) throwFileError("EEXIST");
   return target;
+}
+
+export function openRegular(path: string): {
+  info: BigIntStats;
+  read(data: Buffer): Buffer;
+  close(): void;
+} {
+  if (!statSync(path).isFile())
+    throw Object.assign(new Error(), { code: "file" });
+  const fd = openSync(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NONBLOCK ?? 0) |
+      (constants.O_NOCTTY ?? 0),
+  );
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile()) throw Object.assign(new Error(), { code: "file" });
+    return {
+      info,
+      read: (data: Buffer) => data.subarray(0, readSync(fd, data)),
+      close: () => closeSync(fd),
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
