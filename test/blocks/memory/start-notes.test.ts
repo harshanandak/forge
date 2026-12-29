@@ -363,3 +363,24 @@ test("an owner confirms an unstamped rule once and scope and text stay on one li
   expect((await read()).split("\n")[0]).toContain("bad) - scope");
   expect((await read()).split("\n")[0]).toContain("first - forged");
 }, 30000);
+
+test("a revision changed during the owner prompt cannot receive the displayed rule stamp", async () => {
+  const state = memoryState();
+  const key = "note/000000001";
+  const note = { text: "Original", tags: ["rule"], links: [], previous: [] };
+  state.put(key, note, { expectRevision: 0 });
+  state.confirmRule = () => {
+    state.put(key, { ...note, text: "Changed" }, { expectRevision: 1 });
+    return Promise.resolve(true);
+  };
+  const id = "device/note-1";
+  const result = await loadEntry("memory")["memory.accept"]!({
+    services: { state, levels: state },
+    input: {
+      items: [{ id, revision: 1, text: note.text }],
+      approval: ownerApproval,
+    },
+  });
+  expect(result).toMatchObject({ results: [{ id, status: "conflict" }] });
+  expect(state.get(key)?.value).toEqual({ ...note, text: "Changed" });
+}, 30000);

@@ -327,7 +327,7 @@ async function confirmRule(
   if (!(await services.levels.confirmRule?.(action + " " + ruleStamp(value))))
     fail(
       "HUMAN_REQUIRED",
-      "Only the owner at a terminal can change a rule. Run the same forge memory command without approval and type the displayed code.",
+      "No rule changes were written. Only the owner at a terminal can change a rule. Run the same forge memory command without approval and type the displayed code.",
     );
 }
 function inline(text: string) {
