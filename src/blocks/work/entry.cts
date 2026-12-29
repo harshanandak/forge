@@ -172,6 +172,7 @@ type WorktreeRelease = {
   discardIgnored?: boolean;
 };
 type CloseLaneInput = LaneRef & {
+  setAside?: boolean;
   pr?: number;
   noPr?: boolean;
   receipt?: string;
@@ -1703,6 +1704,25 @@ function briefProblems(text: string): string[] {
 
 const registryPath = "forge-lanes.json";
 const registryLock = "forge-lanes-registry.lock";
+function acquireRegistry(files: FilesService, command: string) {
+  try {
+    return files.lock([registryLock], { recoverDeadOwner: true });
+  } catch {
+    let owner = "";
+    try {
+      const marker = files
+        .list(registryLock, 2, "common")
+        .find((name) => /^owner-\d+-/.test(name));
+      if (marker) owner = " by PID " + marker.split("-")[1];
+    } catch {
+      owner = "";
+    }
+    fail(
+      "INPUT_CONFLICT",
+      `Lane registry is locked${owner}; inspect ${registryLock}, then retry forge lane ${command}`,
+    );
+  }
+}
 const ENV_CORE = ["PATH", "PATHEXT", "SystemRoot", "windir", "ComSpec"];
 const ENV_HOME = ["HOME", "USERPROFILE"];
 const ENV_TEMP = ["TEMP", "TMP", "TMPDIR"];
@@ -2217,6 +2237,7 @@ function pendingCloseList(files: FilesService, ids: Ids): PendingClose[] {
         ...(noPr ? ["--no-pr"] : ["--pr", String(pr)]),
         ...evidence,
         ...(journal.keepOpen === true ? ["--keep-open"] : []),
+        ...(journal.setAside ? ["--set-aside"] : []),
         ...(journal.discardIgnored === true ? ["--discard-ignored"] : []),
       ],
       ...(hosted ? {} : { resumeNote: CLOSE_JOURNAL_VALUE_NOTE }),
@@ -5481,15 +5502,7 @@ const laneOperations = {
       await dropPrivateRefs(executor, git, files.root, env, [baseRef]);
       releaseRefLock(baseLock);
     }
-    let lock: ReturnType<FilesService["lock"]>;
-    try {
-      lock = files.lock([registryLock], { recoverDeadOwner: true });
-    } catch {
-      fail(
-        "INPUT_CONFLICT",
-        `Lane registry is locked; inspect ${files.roots.common}/${registryLock} before retrying`,
-      );
-    }
+    const lock = acquireRegistry(files, input.attempt ? "attempt" : "start");
     try {
       fence();
       const saved = laneRegistry(files);
@@ -5574,8 +5587,34 @@ const laneOperations = {
           "INPUT_CONFLICT",
           `Worktree ${worktree} belongs to a different branch`,
         );
-      if (!adopted)
-        await run(["worktree", "add", "-b", input.branch, worktree, base]);
+      if (!adopted) {
+        if (!files.reserveLane)
+          fail("UNAVAILABLE", "Lane creation unavailable");
+        const folder = files.reserveLane(
+          worktree,
+          `${slash(trees[0]!.path)}/.worktrees`,
+        );
+        const ref = "refs/heads/" + input.branch;
+        let created = false;
+        try {
+          await run(["branch", "--no-track", input.branch, base]);
+          created = true;
+          await run(["worktree", "add", worktree, input.branch]);
+        } catch (error) {
+          if (
+            created &&
+            folder.owned() &&
+            (await run(["-C", worktree, "symbolic-ref", "HEAD"], true)) ===
+              ref &&
+            (await run(["-C", worktree, "rev-parse", "HEAD"], true)) === base &&
+            folder.owned()
+          )
+            await run(["worktree", "remove", worktree]);
+          if (created) await run(["update-ref", "--no-deref", "-d", ref, base]);
+          folder.abandon();
+          throw error;
+        }
+      }
       const lane: Lane = {
         issue: issue.id,
         issueId,
@@ -5655,7 +5694,7 @@ const laneOperations = {
         "INPUT_CONFLICT",
         "Lane release cannot see the caller's folder; run it from another folder outside the lane worktree",
       );
-    const lock = files.lock([registryLock], { recoverDeadOwner: true });
+    const lock = acquireRegistry(files, "release");
     let runLock: LaneLock | undefined;
     let reservation: StateRecord | undefined;
     let removalStopped = true;
@@ -6138,7 +6177,12 @@ const cleanup = {
     if (!bound.process || !bound.environment)
       fail("UNAVAILABLE", "Lane close needs process and environment");
     const executor = bound.process,
-      env = bound.environment.select(CLOSE_ENV);
+      env = {
+        ...bound.environment.select(CLOSE_ENV),
+        ...("setAside" in input && input.setAside
+          ? { GIT_OPTIONAL_LOCKS: "0" }
+          : {}),
+      };
     const git = executor.resolve("git", env),
       gh = executor.resolve("gh", env);
     if (git.kind !== "resolved")
@@ -6211,6 +6255,7 @@ const cleanup = {
       capture = false,
       stdin?: string,
       maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
+      index?: string,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -6221,7 +6266,11 @@ const cleanup = {
       if (removing) removalStopped = false;
       const result = await executor.run(executable, args, {
         cwd,
-        env: capture ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
+        env: index
+          ? { ...env, GIT_INDEX_FILE: index }
+          : capture
+            ? { ...env, GIT_NO_LAZY_FETCH: "1" }
+            : env,
         signal,
         timeoutMs: Math.min(20000, remaining),
         maxOutputBytes,
@@ -6272,15 +6321,8 @@ const cleanup = {
       }
       return result.stdout.trim();
     };
-    let lock: LaneLock, runLock: LaneLock | undefined;
-    try {
-      lock = files.lock([registryLock], { recoverDeadOwner: true });
-    } catch {
-      fail(
-        "INPUT_CONFLICT",
-        `Lane registry is locked; inspect ${registryLock}`,
-      );
-    }
+    let runLock: LaneLock | undefined;
+    const lock = acquireRegistry(files, "close");
     try {
       const saved = laneRegistry(files);
       if ("worktree" in input) {
@@ -6548,6 +6590,7 @@ const cleanup = {
             : ["--receipt", receipt]),
         ...(input.keepOpen ? ["--keep-open"] : []),
         ...(input.discardIgnored ? ["--discard-ignored"] : []),
+        ...(input.setAside ? ["--set-aside"] : []),
       ];
       next = [resume];
       if (
@@ -6557,6 +6600,7 @@ const cleanup = {
           !!progress.hostedEvidence !== hosted ||
           (!hosted && progress.receipt !== receipt) ||
           progress.keepOpen !== keepOpen ||
+          !!progress.setAside !== !!input.setAside ||
           (!!progress.discardIgnored && !input.discardIgnored) ||
           (progress.dropped ?? "") !== dropped ||
           progress.worktree !== worktree ||
@@ -6806,8 +6850,194 @@ const cleanup = {
       };
       const exists = () => place() === "worktree";
       let ignored: string[] = [];
+      const prefix =
+        "refs/forge/set-aside/" + lanePath.slice(".worktrees/".length) + "/";
+      const asideRef =
+        typeof progress?.setAside === "string"
+          ? progress.setAside
+          : prefix + clock();
+      if (
+        input.setAside &&
+        (!asideRef.startsWith(prefix) ||
+          !/^\d+$/.test(asideRef.slice(prefix.length)))
+      )
+        refuse("INPUT_CONFLICT", "Invalid lane recovery ref");
+      const attributes = input.setAside
+        ? "--attr-source=" +
+          (await run(["hash-object", "-t", "tree", "--stdin"]))
+        : "";
+      const snapshot = async () => {
+        const git = async (args: string[], index?: string, stdin?: string) => {
+          const result = await execute(
+            args,
+            worktree,
+            false,
+            undefined,
+            false,
+            stdin,
+            RELEASE_INDEX_OUTPUT_BYTES,
+            index,
+          );
+          if (result.exitCode !== 0 || result.stdout.includes("\uFFFD"))
+            refuse("INPUT_CONFLICT", "Cannot safely set aside the lane");
+          return result.stdout;
+        };
+        const paths = async (args: string[]) =>
+          (await git(args)).split("\0").filter(Boolean);
+        const changed = new Set([
+          ...(await paths([
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            head,
+          ])),
+          ...(await paths([
+            "ls-files",
+            "--modified",
+            "--others",
+            "--exclude-standard",
+            "-z",
+          ])),
+        ]);
+        for (const path of changed)
+          if (!files.safeLanePath?.(path))
+            refuse(
+              "INPUT_CONFLICT",
+              "Refusing to set aside a sensitive or unsafe path",
+            );
+        const applied = await git(
+          [attributes, "check-attr", "-z", "--stdin", "--all"],
+          undefined,
+          [...changed].map((path) => path + "\0").join(""),
+        );
+        const conversion =
+          /^(working-tree-encoding|text|eol|crlf|ident|filter)$/;
+        if (
+          applied
+            .split("\0")
+            .some((key, i) => i % 3 === 1 && conversion.test(key))
+        )
+          refuse(
+            "INPUT_CONFLICT",
+            "External Git attributes could change restored lane bytes",
+          );
+        const ignoredCount = (
+          await paths([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+          ])
+        ).length;
+        const entries = await git(["ls-files", "--stage", "-z"]);
+        if (/(?:^|\0)160000 | [123]\t/.test(entries))
+          refuse(
+            "INPUT_CONFLICT",
+            "Resolve conflicts and submodules before setting work aside",
+          );
+        const tracked = entries.replaceAll(/(?:^|\0)[^\t]*\t/g, "\0").slice(1);
+        const args = ["check-attr", "-z", "--stdin", "working-tree-encoding"];
+        const cells = (
+          await git([...args, "filter", "ident"], undefined, tracked)
+        ).split("\0");
+        const bad = cells.find(
+          (f, i) =>
+            !(i % 3) &&
+            f &&
+            !changed.has(f) &&
+            !/^(unset|unspecified)$/.test(cells[i + 2] ?? ""),
+        );
+        if (bad)
+          refuse(
+            "INPUT_CONFLICT",
+            `Save lane work with converted file ${bad} by hand`,
+          );
+        const temp = files.temporaryIndex?.();
+        if (!temp) return refuse("UNAVAILABLE", "Temporary index unavailable");
+        try {
+          const write = async () =>
+            (await git(["write-tree"], temp.path)).trim();
+          await git(["read-tree", "--empty"], temp.path);
+          await git(["update-index", "-z", "--index-info"], temp.path, entries);
+          const staged = await write();
+          await git(["add", "-A", "--", "."], temp.path);
+          const delta = await git(
+            ["diff", "--cached", "--name-only", "--no-renames", "-z", staged],
+            temp.path,
+          );
+          for (const path of delta.split("\0"))
+            if (path && !changed.has(path))
+              refuse("INPUT_CONFLICT", "Lane changed during capture");
+          const rows = (
+            await git(["ls-files", "--stage", "-z"], temp.path)
+          ).split("\0");
+          for (const row of rows) {
+            const path = row.slice(row.indexOf("\t") + 1);
+            if (row.startsWith("160000 "))
+              refuse("INPUT_CONFLICT", "Nested repository cannot be set aside");
+            if (!changed.has(path) || row.startsWith("120000 ")) continue;
+            const raw = (
+              await git(["hash-object", "-w", "--no-filters", "--", path])
+            ).trim();
+            if (!row.includes(" " + raw + " "))
+              await git(
+                [
+                  "update-index",
+                  "--add",
+                  "--cacheinfo",
+                  row.slice(0, 6),
+                  raw,
+                  path,
+                ],
+                temp.path,
+              );
+          }
+          return { staged, tree: await write(), ignoredCount };
+        } finally {
+          temp.release();
+        }
+      };
+      let captured: Awaited<ReturnType<typeof snapshot>> | undefined;
+      const verifyAside = async () => {
+        const latest = await snapshot();
+        const proof = await run(
+          [
+            "rev-parse",
+            asideRef + "^{tree}",
+            asideRef + "^1^{tree}",
+            asideRef + "~2",
+          ],
+          worktree,
+        );
+        if (
+          proof.split(/\r?\n/).join(" ") !==
+            [latest.tree, latest.staged, head].join(" ") ||
+          (captured && canonical(captured) !== canonical(latest))
+        )
+          refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
+        captured = latest;
+      };
       const clean = async () => {
         ignored = await checkClean(worktree, branch, head, resume);
+        if (!input.setAside || (!dropped && head !== pull.headRefOid)) return;
+        if (!captured && !progress) {
+          captured = await snapshot();
+          const commit = (tree: string, parent: string) =>
+            run(
+              ["commit-tree", tree, "-p", parent, "-m", "Set aside lane work"],
+              worktree,
+            );
+          const staged = await commit(captured.staged, head);
+          const saved = await commit(captured.tree, staged);
+          await run(
+            ["update-ref", "--no-deref", asideRef, saved, ""],
+            worktree,
+          );
+        }
+        await verifyAside();
       };
       async function checkClean(
         worktree: string,
@@ -6825,10 +7055,11 @@ const cleanup = {
         )
           refuse("INPUT_CONFLICT", "Checkout is not at the lane head");
         if (
-          await run(
+          !("setAside" in input && input.setAside) &&
+          (await run(
             ["status", "--porcelain", "--untracked-files=all"],
             worktree,
-          )
+          ))
         )
           refuse("INPUT_CONFLICT", "Lane checkout is not clean");
         const hidden = hiddenIndexPaths(
@@ -6851,6 +7082,9 @@ const cleanup = {
               "status",
               "--porcelain",
               "--ignored",
+              ...("setAside" in input && input.setAside
+                ? ["--no-renames"]
+                : []),
               "--untracked-files=normal",
               "-z",
             ],
@@ -6875,7 +7109,9 @@ const cleanup = {
           ];
           refuse(
             "INPUT_CONFLICT",
-            `Preserve ignored paths before discarding: ${protectedPaths.join(", ")}`,
+            "setAside" in input && input.setAside
+              ? "Preserve ignored files or authorize --discard-ignored"
+              : `Preserve ignored paths before discarding: ${protectedPaths.join(", ")}`,
           );
         }
         return ignored;
@@ -7030,10 +7266,19 @@ const cleanup = {
           ["merge-base", "--is-ancestor", head, pull.headRefOid!],
           worktree,
         );
-        await run(["merge", "--ff-only", pull.headRefOid!], worktree);
+        await run(
+          [
+            "merge",
+            "--ff-only",
+            ...(input.setAside ? ["--no-overwrite-ignore"] : []),
+            pull.headRefOid!,
+          ],
+          worktree,
+        );
         head = await run(["rev-parse", "HEAD"], worktree);
         if (head !== pull.headRefOid)
           refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
+        if (input.setAside) await clean();
         next = [resume];
       }
       if (dropped && !noPr && head !== pull.headRefOid)
@@ -7081,6 +7326,12 @@ const cleanup = {
         receipt,
         keepOpen,
         ...(input.discardIgnored ? { discardIgnored: true } : {}),
+        ...(input.setAside
+          ? {
+              setAside: asideRef,
+              ignoredCount: progress?.ignoredCount ?? captured?.ignoredCount,
+            }
+          : {}),
         dropped,
         branch,
         worktree,
@@ -7131,6 +7382,7 @@ const cleanup = {
         );
         return learning;
       };
+      if (input.setAside && exists()) await verifyAside();
       if (!dropped) {
         const checkedIssue = await (operations["issue.close"] as CloseIssue)(
           closing,
@@ -7189,7 +7441,7 @@ const cleanup = {
           [
             "worktree",
             "remove",
-            ...(ignored.length ? ["--force"] : []),
+            ...(ignored.length || input.setAside ? ["--force"] : []),
             worktree,
           ],
           checkout,
@@ -7268,6 +7520,7 @@ const cleanup = {
         );
       }
       const deleting =
+        !input.setAside &&
         input.attempt === undefined &&
         hasBranch &&
         (!dropped || (noPr && head === pull.headRefOid));
@@ -7301,7 +7554,24 @@ const cleanup = {
         issue: current.id,
         status: current.status,
         removed: true,
-        discarded: ignored,
+        discarded: input.setAside ? [] : ignored,
+        ...(input.setAside
+          ? {
+              setAside: asideRef,
+              ignoredCount: progressState.ignoredCount,
+              restore: [
+                "git",
+                "-c",
+                "core.autocrlf=false",
+                attributes,
+                "worktree",
+                "add",
+                "--detach",
+                lanePath,
+                asideRef,
+              ],
+            }
+          : {}),
         ...(found === "leftover" || discardPath !== undefined
           ? {
               leftover: {

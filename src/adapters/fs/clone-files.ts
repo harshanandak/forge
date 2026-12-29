@@ -1,3 +1,4 @@
+import { plainChildName } from "../../blocks/device/paths.ts";
 import {
   fchmodSync,
   closeSync,
@@ -92,6 +93,12 @@ export interface CloneFilesService {
   write(path: string, text: string, options?: CloneFileWriteOptions): void;
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
+  safeLanePath?(path: string): boolean;
+  temporaryIndex?(): { path: string; release(): void };
+  reserveLane?(
+    path: string,
+    lanes: string,
+  ): { owned(): boolean; abandon(): void };
   lane(path: string, lanes: string): CloneLaneState;
   laneDiscard(
     path: string,
@@ -1353,6 +1360,49 @@ function createCloneFilesAccess(
           regularFile &&
           (process.platform === "win32" || (info.mode & 0o111n) !== 0n),
         size: Number(info.size),
+      };
+    },
+    safeLanePath(path: string) {
+      return path.split("/").every(plainChildName);
+    },
+    temporaryIndex() {
+      checkActive();
+      if (!options.write)
+        failure("EFFECT_UNDECLARED", "Temporary index requires write access");
+      const folder = mkdtempSync(
+        join(validateRoot(roots.common), "forge-index-"),
+      );
+      const path = join(folder, "index");
+      return {
+        path,
+        release() {
+          if (stat(path)) removeDurable(path);
+          removePrivateDirectory(folder);
+        },
+      };
+    },
+    reserveLane(path: string, lanes: string) {
+      checkActive();
+      if (!options.write || !options.read)
+        failure("EFFECT_UNDECLARED", "Lane creation requires file access");
+      laneChecks(path, lanes);
+      if (stat(lanes) === null) createPrivateDirectory(lanes);
+      if (stat(path) !== null)
+        failure("INPUT_CONFLICT", "Lane directory already exists");
+      const target = laneTarget(path, lanes);
+      createPrivateDirectory(target);
+      const identity = lstatSync(target, { bigint: true });
+      const owned = () => {
+        const current = stat(path);
+        return (
+          !!current && current.isDirectory() && sameFile(identity, current)
+        );
+      };
+      return {
+        owned,
+        abandon() {
+          if (owned()) removePrivateDirectory(target);
+        },
       };
     },
     lane(path: string, lanes: string): CloneLaneState {

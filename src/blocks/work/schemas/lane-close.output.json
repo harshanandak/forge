@@ -5,6 +5,9 @@
     "issue": { "type": "string" },
     "status": { "type": "string" },
     "removed": { "type": "boolean" },
+    "setAside": { "type": "string" },
+    "ignoredCount": { "type": "integer", "minimum": 0 },
+    "restore": { "type": "array", "items": { "type": "string" } },
     "discarded": { "type": "array", "items": { "type": "string" } },
     "leftover": {
       "type": "object",
