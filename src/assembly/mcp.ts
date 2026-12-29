@@ -96,6 +96,7 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         )
           assembly.reportCapture.capture(failure, "mcp");
       };
+      const pending = new WeakMap<object, () => Promise<void>>();
       const enabled = process.env.FORGE_MCP_BATCH === "1";
       const buildRequest = () => {
         const metadata = assembly.mcpMetadata();
@@ -221,7 +222,6 @@ function providers(assembly: Assembly, options: McpServeOptions) {
           return { prompts: created, initialInstructions: instructions() };
         },
       );
-      const pending = new WeakMap<object, () => Promise<void>>();
       const value: McpServeOptions = {
         ...options,
         takeConfirmation: (result) => pending.get(result),
