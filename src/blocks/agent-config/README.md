@@ -146,9 +146,13 @@ Every other harness and flag pair writes nothing and returns a `notices` entry w
 
 Keep the folder in a private git repository to sync it between devices. Both sync operations run `git` through the process port (the `process` slot, `external:process`), resolve `git` from your `PATH`, and pass your environment through untouched, so your existing SSH agent, credential helper and `GIT_SSH_COMMAND` keep working. Forge never stores keys.
 
-`forge setup pull` runs `git fetch` and `git merge --ff-only @{upstream}` in the folder. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
+`forge setup pull` fetches the configured remote branch, checks the manifest at the commit resolved from `FETCH_HEAD` and runs `git merge --ff-only` with that commit. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
 
 `forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json` and the file named by `blocks`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
+
+The first sync on this version trusts the remote history as it stands then. After a successful sync, Forge records the accepted commit on this device for the folder path, remote and branch. Pull and push refuse if the remote branch disappears or its history no longer contains that commit. For a deliberate rewrite, review a fresh clone and keep using its new path. Before any commit is recorded, push can create a branch confirmed absent on the remote.
+
+Devices with an owner public key require a valid owner-signed `bundle.pin.json` to trust or apply a bundle.
 
 Both operations refuse when this device is bound to a different profile, and refuse until `forge setup init` has bound this device to the folder's profile.
 

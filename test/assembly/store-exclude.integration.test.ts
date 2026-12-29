@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { excludeStore } from "../../src/assembly/store-exclude.ts";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 
@@ -264,6 +267,37 @@ test("a rule that a .gitignore overrides warns and is not added twice", async ()
   f.old();
   expect(await f.write()).toMatchObject(notIgnored);
   expect(f.rules()).toEqual([rule]);
+});
+
+test("a concurrent writer still syncing the published exclude rule needs no warning", async () => {
+  using f = fixture();
+  const port = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 2000,
+      pollIntervalMs: 20,
+      drainTimeoutMs: 1000,
+      maxConcurrent: 1,
+    },
+  });
+  const lock = f.exclude + ".lock";
+  const warning = await excludeStore(
+    f.top,
+    {
+      ...port,
+      async run(executable, args, options) {
+        const result = await port.run(executable, args, options);
+        if (args[0] === "check-ignore" && !existsSync(lock)) {
+          writeFileSync(lock, rule + "\n");
+          renameSync(f.exclude, f.exclude + ".original");
+          linkSync(lock, f.exclude);
+        }
+        return result;
+      },
+    },
+    process.env,
+  );
+  expect(lstatSync(f.exclude).nlink).toBe(2);
+  expect(warning).toBeUndefined();
 });
 
 test("two processes at once leave one valid exclude file and no warning", async () => {

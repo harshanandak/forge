@@ -101,7 +101,7 @@ function explain(
   if (reason?.code === "PEER_IDENTITY_MISMATCH")
     return failed(
       reason.code,
-      `The device that answered did not prove it is ${peer}. Nothing was asked and no other route was tried.${also}`,
+      `The device that answered did not prove it is ${peer}. Nothing was asked. Routes tried: ${tried.join(", ")}.${also}`,
       `Compare the key and role shown on ${peer} with the ones trusted here.`,
     );
   if (reason) return error;

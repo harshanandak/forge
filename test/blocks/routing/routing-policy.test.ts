@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
 
-import { activeTemporary } from "../../../src/blocks/agent-config/routing-policy.ts";
+import { activeTemporary } from "../../../src/blocks/routing/routing-policy.ts";
 
 setDefaultTimeout(5000);
 

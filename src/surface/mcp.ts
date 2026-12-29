@@ -472,10 +472,11 @@ export function createMcpHandlers(
     const tool = projectMcpTool(publishable(candidate), prefix);
     if (tool === undefined) return [];
     const { outputSchema, ...withoutOutput } = tool;
+    const omitOutput = compact || candidate.op === "catalog.batch";
     const trimmed = {
-      ...(compact ? withoutOutput : tool),
+      ...(omitOutput ? withoutOutput : tool),
       inputSchema: trimmedSchema(tool.inputSchema, false),
-      ...(outputSchema === undefined || compact
+      ...(outputSchema === undefined || omitOutput
         ? {}
         : { outputSchema: trimmedSchema(outputSchema, true) }),
     };
@@ -485,6 +486,7 @@ export function createMcpHandlers(
     return [trimmed];
   };
   const coreTools = discoveryOperations.flatMap((entry) => {
+    if (entry.op === "catalog.batch" && !options.batch) return [];
     if (entry.op === "catalog.call" && (exposure.readOnly || compact))
       return [{ ...entry, declaration: { ...entry.declaration, effects: [] } }];
     return exposure.readOnly && entry.declaration.effects.length > 0
@@ -499,7 +501,12 @@ export function createMcpHandlers(
           ? []
           : listed(candidate, exposure.toolPrefix);
       }),
-      ...coreTools.flatMap((entry) => listed(entry)),
+      ...coreTools
+        .filter((entry) => entry.op !== "catalog.batch")
+        .flatMap((entry) => listed(entry)),
+      ...coreTools
+        .filter((entry) => entry.op === "catalog.batch")
+        .flatMap((entry) => listed(entry)),
     ],
     callTool: async (name, args, signal) => {
       const call =

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { addMissingLine } from "../adapters/fs/clone-files.ts";
 import { realpath } from "../adapters/fs/index.ts";
 import { nearestCheckoutRoot } from "../adapters/vcs-git/index.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 import type { Warning } from "../generated/types.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import { localGitEnv } from "./local-git.ts";
@@ -17,7 +18,15 @@ async function addRuleWhenFree(common: string, rule: string): Promise<void> {
     } catch {
       await sleep(wait);
     }
-  addMissingLine(common, "info/exclude", rule);
+  try {
+    addMissingLine(common, "info/exclude", rule);
+  } catch (error) {
+    if (
+      !(error instanceof ForgeFailure) ||
+      !["INPUT_CONFLICT", "INPUT_INVALID"].includes(error.error.code)
+    )
+      throw error;
+  }
 }
 
 export async function excludeStore(

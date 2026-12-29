@@ -3,17 +3,17 @@ import {
   parseQuotaSnapshot,
   type PaceSize,
   type QuotaSnapshot,
-} from "../../src/blocks/agent-config/quota-pace.ts";
+} from "../../src/blocks/routing/quota-pace.ts";
 import {
   resolveRouteChain,
   type QuotaDiagnostics,
   type RouteResult,
   type VerifiedScope,
-} from "../../src/blocks/agent-config/resolve-route.ts";
+} from "../../src/blocks/routing/resolve-route.ts";
 import {
   validateRoutingPolicy,
   type RoutingPolicy,
-} from "../../src/blocks/agent-config/routing-policy.ts";
+} from "../../src/blocks/routing/routing-policy.ts";
 
 export const HOSTED_ROUTING_INPUT_VERSION =
   "forge.hosted-routing-input/1" as const;

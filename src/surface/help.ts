@@ -105,6 +105,11 @@ export function renderHelp(
     `Usage: forge${op === undefined || entries.length === 0 ? " <noun> <verb>" : ` ${op.replaceAll(".", " ").trimEnd()}${op.endsWith(".") ? " <verb>" : ""}`} [arguments] [flags]`,
     "",
   ];
+  if (op === "catalog.")
+    lines.push(
+      "forge catalog --dts  Write TypeScript declarations to stdout.",
+      "",
+    );
   if (op === undefined) {
     const grouped = rootHelpEntries(entries, coreNouns);
     const core = grouped.filter((entry) => !entry.experimental);

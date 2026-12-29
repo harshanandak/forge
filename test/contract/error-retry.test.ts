@@ -60,6 +60,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   AUTH_REVOKED: ["never"],
   BASE_MOVED: ["never"],
   BASE_NOT_UPDATED: ["never"],
+  BATCH_STOPPED: ["never"],
   BATCH_TOO_LARGE: ["never"],
   BINDING_AMBIGUOUS: ["never"],
   BINDING_AUDIENCE: ["never"],

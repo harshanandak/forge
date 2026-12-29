@@ -1,10 +1,13 @@
 import {
+  closed,
+  list,
+  type ConfigProblem,
+} from "../../contract/config-schema.ts";
+import {
   validateWithSchema,
   type SchemaObject,
 } from "../../contract/schema.ts";
 import { QUOTA_POOL_KEY_MAX_LENGTH } from "./quota-pace.ts";
-import { closed, list } from "./schemas.ts";
-import type { ConfigProblem } from "./secrets.ts";
 
 const name = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" };
 const text = { type: "string", pattern: "\\S" };

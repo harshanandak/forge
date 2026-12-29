@@ -138,6 +138,7 @@ for (const { name, config, owners } of profiles) {
     const expected: Identities = {
       cli: selected.flatMap(({ cli }) => (cli === null ? [] : [cli])).sort(),
       mcp: selected
+        .filter(({ declaredOp }) => declaredOp !== "catalog.batch")
         .flatMap(({ declaredOp, mcp }) =>
           mcp.exposure === "tool" ||
           (mcp.exposure === "conditional" &&
