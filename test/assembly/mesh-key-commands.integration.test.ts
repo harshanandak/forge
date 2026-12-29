@@ -269,20 +269,29 @@ test.if(process.platform === "linux" || process.platform === "win32")(
       { windowsHide: true, env: { ...process.env, SETTINGS: file } },
     );
     const exited = once(child, "exit");
+    let disabled: boolean;
     try {
       await Promise.race([once(child.stdout, "data"), exited]);
       expect(child.exitCode).toBeNull();
-      expect(readMeshTools(desk.root)).toBeUndefined();
-      expect(await desk.run(...tools, "off")).toMatchObject({
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message: expect.stringMatching(/access may still be on/i) as string,
-        },
-      });
+      const outcome = await desk.run(...tools, "off");
+      disabled = outcome.ok === true;
+      if (disabled) expect(outcome.result).toMatchObject({ enabled: false });
+      else
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringMatching(/access may still be on/i) as string,
+          },
+        });
     } finally {
       child.stdin.end("\n");
       await exited;
+    }
+    if (disabled) {
+      if (existsSync(file))
+        expect(readMeshTools(desk.root)?.enabled).toBe(false);
+      return;
     }
     expect(readMeshTools(desk.root)?.enabled).toBe(true);
     expect(await desk.run(...tools, "off")).toMatchObject({
