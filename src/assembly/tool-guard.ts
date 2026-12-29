@@ -73,10 +73,10 @@ function gitRule(words: string[], i: number, cmd: string) {
     else if (paired.test(w)) i++;
     else if (w.startsWith("--")) flags.push(w);
     else {
-      const takes = sub === "push" ? /o/ : sub === "commit" ? /[mFCct]/ : /f/;
+      const takes = sub === "push" ? /o/ : sub === "commit" ? /[SmFCctu]/ : /f/;
       const at = w.search(takes);
       flags.push(at < 0 ? w : w.slice(0, at));
-      if (at === w.length - 1) i++;
+      if (at === w.length - 1 && !/[Su]$/.test(w)) i++;
     }
   }
   const has = (re: RegExp) => flags.some((x) => re.test(x));
