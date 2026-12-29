@@ -130,7 +130,7 @@ Without a covering local PASS, Forge verifies each accepted Actions job and its 
 The run must come from this PR’s head repository and must have been created at or after this PR opened, even for a rerun. The PR must target the repository’s default branch. Forge requires a local PASS if GitHub lists another PR from the same owner and branch, even a closed or merged PR with a different final commit. Reusing a branch name that already had a PR therefore needs a local result. Any base or stack event, or history Forge cannot verify, also requires a local PASS.
 Commit statuses cannot substitute. Changes to `.github`, `tools/ci`, `.forge`, `tools/git-executable.ts` or their contents, including case variants and rename sources, need a local PASS.
 A local FAIL still blocks, while incomplete or dirty evidence alone does not block ordinary changes. Results include `receiptKind` and, for Actions, `runUrl`.
-Both local and hosted checks trust the PR’s scripts, dependencies and TypeScript configuration, so reviewers must catch changes that bypass checks.
+Both local and hosted checks trust the PR’s scripts, dependencies, `bunfig.toml` and TypeScript configuration, so reviewers must catch changes that bypass checks.
 
 ### Check results
 

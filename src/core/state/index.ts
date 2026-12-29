@@ -1527,7 +1527,7 @@ function retirementSequence(value: SqlValue | undefined): number | undefined {
   return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
 }
 
-function busyRetirementError(error: unknown): boolean {
+function busyStoreError(error: unknown): boolean {
   if (error instanceof ForgeFailure)
     return (
       error.error.code === "UNAVAILABLE" &&
@@ -1623,6 +1623,16 @@ export class StateOwner {
       return value;
     } finally {
       this.#mutation = capture;
+    }
+  }
+
+  withWriter<T>(body: () => T): T {
+    try {
+      return this.#transaction(body);
+    } catch (error) {
+      if (busyStoreError(error))
+        refuse("REVISION_CONFLICT", "A competing writer holds the store");
+      throw error;
     }
   }
 
@@ -1875,7 +1885,7 @@ export class StateOwner {
         namespace,
       ]);
     } catch (error) {
-      if (busyRetirementError(error)) throw error;
+      if (busyStoreError(error)) throw error;
       return { status: "invalid" };
     }
     if (!row?.supported) return { status: "invalid" };

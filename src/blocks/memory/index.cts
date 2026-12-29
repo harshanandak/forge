@@ -959,6 +959,31 @@ function readReplacements(
 function activeReplacer(source: Source, note: Note, config: MemoryConfig) {
   return replacers(readReplacements(source, [note]), note, config)[0];
 }
+function placeMove(
+  source: Source,
+  target: Source,
+  notes: readonly Note[],
+  config: MemoryConfig,
+  entries: readonly BatchEntry[],
+) {
+  if (!source.state.withWriter || !target.state.withoutBusyWait)
+    return fail("UNAVAILABLE", "Moving notes requires writable local stores");
+  const destination = target.state;
+  const noWait = target.state.withoutBusyWait.bind(destination);
+  return source.state.withWriter(() => {
+    for (const note of notes) {
+      if (source.state.get(note.record.key)?.revision !== note.record.revision)
+        return fail(
+          "REVISION_CONFLICT",
+          "The source note changed during the move",
+        );
+      const replaced = activeReplacer(source, note, config);
+      if (replaced) return replaced;
+    }
+    noWait(() => destination.putMany(entries));
+    return undefined;
+  });
+}
 const showCommand = (services: Services) =>
   services.commandsFor?.("memory.show")[0] ?? "forge memory show";
 function movedPointer(to: string, services: Services) {
@@ -3590,7 +3615,7 @@ module.exports = {
                   });
                   trim(affordable());
                   if (group.length === 0) return [];
-                  target.state.putMany([
+                  const replaced = placeMove(source, target, group, config, [
                     {
                       key: NOTE_COUNTER,
                       value: { last: counter.last + group.length },
@@ -3598,6 +3623,7 @@ module.exports = {
                     },
                     ...entries.slice(0, group.length * 2),
                   ]);
+                  if (replaced) return undefined;
                   return destinations.slice(0, group.length);
                 });
           let retired = 0;
@@ -3789,6 +3815,7 @@ module.exports = {
     const placed = committed(
       ():
         | { readonly at: number; readonly settled: boolean }
+        | { readonly replaced: string }
         | { readonly conflict: string } => {
         const made = target.state.get(marker);
         const recorded = made?.value as Transfer | undefined;
@@ -3806,7 +3833,7 @@ module.exports = {
         if (settled) return settled;
         // The first copy, or a transfer record whose copy never landed.
         const written = (current?.revision ?? 0) + 1;
-        target.state.putMany([
+        const replaced = placeMove(source, target, [note], config, [
           ...(recorded
             ? []
             : [
@@ -3831,9 +3858,11 @@ module.exports = {
             expectRevision: made?.revision ?? 0,
           },
         ]);
+        if (replaced) return { replaced };
         return { at, settled: false };
       },
     );
+    if ("replaced" in placed) return refuseReplaced(placed.replaced);
     if ("conflict" in placed) return fail("TRANSFER_CONFLICT", placed.conflict);
     const to = idIn(target, placed.at);
     if (input.keep === true)

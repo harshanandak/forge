@@ -16,7 +16,10 @@ const node = Bun.which("node") ?? process.execPath;
 
 const expectedNames = [
   ...discoveryOperations
-    .filter(({ declaration }) => declaration.callers.includes("agent"))
+    .filter(
+      ({ op, declaration }) =>
+        op !== "catalog.batch" && declaration.callers.includes("agent"),
+    )
     .map(({ op }) => op.replaceAll(".", "_")),
   ...COMPACT_MCP_OPERATIONS.map((op) => op.replaceAll(".", "_")),
 ].sort();

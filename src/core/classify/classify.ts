@@ -5,7 +5,7 @@ import {
   joinClassifications,
   type ClassificationLabel,
 } from "./labels.ts";
-import { compileRules, DETECTOR_RULES, type CompiledRule } from "./rules.ts";
+import { compileRules, SCAN_RULES, type CompiledRule } from "./rules.ts";
 
 export interface ClassifyFinding {
   readonly rule: string;
@@ -50,10 +50,7 @@ const BASE64_ALIGNMENTS: number = 4;
 const MIN_FRAGMENT_WIDTH: number = 8;
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const COMPILED_RULES: readonly CompiledRule[] = compileRules(
-  DETECTOR_RULES,
-  "gd",
-);
+const COMPILED_RULES: readonly CompiledRule[] = compileRules(SCAN_RULES, "gd");
 
 interface RawFinding {
   readonly rule: string;
@@ -141,7 +138,8 @@ function collectRuleFindings(
 ): void {
   for (const compiled of rules) {
     const { definition, pattern } = compiled;
-    for (const match of text.matchAll(pattern)) {
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
       const indices = match.indices;
       if (indices === undefined) continue;
       let span: readonly [number, number] | undefined;

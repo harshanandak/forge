@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import type { ProcessPort } from "../ports/process.ts";
 import type { MeshChannel } from "../ports/node-mesh.ts";
 import { literal, tcpRoute } from "./mesh-lan.ts";
@@ -28,26 +29,14 @@ export interface TailscaleOptions extends StopOptions {
   cwd: string;
   dialAddressOverride?: "127.0.0.1";
 }
-export function meshTailscale(options: TailscaleOptions): MeshRoute | undefined;
-export function meshTailscale<C extends MeshChannel>(
-  options: TailscaleOptions,
-  open: OpenChannel<C>,
-): MeshRoute<C> | undefined;
-export function meshTailscale(
-  options: TailscaleOptions,
-  open?: OpenChannel,
-): MeshRoute | undefined {
-  if (options.enabled !== true) return;
-  const { machine, port, process, env, cwd, dialAddressOverride } = options;
-  const helpers = helperRuns(process, "Tailscale", options);
-  const route = tcpRoute("tailscale", open, async (_, timeoutMs, signal) => {
-    if (
-      !/^[a-z0-9][a-z0-9.-]*$/i.test(machine) ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65535
-    )
-      return;
+type Local = Pick<TailscaleOptions, "process" | "cwd" | "env"> & StopOptions;
+async function readStatus(
+  { process, cwd, env }: Local,
+  helpers: ReturnType<typeof helperRuns>,
+  timeoutMs: number,
+  signal: AbortSignal,
+) {
+  try {
     const binary = process.resolve("tailscale", env);
     if (binary.kind !== "resolved") return;
     const maxOutputBytes = 1_048_576;
@@ -66,6 +55,32 @@ export function meshTailscale(
     )
       return;
     const status: unknown = JSON.parse(result.stdout);
+    return status;
+  } catch {
+    return undefined;
+  }
+}
+export function meshTailscale(options: TailscaleOptions): MeshRoute | undefined;
+export function meshTailscale<C extends MeshChannel>(
+  options: TailscaleOptions,
+  open: OpenChannel<C>,
+): MeshRoute<C> | undefined;
+export function meshTailscale(
+  options: TailscaleOptions,
+  open?: OpenChannel,
+): MeshRoute | undefined {
+  if (options.enabled !== true) return;
+  const { machine, port, process, dialAddressOverride } = options;
+  const helpers = helperRuns(process, "Tailscale", options);
+  const route = tcpRoute("tailscale", open, async (_, timeoutMs, signal) => {
+    if (
+      !/^[a-z0-9][a-z0-9.-]*$/i.test(machine) ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65535
+    )
+      return;
+    const status = await readStatus(options, helpers, timeoutMs, signal);
     if (!record(status) || !record(status.Peer)) return;
     for (const peer of Object.values(status.Peer)) {
       if (
@@ -91,4 +106,21 @@ export function meshTailscale(
     }
   });
   return { ...route, stop: helpers.stop };
+}
+export async function tailSelf(
+  options: Local,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const helpers = helperRuns(options.process, "Tailscale", options);
+  const status = await readStatus(options, helpers, 3000, signal).finally(
+    helpers.stop,
+  );
+  if (!record(status) || status.BackendState !== "Running") return;
+  if (!record(status.Self)) return;
+  const ips = status.Self.TailscaleIPs;
+  if (Array.isArray(ips))
+    return ips.find(
+      (ip: unknown): ip is string =>
+        typeof ip === "string" && isIPv4(ip) && tailAddress(ip),
+    );
 }

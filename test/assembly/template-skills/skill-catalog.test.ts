@@ -149,3 +149,45 @@ for (const name of ["draft$'.txt", "a$&b.txt", "$1.txt", "a$$b.txt"])
       expect(new TextDecoder().decode(rendered?.bytes)).toBe(skill);
     });
   }, 30_000);
+
+test("512 resources fit and the 513th is refused", () => {
+  withCompanion("first.bin", (root, templates) => {
+    const dir = join(root, "tpl", "skills", "review");
+    for (let i = 0; i < 510; i++) writeFileSync(join(dir, String(i)), "");
+    const render = () => renderSkillCatalog([], undefined, templates);
+    expect(render()).toHaveLength(512);
+    writeFileSync(join(dir, "extra"), "");
+    expect(render).toThrow("Skill resource catalog exceeds 512 entries.");
+  });
+}, 30_000);
+
+test("the first file crossing 1 MiB stops template rendering", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-catalog-bytes-"));
+  try {
+    for (let i = 0; i < 150; i++) {
+      const name = `review${i}`;
+      const dir = join(root, "skills", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "SKILL.md"),
+        `---\nname: ${name}\ndescription: "Review."\n---\n{{values.body}}`,
+      );
+    }
+    let rendered = 0;
+    const templates = {
+      sources: [{ root, file: "forge.template.json" }],
+      values: {
+        get body() {
+          rendered++;
+          return "界".repeat(2600);
+        },
+      },
+    };
+    expect(() => renderSkillCatalog([], undefined, templates)).toThrow(
+      "Skill resource catalog exceeds 1048576 bytes.",
+    );
+    expect(rendered).toBe(133);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

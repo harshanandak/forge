@@ -58,10 +58,10 @@ import {
   parseQuotaSnapshot,
   type PaceSize,
   type SnapshotParse,
-} from "../../blocks/agent-config/quota-pace.ts";
+} from "../../blocks/routing/quota-pace.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
-import { selectRoutingScope } from "../../blocks/agent-config/routing-scope.ts";
-import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
+import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
+import { resolveRouteChain } from "../../blocks/routing/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,

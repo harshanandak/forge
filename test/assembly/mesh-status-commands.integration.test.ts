@@ -245,7 +245,7 @@ test("a wrong key is refused with its own error", async () => {
     ok: false,
     error: {
       code: "PEER_IDENTITY_MISMATCH",
-      message: expect.stringContaining("no other route was tried") as string,
+      message: expect.stringContaining("Nothing was asked") as string,
     },
   });
   await listener.stop("SIGTERM");

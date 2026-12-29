@@ -48,7 +48,7 @@
       "context": "device",
       "foregroundOnly": true,
       "timeoutMs": 3700000,
-      "effects": ["external:network"],
+      "effects": ["external:network", "external:process"],
       "idempotent": false,
       "callers": ["human"],
       "stability": "experimental"

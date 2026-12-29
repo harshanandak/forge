@@ -140,7 +140,7 @@ test("recursive definitions retain their repeated parts", () => {
   expect(shorten(schema)).toEqual(schema);
 });
 
-test("all shipped tools expand to their original contracts and accept the same sample inputs", async () => {
+test("shipped tool schemas expand to their original contracts and selected samples validate before and after sharing", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-schema-"));
   const names = ["work", "memory", "check"];
   const release = serveListed(names, join(root, "builtins"));
@@ -168,6 +168,25 @@ test("all shipped tools expand to their original contracts and accept the same s
     try {
       const entries = [...assembly.catalog.list(), ...discoveryOperations];
       const tools = createMcpHandlers(assembly.catalog).listTools();
+      const enabled = createMcpHandlers(
+        assembly.catalog,
+        {},
+        {
+          batch: {
+            pending: new WeakMap(),
+            callTool: () => Promise.resolve(undefined),
+          },
+        },
+      ).listTools();
+      expect(enabled.at(-1)?.name).toBe("catalog_batch");
+      expect(enabled.slice(0, -1)).toEqual([...tools]);
+      expect(
+        Buffer.byteLength(
+          JSON.stringify({
+            tools: enabled.map(({ title: _title, ...rest }) => rest),
+          }),
+        ),
+      ).toBeLessThanOrEqual(143_970);
       const samples = new Map([
         ["memory_search", { query: "notes" }],
         ["memory_add", { level: "device", text: "Save this note" }],

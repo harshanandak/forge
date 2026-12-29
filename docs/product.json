@@ -55,6 +55,12 @@
         },
         {
           "blockId": "forge/core",
+          "declaredOp": "catalog.batch",
+          "cli": "forge catalog batch",
+          "mcp": { "exposure": "conditional", "name": "catalog_batch" }
+        },
+        {
+          "blockId": "forge/core",
           "declaredOp": "catalog.call",
           "cli": "forge catalog call",
           "mcp": { "exposure": "tool", "name": "catalog_call" }

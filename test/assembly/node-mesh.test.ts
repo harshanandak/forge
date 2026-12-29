@@ -110,7 +110,7 @@ for (const fault of [
   "non Ed25519",
   "relay",
 ]) {
-  test(fault + " stops fallback and credentials", async () => {
+  test(fault + " never releases credentials", async () => {
     const { events, channel, route, run } = fixture();
     let peer = target;
     const first = route("lan-mdns");
@@ -170,7 +170,7 @@ for (const fault of [
     if (fault === "non Ed25519" || fault === "relay")
       expect(events).toEqual([]);
     expect(events).not.toContain("credential");
-    expect(events).not.toContain("tailscale");
+    if (events.includes("lan-mdns")) expect(events).toContain("tailscale");
     if (events.includes("lan-mdns")) expect(events.at(-1)).toBe("close");
   });
 }
