@@ -1,4 +1,4 @@
-export function segments(text, body = false, escape = "\\") {
+export function segments(text, body = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
@@ -35,18 +35,16 @@ export function segments(text, body = false, escape = "\\") {
     const c = text[i],
       next = text[i + 1];
     if (
-      c === escape &&
+      c === "\\" &&
       quote !== "'" &&
-      (!quote ||
-        escape !== "\\" ||
-        (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
+      (!quote || (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
     ) {
       if (next === "\n") {
         i++;
         continue;
       }
       started = true;
-      word += next ?? escape;
+      word += next ?? "\\";
       expanded += " ";
       i++;
       continue;
@@ -63,7 +61,7 @@ export function segments(text, body = false, escape = "\\") {
       i++;
       continue;
     }
-    if (c === "`" && escape !== "^") {
+    if (c === "`") {
       if (frames.at(-1)?.close === "`") leave();
       else enter("`");
       continue;
@@ -82,7 +80,7 @@ export function segments(text, body = false, escape = "\\") {
       expanded += " ";
       continue;
     }
-    if (!quote && ((c === "'" && escape !== "^") || c === '"')) {
+    if (!quote && (c === "'" || c === '"')) {
       quote = c;
       expanded += " ";
       started = true;
@@ -180,7 +178,13 @@ function secretPath(word) {
 }
 function normalized(path) {
   path = path.replaceAll("\\", "/").replace(/^\/([a-z])(?=\/|$)/i, "$1:");
-  while (/\/(?:\*|\.)?$/.test(path)) path = path.replace(/\/(?:\*|\.)?$/, "");
+  let end = path.length;
+  while (end) {
+    const slash = end - Number("*.".includes(path[end - 1])) - 1;
+    if (path[slash] !== "/") break;
+    end = slash;
+  }
+  path = path.slice(0, end);
   return process.platform === "win32" ? path.toLowerCase() : path;
 }
 function rootOrHome(path) {
@@ -249,8 +253,7 @@ function readerFiles(cmd, args, inputs) {
   }
   return files.filter((file) => file !== undefined);
 }
-export { name as executable };
-export function parse(tokens) {
+export function check(tokens, depth = 0) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -290,11 +293,10 @@ export function parse(tokens) {
       i++;
       flags(["-u", "--unset"]);
       while (assignment(words[i])) i++;
-      if (i === words.length) return { words, i, rule: "env-dump" };
+      if (i === words.length) return "env-dump";
       continue;
     }
-    if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? ""))
-      return { words, i: words.length, lookup: true };
+    if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? "")) return;
     if (/^(sudo|doas|command|builtin|exec|nohup|time|npx|bunx)$/.test(cmd)) {
       i++;
       flags(["-u", "-g", "--user", "--group"]);
@@ -310,11 +312,6 @@ export function parse(tokens) {
     }
     break;
   }
-  return { words, i, inputs, tokens };
-}
-function check(segment, depth) {
-  let { words, i, inputs, tokens, rule, lookup } = parse(segment);
-  if (lookup || rule) return rule;
   const cmd = name(words[i++]),
     args = words.slice(i);
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {

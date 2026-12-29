@@ -27,6 +27,8 @@ removes them. Add the server again before enabling it.
 sends no tool requests. Once remote use is available, enabling tools gives
 every paired device the full power of your OS account here. Forge is not a sandbox.
 
+Commands sent to another paired device can be refused even when they only mention a dangerous command in a commit message or a secret file in a search pattern. Put that text in a file and pass the file instead.
+
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press

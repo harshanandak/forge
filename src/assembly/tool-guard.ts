@@ -43,14 +43,14 @@ function normalize(raw: string, c: ToolCall) {
   }
   return root + parts.join("/");
 }
-function gitRule(words: string[], i: number, cmd: string) {
-  const end = /^(export|set|setx)$/.test(cmd) ? undefined : i + 1;
-  if (words.slice(0, end).some(disablesHooks)) return "hooks";
-  if (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
-    return "hooks";
-  if (/^\$env:/i.test(cmd) && disablesHooks(words.slice(i, i + 3).join("")))
-    return "hooks";
-  if (cmd !== "git") return;
+const executable = (word: string) => {
+  const base = word.split(/[\\/]/).at(-1)!;
+  return base.toLowerCase().replace(/\.exe$/, "");
+};
+const removes = /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
+const known =
+  /^(powershell|pwsh|dir|ls|gci|get-childitem|gi|get-item|env|printenv|set|export|declare|typeset|echo|printf|convex|heroku|netlify|railway|doppler|rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
+function gitRule(words: string[], i: number) {
   const pair =
     /^(-[Cc]|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)$/;
   const paired =
@@ -60,10 +60,10 @@ function gitRule(words: string[], i: number, cmd: string) {
   while (++i < words.length) {
     const w = words[i]!;
     if (w === "--") {
-      args.push(...words.slice(i + 1));
+      for (const arg of words.slice(i + 1)) args.push(arg);
       break;
     }
-    if (!sub && !w.startsWith("-")) sub = w;
+    if (!sub && !w.startsWith("-")) sub = w.toLowerCase();
     else if (!sub) {
       const inline = w.replace(/^(-c|--config-env=)/, "");
       const v = pair.test(w) ? words[++i] : inline;
@@ -91,8 +91,8 @@ function gitRule(words: string[], i: number, cmd: string) {
   if (sub === "push" && (force || args.some((x) => /^\+./.test(x))))
     return "force-push";
 }
-const [posix, ps, cmdEscape] = ["\\", "`", "^"] as const;
 const advice: Record<string, string> = {
+  "too-complex": "Split the command into shorter steps.",
   "too-deep": "Use at most eight levels of arguments.",
   "force-push": "Fetch and reconcile changes before pushing.",
   hooks: "Run Git with hooks enabled.",
@@ -108,7 +108,11 @@ const advice: Record<string, string> = {
   "invalid-command": "Supply the command as a string.",
 };
 function block(rule: string): CallDecision {
-  return { result: "block", rule, message: rule + ": " + advice[rule] };
+  return {
+    result: "block",
+    rule,
+    message: `${rule}: ${advice[rule]} Even mentions of dangerous commands or secret files are blocked, so pass them in a file.`,
+  };
 }
 type PdfSource = { sourcePdfPath?: unknown };
 function pdfSources(content: unknown) {
@@ -161,75 +165,79 @@ export function validateRules(value: unknown): UserRule[] {
   }
   return value as UserRule[];
 }
-function shellEscape(cmd: string) {
-  if (/^(pwsh|powershell)$/.test(cmd)) return ps;
-  if (cmd === "cmd") return cmdEscape;
-  return /^(sh|bash|dash|zsh)$/.test(cmd) ? posix : "";
-}
 type Rules = readonly UserRule[];
 export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
   const { tool, arguments: a } = c;
   const norm = (x: string) => normalize(x, c);
   const run = { result: "run" } as const;
   const desktop = c.server === "desktop-commander";
-  const sh = desktop && tool === "start_process" && a.shell;
-  const known = typeof sh === "string" && shellEscape(guard.executable(sh));
-  const defaults = c.platform === "win32" ? [posix, ps, cmdEscape] : [posix];
-  const shells = known && known !== posix ? [known] : defaults;
   const [commands, files]: [string[], string[]] = [[], []];
-  function inspect(text: string, nested?: string): string | undefined {
+  const home = norm(c.homeDir);
+  function inspect(text: string) {
     commands.push(text);
-    const inherited = desktop && guard.commandRule(text);
-    if (inherited) return inherited;
-    for (const shell of nested ? [nested] : shells)
-      command: for (const tokens of guard.segments(text, false, shell)) {
-        const { words, i: start } = guard.parse(tokens);
-        const cmd = guard.executable(words[start]);
-        const args = words.slice(start + 1);
-        const git = desktop && gitRule(words, start, cmd);
-        if (git) return git;
-        const inner = shellEscape(cmd);
-        const encoded = /^[-/](?:e|ec|en|enc\w*)(?:$|:)/i;
-        if (desktop && inner === ps && args.some((x) => encoded.test(x)))
-          return "encoded-command";
-        if (inner && !nested) {
-          let at = 0;
-          if (inner === ps) {
-            while (/^[-/]/.test(args[at] ?? "")) {
-              const flag = args[at++]!;
-              if (/^[-/]f(ile)?(:|$)/i.test(flag)) continue command;
-              const body = flag.match(/^[-/](?:command|c):(.*)$/is);
-              if (body) args[--at] = body[1]!;
-              if (body || /^[-/](command|c)$/i.test(flag)) break;
-              const paired =
-                /^[-/](executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|version)$/i;
-              if (paired.test(flag)) at++;
-            }
-          } else {
-            const option = inner === cmdEscape ? /^\/[ck]$/i : /^-[^-]*c/;
-            at = args.findIndex((x) => option.test(x)) + 1 || args.length;
-          }
-          if (at >= args.length) continue;
-          const body = inner === posix ? args[at]! : args.slice(at).join(" ");
-          const hit = inspect(body, inner);
+    const raw = guard.commandRule(text);
+    if (raw) return raw;
+    const flat = text.replace(/[\\^\x60]\r?\n/g, "").replaceAll("\\", "/");
+    let budget = 2000000;
+    for (const tokens of guard.segments(flat)) {
+      const words = tokens.map((t) => t.text);
+      const i = words.findIndex((w) => executable(w) === "git");
+      if (i >= 0) {
+        const hit = gitRule(words, i);
+        if (hit) return hit;
+      }
+    }
+    for (const match of flat.matchAll(/\b\w+\s*=\s*["']?[^\s"';|&(){}<>,]+/gi))
+      if (disablesHooks(match[0].replace(/[\s"']/g, ""))) return "hooks";
+    for (const piece of flat.split(/["';|&(){}<>,\r\n]/)) {
+      const words = piece.match(/\S+/g) ?? [];
+      for (const [i, w] of words.entries()) {
+        if (guard.pathRule(norm(w))) return "secret-file";
+        const cmd = executable(w);
+        if (
+          disablesHooks(w) ||
+          (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
+        )
+          return "hooks";
+        if ((cmd === "git" || known.test(cmd)) && (budget -= piece.length) < 0)
+          return "too-complex";
+        if (cmd === "git") {
+          const hit = gitRule(words, i);
           if (hit) return hit;
         }
-        if (!desktop) continue;
-        const lists = /^(dir|ls|gci|get-childitem|gi|get-item)$/;
-        if (lists.test(cmd) && args.some((x) => /^env:[\\/*]*$/i.test(x)))
-          return "env-dump";
-        const reads = /^(cat|type|gc|get-content|more|head|tail|bat|less)$/;
-        if (reads.test(cmd) && args.some((x) => guard.pathRule(norm(x))))
-          return "secret-file";
-        const removes =
-          /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
-        if (!removes.test(cmd)) continue;
-        for (const arg of args) {
-          const p = norm(trimSuffix(arg.replace(/\*\.\*$/, ""), "*"));
-          if (/^(?:[a-z]:)?\/$/i.test(p) || p === norm(c.homeDir))
-            return "rm-root";
+        if (!known.test(cmd)) continue;
+        const args = words.slice(i + 1);
+        if (/^(powershell|pwsh)$/.test(cmd)) {
+          for (const flag of args) {
+            if (/^[-/](command|c|file|f)(:|$)/i.test(flag)) break;
+            if (
+              /^[-/]./.test(flag) &&
+              "encodedcommand".startsWith(
+                flag.slice(1).split(":")[0]!.toLowerCase(),
+              )
+            )
+              return "encoded-command";
+          }
         }
+        if (
+          /^(dir|ls|gci|get-childitem|gi|get-item)$/.test(cmd) &&
+          args.some((x) => /^env:[/*]*$/i.test(x))
+        )
+          return "env-dump";
+        if (
+          removes.test(cmd) &&
+          args.some((x) => {
+            const p = norm(trimSuffix(x.replace(/\*\.\*$/, ""), "*"));
+            return x === "*" || /^(?:[a-z]:)?\/$/i.test(p) || p === home;
+          })
+        )
+          return "rm-root";
+        const hit = guard.check(
+          [cmd, ...args].map((text) => ({ text, expanded: text })),
+        );
+        if (hit) return hit;
       }
+    }
   }
   const within = (p: string, dir: string) =>
     p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
@@ -239,7 +247,7 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
       if (depth > 8) return false;
       if (typeof value === "string") {
         files.push(value);
-        inspect(value);
+        commands.push(value);
       }
       if (!value || typeof value !== "object") return true;
       return Object.values(value).every((x) => visit(x, depth + 1));
@@ -273,14 +281,29 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
     const inputs = { command: commands, path: files, any }[field];
     const match = words
       ? inputs.some((x) => {
-          for (const esc of shells) {
-            const quote = esc === cmdEscape ? ps : esc;
-            for (const tokens of guard.segments(x, false, quote)) {
-              const bare = tokens.filter((t) => t.text === t.expanded);
-              const { words: t, i } = guard.parse(bare);
-              if (t[i]) t.push(guard.executable(t[i]));
-              if (words.every((w) => t.includes(w))) return true;
-            }
+          const segments = guard.segments(x);
+          for (const tokens of segments.slice()) {
+            const values = tokens.map((t) => t.text);
+            const at = values.findIndex((v) =>
+              /^(-[a-z]*c|-command|\/[ck])$/i.test(v),
+            );
+            if (at < 0) continue;
+            const body = values.slice(at + 1);
+            if (body[1] === "--") body.length = 1;
+            for (const segment of guard.segments(body.join(" ")))
+              segments.push(segment);
+          }
+          for (const tokens of segments) {
+            const bare = tokens
+              .filter((t) => t.text === t.expanded)
+              .map((t) => t.text);
+            if (
+              words.every(
+                (w) =>
+                  bare.includes(w) || bare.some((v) => executable(v) === w),
+              )
+            )
+              return true;
           }
           return false;
         })

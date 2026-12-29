@@ -9,6 +9,5 @@ export function commandRule(
   | undefined;
 export function pathRule(path: string): "secret-file" | undefined;
 type Token = { text: string; expanded: string };
-export function segments(s: string, body?: boolean, esc?: string): Token[][];
-export function executable(word?: string): string;
-export function parse(tokens: Token[]): { words: string[]; i: number };
+export function segments(s: string): Token[][];
+export function check(tokens: Token[]): string | undefined;

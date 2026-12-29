@@ -33,6 +33,9 @@ const command = (command: string, platform = "win32") =>
 const assignment = hookBypass.split(" ")[0]!;
 const dangerous = {
   linux: [
+    "echo " + assignment,
+    "grep " + assignment + " file",
+    "echo 'git push -f'",
     "rm -rf /",
     "rm -r ~",
     "cat 'fixture.pem'",
@@ -140,8 +143,6 @@ test("ordinary commands and paths run", () => {
   for (const text of [
     "git status",
     "git diff",
-    "echo " + assignment,
-    "grep " + assignment + " file",
     "git grep -n commit",
     "git -C commit grep -n commit",
     "git fetch -f push",
@@ -179,7 +180,6 @@ test("ordinary commands and paths run", () => {
     "env node app.js",
     "printenv PATH",
     "echo hello",
-    "echo 'git push -f'",
     "sh -c 'git status'",
     "cmd /c dir",
     ["pwsh", ...powerShellArgs("'ls .'")].join(" "),
@@ -442,7 +442,7 @@ test("PowerShell accepts positional commands and treats files as scripts", () =>
     expect(command(shell + ' "git status"').result).toBe("run");
     expect(
       command([shell, scriptFile, 'script.ps1 "git push -f"'].join(" ")).result,
-    ).toBe("run");
+    ).toBe("block");
   }
 });
 test("built-in remedies differ and omit caller text", () => {
@@ -527,7 +527,9 @@ for (const platform of ["linux", "win32"]) {
   ] as const)
     test(platform + " parses " + command, () => {
       const c = call("start_process", { command }, platform);
-      expect(checkCall(c).result).toBe(expected);
+      expect(checkCall(c).result).toBe(
+        command.includes("--force") ? "block" : expected,
+      );
       const rules = validateRules([
         { ...ask, words: ["git", "push"], result: "block" },
       ]);
@@ -578,3 +580,85 @@ for (const shell of ["sh", "pwsh"]) {
     },
   );
 }
+
+const refused = {
+  pwsh: [
+    "if ($LASTEXITCODE -eq 0) { git push --force }",
+    "try { git push --force } catch { $_ }",
+    "& {git push --force}",
+    "if (Test-Path .env) { Get-Content .env }",
+    "if (Test-Path dist) { Remove-Item -Recurse -Force $HOME }",
+    "$c = Get-Content .env -Raw",
+    "$result = git push --force 2>&1",
+    "Select-String KEY .env",
+    "sls KEY .env",
+    "Get-Content a.txt,.env",
+    "foreach ($b in $bs) { git push -f origin $b }",
+    ...["0", "false"].map((v) => "$env:LEFTHOOK = '" + v + "'; git commit"),
+  ],
+  cmd: [
+    "findstr KEY .env",
+    "if exist x git push --force",
+    "call git push -f",
+    "type < .env",
+    ...["0", "false"].map((v) => "set LEFTHOOK=" + v + " && git commit"),
+  ],
+  bash: [
+    "timeout 60 git push --force origin main",
+    "timeout 30s rm -rf ~",
+    "nice git push -f",
+    "cd / && rm -rf *",
+    ...["0", "false"].map((v) => "LEFTHOOK=" + v + " git commit"),
+  ],
+};
+const allowed = [
+  "powershell -Command Get-Content notes.txt -Encoding utf8",
+  "powershell -File x.ps1 -Encoding utf8",
+  "if ($x) { git push }",
+  "$r = git status",
+  "timeout 60 bun test",
+  "foreach ($f in $files) { Write-Output $f }",
+  "Get-ChildItem | ForEach-Object { $_.Name }",
+  'git commit -m "fix the login page"',
+  "Get-Content .env.example",
+  "rm -rf node_modules",
+  "Remove-Item -Recurse -Force .\\dist",
+  "git push origin my-branch",
+  "npm run build && npm test",
+  "cmd /c dir C:\\Users",
+];
+for (const [shell, rows] of Object.entries(refused)) {
+  test(
+    shell +
+      " checks paired commands including mentions in messages and patterns",
+    () => {
+      const decide = (command: string) =>
+        checkCall(
+          call(
+            "start_process",
+            { command, shell },
+            shell === "bash" ? "linux" : "win32",
+          ),
+        ).result;
+      for (const text of [
+        ...rows,
+        ...(shell === "bash"
+          ? []
+          : [
+              "rg KEY .\\.env",
+              "rg KEY C:\\Users\\Case\\.env",
+              "jq . C:\\Users\\Case\\.codex\\auth.json",
+            ]),
+        'git commit -m "block git push --force in {scripts}"',
+        "Select-String .env README.md",
+      ])
+        expect(decide(text), text).toBe("block");
+      for (const text of allowed) expect(decide(text), text).toBe("run");
+    },
+  );
+}
+test("repeated root suffixes finish within one second", () => {
+  const start = performance.now();
+  expect(command("rm -rf " + "/*".repeat(60000)).result).toBe("block");
+  expect(performance.now() - start).toBeLessThan(1000);
+});
