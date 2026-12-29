@@ -1,3 +1,4 @@
+import { storeTimeout, recordContention } from "./caller.ts";
 import { dirname } from "node:path";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { classifyFilesystem } from "../../core/state/fs-class.ts";
@@ -333,10 +334,13 @@ function begin(
   statement: string,
 ): boolean {
   try {
-    db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
+    db.exec(
+      `PRAGMA busy_timeout=${noWait ? 0 : storeTimeout(hooks.busyTimeout)}`,
+    );
     db.exec(statement);
     return true;
   } catch (cause) {
+    recordContention(cause);
     const error = cause as {
       code?: string;
       errcode?: number;

@@ -5,6 +5,13 @@
     "id": {
       "$ref": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/tracker.json#/$defs/ItemId"
     },
+    "since": {
+      "description": "{} gets hashes. Prior hashes skip unchanged text.",
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": { "maxLength": 32 },
+      "additionalProperties": { "maxLength": 128 }
+    },
     "cursor": {
       "type": "string",
       "minLength": 1,

@@ -79,3 +79,14 @@ export const fromFailure = (
           : error.error,
       },
 });
+
+export class RenewalUnavailable extends ForgeFailure {
+  constructor() {
+    console.error('{"event":"serve.renewal_unavailable"}');
+    super({
+      code: "UNAVAILABLE",
+      message: "Renewal temporarily unavailable",
+      retry: "safe",
+    });
+  }
+}

@@ -407,7 +407,12 @@ test("integration: a held read queue lets a claim run once locally and keeps hel
     JSON.parse(listed.stdout) as { result: { items: { id: string }[] } }
   ).result.items[0]!;
   const gate = Promise.withResolvers<void>();
-  const engine = createForgeEngine(undefined, gate.promise);
+  const engine = createForgeEngine(
+    undefined,
+    gate.promise,
+    undefined,
+    () => new AbortController().signal,
+  );
   const { address, keyPath } = protocol.daemonEndpoint(device);
   publishDaemonKey(keyPath, key);
   const contacts: string[][] = [];
@@ -916,3 +921,65 @@ test("integration: FORGE_DAEMON=existing reuses a running daemon and never launc
   });
   expect(seen).toEqual([["issue", "list", "--json"]]);
 }, 120_000);
+
+test("integration: losing one authenticated socket aborts only its own read", async () => {
+  const { device } = fixture();
+  mkdirSync(device);
+  const address = testAddress(device);
+  const first = Promise.withResolvers<AbortSignal>();
+  const second = Promise.withResolvers<AbortSignal>();
+  const released = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  const server = await startDaemonServer({
+    address,
+    key,
+    onIdle: () => undefined,
+    engine: {
+      async run(call) {
+        if (!call.signal) throw new Error("Missing socket cancellation");
+        if (call.argv[0] === "first") {
+          first.resolve(call.signal);
+          call.signal.addEventListener("abort", () => cancelled.resolve(), {
+            once: true,
+          });
+          await cancelled.promise;
+        } else {
+          second.resolve(call.signal);
+          await released.promise;
+        }
+        return { v: 1, kind: "done", exitCode: 0, stdout: "" };
+      },
+    },
+  });
+  const socket = connect(address);
+  cleanups.push(async () => {
+    socket.destroy();
+    released.resolve();
+    cancelled.resolve();
+    await server.close();
+  });
+  const read = protocol.createFrameReader();
+  socket.on("data", (chunk: Buffer) => {
+    for (const frame of read(chunk)) {
+      const challenge = protocol.parseChallenge(frame)!;
+      socket.write(
+        protocol.encodeFrame({
+          ...request(device, ["first"]),
+          proof: protocol.daemonProof(key, "client", challenge.nonce),
+        }),
+      );
+    }
+  });
+  socket.write(
+    protocol.encodeFrame({ v: 1, kind: "hello", nonce: randomUUID() }),
+  );
+  const lost = await first.promise;
+  const reply = requestDaemon(address, key, request(device, ["second"]));
+  const kept = await second.promise;
+  socket.destroy();
+  await cancelled.promise;
+  expect(lost.aborted).toBe(true);
+  expect(kept.aborted).toBe(false);
+  released.resolve();
+  expect(await reply).toMatchObject({ kind: "done" });
+}, 30000);

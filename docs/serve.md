@@ -36,6 +36,17 @@ one shown on the new device: the requester picks every other label.
 commands work while the server runs. Agents can't use them over MCP, and
 approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
 
+## Live claims
+
+A project can have 64 live claims across all machines. At the limit, release
+finished claims with `forge issue release <id>` and retry. Expired and
+released claims do not count.
+
+Before going back to build `d2e2406bf`, release finished claims until at most
+16 are live and make a fresh backup. That build can open ordinary claim
+history and release claims, but it refuses portable restore above 16 and
+cannot replay a restore that activated more than 16 live claims.
+
 ## Backup and restore
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
@@ -85,7 +96,7 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid. Restore also rotates each restored
+minted device tokens valid until expiry. After a restore, release claims, mint new tokens and reconnect devices before they can renew. Restore also rotates each restored
 project's sync epoch (a salt stored in the project database, read on
 every restart), so a restored timeline never shares an epoch with the
 original it was copied from: a client reconnecting with its
@@ -297,3 +308,9 @@ Forge reports skipped malformed, oversized or unsupported notes and warns
 when a newer version follows the displayed checkpoint. It stops with an
 incomplete-history error after 50 truncated pages of 100 comments each.
 Resuming all issues at once is unavailable on the home.
+
+## Device renewal
+
+Add `--public-key <key>` to `forge serve device mint` to bind a raw base64url Ed25519 public key. Only a device with both the current bearer and the matching signing key can renew. Use HTTPS or the same private host allowed by connect. Existing devices must release claims, get a new keyed mint and reconnect once. Use `forge serve device list --data-dir <dir> --project <project>` to see access dates. Unknown creation dates are null.
+
+POST `/p/<project>/token/renew` with the bearer and JSON fields `newHash`, `time` and `signature`. Sign the UTF-8 JSON array `["forge/serve/token-renew/v1",project,id,oldHash,newHash,time]` without whitespace. Hash each secret suffix with SHA-256 in lowercase hex. Use Unix milliseconds within two minutes of home time and base64url for the signature. The response keeps the id and sets expiry seven days ahead. The previous bearer stops working immediately.

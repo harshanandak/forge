@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { request } from "node:http";
 import { connect, Socket } from "node:net";
 import { expect, test } from "bun:test";
@@ -56,6 +57,7 @@ interface WsClient {
 }
 
 interface Harness {
+  readonly tokens: DeviceTokenIssuer;
   readonly url: string;
   readonly wsUrl: string;
   readonly wsUrl2: string;
@@ -293,6 +295,7 @@ async function harness(options?: {
     wsUrl2: `ws://127.0.0.1:${port}/p/proj2/sync`,
     adminToken,
     sync: host.sync,
+    tokens: host.tokens,
     projectHandle: () => projects.open("proj"),
     handlerCalls: () => calls,
     closeDatabase: (path) => {
@@ -1523,3 +1526,53 @@ test("a replacement socket stays registered when the old socket closes inline", 
     await server.close().catch(() => undefined);
   }
 }, 30_000);
+
+test("renewal replaces the old bearer socket with 4409", async () => {
+  const h = await harness();
+  const clients: WsClient[] = [];
+  try {
+    const { db, seal } = await h.projectHandle();
+    const keys = generateKeyPairSync("ed25519");
+    const time = Date.now();
+    const device = await h.tokens.issue(
+      db,
+      seal,
+      {
+        device: "phone",
+        session: "one",
+        ttlMs: 600000,
+        publicKey: keys.publicKey.export({ format: "jwk" }).x!,
+      },
+      time,
+    );
+    const client = connectClient(h.wsUrl, device.token);
+    clients.push(client);
+    await client.opened;
+    const hash = createHash("sha256")
+      .update(device.token.split(".")[1]!)
+      .digest("hex");
+    const newHash = "b".repeat(64);
+    const signature = sign(
+      null,
+      Buffer.from(
+        JSON.stringify([
+          "forge/serve/token-renew/v1",
+          "proj",
+          device.id,
+          hash,
+          newHash,
+          time,
+        ]),
+      ),
+      keys.privateKey,
+    ).toString("base64url");
+    const init = { token: device.token, body: { time, newHash, signature } };
+    const response = await post(h.url, "/p/proj/token/renew", init);
+    expect(response.status).toBe(200);
+    expect(await client.closed).toMatchObject({ code: 4409 });
+    expect((await post(h.url, "/p/proj/token/renew", init)).status).toBe(401);
+  } finally {
+    for (const client of clients) client.close();
+    await h.close();
+  }
+}, 30000);
