@@ -118,7 +118,7 @@ test("piped input, a wrong phrase or an agent session keep the existing refusal"
   expect(shown).toMatchObject({ status: "found" });
 }, 30_000);
 
-test("attended accept and reject receive the original note text as one quoted fragment", async () => {
+test("attended accept receives the original note text as one quoted fragment", async () => {
   const asks: string[] = [];
   const tty = terminal(true, true);
   const confirm = (_op: string, ask: string) => {
@@ -127,7 +127,7 @@ test("attended accept and reject receive the original note text as one quoted fr
   };
   h = await openHarness(["memory"], {}, { terminal: { ...tty, confirm } });
   const text = 'Keep\r\nthe full text. "\\u0009\t\u{e0001}';
-  for (const op of ["memory.accept", "memory.reject"]) {
+  for (const op of ["memory.accept"]) {
     const added = done(
       await h.call("memory.add", {
         level: "device",
@@ -139,7 +139,7 @@ test("attended accept and reject receive the original note text as one quoted fr
     live.on = true;
     const reply = await h.call(op, { items: [decisionItem(id, added)] });
     live.on = false;
-    const status = op === "memory.accept" ? "accepted" : "rejected";
+    const status = "accepted";
     expect(reply).toMatchObject({
       ok: true,
       result: { results: [{ id, status }] },
@@ -152,17 +152,14 @@ test("attended accept and reject receive the original note text as one quoted fr
   ).toBe(true);
   expect(asks.map((ask) => ask.split("\n").at(-1))).toEqual([
     '    "memory.accept: Keep\\u000d\\u000athe full text. \\"\\\\u0009\\u0009\\udb40\\udc01"',
-    '    "memory.reject: Keep\\u000d\\u000athe full text. \\"\\\\u0009\\u0009\\udb40\\udc01"',
   ]);
 }, 30_000);
 
 const attendedCases = [
   ["accept", "attended"],
-  ["reject", "attended"],
   ["accept", "owner claim"],
   ["accept", "piped"],
-  ["reject", "piped"],
-  ["reject", "honest"],
+  ["accept", "honest"],
 ] as const;
 for (const [verb, mode] of attendedCases)
   test(`${verb} checks ${mode} input`, async () => {

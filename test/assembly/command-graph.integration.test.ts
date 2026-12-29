@@ -204,7 +204,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "2e1e67a7ff8555b13434c9d3c3b8420dc78a2ccd5f486d64bcb6b48747d3e2f3",
+      "cf6f6e4835f8402801c99d9f73aa9af5ab474d8926dee0dd58de3063a2119df5",
     );
   } finally {
     removeQuietly(root);
@@ -665,15 +665,11 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_list",
   "memory_move",
   "memory_projects",
-  "memory_proposals",
-  "memory_propose-forget",
-  "memory_reject",
   "memory_restore",
   "memory_rules",
   "memory_scope",
   "memory_search",
   "memory_show",
-  "memory_withdraw",
   "report_create",
   "skills_sync",
 ];

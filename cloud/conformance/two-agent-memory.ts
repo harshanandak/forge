@@ -199,7 +199,6 @@ const TOOL: Readonly<Record<string, string>> = {
   "memory.add": "memory_add",
   "memory.search": "memory_search",
   "memory.show": "memory_show",
-  "memory.propose-forget": "memory_propose-forget",
   "issue.create": "issue_create",
   "issue.show": "issue_show",
   "issue.claim": "issue_claim",
@@ -289,14 +288,11 @@ const mcp = async (
 };
 
 type Client = "a" | "b" | "p";
-const createdNotes = new Set<string>();
-const peerNotes = new Set<string>();
 const createdIssues = new Set<string>();
 
-const recordCreated = (client: Client, op: string, outcome: Outcome): void => {
+const recordCreated = (_client: Client, op: string, outcome: Outcome): void => {
   const id = (outcome.value as { id?: unknown } | undefined)?.id;
   if (!outcome.ok || typeof id !== "string") return;
-  if (op === "memory.add") (client === "p" ? peerNotes : createdNotes).add(id);
   if (op === "issue.create") createdIssues.add(id);
 };
 
@@ -598,45 +594,6 @@ async function concurrentUpdates(): Promise<void> {
     expect(released.ok, `release ${round}: ${released.code}`);
   }
   expect(aWins + bWins === 6, `wins a${aWins} b${bWins}`);
-  const note = await call("a", "memory.add", {
-    text: `zqx${RUN} ping-pong`,
-    scope: SCOPE,
-  });
-  expect(note.ok, `race note: ${note.code}`);
-  const nid = (note.value as { id: string }).id;
-  let proposed = 0;
-  let withdrawn = 0;
-  for (let round = 0; round < 8; round++) {
-    const withdraw = round % 2 === 1;
-    const [ra, rb] = await allSettledThenAll([
-      call("a", "memory.propose-forget", { id: nid, withdraw }),
-      call("b", "memory.propose-forget", { id: nid, withdraw }),
-    ]);
-    for (const o of [ra, rb]) {
-      expect(o.ok, `forget round ${round}: ${o.code}`);
-      const status = (o.value as { status?: string }).status;
-      expect(
-        ["proposed", "already_proposed", "withdrawn", "not_proposed"].includes(
-          status ?? "",
-        ),
-        `forget round ${round} status ${status}`,
-      );
-      if (status === "proposed") proposed++;
-      if (status === "withdrawn") withdrawn++;
-    }
-  }
-  expect(
-    proposed - withdrawn === 0 || proposed - withdrawn === 1,
-    `proposed=${proposed} withdrawn=${withdrawn}`,
-  );
-  const final = await show("b", nid);
-  expect(
-    final.ok &&
-      ((final.value as { proposedForget?: boolean }).proposedForget ===
-        true) ===
-        proposed > withdrawn,
-    `final proposedForget vs p${proposed} w${withdrawn}`,
-  );
 }
 
 async function crossAgentRecall(): Promise<void> {
@@ -975,20 +932,6 @@ async function cleanup(): Promise<void> {
           { session: { id: cfg.sessionA }, leaseGeneration: generation },
         );
       }
-    } catch {
-      void 0;
-    }
-  }
-  for (const id of createdNotes) {
-    try {
-      await call("a", "memory.propose-forget", { id });
-    } catch {
-      void 0;
-    }
-  }
-  for (const id of peerNotes) {
-    try {
-      await call("p", "memory.propose-forget", { id });
     } catch {
       void 0;
     }

@@ -395,7 +395,6 @@ const MEMORY_OWNER_OPS = new Set([
   "memory.forget",
   "memory.restore",
   "memory.accept",
-  "memory.reject",
   "decision.adopt",
   "decision.supersede",
 ]);
@@ -476,7 +475,7 @@ function memoryAsk(
     const docs = targets.length ? `\ndoc targets: ${targets.join(", ")}` : "";
     return `Supersede decision ${id} (revision ${field(fields?.expectRevision)}) with "${field(fields?.title ?? "")}":\n    ${block(fields?.text)}${cons}${docs}`;
   }
-  if (declaredOp === "memory.accept" || declaredOp === "memory.reject") {
+  if (declaredOp === "memory.accept") {
     // What the owner sees is what the call binds: each note's id, revision and its whole proposed
     // text, never a first line or a cut. One call holds at most 10 items, so the ask stays bounded.
     const field = display
@@ -492,7 +491,6 @@ function memoryAsk(
               : item.text.split(/\r?\n/u).map(shown).join("\n    ")
             : "(text not shown)";
         const scopeLine =
-          declaredOp === "memory.accept" &&
           item !== undefined &&
           Object.hasOwn(item, "changedScope") &&
           item.changedScope !== undefined
@@ -500,12 +498,10 @@ function memoryAsk(
               ? "\nchanges scope: note will have no scope"
               : `\nchanges scope: ${field(item.changedScope)}`
             : "";
-        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}${declaredOp === "memory.accept" && item?.changedValidTo !== undefined ? `\nchanges expiry: ${item.changedValidTo === null ? "no expiry" : field(item.changedValidTo)}` : ""}`;
+        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}${item?.changedValidTo !== undefined ? `\nchanges expiry: ${item.changedValidTo === null ? "no expiry" : field(item.changedValidTo)}` : ""}`;
       },
     );
-    return declaredOp === "memory.accept"
-      ? `Accept these proposed notes so they are served to every session:\n${lines.join("\n")}`
-      : `Reject these proposed notes; they stay in history and are never served:\n${lines.join("\n")}`;
+    return `Confirm these changes for future sessions:\n${lines.join("\n")}`;
   }
   if (declaredOp === "memory.restore") {
     const notes = Array.isArray(fields?.notes) ? fields.notes.length : 0;

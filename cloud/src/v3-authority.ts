@@ -12,7 +12,6 @@ import { NAMESPACE, REFUSALS } from "./lease-command.ts";
 import { decodeEvidence, evidenceEligible } from "./v3-evidence.ts";
 import {
   decisionOutcomeValid,
-  forgetOutcomeValid,
   memorySlotValid,
   noteOutcomeValid,
 } from "./v3-memory.ts";
@@ -199,9 +198,7 @@ function outcomeFault(
                 ? LINK_REFUSALS
                 : op === "issue.close"
                   ? CLOSE_REFUSALS
-                  : op === "memory.add" ||
-                      op === "memory.propose-forget" ||
-                      op === "decision.propose"
+                  : op === "memory.add" || op === "decision.propose"
                     ? MEMORY_REFUSALS
                     : op === "cloud.block-register"
                       ? BLOCK_REFUSALS
@@ -268,8 +265,6 @@ function outcomeFault(
         : "command result";
     if (op === "memory.add")
       return noteOutcomeValid(result) ? undefined : "command result";
-    if (op === "memory.propose-forget")
-      return forgetOutcomeValid(result) ? undefined : "command result";
     if (op === "decision.propose")
       return decisionOutcomeValid(result) ? undefined : "command result";
     if (op === "cloud.block-register")
@@ -546,15 +541,13 @@ export function sealedAuthorityValid(
           ? "issue.link"
           : outcome.status === "ok" && noteOutcomeValid(outcome.result)
             ? "memory.add"
-            : outcome.status === "ok" && forgetOutcomeValid(outcome.result)
-              ? "memory.propose-forget"
-              : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
-                ? "decision.propose"
-                : outcome.status === "ok" && blockOutcomeValid(outcome.result)
-                  ? "cloud.block-register"
-                  : outcome.status === "ok" && headOutcomeValid(outcome.result)
-                    ? "cloud.head-write"
-                    : undefined;
+            : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
+              ? "decision.propose"
+              : outcome.status === "ok" && blockOutcomeValid(outcome.result)
+                ? "cloud.block-register"
+                : outcome.status === "ok" && headOutcomeValid(outcome.result)
+                  ? "cloud.head-write"
+                  : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&
@@ -607,7 +600,6 @@ export function authorityFault(
     operation === "issue.link" ||
     operation === "issue.close" ||
     operation === "memory.add" ||
-    operation === "memory.propose-forget" ||
     operation === "decision.propose" ||
     operation === "cloud.block-register" ||
     operation === "cloud.head-write" ||

@@ -423,7 +423,7 @@ test.each([
 );
 
 test(
-  "accept and reject display asks quote and escape each displayed field",
+  "accept display asks quote and escape each displayed field",
   () => {
     const escapes = bmpEscapes + supplementaryEscapes;
     const { removedOwnerTags, ...item } = hostileItem(
@@ -433,7 +433,6 @@ test(
       approval.memoryOwnerDisplayAsk("memory.accept", {
         items: [{ ...item, removedOwnerTags }],
       }),
-      approval.memoryOwnerDisplayAsk("memory.reject", { items: [item] }),
     ];
     const lines = [
       '- "id' + escapes + '" (revision "rev' + escapes + '"):',
@@ -441,7 +440,6 @@ test(
     ];
     expect(asks.map((ask) => ask.split("\n").slice(1))).toEqual([
       [...lines, 'removes owner tags: "tag' + escapes + '"'],
-      lines,
     ]);
     for (const ask of asks)
       expect(rawControls.test(ask.replaceAll("\n", ""))).toBe(false);
@@ -450,7 +448,7 @@ test(
 );
 
 test(
-  "only accept asks show the removal line even if a reject item supplies tags",
+  "accept asks show removed tags",
   () => {
     const item = { id: "device/note-1", revision: 2, text: "use npm" };
     const input = { items: [{ ...item, removedOwnerTags: ["rule"] }] };
@@ -458,7 +456,6 @@ test(
     const showsRemoval = (op: string) =>
       builders.map((ask) => ask(op, input).includes("\nremoves owner tags: "));
     expect(showsRemoval("memory.accept")).toEqual([true, true]);
-    expect(showsRemoval("memory.reject")).toEqual([false, false]);
   },
   TIMEOUT,
 );
@@ -633,11 +630,6 @@ test(
         items: [{ ...item, changedScope: hostile }],
       }),
     ).toEndWith('\nchanges scope: "alpha\\u001b[8m\\u000a"');
-    expect(
-      memoryOwnerAsk("memory.reject", {
-        items: [{ ...item, changedScope: "general" }],
-      }),
-    ).not.toContain("changes scope:");
   },
   TIMEOUT,
 );
@@ -694,6 +686,37 @@ test(
         input: { ...items("alpha"), approval: relayApproval },
       }),
     ).toBeDefined();
+  },
+  TIMEOUT,
+);
+
+test(
+  "one confirmation batch binds full and partial rule tag removals from show",
+  async () => {
+    const { call } = setup();
+    const tags = ["rule", "preference"];
+    const all = await acceptedRule(call, "use bun for scripts", tags);
+    const partial = await acceptedRule(call, "pin Node versions", tags);
+    await typedRemoval(call, all, "use npm for scripts", []);
+    await typedRemoval(call, partial, "use the current Node release", [
+      "preference",
+    ]);
+    const items = await decisionItems(call, [all, partial]);
+    expect(items.map((item) => item.removedOwnerTags)).toEqual([
+      ["rule", "preference"],
+      ["rule"],
+    ]);
+    expect(
+      await call("memory.accept", { items, approval: ownerApproval }),
+    ).toEqual({
+      results: [
+        { id: all, status: "accepted" },
+        { id: partial, status: "accepted" },
+      ],
+    });
+    expect(await call("memory.show", { id: partial })).toMatchObject({
+      note: { tags: ["preference"] },
+    });
   },
   TIMEOUT,
 );

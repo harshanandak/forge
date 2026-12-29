@@ -17,8 +17,8 @@ test("decision checks stay private in catalog, MCP and help", async () => {
   const catalog = harness.assembly.catalog;
   const entries = catalog.list();
   const tools = createMcpHandlers(catalog, { budget: 100 }).listTools();
-  const privateName = /\b(?:accept|reject)[#_ -]check\b/i;
-  const privateMcpName = /_(?:accept|reject)[#_ -]check\b/i;
+  const privateName = /\baccept[#_ -]check\b/i;
+  const privateMcpName = /_accept[#_ -]check\b/i;
   expect(entries.map(({ op }) => op).join("\n")).not.toMatch(privateName);
   expect("memory_accept-check").toMatch(privateMcpName);
   expect(tools.map(({ name }) => name).join("\n")).not.toMatch(privateMcpName);
@@ -54,14 +54,10 @@ const operations = {
   "memory.rules": { effects: [], humanOnly: false },
   "memory.list": { effects: [], humanOnly: false },
   "memory.show": { effects: [], humanOnly: false },
-  "memory.propose-forget": { effects: ["memory:write"], humanOnly: false },
   "memory.forget": { effects: ["memory:write"], humanOnly: false },
   "memory.export": { effects: [], humanOnly: false },
   "memory.restore": { effects: ["memory:write"], humanOnly: false },
   "memory.accept": { effects: ["memory:write"], humanOnly: false },
-  "memory.reject": { effects: ["memory:write"], humanOnly: false },
-  "memory.withdraw": { effects: ["memory:write"], humanOnly: false },
-  "memory.proposals": { effects: [], humanOnly: false },
   "decision.propose": { effects: ["decision:write"], humanOnly: false },
   "decision.adopt": { effects: ["decision:write"], humanOnly: false },
   "decision.show": { effects: [], humanOnly: false },

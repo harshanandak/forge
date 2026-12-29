@@ -263,21 +263,13 @@ test("hooks-no-op-write-no-launch", async () => {
         );
         expect(rule.status).toBe("added");
         expect(fake.launches).toBe(1);
-        const revision = (rule.note as { revision: number }).revision;
-        const withdraw = () =>
-          call("memory.withdraw", {
-            items: [{ id: rule.id, revision }],
-            reason: "duplicate",
-          });
+        const save = () =>
+          call("memory.add", { level: "device", text: "A second replay note" });
         fake.time += 30_001;
-        expect(ok(await withdraw()).results).toEqual([
-          { id: rule.id, status: "withdrawn" },
-        ]);
+        expect(ok(await save()).status).toBe("added");
         expect(fake.launches).toBe(2);
         fake.time += 30_001;
-        expect(ok(await withdraw()).results).toEqual([
-          { id: rule.id, status: "not_proposed" },
-        ]);
+        expect(ok(await save()).status).toBe("exists");
         expect(fake.launches).toBe(2);
       },
       undefined,

@@ -8,7 +8,7 @@ Use the lowercase repo name from `gh repo view --json name --jq '.name|ascii_dow
 
 Save future-session facts: `forge memory add --input '{"text":"...","level":"device","scope":"<name>","tags":["..."]}'`.
 
-Owner tags (`rule`, `preference`, `decision`) are only for directional choices the owner must approve, such as which method to follow; the note waits for the owner. Implementation facts and procedures you settled with evidence use `fact`, `procedure` or `reference` and apply at once; for example "the release job needs a clean tree". A repeat of an owner note returns `exists`. Take back a duplicate or needless proposal with `forge memory withdraw`.
+Notes save immediately. Use `fact`, `procedure` or `reference` for settled work. Save ideas for rules as evidence and leave rule confirmation to the owner.
 
 ## Propose and adopt
 

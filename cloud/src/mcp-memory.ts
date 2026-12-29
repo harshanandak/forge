@@ -3,7 +3,6 @@ import AddInput from "../../src/blocks/memory/schemas/add.input.json" with { typ
 import Defs from "../../src/blocks/memory/schemas/defs.json" with { type: "json" };
 import ListInput from "../../src/blocks/memory/schemas/list.input.json" with { type: "json" };
 import ProposeInput from "../../src/blocks/memory/schemas/propose.input.json" with { type: "json" };
-import ProposeForgetInput from "../../src/blocks/memory/schemas/propose-forget.input.json" with { type: "json" };
 import SearchInput from "../../src/blocks/memory/schemas/search.input.json" with { type: "json" };
 import ShowInput from "../../src/blocks/memory/schemas/show.input.json" with { type: "json" };
 import { mcpToolName } from "../../src/contract/naming.ts";
@@ -15,7 +14,6 @@ import {
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
-  IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   type McpToolAnnotations,
 } from "./mcp-annotations.ts";
@@ -26,7 +24,6 @@ const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/search.input.json": SearchInput,
   "schemas/show.input.json": ShowInput,
   "schemas/propose.input.json": ProposeInput,
-  "schemas/propose-forget.input.json": ProposeForgetInput,
   "schemas/list.input.json": ListInput,
 };
 
@@ -132,13 +129,6 @@ const DECLARED: readonly {
     fields: ["id"],
   },
   {
-    op: "memory.propose-forget",
-    description:
-      "Propose forgetting a cloud note; this does not delete or hide it, and the owner decides. withdraw: true removes the proposal.",
-    annotations: IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
-    fields: ["id", "withdraw"],
-  },
-  {
     op: "decision.propose",
     description:
       "Propose a decision in the project with its reasoning chain: premises, assumptions, evidence, rejected alternatives, the trigger that would reopen it, and a link to the raw trail.",
@@ -183,13 +173,6 @@ const CLOUD_FIELDS: Readonly<
     links: { description: "Ids of related notes in this project." },
   },
   "memory.show": { id: { description: NOTE_ID_DESCRIPTION } },
-  "memory.propose-forget": {
-    id: { description: NOTE_ID_DESCRIPTION },
-    withdraw: {
-      description:
-        "Set true to remove an existing deletion proposal; omitted or false proposes the note.",
-    },
-  },
   "memory.search": {
     query: { description: "Keywords to match against note text." },
     tag: { description: "Only notes that carry this tag." },

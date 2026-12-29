@@ -1047,9 +1047,6 @@ test("integration: refused writes naming a foreign or unknown project note creat
         "Expected an earlier note in this store",
       );
       expect(
-        done(await fresh.call("memory.propose-forget", { id }, agent)),
-      ).toEqual({ status, id });
-      expect(
         done(
           await fresh.call("memory.forget", {
             id,
@@ -1074,19 +1071,10 @@ test("integration: refused writes naming a foreign or unknown project note creat
       await assertUnminted();
     }
 
-    for (const [id, text, status, pattern] of [
-      [foreignRule.id, foreignRule.note.text.text, "read_only", /is read only/],
-      [unknownId, "missing proposal", "not_found", /is not found/],
+    for (const [id, text, pattern] of [
+      [foreignRule.id, foreignRule.note.text.text, /is read only/],
+      [unknownId, "missing rule", /is not found/],
     ] as const) {
-      expect(
-        done(
-          await fresh.call(
-            "memory.withdraw",
-            { items: [{ id, revision: 1 }], reason: "foreign" },
-            agent,
-          ),
-        ),
-      ).toEqual({ results: [{ id, status }] });
       const acceptFailed = failed(
         await fresh.call(
           "memory.accept",
@@ -1099,18 +1087,6 @@ test("integration: refused writes naming a foreign or unknown project note creat
       );
       expect(acceptFailed.code).toBe("PROPOSAL_CHANGED");
       expect(acceptFailed.message).toMatch(pattern);
-      const rejectFailed = failed(
-        await fresh.call(
-          "memory.reject",
-          {
-            items: [{ id, revision: 1 }],
-            approval: ownerApproval,
-          },
-          agent,
-        ),
-      );
-      expect(rejectFailed.code).toBe("PROPOSAL_CHANGED");
-      expect(rejectFailed.message).toMatch(pattern);
       await assertUnminted();
     }
 
@@ -1146,8 +1122,6 @@ test("integration: refused writes naming a foreign or unknown project note creat
           { id: unknownId, revision: 1, text: "missing" },
           "not_found",
         ],
-        ["memory.reject", { id: foreignRule.id, revision: 1 }, "read_only"],
-        ["memory.reject", { id: unknownId, revision: 1 }, "not_found"],
       ] as const) {
         expect(
           await entry[op]!({

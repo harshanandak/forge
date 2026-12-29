@@ -564,7 +564,6 @@ const DEVICE_MEMORY_OPS = new Set([
   "memory.show",
   "memory.diff",
   "memory.blame",
-  "memory.proposals",
   "memory.add",
 ]);
 function deviceMemoryRequest(op: string, input: unknown): boolean {
@@ -5909,8 +5908,7 @@ async function assemble(
         const decision =
           target !== undefined &&
           memoryOwnerOp(target) &&
-          (target.declaredOp === "memory.accept" ||
-            target.declaredOp === "memory.reject");
+          target.declaredOp === "memory.accept";
         const checkDecision = async () => {
           if (!decision) return undefined;
           const checked = await runtime.invoke(request, {
@@ -6334,9 +6332,6 @@ async function assemble(
             record(result.result)?.status === "not_found"
           )
             await checkSharedForget(
-              instanceCommands(
-                current.catalog.resolve(request.op).operation.instance,
-              ),
               record(result.result)?.id,
               async () =>
                 (cloudBindingMod ?? (await loadCloudBinding())).cloudBinding(
