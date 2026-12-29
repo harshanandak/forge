@@ -4,7 +4,7 @@
     "memory.convert": {
       "title": "Convert waiting notes",
       "summary": "Preview waiting evidence or confirm existing rules at a terminal.",
-      "description": "Use preview for counts only. Run without preview to snapshot and split local edits. Use confirmRules to choose active rules and end legacy loading permanently for this store.",
+      "description": "Use preview for counts only. Run without preview to snapshot and split local edits. At a terminal, use confirmRules to approve the list once and permanently require approval. Put excluded rule IDs in leaveOut.",
       "examples": [{ "input": { "preview": true } }]
     },
     "memory.projects": {

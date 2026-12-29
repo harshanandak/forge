@@ -69,12 +69,12 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels & {
-    snapshot?: (local: boolean) => {
-      path: string;
-      store: string;
-      restore: string;
-    };
-    legacy?: (local: boolean, key: string, stamp: string) => boolean;
+    snapshot?: (local: boolean) => Record<string, string>;
+    legacy?: (
+      local: boolean,
+      key: string,
+      stamp: string,
+    ) => boolean | "damaged";
     seal?: (local: boolean) => void;
     memoryProblem?: (note: unknown) => string | undefined;
     confirmRule?: (ask: string) => Promise<boolean>;
@@ -1928,7 +1928,12 @@ async function convert({
   input = {},
 }: {
   services: Services;
-  input?: { preview?: boolean; confirmRules?: boolean; level?: Level };
+  input?: {
+    preview?: boolean;
+    confirmRules?: boolean;
+    leaveOut?: string[];
+    level?: Level;
+  };
 }) {
   const source = await writeTarget(services, input.level ?? "device");
   const local = source.level === "project";
@@ -1940,38 +1945,26 @@ async function convert({
     flagged: string[] = [];
   const active: Note[] = [],
     edits: Note[] = [];
-  let after = 0;
   const now = Date.now();
-  for (;;) {
-    const page = notePage(source, {
-      after,
-      limit: LIST_LIMIT,
-      descending: false,
-    });
-    for (const note of page) {
-      const { value: v, id } = note;
-      if (v.deleted || isExpired(v, now)) continue;
-      const edit = v.proposal;
-      const rule = v.tags.includes("rule");
-      const unmarked = rule && !v.status && !confirmedRule(v);
-      if (!unmarked && !edit && v.status !== "proposed") continue;
-      if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
-        flagged.push(id);
-        continue;
-      }
-      if (unmarked) active.push(note);
-      if (unmarked || rule || edit?.tags.includes("rule")) rules.push(id);
-      else if (edit) {
-        if (
-          !edit.withdrawn &&
-          !(edit.validTo && Date.parse(edit.validTo) <= now)
-        )
-          edits.push(note);
-      } else if (v.from) alreadyConverted++;
-      else fresh++;
+  for (const record of state.list("note/")) {
+    const note = noteOf(source, record);
+    const { value: v, id } = note;
+    if (v.deleted || isExpired(v, now)) continue;
+    const edit = v.proposal;
+    const rule = v.tags.includes("rule");
+    const unmarked = rule && !v.status && !confirmedRule(v);
+    if (!unmarked && !edit && v.status !== "proposed") continue;
+    if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
+      flagged.push(id);
+      continue;
     }
-    if (page.length < LIST_LIMIT) break;
-    after = page.at(-1)!.number;
+    if (unmarked) active.push(note);
+    if (unmarked || rule || edit?.tags.includes("rule")) rules.push(id);
+    else if (edit) {
+      if (!edit.withdrawn && !(edit.validTo && Date.parse(edit.validTo) <= now))
+        edits.push(note);
+    } else if (v.from) alreadyConverted++;
+    else fresh++;
   }
   const counts = {
     new: fresh,
@@ -1980,43 +1973,52 @@ async function convert({
     rules: rules.length,
     flagged: flagged.length,
   };
+  const { confirmRules, leaveOut = [] } = input;
+  for (const id of leaveOut)
+    if (!confirmRules || !active.some((n) => n.id === id))
+      fail("INPUT_INVALID", "Expected an unconfirmed active rule ID.");
   if (input.preview) return { counts };
   const result = { counts, rules, flagged };
   const marker = "meta/converted";
   const prior = state.get(marker);
-  if (
-    !input.confirmRules &&
-    !edits.length &&
-    (prior || (!fresh && !rules.length))
-  )
+  if (!confirmRules && !edits.length && (prior || !(fresh + rules.length)))
     return result;
+  const revisionEntry = ({ record, value }: Note, fields: NoteValue) => ({
+    key: record.key,
+    expectRevision: record.revision,
+    value: { ...fields, textRevision: value.textRevision ?? record.revision },
+  });
+  const entries: BatchEntry[] = [];
+  if (confirmRules) {
+    const keep = ["Will keep loading"],
+      skip = ["Rules that will stop loading"];
+    for (const note of active) {
+      const { id, value } = note;
+      const list = leaveOut.includes(id) ? skip : keep;
+      const scope = JSON.stringify(value.scope ?? "general");
+      const text = JSON.stringify(value.text);
+      list.push(`${list.length}. ${id} ${scope} ${text}`);
+      if (list === keep)
+        entries.push(
+          revisionEntry(note, { ...value, ruleStamp: ruleStamp(value) }),
+        );
+    }
+    const question = `Confirm these ${source.prefix} rules and permanently require typed approval.`;
+    const ask = [...keep, ...skip, question].join("\n");
+    if (!levels.seal || !(await levels.confirmRule?.(ask)))
+      fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
+    for (const { record } of active)
+      if (state.get(record.key)?.revision !== record.revision)
+        fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
+  }
   const snapshot = levels.snapshot?.(local);
   if (!snapshot) fail("HUMAN_REQUIRED", "Run forge memory convert locally.");
-  if (input.confirmRules) {
-    const entries: BatchEntry[] = [];
-    for (const { id, record, value } of active) {
-      const stamp = ruleStamp(value);
-      if (
-        await levels.confirmRule?.("Confirm " + id + " or leave out: " + stamp)
-      )
-        entries.push({
-          key: record.key,
-          value: { ...value, ruleStamp: stamp },
-          expectRevision: record.revision,
-        });
-    }
-    if (
-      !levels.seal ||
-      !(await levels.confirmRule?.(
-        `Permanently require typed confirmation for ${source.prefix} rules. Keep ${entries.length} of ${active.length} unconfirmed active rules.`,
-      ))
-    )
-      fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
+  if (confirmRules) {
     if (entries.length) state.putMany(entries);
-    levels.seal(local);
+    levels.seal!(local);
   } else
-    for (const { id, record, value } of edits) {
-      const { proposal, ...original } = value;
+    for (const note of edits) {
+      const { proposal, ...original } = note.value;
       const { at, validTo, ...fields } = proposal!;
       const counter = readCounter(state, NOTE_COUNTER);
       const last = counter.last + 1;
@@ -2024,7 +2026,7 @@ async function convert({
         ...fields,
         createdAt: at,
         ...(validTo ? { validTo } : {}),
-        from: id,
+        from: note.id,
         previous: [],
         status: "proposed",
       };
@@ -2035,18 +2037,10 @@ async function convert({
           expectRevision: counter.revision,
         },
         { key: noteKey(last), value: split, expectRevision: 0 },
-        {
-          key: record.key,
-          value: {
-            ...original,
-            textRevision: value.textRevision ?? record.revision,
-          },
-          expectRevision: record.revision,
-        },
+        revisionEntry(note, original),
       ]);
     }
-  if (!input.confirmRules && !prior)
-    state.put(marker, true, { expectRevision: 0 });
+  if (!confirmRules && !prior) state.put(marker, true, { expectRevision: 0 });
   return { ...result, snapshot };
 }
 
@@ -2081,7 +2075,8 @@ module.exports = {
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
-    let unstamped = 0;
+    let unstamped = 0,
+      damaged = false;
 
     const rules: {
       scope: string;
@@ -2136,14 +2131,13 @@ module.exports = {
             continue;
           if (!confirmedRule(note.value)) {
             unstamped++;
-            if (
-              !services.levels.legacy?.(
-                source.level === "project",
-                note.record.key,
-                ruleStamp(note.value),
-              )
-            )
-              continue;
+            const status = services.levels.legacy?.(
+              source.level === "project",
+              note.record.key,
+              ruleStamp(note.value),
+            );
+            if (status === "damaged") damaged = true;
+            if (status !== true) continue;
           }
           rules.push({
             scope: noteScope,
@@ -2231,7 +2225,8 @@ module.exports = {
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
     if (unstamped)
       lines.push(
-        unstamped +
+        (damaged ? "Damaged memory-rules record. " : "") +
+          unstamped +
           " rules await owner confirmation. Run forge memory convert --confirm-rules for device and --level project for project rules.",
       );
     const packet = fence([...lines, text].join("\n"), "memory:rules");

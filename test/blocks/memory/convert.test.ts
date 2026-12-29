@@ -149,3 +149,30 @@ test("restore the verified device snapshot with the original waiting edit intact
     await h.close();
   }
 }, 30000);
+
+test("a changed rule invalidates the one code before snapshot or marks", async () => {
+  const state = memoryState();
+  const rule = { ...base, tags: ["rule"] };
+  state.put(key(1), rule, { expectRevision: 0 });
+  state.put(key(2), rule, { expectRevision: 0 });
+  const events: string[] = [];
+  const levels = {
+    ...state,
+    confirmRule: () => {
+      events.push("ask");
+      state.put(key(2), { ...rule, text: "changed" }, { expectRevision: 1 });
+      return Promise.resolve(true);
+    },
+    snapshot: () => events.push("snapshot"),
+    seal: () => events.push("strict"),
+  };
+  const entry = loadEntry("memory");
+  await expect(
+    entry["memory.convert"]!({
+      input: { confirmRules: true, leaveOut: ["device/note-2"] },
+      services: { state, levels },
+    }),
+  ).rejects.toThrow("Rules changed");
+  expect(events).toEqual(["ask"]);
+  expect(state.get(key(1))?.revision).toBe(1);
+}, 30000);

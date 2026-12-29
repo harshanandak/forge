@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { copyFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -182,6 +183,7 @@ for (const [verb, mode] of attendedCases)
   }, 30_000);
 
 test("three unchanged device rules load until terminal confirmation permanently closes the old reader", async () => {
+  const asks: string[] = [];
   const tty = terminal(true, true);
   h = await openHarness(
     ["memory"],
@@ -189,8 +191,10 @@ test("three unchanged device rules load until terminal confirmation permanently 
     {
       terminal: {
         ...tty,
-        code: (ask, code) =>
-          Promise.resolve(ask.includes("leave-this") ? undefined : code),
+        code: (ask, code) => {
+          asks.push(ask);
+          return Promise.resolve(code);
+        },
       },
     },
   );
@@ -219,10 +223,26 @@ test("three unchanged device rules load until terminal confirmation permanently 
         text: { text: string };
       }
     ).text.text;
+  const before = readdirSync(root);
   const first = await rules();
   for (const text of ["keep-this", "leave-this", "old-third", "3 rules await"])
     expect(first).toContain(text);
-  await seed(3, "new-third", 1);
+  const file = join(root, "memory-rules-device");
+  expect(existsSync(file)).toBe(false);
+  done(await h.call("memory.convert", { preview: true }, { caller: "agent" }));
+  expect(existsSync(file)).toBe(false);
+  expect(readdirSync(root)).toEqual(before);
+  done(
+    await h.call(
+      "memory.add",
+      { id: "device/note-3", expectRevision: 1, text: "agent edit" },
+      { caller: "agent" },
+    ),
+  );
+  expect(existsSync(file)).toBe(true);
+  expect(await rules()).not.toContain("agent edit");
+  done(await h.call("memory.convert", {}, { caller: "agent" }));
+  await seed(3, "new-third", 2);
   expect(await rules()).not.toContain("new-third");
   expect(
     (
@@ -234,13 +254,67 @@ test("three unchanged device rules load until terminal confirmation permanently 
     ).ok,
   ).toBe(false);
   live.on = true;
-  done(await h.call("memory.convert", { confirmRules: true }));
+  expect(
+    await h.call("memory.convert", {
+      confirmRules: true,
+      leaveOut: ["device/note-99"],
+    }),
+  ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+  expect(asks).toHaveLength(0);
+  writeFileSync(file, "{");
+  const damaged = await rules();
+  expect(damaged).toContain("Damaged memory-rules");
+  expect(damaged).not.toContain("keep-this");
+  done(
+    await h.call("memory.convert", {
+      confirmRules: true,
+      leaveOut: ["device/note-2"],
+    }),
+  );
+  expect(asks).toHaveLength(1);
+  expect(asks[0]).toContain("keep-this");
+  expect(asks[0]).toContain("new-third");
+  expect(asks[0]).toMatch(/will stop loading[\s\S]*leave-this/);
   live.on = false;
   expect(await rules()).toContain("keep-this");
   expect(await rules()).not.toContain("leave-this");
   await seed(2, "leave-this", 1);
   expect(await rules()).not.toContain("leave-this");
 }, 30000);
+for (const mode of ["agent", "pipe", "background", "MCP"]) {
+  test(
+    "conversion refuses rule confirmation from " + mode,
+    async () => {
+      h = await openHarness(
+        ["memory"],
+        {},
+        { terminal: terminal(mode !== "pipe", true) },
+      );
+      live.on = mode !== "background";
+      if (mode === "agent") process.env.FORGE_AGENT = "1";
+      const input = { confirmRules: true };
+      const reply =
+        mode === "MCP"
+          ? await h.assembly.mcpCatalog.invoke({
+              schemaVersion: "forge.invocation/1",
+              requestId: "convert-mcp",
+              op: "memory.convert",
+              input,
+              caller: "agent",
+              context: h.deviceOnly(),
+            })
+          : await h.call("memory.convert", input);
+      expect(reply).toMatchObject({
+        ok: false,
+        error: { code: "HUMAN_REQUIRED" },
+      });
+      expect(existsSync(join(h.deviceRoot, "memory-rules-device.strict"))).toBe(
+        false,
+      );
+    },
+    30000,
+  );
+}
 for (const delays of [
   [20000],
   [61000],
@@ -295,3 +369,58 @@ for (const delays of [
     }
   }, 30000);
 }
+
+test("the same project store at another path keeps its strict decision", async () => {
+  h = await openHarness(["memory"], {}, { terminal: terminal(true, true) });
+  const store = new LocalState(join(h.root, ".forge", "state.sqlite"));
+  const actor = { kind: "agent" as const, id: "fixture" };
+  const id = "0123456789abcdef";
+  try {
+    const owner = (await store.open(true))!;
+    owner.put("forge/core-project", "identity", { id }, actor, {
+      expectRevision: 0,
+    });
+    owner.put(
+      "forge/memory",
+      "note/000000001",
+      {
+        text: "left out at old path",
+        tags: ["rule"],
+        scope: "general",
+        links: [],
+        previous: [],
+      },
+      actor,
+      { expectRevision: 0 },
+    );
+  } finally {
+    await store.close();
+  }
+  live.on = true;
+  const result = done(
+    await h.call("memory.convert", {
+      level: "project",
+      confirmRules: true,
+      leaveOut: ["project/" + id + "/note-1"],
+    }),
+  ) as { snapshot: { path: string } };
+  live.on = false;
+  const moved = await openHarness(
+    ["memory"],
+    {},
+    { deviceRoot: h.deviceRoot, project: "moved" },
+  );
+  try {
+    copyFileSync(
+      result.snapshot.path,
+      join(moved.root, ".forge", "state.sqlite"),
+    );
+    const packet = done(await moved.call("memory.rules", { notes: true })) as {
+      text: { text: string };
+    };
+    expect(packet.text.text).toContain("1 rules await");
+    expect(packet.text.text).not.toContain("left out at old path");
+  } finally {
+    await moved.close();
+  }
+}, 30000);

@@ -975,7 +975,7 @@
           "blockId": "forge/memory",
           "declaredOp": "memory.convert",
           "cli": "forge memory convert",
-          "mcp": { "exposure": "human-only" }
+          "mcp": { "exposure": "tool", "name": "memory_convert" }
         },
         {
           "blockId": "forge/memory",

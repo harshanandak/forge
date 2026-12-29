@@ -627,10 +627,14 @@ export class LocalState {
       throw error;
     }
   }
-  memorySnapshot(): { path: string; store: string; restore: string } {
-    const db = this.#entries.get(true)!.handle.value;
+  memorySnapshot(capture: (owner: StateOwner) => void): Record<string, string> {
+    const {
+      handle: { value: db },
+      owner,
+    } = this.#entries.get(true)!;
     const root = this.#projectRoot;
     const copy = backUpStore(db, "memory", root ? "project" : "device", root);
+    capture(owner);
     const path = join(
       root ? join(root, PROJECT_BACKUPS) : dirname(this.#path),
       copy.name,

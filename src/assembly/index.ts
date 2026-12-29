@@ -388,37 +388,31 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
 
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
-function memoryUpgrade(root: string, project: string) {
-  const path = (local: boolean) =>
-    join(root, "memory-rules-" + (local ? digest(project) : "device"));
+function memoryUpgrade(root: string) {
+  const paths = [join(root, "memory-rules-device"), ""];
+  const cached = new Map<string, Record<string, unknown> | null>();
   function capture(
     local: boolean,
     owner: import("../core/state/index.ts").StateOwner | undefined,
+    write: boolean,
+    id?: string,
   ) {
-    const file = path(local);
-    if (!owner || existsSync(file) || !existsSync(root)) return;
+    if (id) paths[1] = join(root, "memory-rules-" + id);
+    const file = paths[Number(local)]!;
+    if (!write || !owner || existsSync(file) || existsSync(file + ".strict"))
+      return;
     const rules: Record<string, string> = {};
-    let from = "note/";
-    for (;;) {
-      const page = owner.listRange("forge/memory", {
-        from,
-        to: "note0",
-        limit: 1000,
-      });
-      for (const { key, value } of page) {
-        const v = value as Record<string, string> & { tags?: string[] };
-        if (
-          !v?.tags?.includes("rule") ||
-          v.deleted ||
-          v.status ||
-          (v.validTo && Date.parse(v.validTo) <= Date.now())
-        )
-          continue;
-        const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
-        if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
-      }
-      if (page.length < 1000) break;
-      from = page.at(-1)!.key + "\0";
+    for (const { key, value } of owner.list("forge/memory", "note/")) {
+      const v = value as Record<string, string> & { tags?: string[] };
+      if (
+        !v?.tags?.includes("rule") ||
+        v.deleted ||
+        v.status ||
+        (v.validTo && Date.parse(v.validTo) <= Date.now())
+      )
+        continue;
+      const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
+      if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
     }
     const temp = file + "." + randomUUID();
     writeFileSync(temp, JSON.stringify(rules), { mode: 0o600, flag: "wx" });
@@ -431,17 +425,30 @@ function memoryUpgrade(root: string, project: string) {
     }
   }
   function legacy(local: boolean, key: string, stamp: string) {
-    const file = path(local);
-    return (
-      existsSync(file) &&
-      !existsSync(file + ".strict") &&
-      (JSON.parse(readFileSync(file, "utf8")) as Record<string, string>)[
-        key
-      ] === digest(stamp)
-    );
+    const file = paths[Number(local)]!;
+    if (existsSync(file + ".strict")) return false;
+    if (!cached.has(file)) {
+      if (!existsSync(file)) return true;
+      try {
+        const rules = record(JSON.parse(readFileSync(file, "utf8")));
+        cached.set(
+          file,
+          rules &&
+            Object.values(rules).every(
+              (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+            )
+            ? rules
+            : null,
+        );
+      } catch {
+        cached.set(file, null);
+      }
+    }
+    const rules = cached.get(file);
+    return rules ? rules[key] === digest(stamp) : "damaged";
   }
   function seal(local: boolean) {
-    const file = path(local) + ".strict";
+    const file = paths[Number(local)]! + ".strict";
     if (!existsSync(file)) writeFileSync(file, "", { flag: "wx", mode: 0o600 });
   }
   return { capture, legacy, seal };
@@ -5154,10 +5161,22 @@ async function assemble(
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
             const traceSessions: { finish(): void }[] = [];
-            const upgrade = memoryUpgrade(deviceRoot, stateRoot);
+            const upgrade = memoryUpgrade(deviceRoot);
             const converting = target?.declaredOp === "memory.convert";
             const preview =
               converting && record(request.input)?.preview === true;
+            if (converting && record(request.input)?.confirmRules === true) {
+              const { stdin, stderr } = tty();
+              if (
+                mcp ||
+                request.caller !== "human" ||
+                !attendedTerminal(process.env, stdin, stderr)
+              )
+                refuse(
+                  "HUMAN_REQUIRED",
+                  "Confirm rules at a terminal outside an agent session.",
+                );
+            }
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
@@ -5398,10 +5417,10 @@ async function assemble(
                     onCommitted: () => {
                       call.didCommit = true;
                     },
-                    ...(namespace === "forge/memory" &&
-                      !preview && {
-                        captureRules: (owner) => upgrade.capture(true, owner),
-                      }),
+                    ...(namespace === "forge/memory" && {
+                      captureRules: (owner, id) =>
+                        upgrade.capture(true, owner, write && !converting, id),
+                    }),
                     onStorePath: (storeKey, dbPath) => {
                       storePaths.set(storeKey, dbPath);
                     },
@@ -5420,6 +5439,18 @@ async function assemble(
                       Object.assign(opened.levels, {
                         memoryProblem,
                         legacy: upgrade.legacy,
+                        ...(converting &&
+                          write &&
+                          !scope.checking && {
+                            seal: upgrade.seal,
+                            snapshot: (local: boolean) =>
+                              (local
+                                ? projectState
+                                : deviceState
+                              ).memorySnapshot((owner) =>
+                                upgrade.capture(local, owner, true),
+                              ),
+                          }),
                       });
                     if (
                       target?.blockId === "forge/memory" &&
@@ -5431,14 +5462,6 @@ async function assemble(
                       !scope.checking
                     ) {
                       Object.assign(opened.levels, {
-                        ...(converting && {
-                          seal: upgrade.seal,
-                          snapshot: (local: boolean) =>
-                            (local
-                              ? projectState
-                              : deviceState
-                            ).memorySnapshot(),
-                        }),
                         confirmRule: async (ask: string) => {
                           const { stdin, stderr } = tty();
                           if (!attendedTerminal(process.env, stdin, stderr))
@@ -5459,6 +5482,7 @@ async function assemble(
                             )
                             .finally(() => process.off("SIGINT", cancel));
                           if (answer !== "confirmed") return false;
+                          if (converting) return true;
                           const { direct } = await openApproval(request);
                           checkCancellation(scope.signal);
                           directApproval({
@@ -5495,8 +5519,8 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
-                if (namespace === "forge/memory" && !preview)
-                  upgrade.capture(!onDevice, owner);
+                if (namespace === "forge/memory" && onDevice)
+                  upgrade.capture(false, owner, write && !converting);
                 if (showing || topping || promoting) {
                   if (showing) {
                     const [{ showReport }, obs] = await Promise.all([

@@ -14,7 +14,7 @@
       "context": "device",
       "effects": ["memory:write"],
       "idempotent": true,
-      "callers": ["human"],
+      "callers": ["agent", "human"],
       "stability": "stable",
       "timeoutMs": 300000
     },
