@@ -3,7 +3,10 @@ import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.
 import { isDoctorCommand } from "../../src/assembly/doctor-command.ts";
 import { daemonEndpoint } from "../../src/assembly/daemon-protocol.ts";
 import { daemonLaunchMarkerPath } from "../../src/assembly/daemon-files.ts";
-import { doctor } from "../../src/assembly/doctor.ts";
+import {
+  doctor,
+  doctorShareFailureMessage,
+} from "../../src/assembly/doctor.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
 import { withCliOwnerApproval } from "../fixtures/owner-approval.mjs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -115,6 +118,7 @@ test("doctor preserves every initialized project and device file byte for byte",
           const path = join(sandbox, name);
           return [
             name,
+            statSync(path).mode,
             statSync(path).isDirectory() ? null : readFileSync(path),
           ];
         });
@@ -236,6 +240,94 @@ for (const [scenario, expected] of [
   );
 }
 
+test.skipIf(process.platform !== "win32")(
+  "doctor --share leaves three-grant folders intact and saves once in a private Windows folder",
+  () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "doctor-private-")));
+    try {
+      const native = windowsPrivateFiles();
+      const home = join(base, "synthetic-home");
+      const cwd = join(base, "project");
+      mkdirSync(home);
+      mkdirSync(cwd);
+      const user = `D:P(A;OICI;FA;;;${native.sid})`;
+      const three = user + "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+      native.protect(home, three);
+      const run = (file: string) => {
+        const child = spawnSync(
+          node,
+          [resolve("bin/forge.ts"), "doctor", "--share", file, "--json"],
+          {
+            cwd,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              HOME: home,
+              USERPROFILE: home,
+              FORGE_DEVICE_ROOT: join(base, "device"),
+              FORGE_HOME: join(base, "forge-home"),
+              XDG_CONFIG_HOME: join(base, "config"),
+            },
+            encoding: "utf8",
+            timeout: 26000,
+          },
+        );
+        expect(child.error).toBeUndefined();
+        return {
+          status: child.status,
+          reply: JSON.parse(child.stdout) as ResultEnvelope,
+        };
+      };
+      const refused = (file: string) => {
+        const { status, reply } = run(file);
+        expect(status).toBe(1);
+        expect(reply).toMatchObject({
+          ok: false,
+          error: {
+            code: "DOCTOR_SHARE_FAILED",
+            message: doctorShareFailureMessage("win32"),
+          },
+        });
+      };
+      for (const kind of ["inherited", "explicit"]) {
+        const folder = join(home, kind);
+        mkdirSync(folder);
+        if (kind === "explicit") native.protect(folder, three);
+        expect(native.read(folder).includes("ID;")).toBe(kind === "inherited");
+        const before = [native.owner(folder), native.read(folder)];
+        refused(join(folder, "health-new.json"));
+        expect(readdirSync(folder)).toEqual([]);
+        expect([native.owner(folder), native.read(folder)]).toEqual(before);
+      }
+      const reports = join(home, "ForgeReports");
+      mkdirSync(reports);
+      native.protect(reports, user);
+      const file = join(reports, "health-new.json");
+      const { reply } = run(file);
+      expect(reply.result).toMatchObject({
+        share: expect.stringContaining("Saved health-new.json") as string,
+      });
+      privateFileGuard(native, { requireOwner: true, verifyOnly: true }).file(
+        file,
+      );
+      const bytes = readFileSync(file);
+      const text = bytes.toString("utf8");
+      expect(JSON.parse(text)).toMatchObject({
+        status: reply.status,
+        result: { checks: { mcp: { status: "pass" } } },
+      });
+      expect(text).not.toMatch(
+        /doctor-private-|synthetic-home|health-new\.json/i,
+      );
+      refused(file);
+      expect(readFileSync(file)).toEqual(bytes);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+  120000,
+);
+
 test("doctor --share saves a local copy and names it only in the CLI response", () => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "doctor-share-")));
   try {
@@ -279,3 +371,53 @@ test("doctor --share saves a local copy and names it only in the CLI response", 
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 30000);
+
+test("doctor reports only the relative config label and genuine YAML coordinates", () => {
+  const cwd = realpathSync(
+    mkdtempSync(join(tmpdir(), "doctor-secret-project-")),
+  );
+  try {
+    mkdirSync(join(cwd, ".forge"));
+    for (const [source, location] of [
+      ["blocks: [private-value, }", true],
+      ["blocks: private-value", false],
+    ] as const) {
+      const file = join(cwd, ".forge", "config.yaml");
+      writeFileSync(file, source);
+      const child = spawnSync(
+        "node",
+        [resolve("bin/forge.ts"), "doctor", "--json"],
+        {
+          cwd,
+          env: { ...process.env, FORGE_DEVICE_ROOT: join(cwd, "missing") },
+          encoding: "utf8",
+          timeout: 26000,
+        },
+      );
+      expect(child.error).toBeUndefined();
+      expect(child.status).toBe(1);
+      const report = JSON.parse(child.stdout) as {
+        error: { repair: string };
+        result: { checks: { settings: { detail: string } } };
+      };
+      expect(report).toMatchObject({
+        status: "FAIL",
+        error: { reconcileWith: "config.show" },
+        result: { checks: { settings: { status: "failed" } } },
+      });
+      expect(report.error.repair).toContain("forge config show");
+      const detail = report.result.checks.settings.detail;
+      if (location)
+        expect(detail).toMatch(
+          /^\.forge\/config\.yaml, line 1, column [0-9]+$/,
+        );
+      else expect(detail).toBe(".forge/config.yaml");
+      expect(child.stdout + child.stderr).not.toMatch(
+        /private-value|doctor-secret-project-/,
+      );
+      expect(readFileSync(file, "utf8")).toBe(source);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 60000);

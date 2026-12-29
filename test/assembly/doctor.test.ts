@@ -1,3 +1,8 @@
+import { hostProbe } from "../../src/adapters/process/doctor-host.ts";
+import { randomUUID } from "node:crypto";
+import { realpathSync, chmodSync } from "node:fs";
+import { LocalState } from "../../src/assembly/state.ts";
+import { loadBinding } from "../../src/adapters/store-sqlite/index.ts";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import {
@@ -15,7 +20,12 @@ import { tmpdir } from "node:os";
 
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { doctor, outcome, shareDoctor } from "../../src/assembly/doctor.ts";
+import {
+  doctor,
+  doctorShareFailureMessage,
+  outcome,
+  shareDoctor,
+} from "../../src/assembly/doctor.ts";
 import {
   POSIX_SEARCH,
   WINDOWS_SEARCH,
@@ -44,6 +54,10 @@ const linux = (command: string) => ({
 });
 async function probe(
   options: {
+    device?: string;
+    problem?: string;
+    signal?: AbortSignal;
+    now?: () => number;
     hosts?: string[];
     remote?: { stdout: string; code: number };
     machine?: (command: string) => { stdout: string; code: number };
@@ -93,7 +107,8 @@ async function probe(
         stdout: remote?.stdout ?? stdout,
         stderr: "",
         exitCode: remote?.code ?? 0,
-        timedOut: path.endsWith(options.hang ?? "never"),
+        timedOut:
+          command === options.hang || path.endsWith(options.hang ?? "never"),
         durationMs: 1,
         signal: null,
         truncated: false,
@@ -111,11 +126,24 @@ async function probe(
   const value = await doctor(
     port,
     "/project",
-    "/device",
+    options.device ?? join(realpathSync(tmpdir()), randomUUID()),
     options.platform ?? "linux",
-    () => time,
-    undefined,
+    options.now ?? (() => time),
+    options.signal,
     options.hosts,
+    () =>
+      options.problem
+        ? {
+            problem: options.problem,
+            error: {
+              code: "INPUT_INVALID",
+              retry: "never",
+              message: "Project hidden-folder: " + options.problem,
+              repair: "Run forge config show",
+              reconcileWith: "config.show",
+            },
+          }
+        : undefined,
   );
   return {
     value,
@@ -309,6 +337,27 @@ for (const [status, code] of [
       }),
     10000,
   );
+test("only Windows explains how to prepare a new private report folder", () => {
+  const message = doctorShareFailureMessage("win32");
+  for (const detail of [
+    "check it before sharing",
+    "unused filename on a local drive",
+    "Avoid '..' in the path",
+    "new folder outside Git",
+    "Only on the new folder",
+    "Properties > Security > Advanced",
+    "disable inheritance",
+    "one permission entry for your account",
+    "Full control for this folder, subfolders and files",
+    "SYSTEM or Administrators",
+    'forge doctor --share "$HOME\\ForgeReports\\health-new.json"',
+  ])
+    expect(message).toContain(detail);
+  expect(doctorShareFailureMessage("linux")).toBe(
+    "Could not finish saving a private report. If the file is there, check it before sharing; otherwise choose a new file in a private folder.",
+  );
+}, 5000);
+
 test(
   "refused redaction creates nothing",
   () =>
@@ -556,3 +605,317 @@ test(
     }),
   10000,
 );
+
+test("missing storage lists all skipped checks on Windows", async () => {
+  const r = await probe({ platform: "win32" });
+  expect(r.value.result).toMatchObject({
+    checks: { storage: { detail: "uninitialized, writes untested" } },
+  });
+  expect(r.value.warnings[0]?.message).toBe(
+    "Skipped 5 local checks: storage, filesystems, disk, memory, processes.",
+  );
+}, 5000);
+test("a settings failure keeps repair advice when MCP is unfinished and shares no source", async () => {
+  const r = await probe({
+    reply: "{}",
+    problem:
+      ".forge/config.yaml: config is not valid strict YAML: bad at line 2, column 4:\nprivate-value",
+  });
+  expect(r.value).toMatchObject({
+    status: "FAIL",
+    error: { repair: "Run forge config show", reconcileWith: "config.show" },
+    result: {
+      checks: {
+        mcp: { status: "not finished" },
+        settings: {
+          status: "failed",
+          detail: ".forge/config.yaml, line 2, column 4",
+        },
+      },
+    },
+  });
+  sandbox((root, file) => {
+    shareDoctor(r.value, root, file, {});
+    for (const value of ["hidden-folder", "private-value", root])
+      expect(r.text + readFileSync(file, "utf8")).not.toContain(value);
+  });
+}, 5000);
+test("remote recomputation accepts legacy checks and counts each new check without copying detail", async () => {
+  const pass = { status: "pass" } as const;
+  const old = {
+    mcp: pass,
+    disk: pass,
+    memory: pass,
+    processes: pass,
+    filesystems: pass,
+  };
+  for (const key of ["", "storage", "settings"]) {
+    const report = outcome(
+      key
+        ? { ...old, [key]: { status: "failed", detail: "remote-private" } }
+        : old,
+    );
+    const r = await probe({
+      hosts: ["lab"],
+      remote: { stdout: JSON.stringify(report), code: exitCode(report) },
+    });
+    expect(r.code).toBe(key ? 1 : 0);
+    expect(r.text).not.toContain("remote-private");
+    expect(r.value.result).toMatchObject({
+      checks: {
+        ["lab/" + (key || "mcp")]: { status: key ? "failed" : "pass" },
+      },
+    });
+  }
+}, 5000);
+test("only verified private empty folders are neutral and permissions stay unchanged", async () => {
+  const device = realpathSync(mkdtempSync(join(tmpdir(), "doctor-root-")));
+  try {
+    const native =
+      process.platform === "win32" ? windowsPrivateFiles() : undefined;
+    native?.protect(device, `D:P(A;OICI;FA;;;${native.sid})`);
+    expect((await probe({ device })).value.result).toMatchObject({
+      checks: { storage: { detail: "uninitialized, writes untested" } },
+    });
+    writeFileSync(join(device, "unknown"), "private");
+    expect((await probe({ device })).code).toBe(2);
+    rmSync(join(device, "unknown"));
+    if (native)
+      native.protect(device, `D:P(A;OICI;FA;;;${native.sid})(A;;FR;;;AU)`);
+    else chmodSync(device, 0o755);
+    const permissions = () => native?.read(device) ?? statSync(device).mode;
+    const before = permissions();
+    expect((await probe({ device })).code).toBe(1);
+    expect(permissions()).toBe(before);
+    expect(readdirSync(device)).toEqual([]);
+  } finally {
+    rmSync(device, { recursive: true, force: true });
+  }
+}, 15000);
+test.skipIf(process.platform !== "win32")(
+  "Windows unsafe ancestor advice survives a missing child",
+  async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "doctor-parent-")));
+    try {
+      const native = windowsPrivateFiles();
+      native.protect(parent, `D:P(A;OICI;FA;;;${native.sid})(A;;FW;;;AU)`);
+      const r = await probe({ device: join(parent, "missing", "device") });
+      expect(r.code).toBe(1);
+      expect(r.text).toContain("unsafe Windows ancestor");
+      expect(r.text).toContain("icacls");
+      expect(r.text).not.toContain(parent);
+      expect(readdirSync(parent)).toEqual([]);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  },
+  10000,
+);
+test("healthy records pass, cancellation and a held lock stay incomplete within the remaining budget", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "doctor-store-")));
+  const device = join(base, "device");
+  try {
+    const state = LocalState.deviceRecords(device);
+    try {
+      await state.open(true);
+    } finally {
+      await state.close();
+    }
+    const snapshot = () =>
+      readdirSync(device)
+        .sort()
+        .map((name) => {
+          const path = join(device, name);
+          const info = statSync(path);
+          return [name, info.mode, info.isFile() ? readFileSync(path) : null];
+        });
+    const before = snapshot();
+    expect((await probe({ device })).value.result).toMatchObject({
+      checks: { storage: { status: "pass" } },
+    });
+    expect(snapshot()).toEqual(before);
+    expect(
+      (await probe({ device, signal: AbortSignal.abort() })).value.result,
+    ).toMatchObject({ checks: { storage: { status: "not finished" } } });
+    const connect = await loadBinding();
+    const lock = connect(join(device, "records.sqlite"), false);
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+      const locked = snapshot();
+      let start = true;
+      const begin = performance.now();
+      const r = await probe({
+        device,
+        now: () => {
+          if (start) {
+            start = false;
+            return 0;
+          }
+          return 19800 + performance.now() - begin;
+        },
+      });
+      expect(performance.now() - begin).toBeLessThan(950);
+      expect(r.value.result).toMatchObject({
+        checks: { storage: { status: "not finished" } },
+      });
+      expect(r.code).toBe(2);
+      expect(snapshot()).toEqual(locked);
+    } finally {
+      lock.close();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 15000);
+
+const ready = [...Array<string>(14).fill("y"), "v24.15.0", "94", ""];
+async function inspectHost(fields: string[], stop?: "abort" | "timeout") {
+  const controller = new AbortController();
+  const commands: string[] = [];
+  const r = await probe({
+    hosts: ["lab"],
+    signal: controller.signal,
+    ...(stop === "timeout" ? { hang: hostProbe } : {}),
+    machine(command) {
+      commands.push(command);
+      if (command === "uname -s") return linux(command);
+      if (command === POSIX_SEARCH) return { stdout: "", code: 0 };
+      if (stop === "abort") controller.abort();
+      return { stdout: fields.join("\n"), code: 0 };
+    },
+  });
+  expect(commands).toEqual(["uname -s", POSIX_SEARCH, hostProbe]);
+  expect(r.calls.at(-1)).toMatchObject({
+    timeoutMs: 8000,
+    maxOutputBytes: 65536,
+    sensitive: true,
+  });
+  return r;
+}
+
+for (const [index, code] of [
+  "distribution",
+  "libc",
+  "architecture",
+  "root",
+  "ownership",
+  "launcher",
+  "git",
+  "certificates",
+  "packageManager",
+  "ps",
+  "df",
+  "cat",
+  "vmstat",
+  "prefix",
+].entries()) {
+  test(
+    "doctor isolates missing host prerequisite " + code,
+    async () => {
+      const r = await inspectHost(ready.with(index, "n"));
+      expect(r.code).toBe(index < 6 ? 1 : 2);
+      expect(r.text).toContain(code + ": ");
+      expect(r.value.result).toMatchObject({
+        checks: {
+          "lab/prerequisites": {
+            status: index < 6 ? "failed" : "not finished",
+          },
+        },
+      });
+    },
+    5000,
+  );
+}
+
+test("musl, root and a foreign launcher outrank missing ps and low disk in order", async () => {
+  const r = await inspectHost(
+    ready.with(1, "n").with(3, "n").with(5, "n").with(9, "n").with(15, "95"),
+  );
+  expect(r.code).toBe(1);
+  expect(r.text).toMatch(/libc: .*root: .*launcher: .*ps: .*disk: /);
+}, 5000);
+
+for (const [version, supported] of [
+  ["missing", false],
+  ["v24.14.0", false],
+  ["v24.15.0", true],
+  ["v25.0.0", false],
+  ["v26.0.0", true],
+  ["26.1.0", true],
+] as const) {
+  test(
+    "host prerequisites without Forge on Node " + version,
+    async () => {
+      const r = await inspectHost(ready.with(14, version));
+      expect(r.code).toBe(2);
+      expect(r.value.result).toMatchObject({
+        checks: {
+          "lab/doctor": { status: "not finished" },
+          "lab/prerequisites": { status: supported ? "pass" : "not finished" },
+        },
+      });
+      if (!supported) expect(r.text).toContain("node: Install Node");
+    },
+    5000,
+  );
+}
+
+test("doctor never accepts or repeats malformed, oversized or incomplete evidence", async () => {
+  for (const fields of [
+    ready.with(0, "u"),
+    ready.with(0, "/home/private-user"),
+    ready.with(14, "v26.0.0 private-user"),
+    ready.with(15, "unknown"),
+    ready.slice(1),
+    ["private-user".repeat(6000)],
+    [...ready, ""],
+  ]) {
+    const r = await inspectHost(fields);
+    expect(r.value.result).toMatchObject({
+      checks: { "lab/prerequisites": { status: "not finished" } },
+    });
+    expect(r.text).not.toContain("private-user");
+  }
+}, 10000);
+
+test("doctor discards a prerequisite reply after abort or timeout", async () => {
+  for (const stop of ["abort", "timeout"] as const) {
+    const r = await inspectHost(ready, stop);
+    expect(r.value.result).toMatchObject({
+      checks: { "lab/prerequisites": { status: "not finished" } },
+    });
+  }
+}, 5000);
+
+test("usable Forge and unreachable hosts skip the prerequisite command", async () => {
+  for (const reachable of [true, false]) {
+    const launches: (readonly string[])[] = [];
+    await probe({
+      hosts: ["lab"],
+      launches,
+      machine: reachable ? linux : () => ({ stdout: "", code: 255 }),
+    });
+    const commands = launches
+      .filter((args) => args.includes("--"))
+      .map((args) => args.at(-1));
+    expect(commands).not.toContain(hostProbe);
+    if (!reachable) expect(commands).toEqual(["uname -s"]);
+  }
+}, 5000);
+
+test("a Mac without Forge is not given Linux install advice", async () => {
+  const launches: (readonly string[])[] = [];
+  const r = await probe({
+    hosts: ["mac"],
+    launches,
+    machine: (command) => ({
+      stdout: command === "uname -s" ? "Darwin\n" : "",
+      code: 0,
+    }),
+  });
+  expect(launches.map((args) => args.at(-1))).not.toContain(hostProbe);
+  expect(r.value.result).toMatchObject({
+    checks: { "mac/doctor": { status: "not finished" } },
+  });
+  expect(r.text).not.toContain("mac/prerequisites");
+}, 5000);

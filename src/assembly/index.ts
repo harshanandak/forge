@@ -3200,6 +3200,15 @@ async function assemble(
               () => performance.now(),
               signal,
               input.host as string[] | undefined,
+              () => {
+                const show = call.config.show();
+                return show.valid
+                  ? undefined
+                  : {
+                      problem: show.problems[0] ?? "",
+                      error: configError(show.problems),
+                    };
+              },
             );
             return typeof input.share === "string"
               ? shareDoctor(

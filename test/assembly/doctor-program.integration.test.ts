@@ -100,6 +100,7 @@ test.skipIf(process.platform === "win32")(
     expect(found.kind).toBe("missing");
     expect(found).toEqual({
       kind: "missing",
+      ...(process.platform === "linux" && { probe: true }),
       detail:
         "No program there could be used: forge is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.",
     });
@@ -278,6 +279,7 @@ test("each unusable program is named with what was wrong, once and without its f
   });
   expect(found).toEqual({
     kind: "missing",
+    probe: true,
     detail:
       "No program there could be used: forge-next failed when asked for its version, forge is not @southbrick/forge or is too old to say so, forge did not answer. Install @southbrick/forge on that machine.",
   });

@@ -3,6 +3,8 @@ import { validateResultEnvelope } from "../generated/validators.ts";
 import inputSchema from "../core/config/schemas/doctor.input.json" with { type: "json" };
 import outputSchema from "../core/config/schemas/doctor.output.json" with { type: "json" };
 import { FORGE_PACKAGE, findForge, programName } from "./doctor-program.ts";
+import { hostProbe } from "../adapters/process/doctor-host.ts";
+import { diskLimit, parseHost, prerequisites } from "./doctor-host.ts";
 import { sshOptions } from "./ssh-options.ts";
 import { randomUUID } from "node:crypto";
 import { hostname, homedir, userInfo } from "node:os";
@@ -13,7 +15,15 @@ import { redactDoctorReport } from "./doctor-redactor.ts";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
-import type { ResultEnvelope } from "../generated/types.ts";
+import { privateNames, sharedOrForeign } from "../adapters/fs/durable-io.ts";
+import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
+import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
+import {
+  LocalState,
+  openPrivateDeviceRoot,
+  StateUnavailable,
+} from "./state.ts";
+import type { ForgeError, ResultEnvelope } from "../generated/types.ts";
 
 const unfinished = "not finished",
   unavailable = "not available on this system";
@@ -21,13 +31,129 @@ type Reading = {
   status: "pass" | "failed" | typeof unfinished | typeof unavailable;
   detail?: string;
 };
-export function outcome(checks: Record<string, Reading>): ResultEnvelope {
+const uninitialized: Reading = {
+  status: unavailable,
+  detail: "uninitialized, writes untested",
+};
+const uncertain: Reading = {
+  status: unfinished,
+  detail:
+    "Could not verify device storage. Check access and retry when the store is idle.",
+};
+const unsafe: Reading = {
+  status: "failed",
+  detail:
+    "Use a private local device folder outside Git work trees, accessible only to your account.",
+};
+
+function inspectRoot(device: string, absent: boolean): Reading {
+  try {
+    const held = openPrivateDeviceRoot(device);
+    try {
+      if (!absent && sharedOrForeign(join(held.root, "records.sqlite"), "file"))
+        return unsafe;
+      return absent && privateNames(held.root).length === 0
+        ? uninitialized
+        : uncertain;
+    } finally {
+      held.close();
+    }
+  } catch (error) {
+    if (absent && error instanceof MissingDeviceRoot) return uninitialized;
+    if (error instanceof NonPrivateDeviceFolder) return unsafe;
+    return uncertain;
+  }
+}
+
+async function storageReading(
+  device: string,
+  signal: AbortSignal | undefined,
+  remaining: () => number,
+): Promise<Reading> {
+  const state = LocalState.deviceRecords(device, true);
+  try {
+    const timeout = Math.min(1000, Math.floor(remaining()));
+    if (signal?.aborted || timeout <= 0) return uncertain;
+    const owner = await state.open(false, signal, true, timeout);
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    if (owner) return { status: "pass" };
+    return inspectRoot(device, true);
+  } catch (error) {
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    if (error instanceof StateUnavailable) {
+      const { reason, remedy } = error.unavailable;
+      if (
+        reason.startsWith(
+          "Device record store refused an unsafe Windows ancestor: ",
+        )
+      )
+        return {
+          status: reason.includes("cannot verify") ? unfinished : "failed",
+          detail: reason + ". " + remedy,
+        };
+    }
+    return inspectRoot(device, false);
+  } finally {
+    await state.close();
+  }
+}
+
+async function checkStorage(
+  device: string,
+  signal: AbortSignal | undefined,
+  remaining: () => number,
+): Promise<Reading> {
+  try {
+    const reading = await storageReading(device, signal, remaining);
+    if (signal?.aborted || remaining() <= 0) return uncertain;
+    return reading.status === unfinished && sharedOrForeign(device, "folder")
+      ? unsafe
+      : reading;
+  } catch {
+    return uncertain;
+  }
+}
+
+function configDetail(problem: string) {
+  const location =
+    /^\.forge\/config\.yaml: config is not valid strict YAML: [^\r\n]*? at line (\d+), column (\d+)\b/.exec(
+      problem,
+    );
+  return (
+    ".forge/config.yaml" +
+    (location ? `, line ${location[1]}, column ${location[2]}` : "")
+  );
+}
+
+export function outcome(
+  checks: Record<string, Reading>,
+  config?: ForgeError,
+): ResultEnvelope {
   const result = {
     checks,
     otherMcpServers: "Other MCP servers were not checked.",
   };
   const values = Object.values(checks).map((c) => c.status);
-  const base = { op: "doctor.run", warnings: [], result };
+  const skipped = Object.keys(checks).filter(
+    (name) => !name.includes("/") && checks[name]!.status === unavailable,
+  );
+  const warnings = skipped.length
+    ? [
+        {
+          code: "UNAVAILABLE",
+          message: `Skipped ${skipped.length} local checks: ${skipped.join(", ")}.`,
+        },
+      ]
+    : [];
+  const incomplete = Object.keys(checks).filter(
+    (name) => !name.includes("/") && checks[name]!.status === unfinished,
+  );
+  if (incomplete.length)
+    warnings.push({
+      code: "UNAVAILABLE",
+      message: `Unfinished local checks (${incomplete.length}): ${incomplete.join(", ")}.`,
+    });
+  const base = { op: "doctor.run", warnings, result };
   if (values.includes("failed"))
     return {
       ...base,
@@ -35,6 +161,10 @@ export function outcome(checks: Record<string, Reading>): ResultEnvelope {
       status: "FAIL",
       error: {
         code: "DOCTOR_FAILED",
+        ...(config?.repair ? { repair: config.repair } : {}),
+        ...(config?.reconcileWith
+          ? { reconcileWith: config.reconcileWith }
+          : {}),
         message: "Local checks failed.",
         retry: "never",
       },
@@ -61,6 +191,7 @@ export async function doctor(
   now: () => number = () => performance.now(),
   signal?: AbortSignal,
   hosts: readonly string[] = [],
+  readConfig?: () => { problem: string; error: ForgeError } | undefined,
 ): Promise<ResultEnvelope> {
   const end = now() + 20000;
   if (hosts.length && validateWithSchema(inputSchema, { host: hosts }).length)
@@ -69,6 +200,27 @@ export async function doctor(
       "Use up to 16 distinct SSH destinations (name or user@name).",
     );
   const checks: Record<string, Reading> = {};
+  let config: ForgeError | undefined;
+  checks.settings = { status: unfinished };
+  if (readConfig && !signal?.aborted && now() < end) {
+    try {
+      const issue = readConfig();
+      if (issue) {
+        config = issue.error;
+        checks.settings = {
+          status: "failed",
+          detail: configDetail(issue.problem),
+        };
+      } else if (!signal?.aborted && now() < end)
+        checks.settings = { status: "pass" };
+    } catch {
+      checks.settings = {
+        status: unfinished,
+        detail: "Could not read project settings. Check access and retry.",
+      };
+    }
+  }
+  checks.storage = await checkStorage(device, signal, () => end - now());
   const isolated = join(root, ".doctor-" + randomUUID());
   const env = {
     PATH: "/usr/bin:/bin",
@@ -179,7 +331,7 @@ export async function doctor(
       ? unavailable
       : usage.length !== 2 || !usage.every(Number.isFinite)
         ? unfinished
-        : usage.some((n) => n >= 95)
+        : usage.some((n) => n >= diskLimit)
           ? "failed"
           : "pass",
   };
@@ -222,8 +374,8 @@ export async function doctor(
       ? { detail: "Parent 1, intent unknown: " + info.join(", ") }
       : {}),
   };
-  if (!hosts.length) return outcome(checks);
-  const local = outcome(checks);
+  const local = outcome(checks, config);
+  if (!hosts.length) return local;
   const limit = 65536;
   async function launch(host: string, command: string) {
     try {
@@ -288,10 +440,9 @@ export async function doctor(
       const raw = (parsed.value.result as { checks: Record<string, Reading> })
         .checks;
       const known = Object.fromEntries(
-        outputSchema.properties.checks.required.map((name) => [
-          name,
-          { status: raw[name]!.status },
-        ]),
+        [...outputSchema.properties.checks.required, "settings", "storage"]
+          .filter((name) => Object.hasOwn(raw, name))
+          .map((name) => [name, { status: raw[name]!.status }]),
       );
       const summary = outcome(known);
       if (
@@ -313,6 +464,21 @@ export async function doctor(
     const program = await findForge((command) => launch(host, command));
     if (program.kind === "missing") {
       checks[host + "/doctor"] = { status: unfinished, detail: program.detail };
+      if (program.probe) {
+        const reply = await launch(host, hostProbe);
+        const facts =
+          reply?.exitCode === 0 && !signal?.aborted
+            ? parseHost(reply.stdout)
+            : undefined;
+        const result = facts && prerequisites(facts);
+        checks[host + "/prerequisites"] = {
+          status: result?.status ?? unfinished,
+          detail: result
+            ? result.problems.map((p) => p.code + ": " + p.remedy).join(" ") ||
+              "Prerequisites are present. Forge is still needed."
+            : "Could not verify prerequisites. Check access and retry.",
+        };
+      }
       continue;
     }
     const { path, version } = program;
@@ -331,7 +497,7 @@ export async function doctor(
           "Could not read a complete report from that program. It may be too old to have doctor; update it there.",
       };
   }
-  const combined = outcome(checks);
+  const combined = outcome(checks, config);
   if (!combined.ok && combined.status !== local.status)
     return {
       ...combined,
@@ -344,6 +510,21 @@ export async function doctor(
       },
     };
   return combined;
+}
+
+export function doctorShareFailureMessage(platform: NodeJS.Platform): string {
+  const warning =
+    "Could not finish saving a private report. If the file is there, check it before sharing";
+  if (platform !== "win32")
+    return warning + "; otherwise choose a new file in a private folder.";
+  return (
+    warning +
+    ". To retry on Windows, choose an unused filename on a local drive. Avoid '..' in the path. " +
+    "Create a new folder outside Git, such as ForgeReports in your home folder. " +
+    "Only on the new folder, open Properties > Security > Advanced, disable inheritance and keep just one permission entry for your account with Full control for this folder, subfolders and files. " +
+    "Extra SYSTEM or Administrators entries prevent saving. " +
+    'PowerShell example: forge doctor --share "$HOME\\ForgeReports\\health-new.json"'
+  );
 }
 
 export function shareDoctor(
@@ -386,10 +567,7 @@ export function shareDoctor(
       writeToken(root, file, Buffer.from(safe.text)).release();
     else writePrivateTextAtomic(path, safe.text, undefined, "exclusive");
   } catch {
-    refuse(
-      "DOCTOR_SHARE_FAILED",
-      "Could not finish saving a private report. If the file is there, check it before sharing; otherwise choose a new file in a private folder.",
-    );
+    refuse("DOCTOR_SHARE_FAILED", doctorShareFailureMessage(process.platform));
   }
   return {
     ...report,

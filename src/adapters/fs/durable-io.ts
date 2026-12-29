@@ -850,6 +850,20 @@ export const linuxDeviceFs = {
   statfsType: (path: string): number => statfsSync(path).type >>> 0,
 };
 
+export function sharedOrForeign(
+  path: string,
+  kind: "file" | "folder",
+): boolean {
+  if (!process.geteuid) return false;
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return false;
+  return (
+    !(kind === "file" ? entry.isFile() : entry.isDirectory()) ||
+    entry.uid !== process.geteuid() ||
+    (entry.mode & 0o077) !== 0
+  );
+}
+
 export function privateNames(root: string): string[] {
   return readdirSync(root);
 }
