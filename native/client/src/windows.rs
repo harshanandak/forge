@@ -99,14 +99,12 @@ fn resume_main_thread(child: &Child) -> bool {
     unsafe { ResumeThread(thread.as_raw_handle() as _) != u32::MAX }
 }
 
-pub fn run_node(entry: PathBuf, arguments: Vec<OsString>) -> Option<u32> {
+pub fn run_node(mut node: Command) -> Option<u32> {
     clear_standard_handle_inheritance();
     install_console_handler();
     let job = create_job();
     let flags = if job.is_some() { CREATE_SUSPENDED } else { 0 };
-    let mut child = Command::new("node")
-        .arg(entry)
-        .args(arguments)
+    let mut child = node
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

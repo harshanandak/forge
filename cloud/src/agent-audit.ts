@@ -16,6 +16,7 @@ const ADMIN_ACTIONS = [
   "members/revoke",
   "provision",
   "hold",
+  "org/bind",
 ] as const;
 
 const LEASE_ACTIONS = ["claim", "renew", "release", "holder", "sync"] as const;

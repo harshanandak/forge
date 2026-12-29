@@ -30,6 +30,7 @@ function isSubsystemIndependentDoc(path: string): boolean {
 const sharedInfra = [
   "package.json",
   "bun.lock",
+  "test/contract/lib/identity-verifier.ts",
   "tools/ci/",
   ".github/workflows/",
   ".github/actions/",
@@ -49,6 +50,7 @@ const cloudSpecific = [
   "src/generated/",
   "src/ports/",
   "src/surface/",
+  "src/assembly/board/",
   "src/assembly/oidc.ts",
   "src/adapters/oidc/",
   "tools/import-source.ts",
@@ -61,10 +63,10 @@ const teamSpecific = [
   teamBuildTest,
   "src/ports/identity.ts",
   "src/ports/identity-mint.ts",
-  "test/contract/lib/identity-verifier.ts",
+  "src/ports/agent-identity.ts",
 ] as const;
 
-const boardPrefixes = ["src/assembly/board/", "test/assembly/board/"] as const;
+const boardPrefixes = ["test/assembly/board/"] as const;
 
 function matchesPrefix(path: string, prefix: string): boolean {
   return prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix;

@@ -19,6 +19,8 @@ import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import {
+  DEFAULT_RUNTIME_LIMITS,
+  encodeOutput,
   failureEnvelope,
   refuseDryRun,
   type Runtime,
@@ -701,6 +703,7 @@ export async function selectCloud(
         ]);
         if (!valid(result))
           throw fail("OUTPUT_INVALID", "Invalid issue analysis result.");
+        encodeOutput(result, DEFAULT_RUNTIME_LIMITS);
       } else
         result = await Promise.race([
           client.command(

@@ -7953,3 +7953,76 @@ for (const [id, empty, code] of [
       },
     ));
 }
+
+test("limited home tree selects the same two of ten epics as local state", () =>
+  using({ bind: false, creds: false, sentinel: false }, async (local) => {
+    const items: object[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const reply = await local.assembly.catalog.invoke(
+        local.request(
+          "issue.create",
+          { title: "Epic " + i, kind: "epic" },
+          { requestId: "create-" + i },
+        ),
+      );
+      expect(reply.ok).toBe(true);
+      const shown = await local.assembly.catalog.invoke(
+        local.request(
+          "issue.show",
+          { id: (reply as { result: { id: string } }).result.id },
+          { requestId: "show-" + i },
+        ),
+      );
+      expect(shown.ok).toBe(true);
+      items.push((shown as { result: object }).result);
+    }
+    const input = { limit: 2 };
+    const expected = await local.assembly.catalog.invoke(
+      local.request("issue.tree", input),
+    );
+    expect(expected.ok).toBe(true);
+    await using(
+      { steps: [() => answer({ items, truncated: false }, "issue.list")] },
+      async (home) => {
+        expect(
+          await home.assembly.catalog.invoke(home.request("issue.tree", input)),
+        ).toMatchObject({
+          ok: true,
+          result: (expected as { result: object }).result,
+        });
+      },
+    );
+  }));
+
+test("home tree enforces the runtime output byte limit across pages", () =>
+  using(
+    {
+      steps: [0, 1, 2].map(
+        (page) => () =>
+          answer(
+            {
+              items: Array.from({ length: 8 }, (_, i) => ({
+                ...ISSUE,
+                id: "forge-" + (page * 8 + i + 1),
+                kind: "epic",
+                body: "x".repeat(50000),
+              })),
+              truncated: page < 2,
+              ...(page < 2 ? { next: "i:" + (page + 1) * 8 } : {}),
+            },
+            "issue.list",
+          ),
+      ),
+    },
+    async (home) => {
+      expect(
+        await home.assembly.catalog.invoke(home.request("issue.tree", {})),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "LIMIT_EXCEEDED",
+          message: "output exceeds maxOutputBytes 1048576",
+        },
+      });
+    },
+  ));

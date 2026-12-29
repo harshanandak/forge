@@ -79,6 +79,7 @@ function analyze(
       ...(row.parent ? { parent: stored(row.parent) } : {}),
     },
   }));
+  records.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const byKey = new Map(records.map((record) => [record.key, record]));
   const root = (input as { id?: string }).id;
   if (root !== undefined) {
