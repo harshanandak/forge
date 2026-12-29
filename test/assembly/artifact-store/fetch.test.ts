@@ -30,6 +30,33 @@ import {
   sharingProject,
 } from "../../fixtures/sharing-project.ts";
 
+test("cancellation during connector close reports the key if removal fails", async () => {
+  const cancel = new AbortController();
+  const store = blockArtifactStore(deviceRoot, mine);
+  const open = spyOn(folder, "privateArtifactStore").mockReturnValue({
+    ...store,
+    delete: () => Promise.reject(new Error("cannot remove copy")),
+  });
+  const connect: DeviceConnection = async (...args) => {
+    const saved = await holding(bytes)(...args);
+    cancel.abort();
+    return saved;
+  };
+  try {
+    const block = service(connect, { signal: cancel.signal });
+    const error = await failure(block.fetch(of, "hub", limits));
+    const keys = stored();
+    expect(keys).toHaveLength(1);
+    expect(error).toEqual({
+      code: "SERVICE_EXPIRED",
+      message: `Invocation was cancelled. An unused copy may remain on this device under the key ${keys[0]}.`,
+      retry: "never",
+    });
+  } finally {
+    open.mockRestore();
+  }
+}, 20_000);
+
 const effects = [FETCH_EFFECT, "artifact-store:write"];
 const mine = { namespace: "example.org/one", project: randomUUID() };
 const bytes = Buffer.from("mail someone@example.com");
