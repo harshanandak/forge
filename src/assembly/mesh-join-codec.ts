@@ -1,3 +1,4 @@
+import { strongKey } from "../contract/strong-key.ts";
 import { isIP } from "node:net";
 import {
   createHmac,
@@ -17,15 +18,23 @@ export type JoinInvite = {
   port: number;
 };
 export type JoinClaim = { body: JoinPeer; signature: string; mac: string };
+export type GrantBody = {
+  transcript: string;
+  publicKeyPem: string;
+  nodeId: string;
+  role: JoinPeer["role"];
+  time: number;
+};
+export type JoinGrant = GrantBody & { signature: string };
 export type JoinReply =
   | { status: "pending" }
-  | { status: "done"; peer: JoinPeer }
+  | { status: "done"; peer: JoinPeer; grant: JoinGrant }
   | {
       status: "refused";
       reason: "expired" | "used" | "trusted" | "wrong-code" | "invalid";
     };
 
-const version = "forge-join/1";
+const version = "forge-join/2";
 const limit = 8192;
 function invalid(): never {
   throw new Error("Invalid join data");
@@ -53,6 +62,7 @@ function bytes(value: unknown, length?: number) {
 function address(value: unknown) {
   if (
     typeof value !== "string" ||
+    value.includes("%") ||
     value.length > 253 ||
     (isIP(value) === 0 &&
       (/^[0-9.]+$/.test(value) ||
@@ -68,11 +78,12 @@ function address(value: unknown) {
 
 function peer(value: unknown): JoinPeer {
   const p = validateMeshNodeConfig({ v: 1, peers: [value] }).peers[0];
-  if (!p || p.ssh || p.nodeId.length > 128 || /[\p{Cf}\p{Cs}]/u.test(p.nodeId))
-    invalid();
+  if (!p || p.ssh || !/^[A-Za-z0-9_.-]{1,128}$/.test(p.nodeId)) invalid();
   if (p.lan) address(p.lan.host);
   if (p.tailscale) address(p.tailscale.machine);
-  const publicKeyPem = createPublicKey(p.publicKeyPem)
+  const key = createPublicKey(p.publicKeyPem);
+  if (!strongKey(key.export({ format: "jwk" }).x)) invalid();
+  const publicKeyPem = key
     .export({ format: "pem", type: "spki" })
     .toString()
     .trim();
@@ -183,10 +194,25 @@ export function readJoinClaim(raw: Buffer): JoinClaim {
   }));
 }
 
+function readGrant(value: unknown): JoinGrant {
+  if (!value || typeof value !== "object") invalid();
+  const { transcript, publicKeyPem, nodeId, role, time, signature } =
+    value as Record<string, unknown>;
+  if (typeof time !== "number" || !Number.isSafeInteger(time) || time < 0)
+    invalid();
+  return {
+    transcript: bytes(transcript, 32).toString("base64url"),
+    ...peer({ nodeId, role, publicKeyPem }),
+    time,
+    signature: bytes(signature, 64).toString("base64url"),
+  };
+}
+
 export function readJoinReply(raw: Buffer): JoinReply {
-  return canonical<JoinReply>(raw, ({ status, reason, peer: value }) => {
+  return canonical<JoinReply>(raw, ({ status, reason, peer: value, grant }) => {
     if (status === "pending") return { status };
-    if (status === "done") return { status, peer: peer(value) };
+    if (status === "done")
+      return { status, peer: peer(value), grant: readGrant(grant) };
     if (
       status === "refused" &&
       (reason === "expired" ||

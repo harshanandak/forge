@@ -1,3 +1,4 @@
+import { strongKey } from "../../src/contract/strong-key.ts";
 import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
@@ -94,7 +95,6 @@ import {
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import {
-  strongKey,
   verifyDevice,
   requestDevice,
   redeemDevice,

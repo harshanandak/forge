@@ -12,6 +12,8 @@ import {
   readJoinLine,
   readJoinReply,
   type JoinPeer,
+  type JoinGrant,
+  type GrantBody,
   type JoinReply,
   type JoinInvite,
 } from "./mesh-join-codec.ts";
@@ -20,7 +22,7 @@ export interface JoinDevice {
   own: JoinPeer;
   identity: Identity;
   clock(): number;
-  lookup(peer: JoinPeer): boolean;
+  lookup(peer: JoinPeer): JoinPeer | undefined;
   signal: AbortSignal;
 }
 export interface JoinOptions extends JoinDevice {
@@ -49,32 +51,71 @@ function code(t: Buffer) {
 const invalid = new Error("invalid");
 type Link = ReturnType<typeof openLink>;
 
+type JoinResult = {
+  peer: JoinPeer;
+  grant: JoinGrant;
+  requestedRole: JoinPeer["role"];
+  repair: boolean;
+};
+function existing(d: JoinDevice, peer: JoinPeer) {
+  if (
+    d.own.nodeId === peer.nodeId ||
+    canonicalJoinPeer(d.own).publicKeyPem === peer.publicKeyPem
+  )
+    return "conflict";
+  const known = d.lookup(peer);
+  if (!known) return undefined;
+  return known.nodeId === peer.nodeId &&
+    canonicalJoinPeer({
+      nodeId: known.nodeId,
+      role: known.role,
+      publicKeyPem: known.publicKeyPem,
+    }).publicKeyPem === peer.publicKeyPem
+    ? known
+    : "conflict";
+}
+const grantBytes = (g: GrantBody) =>
+  encode([
+    "forge-join-grant/1",
+    g.transcript,
+    g.publicKeyPem,
+    g.nodeId,
+    g.role,
+    g.time,
+  ]);
 export interface LiveInvite {
   line: string;
   answer(this: void, raw: Duplex): Promise<void>;
-  confirm(typedCode: string): void;
-  result: Promise<JoinPeer>;
+  confirm(typedCode: string): "none waiting" | "done" | "wrong code" | "over";
+  result: Promise<JoinResult>;
   close(): void;
 }
-type InviteOptions = JoinDevice & Omit<JoinInvite, "inviter">;
+type InviteOptions = JoinDevice &
+  Omit<JoinInvite, "inviter"> & { acceptedRole: JoinPeer["role"] };
 export function openInvite(d: InviteOptions): LiveInvite {
   const line = makeJoinLine({ ...d, inviter: d.own });
   const invite = readJoinLine(line);
   let until = d.clock() + ttl;
   let first: { peer: JoinPeer; t: Buffer } | undefined;
   let final: JoinReply | undefined;
-  const result = Promise.withResolvers<JoinPeer>();
+  const result = Promise.withResolvers<JoinResult>();
   void result.promise.catch(() => undefined);
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, d.signal]);
   const waiting = new Set<(reply: JoinReply) => void>();
   let active = 0;
   let timer = setTimeout(expire, ttl);
-  function finish(reply: JoinReply) {
+  function finish(reply: JoinReply, known?: JoinPeer) {
     if (final) return;
     final = reply;
     clearTimeout(timer);
-    if (reply.status === "done" && first) result.resolve(first.peer);
+    if (reply.status === "done" && first)
+      result.resolve({
+        peer: known ?? { ...first.peer, role: reply.grant.role },
+        grant: { ...reply.grant },
+        requestedRole: first.peer.role,
+        repair: !!known,
+      });
     else
       result.reject(
         new Error(reply.status === "refused" ? reply.reason : "invalid"),
@@ -95,23 +136,56 @@ export function openInvite(d: InviteOptions): LiveInvite {
   }
   signal.addEventListener("abort", close, { once: true });
   if (signal.aborted) close();
-  function confirm(typedCode: string) {
+  const confirm: LiveInvite["confirm"] = (typedCode) => {
     expire();
-    if (!first || final) return;
+    if (final) return "over";
+    if (!first) return "none waiting";
     const given = Buffer.from(typedCode);
-    finish(
-      given.length === 8 &&
-        crypto.timingSafeEqual(given, Buffer.from(code(first.t)))
-        ? { status: "done", peer: invite.inviter }
-        : refused("wrong-code"),
+    if (
+      given.length !== 8 ||
+      !crypto.timingSafeEqual(given, Buffer.from(code(first.t)))
+    ) {
+      finish(refused("wrong-code"));
+      return "wrong code";
+    }
+    let known: ReturnType<typeof existing>;
+    try {
+      known = existing(d, first.peer);
+    } catch {
+      finish(refused("invalid"));
+      return "over";
+    }
+    if (known === "conflict") {
+      finish(refused("trusted"));
+      return "over";
+    }
+    const { nodeId, publicKeyPem } = first.peer;
+    const body: GrantBody = {
+      transcript: base64(hash(first.t)),
+      nodeId,
+      role: known?.role ?? d.acceptedRole,
+      publicKeyPem,
+      time: d.clock(),
+    };
+    const signature = base64(
+      crypto.sign(null, grantBytes(body), d.identity.privateKey),
     );
-  }
+    finish(
+      {
+        status: "done",
+        peer: invite.inviter,
+        grant: { ...body, signature },
+      },
+      known,
+    );
+    return "done";
+  };
   function check(raw: Buffer, b: string, n: Buffer): JoinReply {
     if (raw.length === 96) {
       if (!first) return refused("invalid");
       const h = raw.subarray(0, 32);
       if (
-        !h.equals(hash(first.t)) ||
+        !crypto.timingSafeEqual(h, hash(first.t)) ||
         !crypto.verify(
           null,
           retryBytes(b, n, h),
@@ -120,6 +194,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
         )
       )
         return refused("invalid");
+      if (d.clock() >= until) return refused("expired");
       expire();
     } else {
       const { body, signature, mac } = readJoinClaim(raw);
@@ -137,10 +212,10 @@ export function openInvite(d: InviteOptions): LiveInvite {
       if (first) return refused("used");
       expire();
       if (final) return final;
-      const trusted = d.lookup(body);
-      first = { peer: body, t };
-      if (trusted) finish(refused("trusted"));
+      const known = existing(d, body);
+      if (known === "conflict") finish(refused("trusted"));
       else {
+        first = { peer: body, t };
         until = d.clock() + ttl;
         expire();
       }
@@ -198,7 +273,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
   }
   return { line, answer, confirm, result: result.promise, close };
 }
-export async function join(d: JoinOptions): Promise<JoinPeer> {
+export async function join(d: JoinOptions): Promise<JoinResult> {
   const transport = new Error("invalid");
   const dropped = () => {
     throw transport;
@@ -239,7 +314,7 @@ export async function join(d: JoinOptions): Promise<JoinPeer> {
     )
       throw invalid;
     const { link, n } = channel;
-    if (d.lookup(peer)) return refused("trusted");
+    if (existing(d, peer) === "conflict") return refused("trusted");
     const t = first ?? joinTranscript(b, peer, n, d.own);
     const h = hash(t);
     const body = canonicalJoinPeer(d.own);
@@ -285,7 +360,31 @@ export async function join(d: JoinOptions): Promise<JoinPeer> {
     if (reply.status === "refused") throw new Error(reply.reason);
     if (reply.status === "done") {
       if (!first || !encode(reply.peer).equals(encode(peer))) throw invalid;
-      return reply.peer;
+      const { grant } = reply;
+      const own = canonicalJoinPeer(d.own);
+      const known = existing(d, peer);
+      if (
+        known === "conflict" ||
+        grant.nodeId !== own.nodeId ||
+        grant.publicKeyPem !== own.publicKeyPem ||
+        !crypto.timingSafeEqual(
+          hash(first),
+          Buffer.from(grant.transcript, "base64url"),
+        ) ||
+        !crypto.verify(
+          null,
+          grantBytes(grant),
+          peer.publicKeyPem,
+          Buffer.from(grant.signature, "base64url"),
+        )
+      )
+        throw invalid;
+      return {
+        peer: known ?? peer,
+        grant,
+        requestedRole: own.role,
+        repair: !!known,
+      };
     }
     const ms = Math.min(250, until - d.clock());
     if (ms <= 0) break;
