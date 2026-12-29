@@ -33,6 +33,15 @@ export function requireCredential(
   nowMs: number,
 ): NonNullable<ReturnType<CredentialStore["lookup"]>> {
   const found = credentials.lookup(key, nowMs);
+  if (
+    !found &&
+    "renew" in credentials &&
+    credentials.lookup(key, -Infinity)?.renewal
+  )
+    throw failure(
+      "AUTH_EXPIRED",
+      "Device access expired. Release claims first, mint a new keyed token and reconnect with forge remote connect.",
+    );
   if (found === undefined) throw failure("AUTH_REQUIRED", missingCredential);
   return found;
 }
@@ -50,7 +59,7 @@ export function credentialStoreUnavailable(store?: Unavailable): ForgeFailure {
   });
 }
 
-async function resolveStoredCredential(
+export async function resolveStoredCredential(
   found: DeviceCredential,
   handles: CredentialStore["handles"],
 ): Promise<DeviceCredential> {
@@ -92,14 +101,24 @@ async function resolveStoredCredential(
 }
 
 export async function resolveCredential(
-  credentials: Pick<CredentialStore, "lookup" | "handles">,
+  credentials: Pick<CredentialStore, "lookup" | "handles" | "renew">,
   key: CredentialKey,
   nowMs: number,
 ): Promise<DeviceCredential> {
-  return resolveStoredCredential(
-    requireCredential(credentials, key, nowMs),
-    credentials.handles,
-  );
+  const renewed = await credentials.renew?.(key, nowMs);
+  if (renewed) return renewed;
+  const found = requireCredential(credentials, key, nowMs);
+  try {
+    return await resolveStoredCredential(found, credentials.handles);
+  } catch (error) {
+    if (!(
+      error instanceof ForgeFailure && error.error.code === "AUTH_REQUIRED"
+    ))
+      throw error;
+    const again = requireCredential(credentials, key, nowMs);
+    if (again.token === found.token) throw error;
+    return resolveStoredCredential(again, credentials.handles);
+  }
 }
 
 export async function resolveProjectCredential(

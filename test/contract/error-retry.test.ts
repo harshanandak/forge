@@ -83,6 +83,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   CLOSED: ["never"],
   CLOUD_REPLY_CACHED: ["never"],
   CLOUD_REPLY_CACHE_UNAVAILABLE: ["never"],
+  DEVICE_RENEWAL_FAILED: ["never"],
   COMMENT_REFUSED: ["never"],
   CONFIG_FORMATTING_LOST: ["never"],
   CONFIG_KEY_IGNORED: ["never"],

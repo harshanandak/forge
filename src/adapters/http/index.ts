@@ -218,7 +218,7 @@ export const defaultCloudFetch: CloudFetch = (url, init) =>
   });
 
 /** Reads at most `max` bytes, giving up at the signal, and cancels the stream however it ends. */
-async function readBody(
+export async function readBody(
   response: Response,
   max: number,
   signal: AbortSignal,

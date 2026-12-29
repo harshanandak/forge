@@ -1,3 +1,4 @@
+import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
 import { attendedSession } from "../support/attended-session.ts";
 import { open as openReportAssembly } from "../blocks/report/fixtures.ts";
 import { cliOperation } from "../../src/contract/mcp.ts";
@@ -6988,6 +6989,56 @@ const laneRequired = (result: object = LANE_APPROVAL) =>
     },
     409,
   );
+for (const [op, input, result] of [
+  ["lane.control", {}, LANE_CONTROL],
+  ["issue.comment", COMMENT, COMMENTED],
+] as const)
+  test(`due device renewal during ${op}`, () =>
+    using(
+      {
+        creds: {
+          expiresAt: new Date(NOW + fx.DAY).toISOString(),
+          renewal: { since: NOW - fx.DAY },
+        },
+        prepare: async (s) => {
+          await meshIdentity(s.deviceRoot).acquire();
+        },
+        steps: [
+          ({ url }) =>
+            url.endsWith("/command")
+              ? answer(result, op)
+              : Response.json({
+                  ok: true,
+                  value: {
+                    id: "aaaaaaaaaaaaaaaa",
+                    expiresAt: NOW + 7 * fx.DAY,
+                  },
+                }),
+        ],
+      },
+      async (r) => {
+        const files = openCloudFiles(r.s.home);
+        const snapshot = () => [
+          files.read(CREDENTIAL_FILE),
+          files.read("renewals.json"),
+        ];
+        const before = snapshot();
+        const done = await r.assembly.catalog.invoke(r.request(op, input));
+        expect(done.ok).toBe(true);
+        const commands = r.net.calls.map(({ url }) => url.endsWith("/command"));
+        if (op === "lane.control") {
+          expect(commands).toEqual([true]);
+          expect(snapshot()).toEqual(before);
+          expect(
+            done.warnings.map((warning) => warning.message).join(),
+          ).toContain("Device access expires soon");
+        } else {
+          expect(commands).toEqual([false, true]);
+          expect(snapshot()[0]).not.toBe(before[0]);
+        }
+      },
+    ));
+
 const laneContext = (r: Rig) => r.request("lane.control", {}).context;
 
 const chatChallenge = LANE_APPROVAL;

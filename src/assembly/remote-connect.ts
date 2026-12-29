@@ -115,6 +115,7 @@ const CONNECT_SCHEMA = {
   properties: {
     url: { type: "string", minLength: 1, maxLength: 500 },
     project: { type: "string", minLength: 1, maxLength: 64 },
+    expiresAt: { type: "string" },
     tokenStdin: { type: "boolean" },
     tokenFile: { type: "string", minLength: 1, maxLength: 500 },
     insecure: { type: "boolean" },
@@ -1410,8 +1411,8 @@ export function readSecretFile(
   return token;
 }
 
-async function proveToken(
-  deps: RemoteDeps,
+export async function proveToken(
+  deps: Pick<RemoteDeps, "signal" | "fetch" | "now">,
   key: CredentialKey,
   credential: DeviceCredential,
 ): Promise<void> {
@@ -1470,6 +1471,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     const given = normalized as {
       url: string;
       project?: string;
+      expiresAt?: string;
       tokenStdin?: boolean;
       tokenFile?: string;
       insecure?: boolean;
@@ -1487,6 +1489,13 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         retry: "never",
         repair: "Run forge project init, commit the file, then connect.",
       });
+    if (given.expiresAt !== undefined) {
+      const { meshIdentity } = await import("./mesh-identity.ts");
+      if (!meshIdentity(deps.deviceRoot).read())
+        throw invalidInput("Run forge mesh key --name <device> first.");
+      if (!(Date.parse(given.expiresAt) > now()))
+        throw invalidInput("Provide the future expiry from the keyed mint.");
+    }
     const token = await readToken(given, deps);
     const tokenId = TOKEN.exec(token)?.[1] ?? "";
     const resolved = await resolveRemote(
@@ -1619,6 +1628,11 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       );
       const key = { ...target, identity: manifest.id };
       const credential = { id: tokenId, token, device: wireDeviceId(local) };
+      if (given.expiresAt)
+        Object.assign(credential, {
+          expiresAt: new Date(given.expiresAt).toISOString(),
+          renewal: { since: now() },
+        });
       await proveToken(deps, key, credential);
       const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);

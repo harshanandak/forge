@@ -109,7 +109,10 @@ const runtime = {
       },
       operation: {
         declaredOp: value.op,
-        declaration: { output: "schemas/TrackerItem.json" },
+        declaration: {
+          output: "schemas/TrackerItem.json",
+          effects: value.op === "issue.update" ? ["issue:write"] : [],
+        },
       },
     };
   },
