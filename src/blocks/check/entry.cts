@@ -1527,7 +1527,9 @@ async function gate(
             [...path].some((char) => char.charCodeAt(0) < 32) ||
             path
               .split("/")
-              .some((part) => !part || part === "." || part === "..")
+              .some(
+                (part) => part === ".." || (github && (!part || part === ".")),
+              )
           )
             invalid();
           if (
@@ -1561,13 +1563,19 @@ async function gate(
         } else if (!receipt) missingReceipt();
       } else if (!receipt && !reasons.length) {
         const fullName = `${repository[2]}/${repository[3]}`;
-        const read = async (path: string): Promise<unknown> =>
+        const read = async (path: string, fields?: string): Promise<unknown> =>
           JSON.parse(
             await gh([
               "api",
               `repos/${fullName}/${path}`,
               "--hostname",
               repository[1]!,
+              ...(fields
+                ? [
+                    "--jq",
+                    `if type == "array" then map(${fields}) else null end`,
+                  ]
+                : []),
             ]),
           );
         const owner = githubLogin(pr.headRepositoryOwner);
@@ -1581,34 +1589,7 @@ async function gate(
           return value;
         };
         let created = "",
-          lastClosed = "",
           headRepo = "";
-        const history = async (
-          path: string,
-          size: number,
-          visit: (row: Record<string, unknown>) => void,
-        ) => {
-          const seen = new Set<number>();
-          for (let page = 1; page <= 10; page++) {
-            const rows = await read(
-              `${path}${path.includes("?") ? "&" : "?"}per_page=${size}&page=${page}`,
-            );
-            if (!Array.isArray(rows) || rows.length > size) invalid();
-            for (const row of rows) {
-              if (
-                !isRecord(row) ||
-                !integer(row.id) ||
-                row.id < 1 ||
-                seen.has(row.id)
-              )
-                invalid();
-              seen.add(row.id);
-              visit(row);
-            }
-            if (rows.length < size) return;
-          }
-          invalid();
-        };
         try {
           if (
             !REVIEWER.test(owner) ||
@@ -1616,54 +1597,73 @@ async function gate(
             !pr.baseRefName.trim()
           )
             invalid();
-          const numbers = new Set<number>();
-          await history(
-            `pulls?state=all&head=${encodeURIComponent(owner + ":" + pr.headRefName)}`,
-            10,
-            (row) => {
-              if (
-                (row.state !== "open" && row.state !== "closed") ||
-                !integer(row.number) ||
-                row.number < 1 ||
-                numbers.has(row.number) ||
-                !isRecord(row.head) ||
-                row.head.ref !== pr.headRefName ||
-                typeof row.head.sha !== "string" ||
-                !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.head.sha)
-              )
-                invalid();
-              numbers.add(row.number);
-              const closed =
-                row.state === "closed" ? timestamp(row.closed_at) : null;
-              if (closed !== row.closed_at) invalid();
-              if (row.number === input.pr) {
-                if (
-                  closed ||
-                  row.head.sha !== head ||
-                  !isRecord(row.head.repo) ||
-                  typeof row.head.repo.full_name !== "string" ||
-                  !row.head.repo.full_name.toLowerCase().startsWith(owner + "/")
-                )
-                  invalid();
-                headRepo = row.head.repo.full_name;
-                created = timestamp(row.created_at);
-              } else if (!closed)
-                refuse(
-                  "GITHUB_HEAD_SHARED",
-                  "Another pull request is open on this branch; a local PASS is required",
-                );
-              else if (closed > lastClosed) lastClosed = closed;
-            },
+          const pulls = await read(
+            `pulls?state=all&head=${encodeURIComponent(owner + ":" + pr.headRefName)}&per_page=2`,
+            'if has("closed_at") then {id,number,state,created_at,closed_at,head:{ref:.head.ref,sha:.head.sha,repo:{full_name:.head.repo.full_name}},base:{ref:.base.ref,repo:{full_name:.base.repo.full_name,default_branch:.base.repo.default_branch}}} else null end',
           );
-          if (!created) invalid();
-          await history(`issues/${input.pr}/events`, 100, (row) => {
-            if (typeof row.event !== "string" || !row.event.trim()) invalid();
-            if (/base_ref|base_change/.test(row.event))
+          if (!Array.isArray(pulls) || !pulls.length || pulls.length > 2)
+            invalid();
+          if (pulls.length > 1)
+            refuse(
+              "GITHUB_HEAD_SHARED",
+              "Another pull request used this branch. Run the check locally for a PASS.",
+            );
+          else {
+            const pull: unknown = pulls[0];
+            if (
+              !isRecord(pull) ||
+              !integer(pull.id) ||
+              pull.id < 1 ||
+              pull.number !== input.pr ||
+              pull.state !== "open" ||
+              pull.closed_at !== null ||
+              !isRecord(pull.head) ||
+              pull.head.ref !== pr.headRefName ||
+              pull.head.sha !== head ||
+              !isRecord(pull.head.repo) ||
+              typeof pull.head.repo.full_name !== "string" ||
+              !pull.head.repo.full_name.toLowerCase().startsWith(owner + "/") ||
+              !isRecord(pull.base) ||
+              pull.base.ref !== pr.baseRefName ||
+              !isRecord(pull.base.repo) ||
+              pull.base.repo.full_name !== fullName
+            )
+              invalid();
+            if (pull.base.ref !== pull.base.repo.default_branch)
               refuse(
                 "GITHUB_BASE_CHANGED",
-                "Retargeted pull requests require a local PASS",
+                "Only the default branch can accept GitHub receipts. A local PASS works for other bases.",
               );
-          });
+            headRepo = pull.head.repo.full_name;
+            created = timestamp(pull.created_at);
+            const seen = new Set<number>();
+            for (let page = 1; page <= 10; page++) {
+              const events = await read(
+                `issues/${input.pr}/events?per_page=100&page=${page}`,
+                "{id,event}",
+              );
+              if (!Array.isArray(events) || events.length > 100) invalid();
+              for (const row of events) {
+                if (
+                  !isRecord(row) ||
+                  !integer(row.id) ||
+                  row.id < 1 ||
+                  seen.has(row.id) ||
+                  typeof row.event !== "string" ||
+                  !row.event.trim()
+                )
+                  invalid();
+                seen.add(row.id);
+                if (/base_ref|base_change|stack/.test(row.event))
+                  refuse(
+                    "GITHUB_BASE_CHANGED",
+                    "A base or stack event requires a local PASS.",
+                  );
+              }
+              if (events.length < 100) break;
+              if (page === 10) invalid();
+            }
+          }
         } catch {
           active();
           if (timedOut) invalid();
@@ -1708,10 +1708,10 @@ async function gate(
               )
                 invalid();
               const at = timestamp(run.created_at);
-              if (at < created || at <= lastClosed)
+              if (at < created)
                 refuse(
                   "GITHUB_HEAD_SHARED",
-                  "Cannot establish exclusive use of this branch at run creation; a local PASS is required",
+                  "This run predates the pull request. A local PASS is required.",
                 );
               return {
                 id,
