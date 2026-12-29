@@ -312,16 +312,20 @@ test("settlement cancels and drains a process the handler did not await", async 
   expect(stopped).toBe(true);
 }, 5000);
 
-test("a block that asks for a tunnel gets the ordinary command limit", async () => {
+test("a block that asks for tunnel and tool server slots gets the ordinary command limit", async () => {
   const f = fixture(
-    "async ({services,input}) => { await services.process.run({kind:'resolved',path:'fake'}, [], {cwd:'/',env:{},tunnel:true,timeoutMs:100,maxOutputBytes:100}); return input; }",
+    "async ({services,input}) => { await services.process.run({kind:'resolved',path:'fake'}, [], {cwd:'/',env:{},tunnel:true,toolServer:true,timeoutMs:100,maxOutputBytes:100}); return input; }",
   );
   const asked: unknown[] = [];
   const port = {
     capability: "forge.process/v1",
     resolve: () => ({ kind: "resolved" as const, path: "fake" }),
-    run: (_: unknown, __: unknown, { tunnel }: { tunnel?: boolean }) => {
-      asked.push(tunnel);
+    run: (
+      _: unknown,
+      __: unknown,
+      { tunnel, toolServer }: { tunnel?: boolean; toolServer?: boolean },
+    ) => {
+      asked.push(tunnel, toolServer);
       return Promise.resolve({});
     },
   };
@@ -333,7 +337,7 @@ test("a block that asks for a tunnel gets the ordinary command limit", async () 
   expect(await f.runtime({ services }).invoke(f.request)).toMatchObject({
     ok: true,
   });
-  expect(asked).toEqual([false]);
+  expect(asked).toEqual([false, false]);
 }, 5000);
 
 test("revoking trust while an async handler waits prevents its next service write", async () => {

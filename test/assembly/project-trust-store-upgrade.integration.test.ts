@@ -80,10 +80,11 @@ function fixture(kind: (typeof kinds)[number]) {
       windowsHide: true,
     });
   git("init", "--quiet");
-  async function write(hook?: string) {
-    const args = project
-      ? ["issue", "create", "--title", "Upgrade", "--kind", "task"]
-      : ["owner", "policy", "--input", JSON.stringify({ unattended: [] })];
+  const writeArgs = project
+    ? ["issue", "create", "--title", "Upgrade", "--kind", "task"]
+    : ["owner", "policy", "--input", JSON.stringify({ unattended: [] })];
+  const write = (hook?: string) => run(writeArgs, hook);
+  async function run(args: string[], hook?: string) {
     const child = spawn(
       "node",
       [...(hook ? ["--import", preload(hook)] : []), bin, ...args],
@@ -110,6 +111,7 @@ function fixture(kind: (typeof kinds)[number]) {
     });
     const result = JSON.parse(stdout) as ResultEnvelope;
     return {
+      result: result.ok ? result.result : undefined,
       output: stdout + stderr,
       code: result.ok ? "OK" : result.error.code,
       upgrades: result.warnings.filter(({ code }) => code === "STORE_UPGRADED"),
@@ -125,13 +127,16 @@ function fixture(kind: (typeof kinds)[number]) {
     shown: project ? ".forge/state-backups/" : "",
     git,
     write,
+    run,
     async old() {
-      expect((await write()).code).toBe(this.success);
+      const created = await write();
+      expect(created.code).toBe(this.success);
       query(store, (db) => {
         db.run("DROP TABLE state_store_generation");
         db.run("DELETE FROM state_migrations WHERE id=?", [newest]);
       });
       expect(lastMigration(store)).toBe(previous);
+      return created.result;
     },
     extras: () =>
       existsSync(backups)
@@ -142,6 +147,16 @@ function fixture(kind: (typeof kinds)[number]) {
     [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
   };
 }
+
+test("issue orient reads a project before the store generation migration without upgrading it", async () => {
+  using f = fixture("project");
+  const { id } = (await f.old()) as { id: string };
+  const orient = await f.run(["issue", "orient", id]);
+  expect(orient.code).toBe("OK");
+  expect(orient.result).toMatchObject({ id });
+  expect(orient.result).not.toHaveProperty("inconsistent");
+  expect(lastMigration(f.store)).toBe(previous);
+}, 60_000);
 
 for (const kind of kinds) {
   test(`a write backs up the ${kind} store before upgrading it and says so once`, async () => {

@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { cap } from "./v3-capacity-boundary.fixture.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
@@ -795,33 +796,13 @@ test(
   async () => {
     const b = await open("v3");
     using _db = b.f.db;
-    for (let index = 1; index <= 16; index++)
-      expect(
-        (
-          await b.raw(
-            "claim",
-            {
-              subject: `issue:cap-${index}`,
-              holder: holderFor(),
-              requestId: `cap-${index}`,
-              ttlMs: leaseMs,
-            },
-            b.token,
-          )
-        ).status,
-      ).toBe(200);
+    const claim = (index: number) =>
+      b.claim(`issue:cap-${index}`, b.token, { requestId: `cap-${index}` });
+    for (let index = 1; index <= cap.leases; index++)
+      expect((await claim(index)).status).toBe(200);
     const frames = commitCount(b.f);
     const effects = b.f.observeEffects();
-    const refused = await b.raw(
-      "claim",
-      {
-        subject: "issue:cap-17",
-        holder: holderFor(),
-        requestId: "cap-17",
-        ttlMs: leaseMs,
-      },
-      b.token,
-    );
+    const refused = await claim(cap.leases + 1);
     expect([refused.status, codeOf(refused)]).toEqual([
       503,
       "STORAGE_LIMIT_EXCEEDED",
@@ -830,21 +811,14 @@ test(
     expect(commitCount(b.f)).toBe(frames);
     expect((await b.holder("issue:cap-1")).status).toBe(200);
     b.restart();
-    const again = await b.raw(
-      "claim",
-      {
-        subject: "issue:cap-17",
-        holder: holderFor(),
-        requestId: "cap-17",
-        ttlMs: leaseMs,
-      },
-      b.token,
-    );
+    const again = await claim(cap.leases + 1);
     expect([again.status, codeOf(again)]).toEqual([
       503,
       "STORAGE_LIMIT_EXCEEDED",
     ]);
+    expect(commitCount(b.f)).toBe(frames);
     expect((await b.release("issue:cap-1", 1)).status).toBe(200);
+    expect((await claim(cap.leases + 1)).status).toBe(200);
     expect((await b.holder("issue:cap-1")).body).toMatchObject({
       ok: true,
       value: { subject: "issue:cap-1", generation: 1 },

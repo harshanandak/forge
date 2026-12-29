@@ -504,6 +504,7 @@ export class InvocationServices {
                 ...options,
                 signal,
                 tunnel: false,
+                toolServer: false,
                 containment: this.#strict ? "strict" : "supervised",
                 timeoutMs: Math.min(
                   options.timeoutMs,

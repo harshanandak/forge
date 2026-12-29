@@ -75,8 +75,8 @@ into a digest before executing code.
   imitate a terminal.
 - `stability: stable` marks the public operation contract stable.
 
-A block may also declare `distribution`, an optional `forge.distribution/1`
-object saying what it wants to distribute: `manifest.publish` asks to publish
+A block may declare `distribution` using `forge.distribution/1` or
+`forge.distribution/2`. In version 1, `manifest.publish` asks to publish
 the block's manifest, and `state` names the state the block wants shared with
 its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
 and a `schema` file captured inside the block directory; `containsSecrets`
@@ -156,6 +156,38 @@ and [operation schema](https://github.com/harshanandak/forge/blob/main/schemas/o
 
 Unexpected handler errors keep their public code, message and retry posture; `BLOCK_EXECUTION_FAILED` adds `error.observed.cause`: the constructor `name`, limited to 200 UTF-8 bytes, plus optional `code` matching `^[A-Z0-9_]{1,40}$` and `syscall` matching `^[a-z_]{1,40}$`. It never carries the message or stack, which can hold paths and secrets.
 Free-text error messages are omitted because they may contain credentials or private paths. Frames outside the block are omitted.
+
+## Request sharing by stream
+
+This is a request and nothing is shared yet. Undeclared streams stay on the device.
+Version 2 has no `state` field, so blocks that use `block enroll` should stay on version 1 for now.
+Use `forge.distribution/2` to declare 1 to 16 streams. Each name is a single
+kebab-case segment local to the block. The manifest ID and local name together
+identify the stream, so two blocks can both declare `cooldown`.
+For example, a router can ask for its cooldown list to follow the user.
+
+```json
+{
+  "distribution": {
+    "schemaVersion": "forge.distribution/2",
+    "streams": {
+      "cooldown": {
+        "scope": "user",
+        "kind": "record",
+        "offline": "queue",
+        "schema": "schemas/cooldown.json",
+        "containsSecrets": false
+      }
+    }
+  }
+}
+```
+
+Each stream needs all five fields. Choose `user` or `project` scope. A `record`
+can request `refuse` or `queue` while offline. A `log` requires `queue`.
+The schema must be a relative path to a valid JSON Schema inside the block.
+Forge captures it in the block digest. Only `containsSecrets: false` is allowed.
+Readers must preserve unknown fields they find in stream data.
 
 ## Check, add, admit, use
 
