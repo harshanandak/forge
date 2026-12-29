@@ -497,8 +497,15 @@ for (const fault of ["missing", "broken", "unreadable"])
           return read(name);
         };
       }
+      let writes = 0;
+      const write = f.files.write.bind(f.files);
+      f.files.write = (...args) => {
+        writes++;
+        return write(...args);
+      };
       expect((await f.resolve()).token).toBe(f.initial.token);
-      expect(f.warnings).toHaveLength(1);
+      expect(writes).toBe(0);
+      expect(f.warnings).toHaveLength(fault === "missing" ? 0 : 1);
       expect(f.state.requests).toEqual([]);
     } finally {
       f.close();

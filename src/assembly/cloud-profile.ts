@@ -784,11 +784,11 @@ export function credentialStore(
   const side = "renewals.json",
     warn = options.renewal?.warn ?? console.warn;
   let warned = false;
-  function renewals(all: Entries, writing = false): States {
+  function renewals(all: Entries): States {
     const valid: States = {};
     try {
       const text = files.read(side);
-      if (writing && text === undefined) return valid;
+      if (text === undefined) return valid;
       if (!text || Buffer.byteLength(text) > 65536) throw integrity();
       const file = JSON.parse(text) as { schema: number; entries: States };
       if (file.schema !== 1 || !record(file.entries)) throw integrity();
@@ -818,7 +818,7 @@ export function credentialStore(
   }
   function writeRenewal(all: Entries, name: string, r?: Renewal) {
     if (!r && files.read(side) === undefined) return;
-    const entries = renewals(all, true);
+    const entries = renewals(all);
     if (r) entries[name] = { ...r, id: all[name]!.id };
     else delete entries[name];
     const text = JSON.stringify({ schema: 1, entries });
