@@ -50,10 +50,13 @@ export function preflightSteps(
     );
   } else {
     const scans = sourceScans();
-    steps.push({
-      name: "source scans",
-      args: ["test", "--timeout", "30000", ...scans],
-    });
+    steps.push(
+      { name: "build", args: ["run", "build"] },
+      {
+        name: "source scans",
+        args: ["test", "--timeout", "30000", ...scans],
+      },
+    );
     if (values.affected)
       steps.push({
         name: "affected tests",

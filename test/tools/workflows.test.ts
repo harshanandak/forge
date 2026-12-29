@@ -19,8 +19,8 @@ const old = "b".repeat(40);
 
 test("preflight runs every quick check and failures take precedence", () => {
   for (const statuses of [
-    [2, 1, 0, 2],
-    [1, 2, 0, 0],
+    [2, 1, 0, 0, 2],
+    [1, 2, 0, 0, 0],
   ]) {
     const ran: string[] = [];
     const lines: string[] = [];
@@ -30,7 +30,13 @@ test("preflight runs every quick check and failures take precedence", () => {
       (line) => lines.push(line),
     );
     expect(code).toBe(1);
-    expect(ran).toEqual(["typecheck", "lint", "format", "source scans"]);
+    expect(ran).toEqual([
+      "typecheck",
+      "lint",
+      "format",
+      "build",
+      "source scans",
+    ]);
     const failed = ran[statuses.indexOf(1)];
     expect(lines).toContain(`preflight FAIL: ${failed}; do not push`);
     expect(lines).not.toContain("preflight PASS");
