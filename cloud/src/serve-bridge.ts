@@ -1567,7 +1567,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           expiresAt: token.expiresAt,
           now,
           readOnly,
-          approvalConfig: {},
+          approvalConfig: { FORGE_HOME_REOPEN: env.FORGE_HOME_REOPEN },
           evidence: {
             ...composeGithub(options.env ?? {}, undefined, call.project),
             signal: new AbortController().signal,
