@@ -14,6 +14,17 @@ Not npm dependencies, so not entries here: Bun itself is pinned by `packageManag
 
 Each one gets an entry here and an adapter in the same pull request.
 
+### htmlparser2
+
+- **Saves:** a streaming HTML tokenizer, entity decoder and tag stack. Node 24 has no built-in streaming HTML parser.
+- **Maintenance:** Felix Böhm and contributors maintain the htmlparser2 ecosystem.
+- **Transitive packages:** domelementtype, domhandler, domutils, dom-serializer and entities (4 and 6).
+- **Fit:** JavaScript ESM for Node 24/26 and Bun. Parser callbacks can abort before building a DOM.
+- **Licence:** MIT.
+- **Trust:** 10.0.0 pinned with integrity in the lockfile, 488,506 bytes unpacked. No scripts or network access needed for parsing.
+- **Swap proof:** the HTML text contract checks plain text, omissions and bounded parsing independently of parser events.
+- **Adapter:** `src/adapters/html-text/` (`HtmlTextPort`).
+
 ### yaml
 
 - **Saves:** a YAML 1.2 parser and serializer for `.forge/config.yaml` (settled decision 5): strict parsing with duplicate-key, alias and custom-tag refusal, line-numbered errors, and output that reads back to the same value. A correct YAML 1.2 implementation is a large, subtle piece of code we would otherwise write and keep up.

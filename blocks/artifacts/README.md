@@ -12,6 +12,8 @@ npx forge artifact get <id> copy.png
 npx forge artifact delete <id>
 ```
 
+Use `forge artifact view <id>` at an attended terminal to read local UTF-8 HTML up to 256 KiB. The simplified view skips hidden and inline-styled elements, ignores stylesheets and never follows links. It stops at 8,192 parser events or 64 nested elements.
+
 - One file can be up to 16 MiB (16,777,216 bytes). A larger one is refused and nothing is stored. Text that looks like it holds a secret, or cannot be checked, is refused too. The result says when text holds an email address or phone number, and when a file is not text and was not checked.
 - `--classification` accepts `public`, `team` or `internal` (the default). It is a label only. The same content is kept once per project: another put returns the first artifact with its first name and label.
 - `list` shows unusual characters in names as `\u{...}`. A stopped `put` or `fetch` is never listed. A later `put` or `fetch` clears a stopped `put` once its time limit has passed. If a `fetch` is killed or runs out of time at the very end, an unlisted copy can stay on disk. On Windows, when a `put` is killed at the last moment, its bytes can stay on disk for an hour or more, until a later `put` clears them.

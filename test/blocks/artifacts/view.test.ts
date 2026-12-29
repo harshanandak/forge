@@ -1,0 +1,287 @@
+import { runCli } from "../../../src/surface/cli.ts";
+import { dispatch } from "../../../src/surface/dispatch.ts";
+import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
+import type { SchemaObject } from "../../../src/contract/schema.ts";
+import { expect, spyOn, test, setDefaultTimeout } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { htmlText } from "../../../src/adapters/html-text/index.ts";
+import * as folder from "../../../src/assembly/artifact-folder.ts";
+import { createArtifactStoreService } from "../../../src/assembly/artifact-store-service.ts";
+import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
+import { isAgentCallable } from "../../../src/contract/mcp.ts";
+import type { ServiceScope } from "../../../src/core/runtime/index.ts";
+import { refuse } from "../../../src/core/trust/index.ts";
+import type { OperationDeclaration } from "../../../src/generated/types.ts";
+import {
+  BlobError,
+  checkedBody,
+  type ArtifactStore,
+} from "../../../src/ports/artifact-store.ts";
+import type { HtmlTextPort } from "../../../src/ports/html-text.ts";
+
+setDefaultTimeout(5000);
+const file = (name: string) =>
+  readFileSync(
+    new URL("../../../blocks/artifacts/" + name, import.meta.url),
+    "utf8",
+  );
+const manifest = JSON.parse(file("forge.block.json")) as {
+  id: string;
+  operations: { "artifact.view": OperationDeclaration };
+};
+const declaration: OperationDeclaration = manifest.operations["artifact.view"];
+const moduleRecord = {
+  exports: {} as Record<string, (call: unknown) => Promise<string>>,
+};
+runInNewContext(file("index.cjs"), { module: moduleRecord, fail: refuse });
+const view = moduleRecord.exports["artifact.view"]!;
+const id = "art-0123456789ab";
+const key = "internal";
+const unexpected = (): never => {
+  throw Error("unexpected I/O");
+};
+
+function fixture(
+  source: string | Buffer,
+  scope: Partial<ServiceScope> = {},
+  project = "one",
+) {
+  const bytes = Buffer.from(source);
+  const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  let reads = 0;
+  const store: ArtifactStore = {
+    async get(name, options) {
+      await Promise.resolve();
+      if (name !== key) throw new BlobError("BLOB_MISSING");
+      if (bytes.length > options.maxBytes)
+        throw new BlobError("BLOB_TOO_LARGE");
+      reads++;
+      return checkedBody(bytes, options);
+    },
+    put: unexpected,
+    delete: unexpected,
+    stat: unexpected,
+    batchStat: unexpected,
+  };
+  const opened = spyOn(folder, "privateArtifactStore").mockReturnValue(store);
+  const service = createArtifactStoreService(
+    {
+      attended: true,
+      op: "artifact.view",
+      effects: ["artifact-store:read"],
+      signal: new AbortController().signal,
+      deadline: Date.now() + 10000,
+      processContainment: "supervised",
+      ...scope,
+    },
+    {
+      deviceRoot: "unused",
+      namespace: "local",
+      project,
+      state: { acquire: unexpected },
+      openFiles: unexpected,
+      connect: unexpected,
+    },
+  );
+  const run = async (changes: Record<string, unknown> = {}) => {
+    const value = {
+      id,
+      key,
+      digest,
+      size: bytes.length,
+      state: "verified",
+      mediaType: "text/html",
+      ...changes,
+    };
+    const state = {
+      get: (row: string) =>
+        project === "one" && row === "artifact:" + id ? { value } : undefined,
+    };
+    try {
+      return await view({ input: { id }, services: { state, store: service } });
+    } finally {
+      opened.mockRestore();
+    }
+  };
+  return { run, reads: () => reads };
+}
+
+test("HTML fragments preserve text around inline elements", () => {
+  expect(htmlText("Hello <b>there</b> friend")).toEqual({
+    text: "Hello there friend",
+    omitted: 0,
+  });
+});
+
+test("the block needs explicit installation and the operation needs a foreground human outside MCP", () => {
+  expect(firstPartyBlocks[manifest.id]).toBeUndefined();
+  expect(declaration.callers).toEqual(["human"]);
+  expect(declaration.foregroundOnly).toBe(true);
+  expect(isAgentCallable(declaration)).toBe(false);
+  const schema = JSON.parse(file(declaration.input)) as {
+    additionalProperties: boolean;
+    properties: { id: { pattern: string } };
+  };
+  expect(schema.additionalProperties).toBe(false);
+  const pattern = new RegExp(schema.properties.id.pattern);
+  expect(pattern.test(id)).toBe(true);
+  for (const bad of [
+    key,
+    "./" + id,
+    "https://example.invalid/" + id,
+    "one:" + id,
+  ])
+    expect(pattern.test(bad)).toBe(false);
+});
+
+test("agent, background, denied, wrong type and cross-project requests read zero bytes", async () => {
+  for (const [scope, project, changes, code] of [
+    [{ attended: false }, "one", {}, "GRANT_REQUIRED"],
+    [{ op: "artifact.get" }, "one", {}, "GRANT_REQUIRED"],
+    [{ effects: [] }, "one", {}, "EFFECT_UNDECLARED"],
+    [{}, "two", {}, "NOT_FOUND"],
+    [{}, "one", { mediaType: "text/plain" }, "INPUT_INVALID"],
+    [{}, "one", { state: "pending" }, "NOT_FOUND"],
+  ] as const) {
+    const f = fixture("<p>private</p>", scope, project);
+    await expect(f.run(changes)).rejects.toMatchObject({ error: { code } });
+    expect(f.reads()).toBe(0);
+  }
+});
+
+const example =
+  '<h2>Title</h2><p>Hello <em>world</em> <a href="https://example.invalid/">here</a></p><ul><li>item</li></ul><pre><code>a  b</code></pre>';
+const expected = {
+  text: "Title\nHello world here\n- item\na  b",
+  omitted: 0,
+};
+const fake: HtmlTextPort = (html) => {
+  if (html === example) return expected;
+  throw new RangeError();
+};
+for (const parse of [htmlText, fake]) {
+  test("the text port preserves readable structure and rejects excess depth", () => {
+    expect(parse(example)).toEqual(expected);
+    expect(() => parse("<div>".repeat(65))).toThrow(RangeError);
+  });
+}
+
+test("div reports preserve direct and nested text with inline spans and links", () => {
+  expect(
+    htmlText(
+      '<div>Report</div><div>See <span>this <a href="/private">link</a></span><div>Details</div>End</div>',
+    ),
+  ).toEqual({
+    text: "Report\nSee this link\nDetails\nEnd",
+    omitted: 0,
+  });
+});
+
+test("container boundaries discard indentation between blocks and preserve preformatted text", () => {
+  expect(
+    htmlText(
+      "<html>Top<body> body<main>One</main> \n  <article>Two<section>Three</section></article>\n <pre>  a  b\n  \n c  </pre></body></html>",
+    ).text,
+  ).toBe("Top body\nOne\nTwo\nThree\n  a  b\n  \n c  ");
+});
+
+test("only the roots of discarded subtrees count as omitted", () => {
+  expect(
+    htmlText(
+      "<body>Visible<script>x</script><style>x</style><div hidden><div><span>x</span></div></div><table><tr><td>x</td></tr></table></body>",
+    ),
+  ).toEqual({
+    text: "Visible",
+    omitted: 4,
+  });
+});
+
+test("view removes hidden and active content, counts discarded elements, escapes terminal controls and performs no external I/O", async () => {
+  const f = fixture(
+    '<p>safe&#27;[31m\u009b\u202e</p><!--gone--><script>gone</script><style>gone</style><form><p>gone</p></form><p hidden>gone</p><p aria-hidden="true">gone</p><p style="display:none">gone</p><img src="https://example.invalid">',
+  );
+  const network = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(unexpected, { preconnect: unexpected }),
+  );
+  try {
+    expect(await f.run({ personalData: true })).toBe(
+      "Simplified HTML view\nNotice: this artifact contains personal data.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7",
+    );
+    expect(f.reads()).toBe(1);
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    network.mockRestore();
+  }
+});
+
+test("every failed view rejects without returning the safe prefix", async () => {
+  const prefix = "<p>safe</p>";
+  const cases: [string | Buffer, Record<string, unknown>, string][] = [
+    [prefix, { digest: "sha256:" + "0".repeat(64) }, "VERIFY_FAILED"],
+    [
+      Buffer.concat([Buffer.from(prefix), Buffer.from([255])]),
+      {},
+      "INPUT_INVALID",
+    ],
+    [prefix + " ".repeat(262144), { size: 1 }, "LIMIT_EXCEEDED"],
+    [prefix + "<div>".repeat(65), {}, "LIMIT_EXCEEDED"],
+    [prefix + "<br>".repeat(8193), {}, "LIMIT_EXCEEDED"],
+    [
+      prefix + "<!-- token " + ["gh", "p_", "a1B2".repeat(9)].join("") + " -->",
+      {},
+      "SECRET_FOUND",
+    ],
+  ];
+  for (const [source, changes, code] of cases)
+    await expect(fixture(source).run(changes)).rejects.toMatchObject({
+      error: { code },
+    });
+  const controller = new AbortController();
+  const pending = fixture(prefix, { signal: controller.signal }).run();
+  await Promise.resolve();
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({
+    error: { code: "SERVICE_EXPIRED" },
+  });
+});
+
+test("hostile 256 KiB input stops at the node budget", async () => {
+  const f = fixture("<br>".repeat(65536));
+  await expect(f.run()).rejects.toMatchObject({
+    error: { code: "LIMIT_EXCEEDED" },
+  });
+}, 10000);
+
+test("CLI prints the complete foreground result while agents and background calls never reach storage", async () => {
+  const op = "artifact.view";
+  const entry = {
+    ...candidate(op, declaration),
+    inputSchema: JSON.parse(file(declaration.input)) as SchemaObject,
+    outputSchema: JSON.parse(file(declaration.output)) as SchemaObject,
+  };
+  const args = ["artifact", "view", id];
+  const human = { caller: "human" } as const;
+  expect((await runCli(fakeCatalog([]), args, human)).exitCode).not.toBe(0);
+  const f = fixture("<p>hello</p>");
+  const catalog = {
+    list: () => [entry],
+    invoke: async () => ({
+      ok: true as const,
+      status: "OK" as const,
+      op,
+      warnings: [],
+      result: await f.run(),
+    }),
+  };
+  expect((await runCli(catalog, args, { caller: "agent" })).exitCode).not.toBe(
+    0,
+  );
+  expect((await dispatch(catalog, op, { id }, human)).ok).toBe(false);
+  expect(f.reads()).toBe(0);
+  expect((await runCli(catalog, args, human)).stdout).toBe(
+    "Simplified HTML view\nhello\nElements left out: 0\n",
+  );
+  expect(f.reads()).toBe(1);
+});

@@ -79,6 +79,7 @@ type CleanupWarning = { readonly code: string; readonly message: string };
 type ServiceCleanup = () => Promise<CleanupWarning | undefined>;
 
 export interface ServiceScope {
+  readonly attended?: boolean;
   readonly onCleanup?: (cleanup: ServiceCleanup) => () => void;
   readonly authorizeFinalizer?: (state: FinalizerState, key: string) => void;
   readonly op: string;
@@ -600,6 +601,8 @@ export class Runtime {
               authorizeFinalizer: (state: FinalizerState, key: string) =>
                 scope.authorizeFinalizer(state, key),
               op: request.op,
+              ...(declaration.foregroundOnly &&
+                request.caller === "human" && { attended: true }),
               effects: Object.freeze(checking ? [] : [...declaration.effects]),
               checking,
               signal: scope.controller.signal,
