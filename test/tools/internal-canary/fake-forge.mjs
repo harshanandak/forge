@@ -21,7 +21,8 @@ const write = (path, value) => {
   fs.renameSync(`${path}.new`, path);
 };
 const rows = (root) => join(root, "rows.json");
-const offers = join(desk, "offers.json");
+const offers = join(desk, "offers");
+const offerPath = (id) => join(offers, id);
 const digestOf = (bytes) => `sha256:${hash("sha256", bytes)}`;
 const reply = (ok, body) => {
   process.stdout.write(JSON.stringify({ ok, ...body }));
@@ -128,15 +129,14 @@ const operations = {
     return keep(path, fs.readFileSync(path));
   },
   "artifact.offer": ({ id, to }) => {
-    const { digest } = find(device, id);
-    write(offers, [...read(offers), { id, digest }]);
+    find(device, id);
+    fs.mkdirSync(offers, { recursive: true });
+    fs.writeFileSync(offerPath(id), "");
     return { devices: to };
   },
   "artifact.withdraw": ({ id }) => {
-    write(
-      offers,
-      read(offers).filter((each) => each.id !== id),
-    );
+    find(device, id);
+    fs.rmSync(offerPath(id), { force: true });
     return { withdrawn: true };
   },
   "artifact.delete": ({ id }) => {
@@ -160,7 +160,7 @@ const operations = {
     if (Number(read(polls)) > 3 && fault !== "still-allowed")
       refuse("AUTH_FORBIDDEN");
     const held = read(rows(desk)).find((row) => row.digest === digest);
-    const offered = read(offers).some((each) => each.digest === digest);
+    const offered = held && fs.existsSync(offerPath(held.id));
     const open =
       (fault === "never-offered" && held?.name.includes("never")) ||
       (fault === "withdrawn" && held?.name.includes("withdrawn"));
