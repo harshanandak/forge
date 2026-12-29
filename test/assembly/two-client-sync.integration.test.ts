@@ -411,17 +411,19 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     expect(readdirSync(join(a.cwd, ".forge"))).not.toContain("state.sqlite");
     a.env.FORGE_DEVICE_ROOT = connectedRoot;
-    async function exchange(writer: typeof a, reader: typeof b, title: string) {
-      const created = await writer.issue("create", { title, kind: "task" });
-      const id = String(created["id"]);
+    const id = String(
+      (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
+    );
+    const other = String(
+      (await b.issue("create", { title: "Indigo", kind: "task" }))["id"],
+    );
+    async function received(reader: typeof a, id: string, title: string) {
       expect((await reader.issue("list"))["items"]).toContainEqual(
         expect.objectContaining({ id, title }),
       );
       expect(await reader.issue("show", { id })).toMatchObject({ id, title });
-      return id;
     }
-    const id = await exchange(a, b, "Amber");
-    const other = await exchange(b, a, "Indigo");
+    await Promise.all([received(b, id, "Amber"), received(a, other, "Indigo")]);
     const body = "Shared observation";
     await b.issue("comment", { id, body });
     const comments = async () =>
@@ -469,10 +471,14 @@ test("two isolated CLI clients share issues and project memory through a restart
       "--input",
       JSON.stringify({ level: "device", text: local }),
     ]);
-    expect(await search(a, "device", local)).toMatchObject([
+    const [ownDevice, otherDevice] = await Promise.all([
+      search(a, "device", local),
+      search(b, "device", local),
+    ]);
+    expect(ownDevice).toMatchObject([
       { snippet: { kind: "untrusted", text: local } },
     ]);
-    expect(await search(b, "device", local)).toEqual([]);
+    expect(otherDevice).toEqual([]);
     expect(await search(b, "project", local)).toEqual([]);
     await stop();
     const offline = await b.run(["issue", "create", "--title", "Offline"]);
@@ -490,8 +496,11 @@ test("two isolated CLI clients share issues and project memory through a restart
         [away, "Sapphire"],
       ].sort(),
     );
-    await comments();
-    expect(await search(b, "project", shared)).toMatchObject([
+    const [, restored] = await Promise.all([
+      comments(),
+      search(b, "project", shared),
+    ]);
+    expect(restored).toMatchObject([
       { text: { kind: "untrusted", text: shared } },
     ]);
     if (process.platform === "linux") {

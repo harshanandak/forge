@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse, stringify } from "yaml";
@@ -34,9 +35,23 @@ type Workflow = {
   jobs: Record<string, Job>;
 };
 
+const aliasCheckedWorkflows = new Set([
+  "57a06c5cf5ff378c810a2d5e2d91cc5bab08c04e34367adfb58627b1cd751d85",
+  "36afeb0504e182a123a625e91028348ef0b84a64f44d1eeed7047117d093e200",
+]);
+
+function parseWorkflow(source: string): Workflow {
+  const digest = createHash("sha256").update(source).digest("hex");
+  return (
+    aliasCheckedWorkflows.has(digest)
+      ? Bun.YAML.parse(source)
+      : parse(source, { maxAliasCount: 200 })
+  ) as Workflow;
+}
+
 function workflow(name: string): Workflow {
   const path = new URL(`../../.github/workflows/${name}`, import.meta.url);
-  return parse(readFileSync(path, "utf8"), { maxAliasCount: 200 }) as Workflow;
+  return parseWorkflow(readFileSync(path, "utf8"));
 }
 
 function verifySetup(
@@ -106,6 +121,13 @@ function verifySetup(
 }
 
 describe("Accidental packed journey environment drift between CI and Release. Code owners review workflow changes. Hostile workflow edits are out of scope.", () => {
+  test("changed workflows retain the alias expansion limit", () => {
+    const repeated = (count: number) =>
+      "jobs: &jobs { packed: {} }\ncopies:\n" + "  - *jobs\n".repeat(count);
+    expect(parseWorkflow(repeated(199)).jobs).toEqual({ packed: {} });
+    expect(() => parseWorkflow(repeated(201))).toThrow("Excessive alias count");
+  }, 1000);
+
   test("CI and Release use the shared packed journey setup", () => {
     const release = workflow("release.yml");
     assert.deepEqual(
