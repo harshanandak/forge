@@ -1,3 +1,4 @@
+import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -120,17 +121,25 @@ function toolsStatus(server: ReturnType<typeof readMeshTools>) {
 }
 const changeTools: Run = async (args, { request, paths, warnings }) => {
   const { deviceRoot } = paths;
-  if (request.op === "mesh.tools-off")
-    return withMeshLock(deviceRoot, () => {
-      const current = disableMeshTools(deviceRoot);
-      if (current !== "removed") return toolsStatus(current);
-      warnings.push({
-        code: "TOOLS_REMOVED",
-        message:
-          "Unreadable settings removed. Add the server again with forge mesh tools add.",
+  if (request.op === "mesh.tools-off") {
+    try {
+      return await withMeshLock(deviceRoot, () => {
+        const current = disableMeshTools(deviceRoot);
+        if (current !== "removed") return toolsStatus(current);
+        warnings.push({
+          code: "TOOLS_REMOVED",
+          message: "Settings removed. Run forge mesh tools add again.",
+        });
+        return { enabled: false };
       });
-      return { enabled: false };
-    });
+    } catch (error) {
+      const cause = redactDiagnosticPaths(String(error));
+      refuse(
+        "UNAVAILABLE",
+        `Tool access may still be on. Fix the problem and retry forge mesh tools off. ${cause}`,
+      );
+    }
+  }
   const before = readMeshTools(deviceRoot, true);
   const add = request.op === "mesh.tools-add";
   if (add && before && args.replace !== true)

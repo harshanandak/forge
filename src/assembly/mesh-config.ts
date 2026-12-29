@@ -275,21 +275,14 @@ export function readMeshTools(root: string, strict = false): Tools | undefined {
 export function disableMeshTools(
   deviceRoot: string,
 ): Tools | "removed" | undefined {
-  try {
-    const current = readMeshTools(deviceRoot);
-    if (current?.enabled) return writeMeshTools(deviceRoot, current, false);
-    if (current) return current;
-    const path = join(deviceRoot, toolsFile);
-    if (!pathInfo(path)) return;
-    checkDeviceDirectory(deviceRoot);
-    removeDurable(path);
-    return "removed";
-  } catch {
-    refuse(
-      "UNAVAILABLE",
-      "Tool access may still be on. Close programs using mesh-tools.json, check permissions and retry forge mesh tools off.",
-    );
-  }
+  const current = readMeshTools(deviceRoot);
+  if (current?.enabled) return writeMeshTools(deviceRoot, current, false);
+  if (current) return current;
+  const path = join(deviceRoot, toolsFile);
+  if (!pathInfo(path)) return;
+  checkDeviceDirectory(deviceRoot);
+  removeDurable(path);
+  return "removed";
 }
 export function writeMeshTools(
   deviceRoot: string,

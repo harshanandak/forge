@@ -12,12 +12,10 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 
 ## Choose a local tool server
 
-On the device where you installed a stdio MCP server, run
-`forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`.
-Use an absolute path to an ordinary file. Repeat `--arg` for each literal
-argument, in order. Use `--arg=--json` for an option Forge would otherwise
-read as its own. Keep secrets out of arguments. Built-in guard rules know
-only desktop-commander tools.
+Run `forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`
+on the server device. Use an absolute path to an ordinary stdio MCP program.
+Repeat `--arg` in order, using `--arg=--json` for flags. Keep secrets out of
+arguments. Built-in guard rules know only desktop-commander tools.
 
 Each device saves one server. Adding or replacing it with `--replace` leaves
 tools off. Add and `forge mesh tools on` require personal confirmation in a

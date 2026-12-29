@@ -250,6 +250,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   UNTRUSTED_BUNDLE: ["never"],
   VALUE_EXPANDS: ["never"],
   VERIFY_FAILED: ["never"],
+  TOOLS_REMOVED: ["never"],
   WARNINGS_OMITTED: ["never"],
   WORK_FILE_MAP_TRUNCATED: ["never"],
   WORK_FILE_OVERLAP: ["never"],

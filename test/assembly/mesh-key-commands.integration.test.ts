@@ -1,3 +1,4 @@
+import { lockDirectory } from "../../src/adapters/fs/clone-files.ts";
 import {
   afterEach,
   beforeEach,
@@ -192,6 +193,26 @@ test("invalid server names point to the nested command", async () => {
   ).toMatchObject({
     error: { message: "Invalid arguments. See forge mesh tools add --help." },
   });
+});
+test("off warns when a live lock holder prevents disabling saved tools", async () => {
+  await key(desk, "desk", "hub");
+  writeMeshTools(desk.root, { name: "desk", program: node, args: [] }, true);
+  const file = join(desk.root, "mesh-tools.json");
+  const before = readFileSync(file);
+  const held = lockDirectory(join(desk.root, "mesh", "lock"));
+  try {
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      ok: false,
+      error: {
+        message: expect.stringMatching(
+          /access may still be on.*retry forge mesh tools off.*lock is held/i,
+        ) as string,
+      },
+    });
+    expect(readFileSync(file)).toEqual(before);
+  } finally {
+    held.release();
+  }
 });
 test("off distinguishes missing, damaged and irremovable settings", async () => {
   const file = join(desk.root, "mesh-tools.json");

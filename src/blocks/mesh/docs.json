@@ -52,7 +52,7 @@
     },
     "mesh.tools-off": {
       "title": "Disable local tools",
-      "summary": "Turn off local tools without a prompt.",
+      "summary": "Turn off local tools without a prompt. Unreadable settings are removed.",
       "examples": [{ "input": {} }]
     },
     "mesh.tools-on": {

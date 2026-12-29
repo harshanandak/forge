@@ -217,7 +217,7 @@ for (const kind of ["hard link", "folder"])
       expect(readMeshTools(root)).toBeUndefined();
       expect(() => readMeshTools(root, true)).toThrow(/mesh-tools.json/);
       if (kind === "folder") {
-        expect(() => disableMeshTools(root)).toThrow(/access may still be on/);
+        expect(() => disableMeshTools(root)).toThrow();
         expect(existsSync(file)).toBe(true);
       } else {
         expect(disableMeshTools(root)).toBe("removed");
