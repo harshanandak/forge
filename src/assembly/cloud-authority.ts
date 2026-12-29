@@ -231,15 +231,13 @@ function unserved(declared: string, input: unknown): ForgeFailure | undefined {
       "INPUT_INVALID",
       `${declared} was not given its input to check before a cloud request.`,
     );
-  const { reopen, reason, receipt } = (input ?? {}) as Record<string, unknown>;
-  const claim =
-    declared === "issue.claim" &&
-    (reopen !== undefined || reason !== undefined);
+  const { reason, receipt } = (input ?? {}) as Record<string, unknown>;
+  const claim = declared === "issue.claim" && reason !== undefined;
   const close = declared === "issue.close" && receipt !== undefined;
   return claim || close
     ? fail(
         "INPUT_INVALID",
-        `${declared} with ${close ? "a receipt" : "reopen or reason"} is not supported in cloud yet.`,
+        `${declared} with ${close ? "a receipt" : "reason"} is not supported in cloud yet.`,
       )
     : undefined;
 }

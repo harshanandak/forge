@@ -5,6 +5,7 @@ import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json"
 import {
   checkedCloudRefusalReason,
   laneRefusalMessages,
+  REOPEN_DISABLED,
 } from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -142,6 +143,7 @@ import {
   type Links,
   shownLinks,
   closeEffect,
+  reopenEffect,
   commentEffect,
   commentGeneration,
   linkEffect,
@@ -638,7 +640,14 @@ const commands: Readonly<Record<string, Command>> = {
     },
     replay(state) {
       const { id } = state.call.input as { id: string };
-      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
+      const number = id.replace(/^.*-/, "");
+      updateLease(state, `work-${number}`, true);
+      const current = state.image.load("record", "r" + number);
+      if (isObject(current) && current.status === "open")
+        throw store.fail(
+          "REVISION_CONFLICT",
+          "Issue was reopened after this close",
+        );
     },
   },
 
@@ -679,7 +688,9 @@ const commands: Readonly<Record<string, Command>> = {
       const { image, call, principal, prefix, now, expiresAt } = state;
       store.countWork(image, "decisions.typed");
       const { requestId, input, context } = call;
-      const checked = validateClaimInput(input);
+      const { reopen, ...plain } = isObject(input) ? input : {};
+      const checked = validateClaimInput(reopen === undefined ? input : plain);
+      const step = store.reopenStepId(state.outcomeId);
       if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       storedId(given, prefix, () => true);
@@ -715,7 +726,15 @@ const commands: Readonly<Record<string, Command>> = {
         now,
         expiresAt,
         witnessed,
-        store.claimEffect,
+        reopen !== undefined
+          ? (source, claim, time, until) =>
+              store.claimEffect(
+                source,
+                { ...claim, reopenStep: step },
+                time,
+                until,
+              )
+          : store.claimEffect,
       );
       if ("refusal" in decided)
         throw decided.recorded
@@ -736,6 +755,14 @@ const commands: Readonly<Record<string, Command>> = {
     },
     replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, generation } = result as LeaseGrant;
+      if (isObject(call.input) && "reopen" in call.input) {
+        const current = image.load("record", "r" + id.replace(/^.*-/, ""));
+        if (!isObject(current) || current.status !== "open")
+          throw store.fail(
+            "REVISION_CONFLICT",
+            "The reopened issue has changed",
+          );
+      }
       const subject = `issue:work-${id.replace(/^.*-/, "")}`;
       const lease = image.load("lease", subject) as store.Frame["lease"];
       const decision = decideLease(lease, {
@@ -1138,6 +1165,81 @@ function filledHeldLease(
       });
 }
 
+function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
+  const { db, image, call, principal, now, expiresAt, prefix, outcomeId } =
+    state;
+  const input = call.input;
+  if (!isObject(input) || typeof input.reopen !== "string")
+    throw store.fail("INPUT_INVALID", CLAIM_INVALID);
+  const { reopen, ...plain } = input;
+  const checked = validateClaimInput(plain);
+  const reason = reopen.trim();
+  if (!checked.ok || !reason || [...reason].length > 65536)
+    throw store.fail("INPUT_INVALID", CLAIM_INVALID);
+  const { id: given } = checked.value;
+  const id = storedId(given, prefix, minted(image)),
+    key = "r" + id.slice(5);
+  const holder = holderOf(call.context);
+  const current = image.load("record", key);
+  const slot = image.entries.record.get(key);
+  if (!isObject(current) || !slot?.revision) throw gone(given);
+  const step = store.reopenStepId(outcomeId);
+  const prior = store.readV3Value(db, image, "outcome", step);
+  if (prior) {
+    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+    if (current.status !== "open")
+      throw store.fail("REVISION_CONFLICT", "The reopened issue has changed");
+  } else {
+    if (image.entries.witness.has(outcomeId))
+      throw store.fail("LEASE_STALE", "The claim receipt expired");
+    if (current.status !== "closed" || !slot.updatedAt)
+      throw store.fail("INPUT_CONFLICT", "Only closed issues can be reopened");
+    const event = {
+      key,
+      prefix,
+      expectRevision: slot.revision,
+      closedAt: slot.updatedAt,
+      reason,
+      actor: holder.actor,
+    };
+    const { events, changes, result } = reopenEffect(
+      event,
+      current,
+      now,
+      image.load,
+      image.closes,
+    );
+    const view = {
+      ...image,
+      load: (collection: Parameters<store.V3Image["load"]>[0], name: string) =>
+        collection === "record" && name === key
+          ? changes[0]!.value.value
+          : image.load(collection, name),
+    };
+    commands["issue.claim"]!.write({ ...state, image: view });
+    const outcome = {
+      id: step,
+      fingerprint,
+      scope: { family: "command", ...receiptScope(principal) },
+      status: "ok",
+      result,
+      retryUntil: expiresAt,
+    };
+    store.append(
+      db,
+      seal,
+      image,
+      [{ operation: "issue.reopen", time: now, events, changes, outcome }],
+      (tx, live, incarnation) => {
+        if (call.snapshotRev !== undefined)
+          assertSnapshotRev(tx, live, incarnation, call.snapshotRev);
+        stampFormat(tx, 4);
+      },
+    );
+    store.publishV3(image);
+  }
+}
+
 export function commandV3(
   db: SqlDatabase,
   seal: Seal,
@@ -1262,6 +1364,13 @@ export function commandV3(
     requestId,
     receiptPayload(call, host),
   );
+  const reopening =
+    op === "issue.claim" && isObject(input) && "reopen" in input;
+  if (reopening && host.approvalConfig?.FORGE_HOME_REOPEN !== "1")
+    throw new ForgeFailure(
+      { code: "INPUT_INVALID", message: REOPEN_DISABLED, retry: "never" },
+      "claim.reopen_disabled",
+    );
   const state = { ...host, db, image, call, outcomeId: id };
   const prior = store.readV3Value(db, image, "outcome", id);
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
@@ -1280,6 +1389,7 @@ export function commandV3(
   if (requestId === "resume" || requestId === "promotion")
     throw store.fail("INPUT_INVALID", "requestId is reserved");
   if (call.replayOnly) expiredReplay(false, intent);
+  if (reopening) reopenForClaim(state, seal, fingerprint);
   if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
