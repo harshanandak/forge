@@ -13,7 +13,7 @@ import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
 import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import type { CloudFetch } from "../../src/ports/cloud-http.ts";
-import { entry, sandbox, DAY } from "./cloud-fixture.ts";
+import { entry, sandbox, DAY, OTHER_PROJECT_ID } from "./cloud-fixture.ts";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import { makeDatabase } from "../serve/support.ts";
 
@@ -589,6 +589,93 @@ test("a pending handle survives unrelated credential cleanup and becomes the act
     expect((await f.resolve()).token).toBe(candidate);
     expect(f.files.read(CREDENTIAL_FILE)).toContain(pending);
     expect(secrets.get(name)).toBe(candidate);
+  } finally {
+    f.close();
+  }
+});
+for (const mode of ["file", "handles"]) {
+  test(
+    "shared loopback renewal survives a failed save in " + mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        const other = {
+          ...second,
+          project: "other",
+          identity: OTHER_PROJECT_ID,
+        };
+        await f.store().save(second);
+        await f.store().save(other);
+        const snapshot = () =>
+          JSON.stringify(
+            Object.values(
+              (
+                JSON.parse(f.files.read(CREDENTIAL_FILE)!) as {
+                  entries: Record<string, CredentialEntry>;
+                }
+              ).entries,
+            ).find((e) => e.project === "other"),
+          );
+        const before = snapshot();
+        const write = f.files.write.bind(f.files);
+        f.files.write = (name, text) => {
+          if (name === CREDENTIAL_FILE) throw Error("crash");
+          write(name, text);
+        };
+        await f.resolve();
+        f.files.write = write;
+        expect(f.saved().renewal?.pending).toBeDefined();
+        const renewed = await f.resolve();
+        expect(hash(renewed.token)).toBe(f.state.live);
+        for (const writing of [false, true]) {
+          const current = await resolveCredential(
+            f.store(writing),
+            second,
+            half,
+          );
+          expect(current.token).toBe(renewed.token);
+          expect(current.expiresAt).toBe(renewed.expiresAt);
+        }
+        expect(f.state.requests).toEqual(["renew", "probe"]);
+        if (secrets) {
+          expect(secrets.size).toBe(3);
+          expect(f.store().lookup(second, half)?.token).not.toBe(
+            f.store().lookup(f.initial, half)?.token,
+          );
+        }
+        expect(snapshot()).toBe(before);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+test("a transient renewal read failure preserves another project's pending recovery", async () => {
+  const f = await fixture();
+  try {
+    const other = {
+      ...f.initial,
+      project: "other",
+      identity: OTHER_PROJECT_ID,
+    };
+    await f.store().save(other);
+    f.state.fault = "before send";
+    await resolveCredential(f.store(), other, half);
+    expect(f.store().lookup(other, half)?.renewal?.pending).toBeDefined();
+    const before = f.files.read("renewals.json");
+    const read = f.files.read.bind(f.files);
+    let reads = 0;
+    f.files.read = (name) => {
+      if (name === "renewals.json" && ++reads === 3) throw Error("transient");
+      return read(name);
+    };
+    f.state.fault = "";
+    await f.store().renew?.(f.initial, half);
+    expect(f.files.read("renewals.json")).toBe(before);
+    expect(f.legacy().token).toBe(f.initial.token);
   } finally {
     f.close();
   }

@@ -783,7 +783,7 @@ export function credentialStore(
   const side = "renewals.json",
     warn = options.renewal?.warn ?? console.warn;
   let warned = false;
-  function renewals(all: Entries): States {
+  function renewals(all: Entries, strict = false): States {
     const valid: States = {};
     try {
       const text = files.read(side);
@@ -809,17 +809,24 @@ export function credentialStore(
       }
       return valid;
     } catch {
+      if (strict) throw integrity();
       if (!warned)
         warn("Device renewal state unavailable. Reconnect with a keyed mint.");
       warned = true;
       return {};
     }
   }
-  function writeRenewal(all: Entries, name: string, r?: Renewal) {
+  function writeRenewal(
+    all: Entries,
+    name: string,
+    r?: Renewal,
+    siblings: string[] = [],
+  ) {
     if (!r && files.read(side) === undefined) return;
-    const entries = renewals(all);
+    const entries = renewals(all, true);
     if (r) entries[name] = { ...r, id: all[name]!.id };
     else delete entries[name];
+    for (const sibling of siblings) entries[sibling] = entries[name]!;
     const text = JSON.stringify({ schema: 1, entries });
     if (Buffer.byteLength(text) > 65536) throw integrity();
     files.write(side, text);
@@ -1040,11 +1047,35 @@ export function credentialStore(
         const promote = async (ref: string, since: number, expiry: number) => {
           const expiresAt = new Date(expiry).toISOString();
           accepted = { id, device, token, expiresAt };
-          all[name] = { ...entry, token: ref, expiresAt };
-          persist(files.read(CREDENTIAL_FILE), all);
-          save({ since });
-          const old = credentialTokenHandle(entry.token, id);
-          if (old) await dropStaged([old]);
+          const old: string[] = [];
+          const siblings: string[] = [];
+          const stagedHandles: string[] = [];
+          try {
+            for (const [key, current] of Object.entries(all)) {
+              if (current.id !== id || current.project !== project) continue;
+              const handle = credentialTokenHandle(current.token, id);
+              if (handle) old.push(handle);
+              let next = ref;
+              if (key !== name) {
+                siblings.push(key);
+                if (credentialTokenHandle(ref, id)) {
+                  const staged = await referenced({
+                    [key]: { ...current, token },
+                  });
+                  if (!staged) throw integrity();
+                  next = staged[key]!.token;
+                  stagedHandles.push(credentialTokenHandle(next, id)!);
+                } else if (handle) throw integrity();
+              }
+              all[key] = { ...current, token: next, expiresAt };
+            }
+            persist(files.read(CREDENTIAL_FILE), all);
+          } catch (error) {
+            await dropStaged(stagedHandles);
+            throw error;
+          }
+          writeRenewal(all, name, { since }, siblings);
+          await dropStaged(old);
           return accepted;
         };
         let token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
