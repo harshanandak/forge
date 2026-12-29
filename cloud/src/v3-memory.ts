@@ -1,3 +1,13 @@
+import {
+  conflictingNotes,
+  countTerms,
+  scoreDocuments,
+  stem,
+  termStatistics,
+  terms,
+  textMatcher,
+  type DocumentTerms,
+} from "../../src/contract/note-match.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 
 export type MemoryKind = "note" | "brainstorm";
@@ -288,6 +298,72 @@ export function noteEffect(
       updatedAt: at,
     },
   };
+}
+
+export interface SimilarNote {
+  readonly id: string;
+  readonly firstLine: {
+    readonly kind: "untrusted";
+    readonly source: string;
+    readonly receivedAt: string;
+    readonly text: string;
+  };
+  readonly scope: string | null;
+}
+
+export function sharedNoteMatches(
+  entries: readonly {
+    readonly entry: { readonly number: number; readonly key: string };
+    readonly note: NoteValue;
+  }[],
+  note: Pick<NoteInput, "text" | "scope">,
+): {
+  readonly exact?: string;
+  readonly conflicts: readonly string[];
+  readonly similar: readonly SimilarNote[];
+} {
+  const matches = textMatcher(note.text);
+  const wanted = new Set(terms(note.text).map(stem));
+  const overlaps: { readonly number: number; readonly key: string }[] = [];
+  const notes = new Map<string, NoteValue>();
+  const documents: (DocumentTerms & {
+    readonly note: { readonly number: number; readonly key: string };
+  })[] = [];
+  for (const { entry, note: other } of entries) {
+    if (other.scope !== note.scope) continue;
+    const match = matches(other.text);
+    if (match === "duplicate")
+      return { exact: entry.key, conflicts: [], similar: [] };
+    if (match === "overlap") overlaps.push(entry);
+    notes.set(entry.key, other);
+    documents.push({
+      note: entry,
+      ...countTerms([other.text, ...other.tags].join(" "), wanted),
+    });
+  }
+  const conflicts = conflictingNotes(
+    scoreDocuments(documents, termStatistics(documents, wanted)),
+    overlaps,
+  ).map(({ key }) => key);
+  const similar = conflicts.slice(0, 3).map((key) => {
+    const other = notes.get(key)!;
+    return {
+      id: key,
+      firstLine: {
+        kind: "untrusted" as const,
+        source: `memory:${key}`,
+        receivedAt: other.updatedAt,
+        text: other.text
+          .split(/[\r\n\u0085\u2028\u2029]/u, 1)[0]!
+          .split("⟦")
+          .join("(")
+          .split("⟧")
+          .join(")"),
+      },
+      scope: other.scope ?? null,
+    };
+  });
+  return { conflicts, similar };
 }
 
 export const decisionId = (number: number): string =>
@@ -604,6 +680,32 @@ export function memorySlotValid(key: string, value: unknown): boolean {
   return false;
 }
 
+function similarNoteValid(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (
+    !keysWithin(value, ["id", "firstLine", "scope"]) ||
+    typeof value.id !== "string" ||
+    !/^note-[1-9]\d*$/.test(value.id) ||
+    !isObject(value.firstLine)
+  )
+    return false;
+  const { firstLine } = value;
+  if (
+    !keysWithin(firstLine, ["kind", "source", "receivedAt", "text"]) ||
+    firstLine.kind !== "untrusted" ||
+    firstLine.source !== `memory:${value.id}` ||
+    typeof firstLine.text !== "string" ||
+    !stamp(firstLine.receivedAt)
+  )
+    return false;
+  return (
+    value.scope === null ||
+    (typeof value.scope === "string" &&
+      text(value.scope, 1, 64) &&
+      SCOPE.test(value.scope))
+  );
+}
+
 export function noteOutcomeValid(result: unknown): boolean {
   if (!isObject(result)) return false;
   if (result.revision !== 1) return false;
@@ -622,10 +724,15 @@ export function noteOutcomeValid(result: unknown): boolean {
       "rawTrail",
       "createdAt",
       "updatedAt",
+      "similar",
     ]) &&
     noteFieldsValid(result) &&
     stamp(result.createdAt) &&
-    stamp(result.updatedAt)
+    stamp(result.updatedAt) &&
+    (result.similar === undefined ||
+      (Array.isArray(result.similar) &&
+        result.similar.length <= 3 &&
+        result.similar.every(similarNoteValid)))
   );
 }
 

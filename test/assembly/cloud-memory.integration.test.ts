@@ -438,6 +438,92 @@ for (const [name, open] of [
       for (const m of [a, b]) expect(existsSync(m.store)).toBe(false);
     }));
 
+test("a connected project returns similar shared notes in the local hint shape", () =>
+  pair(cloudHost, async (a) => {
+    const firstText =
+      "Ship the alpha build only after every smoke test passes on the release candidate.";
+    const first = done(
+      await a.call("memory.add", { text: firstText, level: "project" }),
+    ) as { id: string };
+    const secondText = `${firstText} today.`;
+    const second = done(
+      await a.call("memory.add", { text: secondText, level: "project" }),
+    ) as {
+      id: string;
+      similar?: {
+        id: string;
+        firstLine: {
+          kind: string;
+          source: string;
+          receivedAt: string;
+          text: string;
+        };
+        scope: string | null;
+      }[];
+    };
+    expect(first.id).toBe(`${PREFIX}/note-1`);
+    expect(second.id).toBe(`${PREFIX}/note-2`);
+    expect(second.similar).toHaveLength(1);
+    expect(second.similar![0]).toMatchObject({
+      id: first.id,
+      firstLine: {
+        kind: "untrusted",
+        source: `memory:${first.id}`,
+        text: firstText,
+      },
+      scope: null,
+    });
+    expect(typeof second.similar![0]!.firstLine.receivedAt).toBe("string");
+    const request = JSON.parse(a.calls.at(-1)!.body) as {
+      op: string;
+      input: Record<string, unknown>;
+    };
+    expect(request.op).toBe("memory.add");
+    expect(request.input).toEqual({ text: secondText, level: "project" });
+  }));
+
+const withoutSimilar =
+  (forward: CloudFetch): CloudFetch =>
+  async (url, init) => {
+    const reply = await forward(url, init);
+    if (
+      init.body === undefined ||
+      (JSON.parse(init.body) as { op?: string }).op !== "memory.add"
+    )
+      return reply;
+    const body = (await reply.json()) as {
+      result?: Record<string, unknown>;
+    };
+    if (body.result !== undefined) delete body.result.similar;
+    return new Response(JSON.stringify(body), {
+      status: reply.status,
+      headers: reply.headers,
+    });
+  };
+
+test("a home without similar hints still answers this client", () =>
+  pair(
+    cloudHost,
+    async (a) => {
+      const first = done(
+        await a.call("memory.add", {
+          text: "Old home keeps this note.",
+          level: "project",
+        }),
+      ) as { id: string };
+      const second = done(
+        await a.call("memory.add", {
+          text: "Old home keeps this note too.",
+          level: "project",
+        }),
+      ) as { id: string; similar?: unknown };
+      expect(first.id).toBe(`${PREFIX}/note-1`);
+      expect(second.id).toBe(`${PREFIX}/note-2`);
+      expect(second).not.toHaveProperty("similar");
+    },
+    withoutSimilar,
+  ));
+
 test("device notes and device searches on a connected project send no request", () =>
   lone(never, async (m) => {
     const added = done(

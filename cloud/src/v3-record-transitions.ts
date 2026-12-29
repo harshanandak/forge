@@ -31,7 +31,9 @@ import {
   decisionEvent,
   noteEffect,
   noteEvent,
+  sharedNoteMatches,
   type MemoryWrite,
+  type NoteValue,
 } from "./v3-memory.ts";
 import {
   blockEffect,
@@ -924,9 +926,27 @@ export function verifyRecordFrame(
             number: parsed.number,
             time: frame.time,
           });
+    const noteMatches = () => {
+      if (parsed.kind !== "note" || !frame.outcome) return false;
+      const entries = Array.from({ length: parsed.number - 1 }, (_, i) => {
+        const number = i + 1;
+        const key = `note-${number}`;
+        const value = load("memory", key);
+        if (!isObject(value)) throw refuse();
+        return {
+          entry: { number, key },
+          note: value as unknown as NoteValue,
+        };
+      });
+      const { similar } = sharedNoteMatches(entries, parsed.fields);
+      return resultMatches(frame.outcome, {
+        ...effect.result,
+        ...(similar.length ? { similar } : {}),
+      });
+    };
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
-      !resultMatches(frame.outcome, effect.result)
+      (!resultMatches(frame.outcome, effect.result) && !noteMatches())
     )
       throw refuse();
     return {

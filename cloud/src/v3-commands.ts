@@ -368,13 +368,13 @@ const commands: Readonly<Record<string, Command>> = {
         throw refuseUnrecorded(NOTE_CHECK_INVALID);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
-      checkSharedNote(state.db, state.image, fields, check);
+      const hints = checkSharedNote(state.db, state.image, fields, check);
       const effect = noteEffect({
         ...fields,
         number: memoryFloor(state, "notes") + 1,
         time: state.now,
       });
-      return { events: effect.events, result: effect.result };
+      return { events: effect.events, result: { ...effect.result, ...hints } };
     },
   },
   "decision.propose": {
