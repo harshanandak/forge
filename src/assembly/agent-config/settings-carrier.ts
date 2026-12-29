@@ -48,6 +48,65 @@ function decodeRequest(raw: Uint8Array) {
   return ok ? { have, off, commit, sum } : undefined;
 }
 
+const SIG_BEGIN =
+  /^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$/;
+const ARMOR_HEADER = /^[A-Za-z][A-Za-z0-9-]*: .*$/;
+const BASE64_LINE = /^[A-Za-z0-9+/]+={0,2}$/;
+const PGP_CHECKSUM = /^=[A-Za-z0-9+/]{4}$/;
+
+function signatureBodyLines(
+  lines: string[],
+  start: number,
+  end: number,
+): number[] {
+  const first = lines[start]!;
+  const space = first.indexOf(" ");
+  const text = (i: number) =>
+    i === start ? first.slice(space + 1) : lines[i]!.slice(1);
+  const begin = SIG_BEGIN.exec(text(start));
+  if (!begin || end - start < 2) return [];
+  const kind = begin[1]!;
+  if (text(end) !== `-----END ${kind}-----`) return [];
+  let i = start + 1;
+  if (kind !== "SSH SIGNATURE") {
+    let sawHeader = false;
+    while (i < end && ARMOR_HEADER.test(text(i))) {
+      sawHeader = true;
+      i++;
+    }
+    if (i < end && text(i) === "") i++;
+    else if (sawHeader) return [];
+  }
+  const body: number[] = [];
+  let padded = false;
+  while (i < end) {
+    const line = text(i);
+    if (i === end - 1 && kind !== "SSH SIGNATURE" && PGP_CHECKSUM.test(line))
+      break;
+    if (padded || !BASE64_LINE.test(line)) return [];
+    if (line.includes("=")) padded = true;
+    body.push(i);
+    i++;
+  }
+  return body;
+}
+
+function signedCommitBodyLines(lines: string[]): Set<number> {
+  const skip = new Set<number>();
+  const blank = lines.indexOf("");
+  const headerEnd = blank < 0 ? lines.length : blank;
+  for (let i = 0; i < headerEnd; i++) {
+    const line = lines[i]!;
+    if (!line.startsWith("gpgsig ") && !line.startsWith("gpgsig-sha256 "))
+      continue;
+    let end = i;
+    while (end + 1 < headerEnd && lines[end + 1]!.startsWith(" ")) end++;
+    for (const index of signatureBodyLines(lines, i, end)) skip.add(index);
+    i = end;
+  }
+  return skip;
+}
+
 function stripBundleComments(body: Buffer): Buffer | undefined {
   const end = body.indexOf("\n\n");
   if (end < 0) return undefined;
@@ -235,12 +294,16 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         if (b && b.exitCode !== 0) return err("failed");
         const rand =
           tree || (b && !p.endsWith("bundle.pin.json") && !b.body.includes(0));
+        const parts = b
+          ? b.body.toString("latin1").split(tree ? "\0" : "\n")
+          : [];
+        const skipRandom =
+          type === "commit" && rand ? signedCommitBodyLines(parts) : undefined;
         const bad =
           !b ||
-          b.body
-            .toString("latin1")
-            .split(tree ? "\0" : "\n")
-            .some((t) => sec.secretShape(t, !!rand));
+          parts.some((t, i) =>
+            sec.secretShape(t, !!rand && !skipRandom?.has(i)),
+          );
         const id = oid.slice(0, 7);
         const name = sec.secretShape(p)
           ? "[redacted]"

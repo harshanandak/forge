@@ -38,6 +38,7 @@ import {
 import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
 import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
 import { digest, refuse } from "../../../src/core/trust/index.ts";
+import { secretShape } from "../../../src/blocks/agent-config/secrets.ts";
 
 const SETTINGS_ERRORS: Record<string, string> = {
   off: "Settings sharing is turned off on that device.",
@@ -858,6 +859,242 @@ test("incremental bundle strips boundary commit subject and remains fetchable", 
     expect(git(receiver, w.gitHome, ["rev-parse", "FETCH_HEAD"]).trim()).toBe(
       afterSha,
     );
+  } finally {
+    w.cleanup();
+  }
+});
+
+const RANDOM_SIG_BODY = [
+  "iQIzBAABCgAdFiEE9kL2mN4pQ6rS8tU0vW2xY4zA6bC8dE0fG2hJ4kL6mN8pQ0rS",
+  "T2uV4wX6yZ8aB0cD2eF4gH6iJ8kL0mN2oP4qR6sT8uV0wX2yZ4aB6cD8eF0gH2iJ",
+];
+const FAKE_AWS_IN_BASE64 = ["AKIA", "0123456789ABCDEF"].join("");
+const FAKE_RANDOM_SECRET = "z9Y8x7W6v5U4t3S2r1Q0p9O8n7M6l5K4j3H2g1F0";
+
+function writeRawCommit(
+  repo: string,
+  home: string,
+  parent: string,
+  headers: readonly string[],
+  message: string,
+): string {
+  const tree = git(repo, home, ["rev-parse", `${parent}^{tree}`]).trim();
+  const raw = [
+    `tree ${tree}`,
+    `parent ${parent}`,
+    "author Signer <signer@example.test> 1700000000 +0000",
+    "committer Signer <signer@example.test> 1700000000 +0000",
+    ...headers,
+    "",
+    message,
+    "",
+  ].join("\n");
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const key of Object.keys(env))
+    if (GIT_LOCATION_VARIABLES.has(key.toUpperCase()))
+      Reflect.deleteProperty(env, key);
+  const result = Bun.spawnSync(
+    ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+    { cwd: repo, env, stdin: Buffer.from(raw, "utf8"), windowsHide: true },
+  );
+  if (result.exitCode !== 0)
+    throw new Error(`hash-object failed: ${result.stderr.toString()}`);
+  const sha = result.stdout.toString().trim();
+  git(repo, home, ["update-ref", "refs/heads/main", sha]);
+  return sha;
+}
+
+function gpgSigHeader(
+  field: "gpgsig" | "gpgsig-sha256",
+  kind: "PGP SIGNATURE" | "SSH SIGNATURE" | "SIGNED MESSAGE",
+  bodyLines: readonly string[],
+  armorHeaders: readonly string[] = [],
+  checksum?: string,
+  endKind: string = kind,
+): string[] {
+  const inner = [
+    ...armorHeaders,
+    ...(kind === "SSH SIGNATURE" ? [] : [""]),
+    ...bodyLines,
+    ...(checksum ? [checksum] : []),
+    `-----END ${endKind}-----`,
+  ];
+  return [
+    `${field} -----BEGIN ${kind}-----`,
+    ...inner.map((line) => ` ${line}`),
+  ];
+}
+
+test("sender allows well-formed signed commits and still refuses secrets in message, armor headers, or body", async () => {
+  expect(secretShape(RANDOM_SIG_BODY[0]!, true)).toBe("random-looking value");
+  expect(secretShape(RANDOM_SIG_BODY[0]!, false)).toBeUndefined();
+  expect(secretShape(FAKE_RANDOM_SECRET, true)).toBe("random-looking value");
+  const tokenLine = `iQIzBAABCg+${FAKE_AWS_IN_BASE64}+9kL2mN4pQ6rS`;
+  expect(tokenLine).toMatch(/^[A-Za-z0-9+/]+={0,2}$/);
+  expect(secretShape(tokenLine, false)).toBe("AWS access key");
+
+  const w = makeWorld();
+  const refusalFor = async (have: string) => {
+    try {
+      await w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, have, sig));
+      return "";
+    } catch (error) {
+      return String(error);
+    }
+  };
+  try {
+    w.enableSettings();
+
+    const pgpSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        [...RANDOM_SIG_BODY, "kL6mN8pQ0rS="],
+        ["Version: test"],
+        "=abcd",
+      ),
+      "signed pgp commit",
+    );
+    const pgpBundle = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, w.seedSha, sig),
+    );
+    expect(pgpBundle.kind).toBe("bundle");
+    if (pgpBundle.kind === "bundle") expect(pgpBundle.commit).toBe(pgpSha);
+
+    const sshSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader("gpgsig-sha256", "SSH SIGNATURE", [
+        ...RANDOM_SIG_BODY,
+        "kL6mN8pQ0rS==",
+      ]),
+      "signed ssh commit",
+    );
+    const sshBundle = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, w.seedSha, sig),
+    );
+    expect(sshBundle.kind).toBe("bundle");
+    if (sshBundle.kind === "bundle") expect(sshBundle.commit).toBe(sshSha);
+
+    const signedMsgSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "SIGNED MESSAGE",
+        RANDOM_SIG_BODY,
+        ["Hash: SHA256"],
+        "=abcd",
+      ),
+      "signed message commit",
+    );
+    const signedMsgBundle = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, w.seedSha, sig),
+    );
+    expect(signedMsgBundle.kind).toBe("bundle");
+    if (signedMsgBundle.kind === "bundle")
+      expect(signedMsgBundle.commit).toBe(signedMsgSha);
+
+    const msgLeakSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader("gpgsig", "PGP SIGNATURE", RANDOM_SIG_BODY, [], "=abcd"),
+      `message ${FAKE_RANDOM_SECRET}`,
+    );
+    expect(await refusalFor(w.seedSha)).toContain(msgLeakSha.slice(0, 7));
+
+    const commentLeakSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        RANDOM_SIG_BODY,
+        [`Comment: ${FAKE_RANDOM_SECRET}`],
+        "=abcd",
+      ),
+      "clean message",
+    );
+    expect(await refusalFor(w.seedSha)).toContain(commentLeakSha.slice(0, 7));
+
+    const tokenInSigSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        [RANDOM_SIG_BODY[0]!, tokenLine],
+        [],
+        "=abcd",
+      ),
+      "clean message",
+    );
+    const tokenInSigMsg = await refusalFor(w.seedSha);
+    expect(tokenInSigMsg).toContain(tokenInSigSha.slice(0, 7));
+    expect(tokenInSigMsg).not.toContain(FAKE_AWS_IN_BASE64);
+
+    const sigInMessageSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      [],
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        RANDOM_SIG_BODY,
+        [],
+        "=abcd",
+      ).join("\n"),
+    );
+    expect(await refusalFor(w.seedSha)).toContain(sigInMessageSha.slice(0, 7));
+
+    const missingEndSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      ["gpgsig -----BEGIN PGP SIGNATURE-----", " ", ` ${RANDOM_SIG_BODY[0]!}`],
+      "missing end",
+    );
+    expect(await refusalFor(w.seedSha)).toContain(missingEndSha.slice(0, 7));
+
+    const mismatchedEndSha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        RANDOM_SIG_BODY,
+        [],
+        "=abcd",
+        "SSH SIGNATURE",
+      ),
+      "mismatched end",
+    );
+    expect(await refusalFor(w.seedSha)).toContain(mismatchedEndSha.slice(0, 7));
+
+    const nonBase64Sha = writeRawCommit(
+      w.deskRepo,
+      w.gitHome,
+      w.seedSha,
+      gpgSigHeader(
+        "gpgsig",
+        "PGP SIGNATURE",
+        [RANDOM_SIG_BODY[0]!, "not base64!"],
+        [],
+        "=abcd",
+      ),
+      "non base64 line",
+    );
+    expect(await refusalFor(w.seedSha)).toContain(nonBase64Sha.slice(0, 7));
   } finally {
     w.cleanup();
   }
