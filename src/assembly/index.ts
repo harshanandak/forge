@@ -5001,14 +5001,6 @@ async function assemble(
                 : providers.process(scope),
           ],
           [
-            "forge.routing-source@1.0.0",
-            (scope) => {
-              if (!providers.routingSource)
-                refuse("PROVIDER_MISSING", "Routing input unavailable");
-              return providers.routingSource(scope);
-            },
-          ],
-          [
             "forge.device-files@1.0.0",
             (scope) => {
               if (!providers.deviceFiles)
@@ -5132,6 +5124,23 @@ async function assemble(
                       },
                     },
                   };
+                  continue;
+                }
+                if (
+                  interfaceSatisfies(
+                    "forge.routing-source@1.0.0",
+                    binding.interface,
+                  )
+                ) {
+                  const block = current.blocks.get(instance);
+                  if (!block?.shipped || block.manifest.id !== "forge/routing")
+                    refuse(
+                      "PROVIDER_MISSING",
+                      "Routing input is reserved for the shipped forge/routing block.",
+                    );
+                  if (!providers.routingSource)
+                    refuse("PROVIDER_MISSING", "Routing input unavailable");
+                  clients[binding.slot] = providers.routingSource(scope);
                   continue;
                 }
                 const provided = providedServices.find(([id]) =>

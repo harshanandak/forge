@@ -4,7 +4,7 @@ import {
 } from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { cpus, freemem } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -238,9 +238,7 @@ export interface ProviderOptions {
 export interface AssemblyProviders {
   readonly processPort: ProcessPort;
   routingSource?(scope: ServiceScope): {
-    read(
-      project?: string,
-    ): Promise<
+    read(): Promise<
       ReturnType<typeof import("./agent-config/commands.ts").routingSource>
     >;
   };
@@ -715,14 +713,20 @@ export function createAssemblyProviders(
     processPort: port,
     routingSource(scope) {
       return {
-        async read(project) {
+        async read() {
           active(scope);
           if (!scope.effects.includes("files:read"))
             refuse("EFFECT_UNDECLARED", "Routing input requires files:read");
-          if (!options.deviceRoot) return "untrusted";
+          if (
+            !options.deviceRoot ||
+            !statSync(options.deviceRoot, {
+              throwIfNoEntry: false,
+            })?.isDirectory()
+          )
+            refuse("UNAVAILABLE", "Routing input requires a device directory");
           const { routingSource } = await import("./agent-config/commands.ts");
           active(scope);
-          const source = routingSource(root, options.deviceRoot, project);
+          const source = routingSource(root, options.deviceRoot, env);
           active(scope);
           return source;
         },

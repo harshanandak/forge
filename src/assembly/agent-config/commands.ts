@@ -5,7 +5,7 @@ import {
   stopHook,
 } from "./orientation.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
   attempt,
@@ -52,6 +52,7 @@ import {
   type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
 import {
+  poolKeyFor,
   parseQuotaSnapshot,
   type SnapshotParse,
 } from "../../blocks/routing/quota-pace.ts";
@@ -59,6 +60,7 @@ import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
 import type { RoutingPolicy } from "../../blocks/routing/routing-policy.ts";
 import {
+  eligibleChain,
   matches,
   resolveRouteChain,
   type VerifiedScope,
@@ -257,8 +259,10 @@ async function check(
   };
 }
 
-function quotaSnapshot(home: string): SnapshotParse {
-  const override = process.env.FORGE_QUOTA_SNAPSHOT;
+function quotaSnapshot(
+  home: string,
+  override: string | undefined,
+): SnapshotParse {
   const path =
     override === undefined ? join(home, QUOTA_SNAPSHOT_PATH) : override;
   const read = attempt(() =>
@@ -286,7 +290,16 @@ type CheckedRouting = {
 export function routingSource(
   root: string,
   deviceRoot: string,
+  env: Readonly<Record<string, string>>,
+): ReturnType<typeof readSource> {
+  return readSource(root, deviceRoot, basename(root), env);
+}
+
+function readSource(
+  root: string,
+  deviceRoot: string,
   project: unknown,
+  env?: Readonly<Record<string, string>>,
 ):
   | "untrusted"
   | "invalid-project"
@@ -295,22 +308,26 @@ export function routingSource(
       warning: SnapshotParse["warning"];
     }) {
   try {
-    return trustedSource(root, deviceRoot, project) ?? "untrusted";
+    return trustedSource(root, deviceRoot, project, env) ?? "untrusted";
   } catch {
     refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
   }
 }
 
-function trustedSource(root: string, deviceRoot: string, project: unknown) {
+function trustedSource(
+  root: string,
+  deviceRoot: string,
+  project: unknown,
+  env?: Readonly<Record<string, string>>,
+) {
   const applied = readAppliedState(deviceRoot);
   const path = applied?.files[ROUTING_POLICY_PATH]
     ? ROUTING_POLICY_PATH
     : FORMER_ROUTING_POLICY_PATH;
-  const configuredHome =
-    process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
-  if (!configuredHome || !applied?.files[path]) return;
-  const home = homedir();
-  if (!home) return;
+  const environment = env ?? process.env;
+  const home =
+    process.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  if (!home || !applied?.files[path]) return;
   const { files, bundle } = loadAndRender(root);
   const { profile } = bundle.manifest;
   const scope = profile.routingScope;
@@ -329,7 +346,7 @@ function trustedSource(root: string, deviceRoot: string, project: unknown) {
   });
   if (!verified.ok || verified.revision !== applied.revision) return;
   const digest = digestBytes(
-    nodeProjectFiles(home).read(path, INSTALLED_BYTES),
+    nodeProjectFiles(home, { strict: true }).read(path, INSTALLED_BYTES),
   );
   if (
     digest !== applied.files[path] ||
@@ -354,8 +371,27 @@ function trustedSource(root: string, deviceRoot: string, project: unknown) {
   if (!selected) return "invalid-project" as const;
   const source = restrictRouting(policy, selected, denied);
   if (!source) return;
-  const { snapshot: quota, warning } = quotaSnapshot(home);
-  return { ...source, quota, warning };
+  const { snapshot: quota, warning } = quotaSnapshot(
+    home,
+    environment.FORGE_QUOTA_SNAPSHOT,
+  );
+  if (!env) return { ...source, policy, quota, warning };
+  const keys = new Set(
+    quota &&
+      Object.values(source.policy.targets).map((target) =>
+        poolKeyFor(target, quota),
+      ),
+  );
+  return {
+    ...source,
+    quota: quota && {
+      ...quota,
+      pools: Object.fromEntries(
+        Object.entries(quota.pools).filter(([id]) => keys.has(id)),
+      ),
+    },
+    warning: warning && "quota snapshot ignored",
+  };
 }
 
 export function restrictRouting(
@@ -380,15 +416,30 @@ export function restrictRouting(
     ),
     restrictions: { user: {}, zoneOrOrg: {}, project: {} },
   };
-  return {
-    policy: {
-      ...policy,
-      temporary: policy.temporary.filter((entry) =>
-        matches(scope, entry.scope),
-      ),
-    },
-    scope,
-  };
+  const targets: Record<string, (typeof policy.targets)[string]> = {};
+  function projectRoute(first: string) {
+    const ids = eligibleChain(policy, scope, first);
+    for (const id of ids) {
+      const { fallbacks: _fallbacks, ...target } = policy.targets[id]!;
+      targets[id] = target;
+    }
+    return { target: ids[0] ?? "", ...(ids.length > 1 ? { chain: ids } : {}) };
+  }
+  const roles = Object.fromEntries(
+    Object.entries(policy.roles)
+      .filter(([, role]) => matches(scope, role.scope))
+      .map(([name, role]) => [name, { ...role, ...projectRoute(role.target) }]),
+  );
+  const temporary = policy.temporary
+    .filter(
+      (entry) =>
+        Object.hasOwn(roles, entry.role) && matches(scope, entry.scope),
+    )
+    .map(({ reason: _reason, ...entry }) => ({
+      ...entry,
+      ...projectRoute(entry.target),
+    }));
+  return { policy: { available: true, roles, temporary, targets }, scope };
 }
 
 function route(
@@ -403,7 +454,7 @@ function route(
   const explicit = Array.isArray(args.explicit)
     ? args.explicit.filter((id): id is string => typeof id === "string")
     : undefined;
-  const found = routingSource(
+  const found = readSource(
     root,
     deviceRoot,
     Object.hasOwn(args, "project") ? args.project : undefined,

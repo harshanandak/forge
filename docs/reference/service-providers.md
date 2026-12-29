@@ -246,11 +246,15 @@ Compared against the finalized consumer brief (2026-10-19 15:41):
 
 ## Routing input
 
-A block requiring `forge.routing-source@1` calls `await services.routing.read(project)`
-when its slot is named `routing`. The operation must declare `files:read`. This grants
-access to the trusted, applied policy, including all roles and targets, matching
-temporary overrides, the quota snapshot and its warning. Only the selected project's
-placements in its zone with allowed providers appear in `scope`. Restrictions are empty.
-The result is `{ policy, scope, quota, warning }`, `"untrusted"` or `"invalid-project"`.
-Omit the project only for a single-project profile. Verification errors can raise
-`INPUT_CONFLICT`. Forge does not check a replacement router's answer.
+Only the shipped `forge/routing` block can bind `forge.routing-source@1`.
+Replacement routers receive `PROVIDER_MISSING`. Opening the service to other
+blocks requires a separate owner decision.
+
+With the `files:read` effect, `await services.routing.read()` returns verified
+routing input for the invocation's project directory name. The host selects
+the project. Only `setup.route` accepts a checked project argument.
+The result contains matching roles and overrides, permitted placements,
+routing targets and relevant quota pools. An unknown project returns
+`"invalid-project"`, an unverified policy returns `"untrusted"`, and missing
+device configuration raises `UNAVAILABLE`. Verification errors can raise
+`INPUT_CONFLICT`.

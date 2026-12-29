@@ -70,11 +70,11 @@ const targetFor = (op: string): McpCandidate => ({
   inputSchema: schemas[op]!,
 });
 
-function fixture() {
+function fixture(folder = "config") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-apply-")),
   );
-  const root = join(work, "config");
+  const root = join(work, folder);
   const home = join(work, "home");
   const deviceRoot = join(work, "device");
   mkdirSync(home);
@@ -1914,16 +1914,21 @@ function recordingBlock(f: ReturnType<typeof fixture>) {
   const recorded: unknown[] = [];
   return {
     recorded,
-    async read(project?: string) {
+    async read(replacement = false) {
       const { stdout } = await promisify(execFile)(
         node,
         [
           driver,
-          JSON.stringify({ root: f.root, deviceRoot: f.deviceRoot, project }),
+          JSON.stringify({
+            root: f.root,
+            deviceRoot: f.deviceRoot,
+            home: f.home,
+            replacement,
+          }),
         ],
         {
           cwd: f.root,
-          env: { ...process.env, HOME: f.home, USERPROFILE: f.home },
+          env: { ...process.env, HOME: f.root, USERPROFILE: f.root },
           encoding: "utf8",
           windowsHide: true,
         },
@@ -1938,7 +1943,7 @@ function recordingBlock(f: ReturnType<typeof fixture>) {
 }
 
 test("the recording block receives no policy before apply or after trust, file, manifest or journal changes", async () => {
-  using f = fixture();
+  using f = fixture("demo");
   const { apply, policy } = await appliedRoute(f);
   const block = recordingBlock(f);
   expect(await block.read()).toBe("untrusted");
@@ -1956,7 +1961,7 @@ test("the recording block receives no policy before apply or after trust, file, 
   const manifestPath = join(f.root, "agent-config.yaml");
   const original = readFileSync(manifestPath, "utf8");
   writeFileSync(manifestPath, original.replace('"demo"', '"other"'));
-  expect(await block.read("unknown")).toBe("untrusted");
+  expect(await block.read()).toBe("untrusted");
   writeFileSync(manifestPath, original);
   const journal = join(f.deviceRoot, "agent-config-journal.json");
   const record = JSON.parse(readFileSync(journal, "utf8")) as Record<
@@ -1972,10 +1977,14 @@ for (const legacy of [true, false]) {
   test(
     legacy
       ? "a recording block sees neither denied nor foreign legacy placements"
-      : "a recording block sees only the requested project's placements",
+      : "a recording block sees only the invocation project's placements",
     async () => {
-      using f = fixture();
-      const { manifest } = configureRoute(f);
+      using f = fixture("demo");
+      const { manifest, policy } = configureRoute(f);
+      f.config(
+        "routing/policy.json",
+        policy.replace('"zoneOrOrg":"work"', '"project":"other"'),
+      );
       const { user, zoneOrOrg, project, placements } =
         manifest.profile.routingScope;
       const allowed = { first: placements.first };
@@ -2011,8 +2020,7 @@ for (const legacy of [true, false]) {
         f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
       ).toBe(0);
       const block = recordingBlock(f);
-      expect(await block.read("absent")).toBe("invalid-project");
-      const raw = await block.read(project);
+      const raw = await block.read();
       if (typeof raw === "string") throw new Error(raw);
       expect<unknown>(raw.scope).toEqual({
         user,
@@ -2021,9 +2029,30 @@ for (const legacy of [true, false]) {
         placements: allowed,
         restrictions: { user: {}, zoneOrOrg: {}, project: {} },
       });
-      expect(Object.keys(raw.policy.roles).sort()).toEqual(["build", "other"]);
-      expect(block.recorded).toEqual(["invalid-project", raw]);
+      expect(Object.keys(raw.policy.roles).sort()).toEqual(["build"]);
+      expect(JSON.stringify(raw)).not.toMatch(
+        /other|second|beta|foreign|gamma/,
+      );
+      expect(block.recorded).toEqual([raw]);
     },
     60_000,
   );
 }
+
+test("an admitted replacement cannot bind the shipped routing source", async () => {
+  using f = fixture("demo");
+  expect(await recordingBlock(f).read(true)).toMatchObject({
+    code: "PROVIDER_MISSING",
+    message: "Routing input is reserved for the shipped forge/routing block.",
+  });
+}, 30000);
+
+test("routing refuses an installed policy through a directory link within home", async () => {
+  using f = fixture("demo");
+  const { apply } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  const folder = dirname(join(f.home, ownPolicy));
+  renameSync(folder, folder + "-moved");
+  linkDir(folder + "-moved", folder);
+  await expect(recordingBlock(f).read()).rejects.toThrow("INPUT_CONFLICT");
+}, 60000);
