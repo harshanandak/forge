@@ -43,25 +43,30 @@ const cases: Record<string, string[][]> = {
 
 const body = "Z9".repeat(30);
 const segment = "eyJ" + body;
+const github = "ghp_" + body.slice(0, 36);
 const examples: [string, string][] = [
   ["aws-access-key-id", "AKIA" + body.slice(0, 16)],
-  ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
-  ["github-token", "ghp_" + "Z".repeat(255)],
-  ["google-api-key", "AIza" + body.slice(0, 35)],
-  ["jwt", [segment, segment, body].join(".")],
-  ["openai-api-key", "sk-proj-" + body],
+  ["forge/token-prefix", "xoxc-" + body.slice(0, 10)],
   ["slack-token", "xoxb-" + body.slice(0, 48)],
-  ...["sk_live_", "sk_test_", "rk_live_", "rk_test_"].map(
-    (prefix): [string, string] => ["stripe-key", prefix + body],
-  ),
+  ["jwt", [segment, segment, body].join(".")],
+  ...["sk_live_", "sk_test_", "rk_test_"].map((prefix): [string, string] => [
+    "stripe-key",
+    prefix + body,
+  ]),
   ["forge/token-prefix", "fct_" + "a".repeat(16) + "." + "Z".repeat(43)],
-  ["forge/token-prefix", "sk-proj-" + body.slice(0, 20)],
-  ...["ghp_", "github_pat_", "sk-proj-", "xoxb-", "rk_live_", "AIza"].map(
-    (prefix): [string, string] => [
-      "forge/token-prefix",
-      prefix + (prefix === "AIza" ? body.slice(0, 35) : body),
-    ],
-  ),
+  ...(
+    [
+      ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
+      ["github-token", github],
+      ["google-api-key", "AIza" + body.slice(0, 35)],
+      ["openai-api-key", "sk-proj-" + body.slice(0, 38) + "_-"],
+      ["slack-token", "xoxb-" + body.slice(0, 10)],
+      ["stripe-key", "rk_live_" + body.slice(0, 24)],
+    ] as const
+  ).flatMap(([id, token]): [string, string][] => [
+    [id, token],
+    ["forge/token-prefix", token],
+  ]),
 ];
 
 for (const rule of SCAN_RULES) {
@@ -170,7 +175,7 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
       }
     }
   }
-  const token = "ghp_" + body;
+  const token = github;
   const text = "x" + token + "-" + token;
   const spans = SCAN_RULES.filter((rule) => rule.id === "github-token").flatMap(
     (rule) =>
@@ -181,9 +186,32 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
   );
   expect(spans).toEqual([
     [token.length + 2, text.length],
-    [1, text.length],
+    [1, token.length + 1],
+    [token.length + 2, text.length],
   ]);
 }, 5000);
+
+test.each([
+  "walkthroughs_completed",
+  "boroughs_population",
+  "network_live_migration",
+  "framework_live_reload_enabled",
+  "task-proj-migration-of-database",
+  "breakthroughs_recorded",
+  "burgho_population",
+  "highp_precision",
+  "highr_resolution",
+  "highu_threshold",
+  "network_live_migration_configuration_for_active_regions",
+  "disk-proj-configuration-backup",
+  "walkthroughs_completed_for_all_registered_workspace_members",
+])(
+  "%s stays public",
+  (name) => {
+    expect(classify(name).findings).toEqual([]);
+  },
+  5000,
+);
 
 test("ordinary names and noncanonical embedded prefixes stay public", () => {
   for (const input of [
@@ -201,6 +229,7 @@ test("ordinary names and noncanonical embedded prefixes stay public", () => {
   ])
     expect(classify(input).findings).toEqual([]);
   const legacy = "sk-" + body.slice(0, 48);
+  expect(classify("a" + legacy + "Z").findings).toEqual([]);
   expect(classify("a" + legacy).findings[0]?.start).toBe(1);
   expect(classify("sk-" + body.slice(0, 20)).findings[0]?.start).toBe(0);
 }, 5000);

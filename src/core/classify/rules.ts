@@ -70,6 +70,12 @@ const URL_PASSWORD_SOURCE =
 
 const EMBEDDED_START = String.raw`(?<=\w)`;
 
+const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
+const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36}";
+const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
+const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
+const STRIPE_BODY = "[0-9A-Za-z]{24,}";
+
 function tokenRule(
   id: string,
   source: string,
@@ -84,15 +90,12 @@ function tokenRule(
 
 export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   tokenRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
-  tokenRule(
-    "github-pat",
-    "\\b(github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59})\\b",
-    [1],
-  ),
+  tokenRule("github-pat", String.raw`\b(${GITHUB_PAT})\b`, [1]),
   tokenRule(
     "github-token",
     "(?i)\\b(gh[pousr]_[a-zA-Z0-9_~+=-]{36,255})\\b",
     [1],
+    `(${GITHUB_TOKEN})`,
   ),
   tokenRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
   tokenRule(
@@ -105,15 +108,18 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     "openai-api-key",
     "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
     [1],
-    EMBEDDED_START +
-      "(sk-(?:proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{48}(?![A-Za-z0-9])))",
+    EMBEDDED_START + `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9]))`,
   ),
   gitleaksRule(
     "private-key",
     "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
-  tokenRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
-  tokenRule("stripe-key", "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b", [1]),
+  tokenRule("slack-token", String.raw`\b(xox[baprs]-${SLACK_BODY})\b`, [1]),
+  tokenRule(
+    "stripe-key",
+    String.raw`\b([sr]k_(?:live|test)_${STRIPE_BODY})\b`,
+    [1],
+  ),
   gitleaksRule(
     "telegram-bot-token",
     "(?:\\b|(?<=bot))[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b",
@@ -143,7 +149,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
     embeddedSource:
       "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
       EMBEDDED_START +
-      "(?:AIza[0-9A-Za-z_-]{35}|sk-proj-[A-Za-z0-9_~+=-]{20,}|(?:gh[psour]_|github_pat_|xox[abcprs]-|rk_live_)[A-Za-z0-9_~+=-]{8,})",
+      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|xox[abcprs]-${SLACK_BODY}|rk_live_${STRIPE_BODY})`,
   },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
