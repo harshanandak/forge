@@ -18,10 +18,10 @@ const port = createProcessPort({
 });
 const program = Bun.which("node")!;
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = (adapter?: typeof port) =>
+const start = (adapter?: typeof port, mode = "") =>
   open(
     program,
-    [join(import.meta.dirname, "tool-server.fixture.ts")],
+    [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
     env,
     AbortSignal.timeout(15000),
     adapter,
@@ -134,3 +134,13 @@ test("close reports the same tree kill failure after releasing pending calls", a
   if (close.status === "rejected") expect(close.reason).toBe(failure);
   await expect(server.close()).rejects.toBe(failure);
 });
+
+for (const [mode, message] of [
+  ["pages", "tool list exceeds 2 MiB"],
+  ["flood", "invalid MCP message"],
+  ["long", "invalid MCP message"],
+  ["silent", "startup timed out"],
+] as const)
+  test("startup rejects " + mode, async () => {
+    await expect(start(undefined, mode)).rejects.toThrow(message);
+  });

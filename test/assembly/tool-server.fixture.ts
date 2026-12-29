@@ -3,6 +3,13 @@ import { createInterface } from "node:readline";
 const send = (message: object) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const reply = (id: number, result: object) => send({ id, result });
+const mode = process.argv[2];
+if (mode === "flood" || mode === "long") {
+  if (mode === "long") send({ id: "x".repeat(129), method: "roots/list" });
+  else for (let id = 0; id < 10000; id++) send({ id, method: "roots/list" });
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
 let count = 0;
 let held = 0;
 let initialized = false;
@@ -19,11 +26,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     };
     error?: { code: number };
   };
+  if (mode === "silent") continue;
   if (method === "initialize")
     reply(id, { protocolVersion: params.protocolVersion });
   else if (method === "notifications/initialized") initialized = true;
   else if (method === "tools/list" && initialized) {
     reply(id, {
+      padding: mode === "pages" ? "x".repeat(2 ** 20) : undefined,
       tools: [
         { name: params.cursor ?? "count", inputSchema: { type: "object" } },
       ],

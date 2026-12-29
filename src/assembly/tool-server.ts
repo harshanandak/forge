@@ -68,6 +68,8 @@ export async function open(
   >();
   let stdin: ProcessInput;
   let id = 0;
+  let serverRequests = 0;
+  let discoveryBytes = 0;
   let tail = "";
   let reason: ForgeFailure | undefined;
   const send = (message: Fields) =>
@@ -128,7 +130,12 @@ export async function open(
     const { id, method, error, result } = parsed.value;
     if (typeof method === "string") {
       if (id !== undefined) {
-        if (typeof id !== "string" && typeof id !== "number") throw invalid();
+        if (
+          ++serverRequests > 16 ||
+          (typeof id !== "number" &&
+            (typeof id !== "string" || id.length > 128))
+        )
+          throw invalid();
         send({ id, error: { code: -32601, message: "Method not found" } });
       }
       return;
@@ -139,6 +146,12 @@ export async function open(
     if (error !== undefined)
       return entry.finish(failure(entry.name + " failed"));
     if (!object(result)) return entry.finish(invalid());
+    if (
+      !ready &&
+      entry.name === "tools/list" &&
+      (discoveryBytes += line.length) > maxBytes
+    )
+      return end(failure("tool list exceeds 2 MiB", "LIMIT_EXCEEDED"));
     if (ready && Buffer.byteLength(JSON.stringify(result)) > 256 * 1024)
       return entry.finish(
         failure(
@@ -153,7 +166,9 @@ export async function open(
   function push(stream: "stdout" | "stderr", chunk: Uint8Array) {
     if (lifetime.aborted) return;
     if (stream === "stderr") {
-      tail = (tail + Buffer.from(chunk).toString()).slice(-1024);
+      tail = redactDiagnosticPaths(
+        classify(tail + Buffer.from(chunk).toString()).rendered,
+      ).slice(-1024);
       return;
     }
     try {
@@ -204,14 +219,7 @@ export async function open(
     )
     .then(() => {
       const error =
-        reason ??
-        failure(
-          "ended. " +
-            escapeDisplayText(
-              redactDiagnosticPaths(classify(tail).rendered),
-              "fragment",
-            ),
-        );
+        reason ?? failure("ended. " + escapeDisplayText(tail, "fragment"));
       end(error);
       started.reject(error);
     });
@@ -220,6 +228,10 @@ export async function open(
     await closed;
     if (cleanupFailure) throw cleanupFailure;
   }
+  const deadline = setTimeout(
+    () => end(failure("startup timed out", "INVOCATION_TIMEOUT")),
+    10000,
+  );
   try {
     const { protocolVersion } = await started.promise;
     if (
@@ -265,5 +277,7 @@ export async function open(
   } catch (error) {
     await close();
     throw error instanceof ForgeFailure ? error : invalid();
+  } finally {
+    clearTimeout(deadline);
   }
 }
