@@ -1149,6 +1149,7 @@ test("since skips only matching text and leaves legacy bytes and live facts inta
   expect(full.pack).toContain("second");
   for (const input of [
     { since: {}, cursor: "body:0:00000000" },
+    { since: { ["x".repeat(33)]: "hash" } },
     { since: { body: "x".repeat(129) } },
     {
       since: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [i, "x"])),
