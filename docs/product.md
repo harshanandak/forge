@@ -39,7 +39,7 @@ Plan and record an approved repository account binding and check outgoing commit
 
 ### Agent configuration
 
-Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has.
+Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has. Run forge setup pull --preview to inspect upstream changes without updating the checkout.
 
 - ID `forge.agent-config`
 - Support limitation: Opt-in block. Outside the supported release.

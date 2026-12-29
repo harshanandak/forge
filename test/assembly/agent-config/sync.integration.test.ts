@@ -1,5 +1,7 @@
+import * as os from "node:os";
+import { olderGit } from "./older-git.ts";
 import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -33,16 +35,6 @@ import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.jso
 setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
-const { foreground } = (await import(
-  new URL(
-    "../../../dist/src/assembly/agent-config/commands.js",
-    import.meta.url,
-  ).href
-)) as typeof import("../../../src/assembly/agent-config/commands.ts");
-const { ForgeFailure } = (await import(
-  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
-)) as typeof import("../../../src/contract/failure.ts");
-
 const schemas: Readonly<Record<string, SchemaObject>> = {
   "setup.init": initInput,
   "setup.trust": trustInput,
@@ -98,7 +90,7 @@ function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
   return signal;
 }
 
-function world(subdirectory = "") {
+function world(subdirectory = "", source = false) {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
   );
@@ -148,6 +140,25 @@ function world(subdirectory = "") {
       signal?: AbortSignal,
       configRoot = root,
     ): Promise<ResultEnvelope> => {
+      const { foreground } = (
+        source
+          ? await import("../../../src/assembly/agent-config/commands.ts")
+          : await import(
+              new URL(
+                "../../../dist/src/assembly/agent-config/commands.js",
+                import.meta.url,
+              ).href
+            )
+      ) as typeof import("../../../src/assembly/agent-config/commands.ts");
+      const { ForgeFailure } = (
+        source
+          ? await import("../../../src/contract/failure.ts")
+          : await import(
+              new URL("../../../dist/src/contract/failure.js", import.meta.url)
+                .href
+            )
+      ) as typeof import("../../../src/contract/failure.ts");
+
       const request: InvocationRequest = {
         schemaVersion: "forge.invocation/1",
         requestId: `req-${op}`,
@@ -195,6 +206,9 @@ function world(subdirectory = "") {
           env: {
             ...process.env,
             HOME: home,
+            TMPDIR: work,
+            TMP: work,
+            TEMP: work,
             USERPROFILE: home,
             FORGE_DEVICE_ROOT: deviceRoot,
             FORGE_DAEMON: "0",
@@ -1355,3 +1369,253 @@ test.skipIf(process.platform !== "win32")(
   },
   60_000,
 );
+
+function previewWorld(folder = "", source = false) {
+  const w = world(folder, source);
+  const a = w.laptop("sender"),
+    b = w.laptop("receiver");
+  const runGit = (...args: string[]) => git(a.root, w.gitHome, args);
+  const publish = () => {
+    runGit("add", "-A");
+    runGit("commit", "-m", "settings");
+    runGit("push");
+  };
+  const snapshot = (root: string): unknown =>
+    existsSync(root)
+      ? readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.name !== ".git")
+          .map((entry) => {
+            const path = join(root, entry.name);
+            return [
+              entry.name,
+              entry.isDirectory()
+                ? snapshot(path)
+                : readFileSync(path).toString("base64"),
+            ];
+          })
+      : null;
+  const preview = () => {
+    const state = () => [
+      b.head(),
+      git(b.root, w.gitHome, ["branch", "--show-current"]),
+      snapshot(b.root),
+      snapshot(b.home),
+      snapshot(b.deviceRoot),
+      readdirSync(w.work).filter((name) => name.startsWith("run-")),
+    ];
+    const before = state();
+    const { envelope } = b.cli("setup", "pull", "--preview");
+    expect(state()).toEqual(before);
+    return envelope;
+  };
+  return { ...w, a, b, publish, preview, runGit };
+}
+
+for (const count of [0, 1, 7]) {
+  test(`setup preview leaves checkout and device intact with ${count} selected ignored skills`, async () => {
+    using w = previewWorld("settings");
+    w.a.writeConfig("agent-config.yaml", MANIFEST + "  skills: [skills/*]\n");
+    w.a.writeConfig(".gitignore", "skills/local*\ninstructions/unused.md\n");
+    w.publish();
+    git(w.b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+    w.b.writeConfig("instructions/unused.md", "Unused.\n");
+    for (let i = 0; i < count; i++)
+      w.b.writeConfig(
+        `skills/local${i}/SKILL.md`,
+        `---\nname: local${i}\ndescription: Local skill.\n---\nLocal.\n`,
+      );
+    const result = w.preview();
+    expect(result.ok).toBe(count === 0);
+    if (!result.ok) {
+      expect(result.error.code).toBe("INPUT_CONFLICT");
+      const message = result.error.message;
+      expect(message).toContain("Track ignored sources");
+      expect(
+        message.match(/settings\/skills\/local\d\/SKILL\.md/g),
+      ).toHaveLength(Math.min(count, 5));
+      expect(message).not.toContain("unused.md");
+    }
+  }, 60000);
+}
+
+test("older Git previews a full clone and refuses a partial clone before reading HEAD", async () => {
+  using w = previewWorld("", true);
+  using _home = spyOn(os, "homedir").mockReturnValue(w.b.home);
+  expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+  using old = olderGit();
+  const preview = () => w.b.run("setup.pull", { preview: true });
+  expect(await preview()).toMatchObject({ ok: true });
+  git(w.b.root, w.gitHome, [
+    "config",
+    "remote.origin.partialclonefilter",
+    "blob:none",
+  ]);
+  old.calls.length = 0;
+  expect(JSON.stringify(await preview())).toContain("Git 2.45");
+  expect(old.calls.some((args) => args.includes("rev-parse"))).toBe(false);
+}, 60000);
+
+test("setup preview lists mode-only changes inside and outside trust", async () => {
+  using w = previewWorld("", true);
+  using _home = spyOn(os, "homedir").mockReturnValue(w.b.home);
+  expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+  w.a.writeConfig("notes.md", "notes");
+  w.publish();
+  git(w.b.root, w.gitHome, ["pull", "--ff-only"]);
+  w.runGit("update-index", "--chmod=+x", "agent-config.yaml", "notes.md");
+  w.runGit("commit", "-m", "permissions");
+  w.runGit("push");
+  const result = await w.b.run("setup.pull", { preview: true });
+  expect(result).toMatchObject({ ok: true });
+  if (!result.ok) return;
+  const { preview } = result.result as { preview: string[] };
+  expect(preview).toContain('mode "agent-config.yaml" 100644 -> 100755');
+  expect(preview).toContain('mode "notes.md" 100644 -> 100755');
+  expect(preview).toContain('not covered by trust: "notes.md"');
+}, 60000);
+
+for (const field of ["args", "url", "env", "headers", "provider"]) {
+  test(`setup preview shows only ${field} changed in full without writing`, async () => {
+    using w = previewWorld("settings");
+    const settings = (changed: boolean) => {
+      const value = (key: string) => changed && key === field;
+      const config =
+        MANIFEST +
+        "  mcp: mcp/servers.json\n  secretBlock: " +
+        (value("provider")
+          ? "{ provider: deadbolt, experimental: true }"
+          : "{ provider: doppler, project: agents, config: dev }") +
+        "\n";
+      const servers = {
+        local: {
+          command: "example",
+          args: [value("args") ? "second\nline\u001b" : "first"],
+          env: { MODE: value("env") ? "fast" : "slow" },
+        },
+        web: {
+          url: value("url")
+            ? "https://new.example.test"
+            : "https://old.example.test",
+          headers: { Accept: value("headers") ? "text/plain" : "text/html" },
+        },
+      };
+      w.a.writeConfig("agent-config.yaml", config);
+      w.a.writeConfig(
+        "mcp/servers.json",
+        JSON.stringify({ mcpServers: servers }),
+      );
+      return servers;
+    };
+    const old = settings(false);
+    w.publish();
+    git(w.b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+    const next = settings(true);
+    w.a.writeConfig("notes/todo.md", "later");
+    w.publish();
+    w.b.writeConfig("instructions/shared/behavior.md", "Be direct.\r\n");
+    const result = w.preview();
+    expect(result).toMatchObject({
+      ok: true,
+      result: {
+        commit: w.a.head(),
+        changed: false,
+      },
+    });
+    if (!result.ok) return;
+    const { digest, preview: lines } = result.result as {
+      digest: string;
+      preview: string[];
+    };
+    expect(typeof digest).toBe("string");
+    expect(lines).toContain('not covered by trust: "settings/notes/todo.md"');
+    const line = lines.find((row) =>
+      row.startsWith(field === "provider" ? "manifest " : "mcpServers "),
+    );
+    expect(line).toContain(
+      field === "provider" ? "doppler" : JSON.stringify(old),
+    );
+    expect(line).toContain(
+      field === "provider" ? "deadbolt" : JSON.stringify(next),
+    );
+    expect(line).not.toMatch(/[\n\r]/);
+    expect(line).not.toContain("\u001b");
+  }, 60000);
+}
+
+for (const [kind, reason] of [
+  ["link", "link"],
+  ["submodule", "submodule"],
+  ["filter", "filter"],
+  ["large", "git diff"],
+  ["secret", "behavior.md"],
+  ["name", "redacted"],
+  ["dirty", "stash"],
+  ["detached", "switch"],
+  ["upstream", "set-upstream"],
+  ["split", "git log"],
+  ["rewind", "git log"],
+  ["invalid", "configuration"],
+  ["profile", "profile"],
+] as const) {
+  test(`setup preview refuses ${kind} without changing either device state or checkout`, async () => {
+    using w = previewWorld();
+    const { a, b, runGit } = w;
+    const local = (...args: string[]) => git(b.root, w.gitHome, args);
+    const secret = "ghp_" + "x".repeat(30);
+    expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+    if (kind === "dirty") b.writeConfig("notes", "dirty");
+    else if (kind === "detached") local("switch", "--detach");
+    else if (kind === "upstream") local("branch", "--unset-upstream");
+    else if (kind === "link" || kind === "submodule") {
+      const link = kind === "link";
+      const id = link
+        ? runGit("rev-parse", "HEAD:agent-config.yaml").trim()
+        : a.head();
+      runGit(
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        link ? "120000" : "160000",
+        id,
+        "danger",
+      );
+      runGit("commit", "-m", "special entry");
+      runGit("push");
+    } else {
+      if (kind === "filter")
+        a.writeConfig(".gitattributes", "*.md filter=unsafe\n");
+      else if (kind === "name") a.writeConfig(secret, "ignored");
+      else if (kind === "profile")
+        a.writeConfig(
+          "agent-config.yaml",
+          MANIFEST.replace("personal", "other"),
+        );
+      else if (kind === "invalid") a.writeConfig("agent-config.yaml", "bad: [");
+      else
+        a.writeConfig(
+          "instructions/shared/behavior.md",
+          kind === "large"
+            ? "a".repeat(1048577)
+            : kind === "secret"
+              ? secret
+              : "new",
+        );
+      w.publish();
+      if (kind === "split") {
+        b.writeConfig("local", "change");
+        local("add", "local");
+        local("commit", "-m", "local");
+      }
+      if (kind === "rewind") {
+        local("pull", "--ff-only");
+        runGit("push", "--force", "origin", w.seedSha + ":main");
+      }
+    }
+    const result = w.preview();
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(JSON.stringify(result)).toContain(reason);
+  }, 60000);
+}

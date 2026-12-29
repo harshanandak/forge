@@ -268,6 +268,15 @@ export function issueManifest(
 export const isVerifiedManifest = (value: unknown): value is VerifiedManifest =>
   typeof value === "object" && value !== null && issued.has(value);
 
+export const signRenewal = (seal: Seal, id: string, body: string) =>
+  sealed(seal, ["serve/renew/v1", seal.scope, id, body]);
+export const verifyRenewal = (
+  seal: Seal,
+  id: string,
+  body: string,
+  mac: unknown,
+) => authentic(seal, ["serve/renew/v1", seal.scope, id, body], mac);
+
 export interface TokenFields {
   readonly id: string;
   readonly hash: string;
