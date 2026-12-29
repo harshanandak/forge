@@ -1952,10 +1952,24 @@ async function convert({
   for (const record of state.list("note/")) {
     const note = noteOf(source, record);
     const { value: v, id } = note;
-    if (v.deleted || isExpired(v, now)) continue;
+    if (v.deleted) continue;
     const edit = v.proposal;
+    const expired = isExpired(v, now);
+    const liveEdit =
+      edit &&
+      !edit.withdrawn &&
+      !isExpired(
+        {
+          validTo:
+            edit.validTo === undefined
+              ? v.validTo
+              : (edit.validTo ?? undefined),
+        },
+        now,
+      );
+    if (expired && !liveEdit) continue;
     const rule = v.tags.includes("rule");
-    const unmarked = rule && !v.status && !confirmedRule(v);
+    const unmarked = !expired && rule && !v.status && !confirmedRule(v);
     if (!unmarked && !edit && v.status !== "proposed") continue;
     if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
       flagged.push(id);
@@ -1965,8 +1979,7 @@ async function convert({
     if (unmarked) active.push(note);
     if (unmarked || rule || edit?.tags.includes("rule")) rules.push(id);
     else if (edit) {
-      if (!edit.withdrawn && !(edit.validTo && Date.parse(edit.validTo) <= now))
-        edits.push(note);
+      if (liveEdit) edits.push(note);
     } else if (v.from?.startsWith(`${source.prefix}/note-`)) alreadyConverted++;
     else fresh++;
   }
@@ -2029,7 +2042,7 @@ async function convert({
   } else
     for (const note of edits) {
       const { proposal, ...original } = note.value;
-      const { at, validTo, ...fields } = proposal!;
+      const { at, validTo = original.validTo, ...fields } = proposal!;
       const counter = readCounter(state, NOTE_COUNTER);
       const last = counter.last + 1;
       const split: NoteValue = {

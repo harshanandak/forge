@@ -207,3 +207,46 @@ test("a changed rule invalidates the one code before snapshot or marks", async (
   expect(events).toEqual(["ask"]);
   expect(state.get(key(1))?.revision).toBe(1);
 }, 30000);
+
+const future = "2099-01-01T00:00:00Z";
+const past = "2020-01-01T00:00:00Z";
+async function splitEdit(
+  validTo: string,
+  edit: typeof proposal & { validTo?: string | null },
+) {
+  const state = memoryState();
+  state.put(
+    key(1),
+    { ...base, validTo, proposal: edit },
+    { expectRevision: 0 },
+  );
+  state.put("meta/note-counter", { last: 1 }, { expectRevision: 0 });
+  await loadEntry("memory")["memory.convert"]!({
+    input: {},
+    services: {
+      state,
+      levels: { ...state, snapshot: () => ({ path: "fixture" }) },
+    },
+  });
+  return state;
+}
+
+test("split edits inherit expiry unless explicitly cleared", async () => {
+  const inherited = await splitEdit(future, proposal);
+  expect(inherited.get(key(2))?.value).toMatchObject({ validTo: future });
+  const cleared = await splitEdit(future, { ...proposal, validTo: null });
+  expect(cleared.get(key(2))!.value).not.toHaveProperty("validTo");
+}, 5000);
+
+test("live edits split without reviving expired originals", async () => {
+  for (const validTo of [future, null]) {
+    const state = await splitEdit(past, { ...proposal, validTo });
+    expect(state.get(key(2))?.value).toMatchObject({
+      text: "pending",
+      status: "proposed",
+    });
+    expect(state.get(key(1))?.value).toMatchObject({ ...base, validTo: past });
+    expect(state.get(key(1))?.value).not.toHaveProperty("proposal");
+  }
+  expect((await splitEdit(past, proposal)).get(key(2))).toBeUndefined();
+}, 5000);
