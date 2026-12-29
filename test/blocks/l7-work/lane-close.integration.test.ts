@@ -947,6 +947,8 @@ test("set aside restores changed bytes without checkout conversions", async () =
       join(dir, ".gitattributes"),
       "encoded.txt working-tree-encoding=UTF-16LE\nlines.txt text eol=crlf\nfiltered.txt filter=laneproof\n",
     );
+    git(["add", "--", ".gitattributes"], dir);
+    git(["commit", "-m", "Track checkout attributes"], dir);
     for (const [name, bytes] of Object.entries(files)) {
       writeFileSync(join(dir, name), bytes);
       git(["add", "--", name], dir);
