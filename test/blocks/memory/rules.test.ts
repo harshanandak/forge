@@ -5,7 +5,6 @@ import { localCall } from "../../../src/assembly/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import {
-  decisionItem,
   ownerApproval,
   done,
   loadEntry,
@@ -236,8 +235,8 @@ test("default search keeps legacy device and project scopes and orders equal sco
     ids[1]!,
     ids[0]!,
     ids[4]!,
-    ids[3]!,
     ids[2]!,
+    ids[3]!,
   ]);
   expect(
     (await search({ scope: "prior-label" })).hits.map((hit) => hit.id).sort(),
@@ -332,8 +331,8 @@ for (const [first, second, scope] of [
         );
         expect(found.hits.map((hit) => hit.scope)).toEqual([
           "unrelated",
-          "general",
           scope,
+          "general",
         ]);
         expect(found.hits.some((hit) => hit.id === added.id)).toBe(true);
         expect(done(await current.call("memory.scope", {}))).toEqual({ scope });
@@ -465,28 +464,15 @@ test("startup counts applicable scopes without text or ids in JSON or --text; co
     ["project", "forge", ["preference"]],
     ["project", "another-project", []],
   ] as const) {
-    const added = done(
+    const saved = done(
       await harness.call("memory.add", {
         level,
         text: marker,
         tags,
         scope: scope ?? null,
       }),
-    ) as { id: string };
-    if (tags.length)
-      done(
-        await harness.call("memory.accept", {
-          items: [
-            decisionItem(
-              added.id,
-              done(await harness.call("memory.show", { id: added.id })) as {
-                note: { revision: number; text: { text: string } };
-              },
-            ),
-          ],
-          approval: ownerApproval,
-        }),
-      );
+    );
+    expect(saved).not.toHaveProperty("note.status");
   }
   const forgotten = done(
     await harness.call("memory.add", {

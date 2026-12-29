@@ -312,7 +312,10 @@ test("settings cannot open the rule lane and a claimed quote cannot stamp a rule
   const state = memoryState();
   const entry = loadEntry("memory");
   const config = { approval: { ownerTags: ["decision"] } };
-  const services = { state, levels: { ...state, confirmRule: undefined } };
+  const services = {
+    state,
+    levels: { ...state, caller: "human", confirmRule: undefined },
+  };
   const text = "waiting";
   const added = (await entry["memory.add"]!({
     services,

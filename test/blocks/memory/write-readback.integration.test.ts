@@ -266,7 +266,7 @@ for (const level of ["device", "project"] as const) {
             "add",
             {
               level,
-              text: `requested ${field}`,
+              text: `requested ${operation} ${field}`,
               tags: ["requested"],
               scope: "requested",
               ...(operation === "edit"
