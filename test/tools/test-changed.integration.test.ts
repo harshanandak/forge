@@ -87,8 +87,11 @@ function fixture() {
   git("commit", "-qm", "base");
   git("update-ref", upstream, "HEAD");
 
-  const check = (expected: string[], code = 0) => {
-    const result = run(process.execPath, ["run", "test:changed"]);
+  const check = (expected: string[], code = 0, ...ignored: string[]) => {
+    const result = run(process.execPath, [
+      ...["run", "test:changed"],
+      ...ignored.flatMap((path) => ["--path-ignore-patterns", path]),
+    ]);
     expect(result.code, result.output).toBe(code);
     expect(result.output.match(/^BUILD_ONCE\r?$/gm)).toHaveLength(1);
     expect(selected(result.output), result.output).toEqual(expected.sort());
@@ -106,7 +109,9 @@ describe("test:changed", () => {
     const { write, git, run, selected, check, scripts } = fixture();
     write("tools/changed.ts", "export const value = !false;\n");
     check([tools]);
-    git("restore", "tools/changed.ts");
+    write("tools/serial.ts", "export const value = !false;\n");
+    check([serial], 0, tools);
+    git("restore", "tools/changed.ts", "tools/serial.ts");
     write("src/blocks/memory/changed.ts", "export const value = !false;\n");
     check([memory]);
 

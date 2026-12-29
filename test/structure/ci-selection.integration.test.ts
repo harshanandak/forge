@@ -3,20 +3,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { withoutAgentRunnerVariables } from "../support/agent-runner-env.ts";
 import { projectTemp } from "../support/project-temp.ts";
 import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
 import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { importHistory } from "../support/git-history.ts";
-
-const agentRunnerVariables = ["CLAUDECODE", "REPL_ID"];
-
-function withoutAgentRunnerVariables(): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !agentRunnerVariables.includes(name),
-    ),
-  );
-}
 
 const workValue = "src/blocks/work/value.ts";
 const oldValue = "src/blocks/work/old.ts";

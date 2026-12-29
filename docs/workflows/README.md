@@ -12,8 +12,8 @@ bun tools/workflows/pr-preflight.ts --all
 
 Runs typecheck, lint, format check, then tests, and stops at the first failure, listing each skipped step as INCOMPLETE. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
 
-- Default: `test:changed`, the tests that import files changed since your local `origin/main`. Fetch first.
-- `--filter`: build, then the test files matching the pattern.
+- Default: `test:changed`, the tests that import files changed since your local `origin/main`, then the tests that read the source tree as text, listed in `tools/workflows/source-scans.ts`. Fetch first.
+- `--filter`: build, then only the test files matching the pattern.
 - `--all`: the whole `test` script. It is slow; CI remains the full gate.
 
 It checks the working tree, so commit before you push. Exit 0 is PASS, 1 is FAIL, 2 is INCOMPLETE.

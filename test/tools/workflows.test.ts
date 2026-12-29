@@ -27,10 +27,37 @@ test("preflight stops at the first failing step", () => {
   );
   expect(code).toBe(1);
   expect(ran).toEqual(["typecheck", "lint"]);
-  expect(lines.slice(-2)).toEqual([
+  expect(lines.slice(-3)).toEqual([
     "preflight INCOMPLETE: format did not run",
     "preflight INCOMPLETE: affected tests did not run",
+    "preflight INCOMPLETE: source scans did not run",
   ]);
+});
+
+test("preflight runs the error code and structure scans once, after the affected tests", () => {
+  const [affected, scans] = preflightSteps([], undefined).slice(-2);
+  expect(affected?.name).toBe("affected tests");
+  for (const path of [
+    "test/contract/error-retry.test.ts",
+    "test/structure/test-timeouts.integration.test.ts",
+    "test/structure/source-scans.integration.test.ts",
+  ]) {
+    expect(scans?.args).toContain(path);
+    const ignored = affected!.args.indexOf(path);
+    expect(affected?.args[ignored - 1]).toBe("--path-ignore-patterns");
+  }
+  const slow = "test/structure/ci-selection.integration.test.ts";
+  expect(scans?.args).not.toContain(slow);
+  expect(affected?.args).not.toContain(slow);
+});
+
+test("preflight keeps the steps of a full or filtered run", () => {
+  const names = (argv: string[]) =>
+    preflightSteps(argv, undefined)
+      .slice(3)
+      .map(({ name }) => name);
+  expect(names(["--all"])).toEqual(["all tests"]);
+  expect(names(["--filter", "x"])).toEqual(["build", "filtered tests"]);
 });
 
 test("preflight reports a step that never ran as incomplete", () => {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { resolveBun } from "../../../../tools/pack-smoke/environment.ts";
 import { packedConsumer } from "../../../integration/packed-consumer.ts";
+import { withoutAgentRunnerVariables } from "../../../support/agent-runner-env.ts";
 
 test("plain Node release gate reaches each installed identity refusal with a Bun-free consumer PATH", () => {
   const dir = mkdtempSync(join(tmpdir(), "forge-release-launcher-"));
@@ -33,7 +34,7 @@ test("plain Node release gate reaches each installed identity refusal with a Bun
     if (!runtime || !tarball)
       throw new Error("packed artifact and author Node required");
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...withoutAgentRunnerVariables(),
       npm_execpath: "",
       NO_COLOR: "1",
     };
