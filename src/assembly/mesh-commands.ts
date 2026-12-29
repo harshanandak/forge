@@ -178,10 +178,26 @@ const changeTools: Run = async (args, { request, paths, warnings }) => {
         "Tool settings changed while you were confirming. Run it again.",
       );
     checkToolServer(server);
-    return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+    try {
+      return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+    } catch (error) {
+      if (add) throw error;
+      refuse(
+        "UNAVAILABLE",
+        "Tool access may be on. Run forge mesh tools off. " +
+          redactDiagnosticPaths(String(error)),
+      );
+    }
   });
 };
 
+function keyTools(root: string) {
+  try {
+    return toolsStatus(readMeshTools(root, true));
+  } catch {
+    return { enabled: "unknown" };
+  }
+}
 const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
   settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
@@ -201,7 +217,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     role: config.role,
     key: text,
     files: config.files === true,
-    tools: toolsStatus(readMeshTools(deviceRoot)),
+    tools: keyTools(deviceRoot),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };

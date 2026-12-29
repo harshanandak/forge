@@ -383,7 +383,7 @@ function inspect(text, depth = 0) {
 }
 
 export function commandRule(command) {
-  return inspect(command);
+  return typeof command === "string" ? inspect(command) : "invalid-command";
 }
 
 export function pathRule(path) {

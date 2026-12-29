@@ -193,7 +193,10 @@ function writeSettings(deviceRoot: string, file: string, value: object) {
     if (process.platform === "win32") windowsGuard(true).file(path);
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
-    invalidMeshConfig();
+    throw new Error(
+      "Cannot write mesh settings: " + (errorCode(error) ?? "unknown error"),
+      { cause: error },
+    );
   }
 }
 
