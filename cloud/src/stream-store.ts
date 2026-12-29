@@ -9,6 +9,7 @@ export const BODY_BYTES = 32 * 1024;
 export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
+const DEVICE_REQUESTS = 1024;
 export const STREAM_LIMITS = {
   streams: 256,
   heads: 16_384,
@@ -231,6 +232,10 @@ function append(
     txSeq,
     revision,
   ]);
+  db.run(
+    "DELETE FROM stream_requests WHERE device=? AND sequence<(SELECT sequence FROM stream_requests WHERE device=? ORDER BY sequence DESC LIMIT 1 OFFSET ?)",
+    [item.device, item.device, DEVICE_REQUESTS - 1],
+  );
   return { epoch, txSeq, revision };
 }
 
@@ -254,33 +259,23 @@ export function pruneStreams(db: SqlDatabase, env: Switch) {
   enabled(env);
   return db.transaction(() => {
     if (!present(db)) return 0;
-    const current = Number(db.get("SELECT floor FROM stream_home")?.floor);
-    const deleted = db.all(
-      "SELECT txSeq, item FROM stream_changes WHERE deleted=1 ORDER BY txSeq LIMIT ?",
+    const drop = db.all(
+      "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.deleted=1 OR (c.revision>0 AND h.txSeq IS NULL) ORDER BY c.txSeq LIMIT ?",
       [BATCH_SIZE],
     );
-    const floor = Math.max(current, Number(deleted.at(-1)?.txSeq ?? current));
-    const stale =
-      deleted.length < BATCH_SIZE
-        ? db.all(
-            "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.txSeq<=? AND c.revision>0 AND h.txSeq IS NULL ORDER BY c.txSeq LIMIT ?",
-            [floor, BATCH_SIZE - deleted.length],
-          )
-        : [];
-    const drop = [...deleted, ...stale];
-    if (drop.length) {
-      let removed = 0;
-      for (const r of drop) removed += Buffer.byteLength(String(r.item));
-      db.run(
-        `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
-        drop.map((r) => Number(r.txSeq)),
-      );
-      db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
-        floor,
-        removed,
-      ]);
-    }
-    return deleted.length || stale.length;
+    if (!drop.length) return 0;
+    const floor = Number(drop.at(-1)!.txSeq);
+    let removed = 0;
+    for (const r of drop) removed += Buffer.byteLength(String(r.item));
+    db.run(
+      `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
+      drop.map((r) => Number(r.txSeq)),
+    );
+    db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
+      floor,
+      removed,
+    ]);
+    return drop.length;
   });
 }
 

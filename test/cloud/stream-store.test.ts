@@ -206,7 +206,7 @@ test("pruning advances the floor atomically, full pages retain logs without resu
   expect(() => pruneStreams(db, on)).toThrow("crash");
   expect(read().tombstoneWatermarkSeq).toBe(0);
   crash = false;
-  expect(pruneStreams(db, on)).toBe(1);
+  expect(pruneStreams(db, on)).toBe(2);
   expect(pruneStreams(db, on)).toBe(0);
   expect(readStreams(db, first)).toEqual({
     restart: true,
@@ -454,7 +454,7 @@ test("pruning drops superseded record rows at or below the floor and updates sto
     body: "null",
   });
   expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(22);
-  expect(pruneStreams(db, on)).toBe(1);
+  expect(pruneStreams(db, on)).toBe(20);
   expect(pruneStreams(db, on)).toBe(0);
   const rows = db.all("SELECT txSeq, item FROM stream_changes ORDER BY txSeq");
   expect(rows).toHaveLength(2);
@@ -462,4 +462,53 @@ test("pruning drops superseded record rows at or below the floor and updates sto
     rows.reduce((sum, r) => sum + Buffer.byteLength(String(r.item)), 0),
   );
   expect(read().changes.map((c) => c.item)).toEqual([last, keptLog]);
+});
+
+test("200 edits of one key without deletion prune to one row, reread matches and behind reader restarts", () => {
+  const { db, write, read } = fixture();
+  let last: StreamItem = { ...record, body: "0" };
+  const first = write(last)[0]!;
+  for (let i = 1; i < 200; i++) {
+    last = { ...record, sequence: i + 1, base: i, body: JSON.stringify(i) };
+    write(last);
+  }
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(200);
+  let total = 0;
+  for (let n = pruneStreams(db, on); n > 0; n = pruneStreams(db, on))
+    total += n;
+  expect(total).toBe(199);
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(1);
+  const full = read();
+  expect(full.changes.map((c) => c.item)).toEqual([last]);
+  expect(full.tombstoneWatermarkSeq).toBe(199);
+  expect(readStreams(db, first)).toEqual({
+    restart: true,
+    tombstoneWatermarkSeq: 199,
+  });
+});
+
+test("1100 requests from one device keep the newest 1024, retry newest succeeds and oldest is refused", () => {
+  const { db, write } = fixture();
+  const item = (sequence: number): StreamItem => ({
+    ...record,
+    sequence,
+    base: sequence - 1,
+    body: JSON.stringify(sequence),
+  });
+  let newest!: ReturnType<typeof write>;
+  for (let start = 1; start <= 1100; start += BATCH_SIZE) {
+    const batch: StreamItem[] = [];
+    for (let s = start; s < start + BATCH_SIZE && s <= 1100; s++)
+      batch.push(item(s));
+    newest = write(...batch);
+  }
+  const rows = db.all(
+    "SELECT sequence FROM stream_requests WHERE device=? ORDER BY sequence",
+    [record.device],
+  );
+  expect(rows).toHaveLength(1024);
+  expect(Number(rows[0]!.sequence)).toBe(77);
+  expect(Number(rows.at(-1)!.sequence)).toBe(1100);
+  expect(write(item(1100))).toEqual([newest.at(-1)!]);
+  expect(() => write(item(1))).toThrow("must increase");
 });
