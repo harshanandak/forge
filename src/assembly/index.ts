@@ -34,12 +34,12 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
-import { publishMemoryRecord } from "./memory-record.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
   untrustedFileReason,
   writePrivateTextAtomic,
+  writePrivateTextIfAbsent,
 } from "../adapters/fs/durable-io.ts";
 import { GitCommandError } from "../adapters/vcs-git/index.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
@@ -414,7 +414,7 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
       const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
       if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
     }
-    publishMemoryRecord(file, JSON.stringify(rules));
+    writePrivateTextIfAbsent(file, JSON.stringify(rules));
   }
   function legacy(local: boolean, key: string, stamp: string) {
     const file = paths[Number(local)]!;
