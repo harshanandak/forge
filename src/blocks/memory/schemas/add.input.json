@@ -61,7 +61,7 @@
     "replaces": { "$ref": "defs.json#/$defs/Replaces" },
     "coexistsWith": {
       "$ref": "defs.json#/$defs/Links",
-      "description": "IDs of conflicting notes to keep alongside this new note. Supply a one-line reason."
+      "description": "Optional ids of notes to keep alongside this new note."
     },
     "reason": {
       "type": "string",

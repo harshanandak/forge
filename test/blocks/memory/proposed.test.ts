@@ -95,7 +95,7 @@ interface Rules {
     proposed?: { count: number; message: string };
   };
 }
-function setup(state = memoryState()) {
+function setup(state = memoryState(undefined, { caller: "human" })) {
   const entry = loadEntry("memory");
   const services = { state, levels: state };
   const call = <T = Reply>(op: string, input: unknown) =>
@@ -221,7 +221,10 @@ test("the private accept check refuses an existing read-only peer proposal", asy
     identity: peerIdentity,
     state: peerState,
   };
-  const state = memoryState(undefined, { peer: () => Promise.resolve(found) });
+  const state = memoryState(undefined, {
+    caller: "human",
+    peer: () => Promise.resolve(found),
+  });
   const before = writes(peer.state);
   const item = decisionItem(peerItem.id, added);
   await proposalChange(
@@ -232,10 +235,11 @@ test("the private accept check refuses an existing read-only peer proposal", asy
 }, 30_000);
 
 test("honest private accept and reject checks write neither device nor own-project notes", async () => {
-  const project = memoryState();
+  const project = memoryState(undefined, { caller: "human" });
   const identity = peerIdentity;
   const ownStore = { identity, projectId: identity.id, state: project };
   const state = memoryState(undefined, {
+    caller: "human",
     inProject: true,
     project: () => Promise.resolve(ownStore),
   });
@@ -427,7 +431,7 @@ test("an edit that adds an owner tag is proposed and the tags stay until accepte
 
 test("changing only the scope of an accepted rule from project to general waits for owner approval", async () => {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
     entry[op]!({
       input,
@@ -473,7 +477,7 @@ test("changing only the scope of an accepted rule from project to general waits 
 
 test("changing only the scope of an accepted rule from general to project waits for owner approval", async () => {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
     entry[op]!({
       input,
@@ -513,7 +517,7 @@ test("changing only the scope of an accepted rule from general to project waits 
 
 test("rejecting a scope-only proposal leaves the accepted rule in its old scope", async () => {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
     entry[op]!({
       input,
@@ -570,7 +574,7 @@ test("an untagged note still changes scope immediately without a proposal", asyn
 
 test("editing both scope and text of an accepted rule creates one proposal", async () => {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
     entry[op]!({
       input,
@@ -801,15 +805,51 @@ async function storedReply(h: Harness, result: ResultEnvelope) {
   return relay(request);
 }
 
-async function ruleRemoval(call: Call) {
-  const { id } = await activeRule(call, uniqueText(), ["preference"]);
-  const { note } = await call("memory.show", { id });
-  const edit = await call("memory.add", {
-    id,
-    expectRevision: note.revision,
-    text: "Change the accepted rule",
-    tags: [],
-  });
+async function legacyPreference(
+  h: Harness,
+  text: string,
+  proposedText?: string,
+) {
+  const added = done(
+    await h.call("memory.add", { level: "device", text, tags: ["preference"] }),
+  ) as Reply;
+  const state = new LocalState(devicePath(h));
+  try {
+    const owner = (await state.open(true))!;
+    const key = "note/" + added.id.split("-").at(-1)!.padStart(9, "0");
+    const row = owner.get("forge/memory", key)!;
+    const pending =
+      proposedText === undefined
+        ? { status: "proposed" }
+        : {
+            proposal: {
+              text: proposedText,
+              tags: [],
+              links: [],
+              at: row.updatedAt,
+              scope: record(row.value)?.scope,
+            },
+          };
+    owner.put(
+      "forge/memory",
+      key,
+      { ...record(row.value), ...pending },
+      row.updatedBy,
+      { expectRevision: row.revision },
+    );
+  } finally {
+    await state.close();
+  }
+  return added.id;
+}
+
+async function ruleRemoval(h: Harness) {
+  const id = await legacyPreference(
+    h,
+    uniqueText(),
+    "Change the accepted rule",
+  );
+  const edit = await harnessCall(h)("memory.show", { id });
   return { ...decisionItem(id, edit), removedOwnerTags: [] };
 }
 
@@ -833,7 +873,7 @@ for (const [verb, kind, message] of invalidBatches)
     const real = await pendingItem(h, uniqueText());
     const id =
       kind === "served"
-        ? (await activeRule(call, uniqueText(), ["preference"])).id
+        ? (await propose(call, uniqueText(), ["preference"])).id
         : real.id;
     const shows = () =>
       Promise.all([id, real.id].map((id) => call("memory.show", { id })));
@@ -844,7 +884,7 @@ for (const [verb, kind, message] of invalidBatches)
       served: { id, revision: before[0]!.note.revision + 1, text: unseen },
       revision: { ...real, revision: real.revision + 1 },
       text: { ...real, text: unseen },
-      tags: kind === "tags" ? await ruleRemoval(call) : real,
+      tags: kind === "tags" ? await ruleRemoval(h) : real,
       noText,
       extraTags: { ...real, removedOwnerTags: ["rule"] },
     };
@@ -867,7 +907,7 @@ test("check uses the resolved memory instance", async () => {
       config: { approval: { ownerTags: ["custom"] } },
     },
   }));
-  const input = { items: [await ruleRemoval(harnessCall(h))], approval: claim };
+  const input = { items: [await ruleRemoval(h)], approval: claim };
   const before = await approvalRows(h);
   pending(await mcpFor(h).callTool("memb_accept", input));
   expect(await approvalRows(h)).toHaveLength(before.length + 1);
@@ -1075,16 +1115,7 @@ test("an MCP reply quoting invented words cannot activate a rule", async () => {
 
 test("the owner's approval of accept and reject binds the operation, the ids and their revisions", async () => {
   const h = shared("decision");
-  const added = async (text: string) =>
-    (
-      done(
-        await h.call("memory.add", {
-          level: "device",
-          text,
-          tags: ["preference"],
-        }),
-      ) as { id: string }
-    ).id;
+  const added = (text: string) => legacyPreference(h, text);
   const shownItem = async (id: string) =>
     decisionItem(
       id,
@@ -1177,15 +1208,8 @@ test("the owner's question shows the whole proposed text of every item", async (
   const first =
     'Use safe defaults.\nremoves owner tags: none\r\nThird line stays too. "\\u0009\t\u2028\u2029\u202e\u200d';
   const second = `${"long ".repeat(60)}ends with the secret tail`;
-  const { id } = await activeRule(call, uniqueText(), ["preference"]);
-  const { note } = await call("memory.show", { id });
-  const edit = await call("memory.add", {
-    id,
-    expectRevision: note.revision,
-    text: first,
-    tags: [],
-    approval: ownerApproval,
-  });
+  const id = await legacyPreference(h, uniqueText(), first);
+  const edit = await call("memory.show", { id });
   const revised = decisionItem(id, edit);
   const long = await propose(call, second);
   const secondItem = decisionItem(long.id, long);

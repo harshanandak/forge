@@ -1,3 +1,4 @@
+import { LocalState } from "../../../src/assembly/state.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import {
@@ -29,6 +30,39 @@ afterEach(async () => {
   for (const dir of temps.splice(0).reverse())
     rmSync(dir, { recursive: true, force: true });
 });
+
+async function seedPendingEdit(
+  h: Harness,
+  id: string,
+  text: string,
+  scope?: string,
+) {
+  const state = new LocalState(join(h.deviceRoot, "records.sqlite"));
+  try {
+    const owner = (await state.open(true))!;
+    const key = "note/" + id.split("-").at(-1)!.padStart(9, "0");
+    const row = owner.get("forge/memory", key)!;
+    const note = row.value as { scope?: string; tags: string[] };
+    owner.put(
+      "forge/memory",
+      key,
+      {
+        ...note,
+        proposal: {
+          text,
+          scope: scope ?? note.scope,
+          tags: note.tags,
+          links: [],
+          at: row.updatedAt,
+        },
+      },
+      row.updatedBy,
+      { expectRevision: row.revision },
+    );
+  } finally {
+    await state.close();
+  }
+}
 
 const agent = { caller: "agent" as const };
 
@@ -361,23 +395,7 @@ test("integration: an indexed match on accepted text still says a pending edit i
     ),
   ) as { id: string };
   const id = added.id;
-  done(
-    await h.call(
-      "memory.accept",
-      {
-        items: [{ id, revision: 1, text: "accepted quartz" }],
-        approval: ownerApproval,
-      },
-      agent,
-    ),
-  );
-  done(
-    await h.call(
-      "memory.add",
-      { id, expectRevision: 2, text: "pending topaz" },
-      agent,
-    ),
-  );
+  await seedPendingEdit(h, id, "pending topaz");
   const search = async (query: string) =>
     (
       done(await h.call("memory.search", { query }, agent)) as {
@@ -500,16 +518,6 @@ test("integration: scope changes retain the notice but exclude pending text", as
     ),
   ) as { id: string };
   const id = added.id;
-  done(
-    await h.call(
-      "memory.accept",
-      {
-        items: [{ id, revision: 1, text: "accepted quartz" }],
-        approval: ownerApproval,
-      },
-      agent,
-    ),
-  );
   const search = async (query: string) =>
     (
       done(await h.call("memory.search", { query, scope: "old" }, agent)) as {
@@ -521,18 +529,7 @@ test("integration: scope changes retain the notice but exclude pending text", as
       }
     ).hits;
   const [before] = await search("quartz");
-  done(
-    await h.call(
-      "memory.add",
-      {
-        id,
-        expectRevision: 2,
-        scope: "new",
-        text: "pending topaz quartz quartz",
-      },
-      agent,
-    ),
-  );
+  await seedPendingEdit(h, id, "pending topaz quartz quartz", "new");
   expect(await search("topaz")).toEqual([]);
   const [quartz] = await search("quartz");
   expect(quartz?.score).toBe(before?.score);

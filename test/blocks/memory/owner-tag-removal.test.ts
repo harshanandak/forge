@@ -20,7 +20,7 @@ interface Rules {
 }
 function setup() {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const services = { state, levels: state };
   const call = <T = unknown>(op: string, input: unknown, config = {}) =>
     entry[op]!({ input, config, services }) as Promise<T>;
@@ -162,7 +162,7 @@ test(
   "a proposal that removes nine owner tags is accepted only when the item lists all nine",
   async () => {
     const { call } = setup();
-    const tags = Array.from({ length: 9 }, (_, n) => `owner${n}`);
+    const tags = [...Array.from({ length: 8 }, (_, n) => `owner${n}`), "rule"];
     const config = { approval: { ownerTags: tags } };
     const { id } = await call<{ id: string }>(
       "memory.add",
