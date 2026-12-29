@@ -924,7 +924,7 @@ test("recheckStop rejects a reader that finishes after the deadline using the in
 
 type Refuse = "UNKNOWN_COMMAND" | "AUTH_FORBIDDEN" | undefined;
 
-async function connected(run: (c: Connected) => Promise<void>, bound = true) {
+async function connected(run: (c: Connected) => Promise<void>) {
   await withSession("one", async () => {
     using f = fixture({
       FORGE_SESSION: "one",
@@ -1040,12 +1040,11 @@ async function connected(run: (c: Connected) => Promise<void>, bound = true) {
       return reply.result;
     };
     try {
-      if (bound) await connect();
+      await connect();
       await claimAndWriteBack(f.device, f.root, "one", "forge-1");
       await run({
         ...server,
         server,
-        connect,
         offline: () => listener.stop(true),
         start: () => hook("hook.session-start"),
         stop: () => hook("hook.stop"),
@@ -1065,7 +1064,6 @@ async function connected(run: (c: Connected) => Promise<void>, bound = true) {
 interface Connected {
   readonly refuse: Map<string, Refuse>;
   readonly server: { decisions: { id: string; revision: number }[] };
-  readonly connect: (project?: string) => Promise<void>;
   readonly offline: () => Promise<void>;
   readonly start: () => Promise<{ decision: string; message: string }>;
   readonly stop: () => Promise<{ decision: string; message: string }>;
@@ -1149,19 +1147,57 @@ test(
 test(
   "a connection that changes between start and stop drops the baseline",
   () =>
-    connected(async (c) => {
-      expect((await c.start()).message).not.toContain(UNCHECKED);
-      expect(c.baseline()).toBe("[]");
-      await c.connect();
-      c.server.decisions = [{ id: "ADR-001", revision: 2 }];
-      expect(await c.stop()).toEqual({ decision: "allow", message: "" });
-      await c.start();
-      c.server.decisions = [{ id: "ADR-001", revision: 3 }];
-      expect((await c.stop()).decision).toBe("block");
-      await c.connect("other");
-      expect((await c.stop()).message).not.toContain("changed after");
-    }, false),
-  60_000,
+    withSession("one", async () => {
+      using f = fixture({ FORGE_SESSION: "one" });
+      const input = { session_id: "one", cwd: f.root };
+      f.bindProject(f.root, cloud.PROJECT, cloud.PROJECT_ID);
+      await claimAndWriteBack(f.device, f.root, "one", "forge-1");
+      const connect = (project: string) =>
+        writeFileSync(
+          join(f.root, ".forge", "cloud.json"),
+          JSON.stringify(cloud.bindingFor({ project })),
+        );
+      const start = (revision?: number) =>
+        startWithOrientation(f.root, f.device, input, () =>
+          Promise.resolve({
+            body: "Ready",
+            preflight: {
+              text: "Shared rule",
+              snapshotRev: "a".repeat(64),
+              baseline: new Map(
+                revision === undefined
+                  ? []
+                  : [["ADR-001", { revision, pendingCount: 0 }]],
+              ),
+            },
+          }),
+        );
+      const stop = (revision: number) =>
+        recheckStop(
+          f.root,
+          f.device,
+          input,
+          () => Promise.resolve([{ id: "ADR-001", revision }]),
+          undefined,
+          () => 0,
+        ) as Promise<{ decision: string; message: string }>;
+      expect(((await start()) as { message: string }).message).not.toContain(
+        UNCHECKED,
+      );
+      const baseline = f
+        .preflightFile("one")
+        .replace(/\.preflight$/, ".decisions");
+      expect(readFileSync(baseline, "utf8")).toBe("[]");
+      connect(cloud.PROJECT);
+      expect(await stop(2)).toEqual({ decision: "allow", message: "" });
+      await start(2);
+      const changed = await stop(3);
+      expect(changed.decision).toBe("block");
+      expect(changed.message).toContain("ADR-001@r3 changed after");
+      connect("other");
+      expect(await stop(3)).toEqual({ decision: "allow", message: "" });
+    }),
+  5_000,
 );
 
 async function duringDecisionRead(hook: "start" | "stop" | "stable") {
