@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { bunRevision } from "../bun-builtin.ts";
 import lintVersion from "../bun-lint-version.json" with { type: "json" };
+import { sourceScans } from "./source-scans.ts";
 
 const USAGE =
   "usage: bun tools/workflows/pr-preflight.ts [--all | --filter <pattern>]";
@@ -23,10 +24,23 @@ export function preflightSteps(
     revision === lintVersion.revision
       ? []
       : ["x", `bun@${lintVersion.package}`];
+  const scans = sourceScans();
   const tests: Step[] = values.all
     ? [{ name: "all tests", args: ["run", "test"] }]
     : values.filter === undefined
-      ? [{ name: "affected tests", args: ["run", "test:changed"] }]
+      ? [
+          {
+            name: "affected tests",
+            args: [
+              ...["run", "test:changed"],
+              ...scans.flatMap((path) => ["--path-ignore-patterns", path]),
+            ],
+          },
+          {
+            name: "source scans",
+            args: ["test", "--timeout", "30000", ...scans],
+          },
+        ]
       : [
           { name: "build", args: ["run", "build"] },
           {

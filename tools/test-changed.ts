@@ -62,10 +62,14 @@ export function changedTestGroups(base: string) {
 
 if (import.meta.main) {
   for (const args of changedTestGroups(changedBase())) {
-    const result = spawnSync(process.execPath, args, {
-      stdio: "inherit",
-      windowsHide: true,
-    });
+    const result = spawnSync(
+      process.execPath,
+      [...args, ...process.argv.slice(2)],
+      {
+        stdio: "inherit",
+        windowsHide: true,
+      },
+    );
     if (result.error) throw result.error;
     if (result.status !== 0) process.exit(result.status ?? 1);
   }
