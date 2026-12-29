@@ -116,6 +116,12 @@ export type CommandResult =
       readonly retryAfter?: number;
     } & RefusalDetails);
 export interface CloudHttp {
+  stream(
+    token: string,
+    route: "read" | "append",
+    body: object,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; value: Record<string, unknown> }>;
   readonly origin: string;
   readonly project: string;
   loginStart(

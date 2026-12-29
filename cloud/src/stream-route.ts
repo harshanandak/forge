@@ -86,7 +86,12 @@ export function streamReply(
         );
       return { status: 200, body: { ok: true, value: page } };
     }
-    const { items } = fields(input, ["items"]);
+    const { items, expectedEpoch } = fields(input, ["items", "expectedEpoch"]);
+    if (
+      expectedEpoch !== undefined &&
+      (typeof expectedEpoch !== "string" || !expectedEpoch)
+    )
+      throw fail("INPUT_INVALID", "Invalid expected epoch");
     if (!Array.isArray(items) || !items.length || items.length > BATCH_SIZE)
       throw fail("INPUT_INVALID", "Invalid stream batch size");
     const batch = items.map((raw: unknown) => {
@@ -116,7 +121,17 @@ export function streamReply(
       parse(item.body, BODY_BYTES);
       return { ...item, device: token.device, author } as StreamItem;
     });
-    const value = appendStreams(db, { FORGE_HOME_STREAMS: "1" }, batch);
+    const value = appendStreams(
+      db,
+      { FORGE_HOME_STREAMS: "1" },
+      batch,
+      undefined,
+      expectedEpoch,
+    ).map((receipt, index) => ({
+      ...receipt,
+      device: token.device,
+      sequence: batch[index]!.sequence,
+    }));
     return { status: 200, body: { ok: true, value } };
   } catch (error) {
     if (error instanceof RevisionConflict)

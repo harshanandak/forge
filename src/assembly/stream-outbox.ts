@@ -6,8 +6,10 @@ import {
 import { secretShape } from "../blocks/agent-config/secrets.ts";
 import {
   BATCH_SIZE,
+  EPOCH_CHANGED,
   RevisionConflict,
   type StreamItem,
+  type StreamReceipt as Receipt,
   validateStreamItem,
 } from "../contract/stream.ts";
 import type { SqlDatabase, SqlRow } from "../ports/store.ts";
@@ -16,13 +18,7 @@ import { deviceStoreSecurity } from "./state.ts";
 type Edit<T = StreamItem> = T extends StreamItem
   ? Omit<T, "device" | "sequence">
   : never;
-type Receipt = {
-  device: string;
-  sequence: number;
-  epoch: string;
-  txSeq: number;
-};
-type Sender = {
+export type Sender = {
   epoch(): Promise<string>;
   appendIfEpoch(
     epoch: string,
@@ -138,8 +134,7 @@ async function drain(
   const cursor = db.get("SELECT * FROM cursor");
   let tx = Number(cursor?.tx);
   for (;;) {
-    if ((await send.epoch()) !== epoch)
-      throw new Error("Home epoch changed; reconcile before sending");
+    if ((await send.epoch()) !== epoch) throw new Error(EPOCH_CHANGED);
     const rows = db.all(
       "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
       [Number(cursor?.sequence), BATCH_SIZE],
@@ -149,6 +144,11 @@ async function drain(
     if (!first) return tx;
     const record = items.findIndex((item) => item.kind === "record");
     const batch = record < 0 ? items : items.slice(0, record || 1);
+    while (
+      batch.length > 1 &&
+      Buffer.byteLength(JSON.stringify(batch)) > 500 * 1024
+    )
+      batch.splice(Math.ceil(batch.length / 2));
     const ids = batch.map((item) => item.sequence);
     let answers: readonly Receipt[];
     try {
@@ -181,6 +181,22 @@ async function drain(
       tx = answer.txSeq;
     }
     db.transaction(() => {
+      if (first.kind === "record") {
+        const revision = answers[0]!.revision;
+        if (revision !== first.base + 1)
+          throw new Error("Unexpected home revision");
+        const next = db.get(
+          "SELECT item FROM pending WHERE target=(SELECT target FROM pending WHERE seq=?) AND seq>? ORDER BY seq LIMIT 1",
+          [first.sequence, first.sequence],
+        );
+        if (next) {
+          const item = decode(next);
+          db.run("UPDATE pending SET item=? WHERE seq=?", [
+            JSON.stringify({ ...item, base: revision }),
+            item.sequence,
+          ]);
+        }
+      }
       for (const id of ids) db.run("DELETE FROM pending WHERE seq=?", [id]);
       db.run("UPDATE cursor SET tx=?", [tx]);
     });
