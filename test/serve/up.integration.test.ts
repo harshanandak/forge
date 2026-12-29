@@ -320,17 +320,23 @@ for (const host of ["0.0.0.0", "::", "::ffff:0.0.0.0", "0"]) {
 }
 
 for (const host of [
+  "user@example",
   "user@127.0.0.1",
   "127.0.0.1/x",
   "127.0.0.1:90",
   "127.0.0.1?q",
+  "foo&bar",
+  "127.1",
 ])
   test(
     "refuses host syntax " + host,
     async () => {
       const f = fixture();
       try {
-        expect((await f.run(0, "proj", "", false, host).closed).code).toBe(6);
+        const result = await f.run(0, "proj", "", false, host).closed;
+        expect(result.code).toBe(6);
+        expect(result.output).toContain("--host");
+        expect(result.output).not.toContain(f.data);
         expect(existsSync(f.data)).toBeFalse();
       } finally {
         await f.cleanup();

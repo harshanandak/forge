@@ -8,6 +8,7 @@ import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
+import { isIP } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
@@ -768,16 +769,19 @@ function serverOperations({
   ];
 }
 
+const PLAIN_HOSTNAME =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
 const addressHelp =
-  "Give one address of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
+  "--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
 
 function exactAddress(host: string) {
   const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
-  return (
-    !/[@/?#\\\s]/.test(host) &&
-    URL.canParse(url) &&
-    !["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(new URL(url).hostname)
-  );
+  if (!URL.canParse(url)) return false;
+  const hostname = new URL(url).hostname;
+  if (["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(hostname)) return false;
+  if (isIP(host) !== 0) return true;
+  return PLAIN_HOSTNAME.test(host) && hostname === host.toLowerCase();
 }
 
 async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
