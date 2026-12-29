@@ -64,6 +64,7 @@ const {
 
 type Level = "device" | "project";
 interface Services {
+  readonly now?: () => number;
   readonly commandsFor?: (declaredOp: string) => readonly string[];
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
@@ -1409,6 +1410,32 @@ interface Fact {
   revision: number;
 }
 
+const dayMs = 86_400_000;
+
+function freshness(
+  source: Source,
+  { record, value, number }: Note,
+  now: number,
+) {
+  if (value.tags?.includes("rule")) return {};
+  const changed = Date.parse(value.changedAt ?? record.updatedAt);
+  if (now < changed + 90 * dayMs) return { next: changed + 90 * dayMs };
+  if (!Number.isFinite(changed)) return {};
+  const key = numberKey("verified/", number);
+  const mark = source.state.count(key)
+    ? (source.state.get(key)?.value as
+        { revision: number; last_verified_at: number } | undefined)
+    : undefined;
+  const checked =
+    mark?.revision === record.revision && Number.isFinite(mark.last_verified_at)
+      ? Math.max(changed, mark.last_verified_at)
+      : changed;
+  if (now < checked + 90 * dayMs) return { next: checked + 90 * dayMs };
+  if (now < checked + 180 * dayMs)
+    return { age: "stale" as const, next: checked + 180 * dayMs };
+  return { age: "archived" as const };
+}
+
 function factFields(source: Source, record: StateRecord) {
   const number = numberOf(record);
   const key = numberKey("fact-index/", number);
@@ -2123,7 +2150,7 @@ module.exports = {
       : undefined;
     if (project) sources.push(project);
     const scope = resolvedScope(config, services);
-    const nowMs = Date.now();
+    const nowMs = services.now?.() ?? Date.now();
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
@@ -2157,7 +2184,8 @@ module.exports = {
             !value ||
             typeof value.text !== "string" ||
             value.deleted === true ||
-            isExpired(value, nowMs)
+            isExpired(value, nowMs) ||
+            freshness(source, note, nowMs).age === "archived"
           )
             continue;
           // Proposed notes and revisions wait for the owner: they are counted, never served.
@@ -2602,6 +2630,7 @@ module.exports = {
       expectRevision?: number;
       approval?: Approval;
       replaces?: readonly string[];
+      verify?: boolean;
       subject?: string;
       predicate?: string;
       coexistsWith?: readonly string[];
@@ -2617,10 +2646,20 @@ module.exports = {
       );
     if (typeof input.validTo === "string" && !validUtcIso(input.validTo))
       fail("INPUT_INVALID", VALID_TO_ERROR);
+    if (
+      input.verify &&
+      (!input.id ||
+        !input.expectRevision ||
+        Object.keys(input).some(
+          (key) => !["id", "expectRevision", "verify"].includes(key),
+        ))
+    )
+      fail("INPUT_INVALID", "Verify with only id and expectRevision.");
     if (input.id === undefined && input.text === undefined)
       fail("INPUT_INVALID", "text is required when adding a new note");
     if (
       input.id !== undefined &&
+      !input.verify &&
       input.text === undefined &&
       input.validTo === undefined
     )
@@ -2754,6 +2793,28 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
+      if (input.verify && input.expectRevision !== undefined) {
+        if (existing.revision !== input.expectRevision)
+          fail(
+            "REVISION_CONFLICT",
+            "Read the current revision before verifying it.",
+          );
+        const mark = numberKey("verified/", number);
+        source.state.putMany(
+          [
+            {
+              key: mark,
+              value: {
+                revision: existing.revision,
+                last_verified_at: services.now?.() ?? Date.now(),
+              },
+              expectRevision: source.state.get(mark)?.revision ?? 0,
+            },
+          ],
+          { readSet: [{ key, expectRevision: input.expectRevision }] },
+        );
+        return { status: "verified" as const, id: editing };
+      }
       const checkEdit = (next: NoteValue | Proposal) => {
         if (
           Object.keys(input).some(
@@ -3155,6 +3216,7 @@ module.exports = {
         scope?: string;
         tag?: string;
         trust?: Trust;
+        includeArchived?: boolean;
         includeExpired?: boolean;
         limit?: number;
         cursor?: string;
@@ -3212,6 +3274,7 @@ module.exports = {
             ...(ownEmpty
               ? [{ emptyProject: services.levels.projectKey ?? null }]
               : []),
+            ...(input.includeArchived ? [{ includeArchived: true }] : []),
             ...(input.includeExpired === true
               ? [{ includeExpired: true }]
               : []),
@@ -3243,7 +3306,7 @@ module.exports = {
       .replace(/i$/u, "")
       .split("~");
     let expires = deadline === undefined ? Infinity : Number(deadline);
-    if (Date.now() >= expires)
+    if ((services.now?.() ?? Date.now()) >= expires)
       fail(
         "INPUT_INVALID",
         "A note expired. Restart the search without a cursor.",
@@ -3300,7 +3363,8 @@ module.exports = {
       };
     });
     const wantedSet = new Set(wanted);
-    const nowMs = Date.now();
+    const nowMs = services.now?.() ?? Date.now();
+    const ages = new Map<StateRecord, "stale" | "archived">();
     const pendingNotices = new Set<Note>();
     const candidates: {
       note: Note;
@@ -3311,6 +3375,11 @@ module.exports = {
     for (const page of pages) {
       for (const original of page.records) {
         if (original.value.deleted === true) continue;
+        const { age, next } = freshness(page.source, original, nowMs);
+        if (age === "archived" && !input.includeArchived) continue;
+        if (age) ages.set(original.record, age);
+        if (next !== undefined && Number.isFinite(next))
+          expires = Math.min(expires, next);
         const { proposal: revision, ...accepted } = original.value;
         const proposal =
           revision !== undefined &&
@@ -3459,6 +3528,10 @@ module.exports = {
         if (difference) return difference;
       }
       if (b.score !== a.score) return b.score - a.score;
+      const byAge =
+        Number(ages.has(a.document.note.record)) -
+        Number(ages.has(b.document.note.record));
+      if (byAge) return byAge;
       const byTime = createdTime(b.document) - createdTime(a.document);
       if (byTime !== 0) return byTime;
       if (a.document.source.prefix !== b.document.source.prefix)
@@ -3521,6 +3594,7 @@ module.exports = {
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...(ages.has(note.record) ? { age: ages.get(note.record) } : {}),
           ...factFields(source, note.record),
           ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
@@ -3540,7 +3614,7 @@ module.exports = {
     };
     if (
       cursorDigest === digestOf(sources, ownEmpty, !!fts) &&
-      Date.now() < expires
+      (services.now?.() ?? Date.now()) < expires
     )
       return result;
     if (input.cursor !== undefined) fail("INPUT_INVALID", cursorMismatch);
@@ -3585,7 +3659,7 @@ module.exports = {
       descending: true,
     });
     const index = readReplacements(source, records);
-    const nowMs = Date.now();
+    const nowMs = services.now?.() ?? Date.now();
     const limit = input.limit ?? NOTES_DEFAULT;
     const notes: object[] = [];
     let bytes = 64;
@@ -3593,7 +3667,9 @@ module.exports = {
     let examined: number | undefined;
     for (const note of records) {
       const { value } = note;
+      const { age } = freshness(source, note, nowMs);
       if (
+        age !== "archived" &&
         value.deleted !== true &&
         (input.includeExpired === true || !isExpired(value, nowMs)) &&
         (input.kind === undefined || (value.kind ?? "note") === input.kind) &&
@@ -3603,6 +3679,7 @@ module.exports = {
       ) {
         const entry = {
           ...row(source, note),
+          ...(age ? { age } : {}),
           ...(value.kind === undefined ? {} : { kind: value.kind }),
           text: fence(value.text, `memory:${note.id}`, note.record.updatedAt),
         };
@@ -3653,6 +3730,7 @@ module.exports = {
     );
     if ("status" in resolved) return resolved;
     const { source, record, value, id } = resolved;
+    const { age } = freshness(source, resolved, services.now?.() ?? Date.now());
     const movedFrom = "movedFrom" in resolved ? resolved.movedFrom : undefined;
     if (value.deleted === true)
       return value.movedTo === undefined
@@ -3682,6 +3760,7 @@ module.exports = {
             movedFrom,
             replacedBy,
           ),
+          ...(age ? { age } : {}),
           ...factFields(source, record),
         },
       };

@@ -8,6 +8,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "age": { "const": "stale" },
           "id": {
             "$ref": "defs.json#/$defs/NoteId"
           },
