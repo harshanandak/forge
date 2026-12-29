@@ -785,7 +785,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
     const identity = inspect(file);
     if (!identity) {
       reason =
-        "Save the original token from forge serve init as admin.token in that folder.";
+        "Restore your private copy of admin.token to that folder with the same private permissions, or save the original token from forge serve init there as admin.token.";
       throw new Error();
     }
     security?.file(file);

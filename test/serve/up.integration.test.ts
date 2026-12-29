@@ -151,6 +151,24 @@ function fixture() {
   };
 }
 
+test("serve up explains how to restore a missing admin token", async () => {
+  const f = fixture();
+  try {
+    const port = await freePort();
+    const first = f.run(port);
+    await first.wait();
+    await first.stop();
+    rmSync(f.file);
+    const result = await f.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("Restore your private copy of admin.token");
+    expect(result.output).toContain("forge serve up");
+    expect(existsSync(f.file)).toBe(false);
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
 for (const step of ["", "init", "register"]) {
   test(
     "serve up keeps its credential and registration after " +

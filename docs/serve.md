@@ -19,6 +19,7 @@ or finish interrupted setup. Use `--port` to change ports. Set `--host`
 to one address of this device. Use `forge serve start` to listen on all addresses.
 
 Keep `admin.token` inside the home private and outside version control.
+Keep a private copy of `admin.token` separate from your backup.
 On Windows, only your account may access the folder and file. On Unix,
 you must own both, with mode 0700 for the folder and 0600 for the file. For a home
 created with standalone `serve init`, run `serve up` once to secure the folder,
@@ -73,6 +74,9 @@ history and release claims, but it refuses portable restore above 16 and
 cannot replay a restore that activated more than 16 live claims.
 
 ## Backup and restore
+
+The backup omits `admin.token`. After a restore, put your copy in the new
+folder with the same private permissions, then run `forge serve up`.
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
 raises the project's minimum reader version to 3. Older Forge servers can no longer
