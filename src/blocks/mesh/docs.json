@@ -58,6 +58,20 @@
         }
       ]
     },
+    "mesh.copy": {
+      "title": "Copy a file on a trusted device",
+      "summary": "Copy between two paths on the same device. Use --replace to overwrite a file.",
+      "examples": [
+        { "input": { "name": "desk", "from": "a.txt", "to": "b.txt" } }
+      ]
+    },
+    "mesh.move": {
+      "title": "Move a file on a trusted device",
+      "summary": "Move between two paths on the same device. Use --replace to overwrite a file.",
+      "examples": [
+        { "input": { "name": "desk", "from": "a.txt", "to": "b.txt" } }
+      ]
+    },
     "mesh.list": {
       "title": "List a folder on a trusted device",
       "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",

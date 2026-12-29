@@ -592,3 +592,33 @@ for (const fault of [
     60000,
   );
 }
+
+test("mesh copy and move operate on the listener over loopback", async () => {
+  const port = await pickFreePort();
+  await trustBothWays(port);
+  const from = join(fleet.folder, "private-source");
+  const to = join(fleet.folder, "private-target");
+  writeFileSync(from, "private data");
+  const listener = await desk.listen("--port", String(port));
+  const run = (op: string, ...flags: string[]) =>
+    laptop.run("mesh", op, "desk", from, to, ...flags);
+  expect((await run("copy")).ok).toBe(false);
+  writeMeshNodeConfig(desk.root, {
+    ...readMeshNodeConfig(desk.root),
+    files: true,
+  });
+  const copy = await run("copy");
+  expect(copy).toMatchObject({ ok: true, result: { bytes: 12 } });
+  expect(JSON.stringify(copy)).not.toContain("private");
+  expect(readFileSync(to, "utf8")).toBe("private data");
+  expect((await run("move")).ok).toBe(false);
+  writeFileSync(from, "new");
+  const ino = statSync(from).ino;
+  const moved = await run("move", "--replace");
+  expect(moved).toMatchObject({ ok: true, result: { bytes: 3 } });
+  expect(JSON.stringify(moved)).not.toContain("private");
+  expect(statSync(from, { throwIfNoEntry: false })).toBeUndefined();
+  expect(statSync(to).ino).toBe(ino);
+  expect(readFileSync(to, "utf8")).toBe("new");
+  await listener.stop();
+}, 60000);

@@ -1,4 +1,5 @@
 import { failureEnvelope } from "../core/runtime/index.ts";
+import { answerMove, moveFile, movePrefix } from "./mesh-move.ts";
 import { answerPut, putFile, putPrefix } from "./mesh-put.ts";
 import { answerGet, getFile, getPrefix } from "./mesh-get.ts";
 import { lookup } from "node:dns/promises";
@@ -209,7 +210,7 @@ const trust: Run = async (args, { request, paths }) => {
       `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
     );
   const ask = (format: (text: string) => string) =>
-    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file sharing is on it can list folders and read, create and replace any file you can access.`;
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file sharing is on it can list folders and read, create, move and replace any file you can access.`;
   const approval = await paths.attendedApproval?.(
     ask(String),
     ask(quoteDisplayText),
@@ -269,8 +270,8 @@ const untrust: Run = async ({ name }, { request, paths }) => {
 const files: Run = async ({ mode }, { paths, request }) => {
   const ask =
     mode === "on"
-      ? "Let all trusted devices list folders and read, create and replace any file you can access while listening."
-      : "Stop trusted devices listing folders and copying files on this device.";
+      ? "Let all trusted devices list folders and read, create, move and replace any file you can access while listening."
+      : "Stop trusted devices listing folders and accessing files on this device.";
   const approval = await paths.attendedApproval?.(ask, ask);
   if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
     refuse(
@@ -344,7 +345,7 @@ export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
   extendedRequest: {
-    prefixes: [listPrefix, getPrefix, putPrefix],
+    prefixes: [listPrefix, getPrefix, putPrefix, movePrefix],
     bytes: 256 * 1024,
   },
 };
@@ -382,6 +383,7 @@ export async function answerDevices(
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [movePrefix.trimEnd()]: answerMove(deviceRoot),
     [putPrefix.trimEnd()]: uploads.handle,
     [getPrefix.trimEnd()]: answerGet(deviceRoot),
     [listPrefix.trimEnd()]: answerList(deviceRoot),
@@ -461,6 +463,12 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
   return { name, up: true, ...answer };
 };
 
+const transfer = handler(async (args, { paths, signal, warnings, request }) => {
+  const connect = connectTrusted(paths.deviceRoot, warnOnClose(warnings));
+  return untilStopped(signal, (cancel) =>
+    moveFile(connect, cancel, args, request.op === "mesh.move"),
+  );
+});
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
@@ -500,5 +508,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       return untilStopped(signal, (cancel) => putFile(connect, cancel, args));
     }),
   ],
+  ["mesh.copy", transfer],
+  ["mesh.move", transfer],
   ["mesh.status", handler(status)],
 ]);

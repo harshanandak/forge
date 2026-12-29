@@ -248,6 +248,8 @@ Name and trust your own devices, listen, ask one for its status and copy the fil
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
 - `forge/mesh` / `mesh.get` · CLI `forge mesh get` · MCP human-only
 - `forge/mesh` / `mesh.put` · CLI `forge mesh put` · MCP human-only
+- `forge/mesh` / `mesh.copy` · CLI `forge mesh copy` · MCP human-only
+- `forge/mesh` / `mesh.move` · CLI `forge mesh move` · MCP human-only
 - `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
 - `forge/mesh` / `mesh.list` · CLI `forge mesh list` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only

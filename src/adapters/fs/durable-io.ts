@@ -85,9 +85,13 @@ export function createPrivateEmptyFile(path: string): void {
   closeSync(createPrivateFile(path, false));
 }
 
-export function replaceDurable(from: string, to: string): void {
+export function replaceDurable(
+  from: string,
+  to: string,
+  onSyncFailure?: () => void,
+): void {
   renameSync(from, to);
-  syncParentDirectory(to);
+  syncPublished(to, onSyncFailure);
   if (dirname(from) !== dirname(to)) syncParentDirectory(from);
 }
 
@@ -97,6 +101,9 @@ export function publishExclusive(
   onSyncFailure?: () => void,
 ): void {
   linkSync(from, to);
+  syncPublished(to, onSyncFailure);
+}
+function syncPublished(to: string, onSyncFailure?: () => void) {
   try {
     syncParentDirectory(to);
   } catch (error) {
@@ -114,9 +121,9 @@ export function removePrivateDirectory(path: string): void {
   syncParentDirectory(path);
 }
 
-export function removeDurable(path: string): void {
+export function removeDurable(path: string, onSyncFailure?: () => void): void {
   unlinkSync(path);
-  syncParentDirectory(path);
+  syncPublished(path, onSyncFailure);
 }
 
 /**
@@ -439,11 +446,17 @@ const incomplete = (detail: string) =>
     `Private file cleanup incomplete: ${detail}`,
     "private-create-cleanup-incomplete",
   );
-function matchesContents(fd: number, size: number, digest: string): boolean {
+function matchesContents(
+  fd: number,
+  size: number,
+  digest: string,
+  check?: () => void,
+): boolean {
   if (fstatSync(fd, { bigint: true }).size !== BigInt(size)) return false;
   const hash = createHash("sha256");
   const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
   for (let offset = 0; offset < size;) {
+    check?.();
     const count = readSync(
       fd,
       chunk,
@@ -1082,10 +1095,11 @@ export function destination(
   remove: typeof removeDurable = removeDurable,
   sync: typeof syncParentDirectory = syncParentDirectory,
 ): {
+  identity(): BigIntStats;
   select(name: string): void;
   write(data: Buffer): void;
-  verify(size: number, digest: string): boolean;
   published(): boolean;
+  verify(size: number, digest: string, check?: () => void): boolean;
   finish(check?: () => void): string;
   dispose(): void;
 } {
@@ -1164,6 +1178,7 @@ export function destination(
     throw error;
   }
   return {
+    identity: () => fstatSync(fd, { bigint: true }),
     select(name: string) {
       if (folder) {
         if (!safeName(name, process.platform === "win32"))
@@ -1174,8 +1189,8 @@ export function destination(
         throw new Error("File exists. Use --replace to replace it.");
     },
     write: (data: Buffer) => writeAllSync(fd, data),
-    verify: (size, digest) => matchesContents(fd, size, digest),
     published: () => saved,
+    verify: (size, digest, check) => matchesContents(fd, size, digest, check),
     finish(check) {
       fsyncSync(fd);
       closed = true;
@@ -1221,4 +1236,31 @@ export function uploadTarget(path: string, replace: boolean): string {
   if (!info.isFile()) throwFileError("file");
   if (!replace) throwFileError("EEXIST");
   return target;
+}
+
+export function openRegular(path: string): {
+  info: BigIntStats;
+  read(data: Buffer): Buffer;
+  close(): void;
+} {
+  if (!statSync(path).isFile())
+    throw Object.assign(new Error(), { code: "file" });
+  const fd = openSync(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NONBLOCK ?? 0) |
+      (constants.O_NOCTTY ?? 0),
+  );
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile()) throw Object.assign(new Error(), { code: "file" });
+    return {
+      info,
+      read: (data: Buffer) => data.subarray(0, readSync(fd, data)),
+      close: () => closeSync(fd),
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }

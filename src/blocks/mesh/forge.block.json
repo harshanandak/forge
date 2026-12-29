@@ -101,6 +101,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "mesh.copy": {
+      "args": ["name", "from", "to"],
+      "input": "schemas/move-input.json",
+      "output": "schemas/put-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 86400000,
+      "effects": ["external:network", "external:process", "files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.move": {
+      "args": ["name", "from", "to"],
+      "input": "schemas/move-input.json",
+      "output": "schemas/put-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 86400000,
+      "effects": ["external:network", "external:process", "files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "mesh.list": {
       "args": ["name", "path"],
       "input": "schemas/list-input.json",
