@@ -44,7 +44,10 @@ export function answerList(
         path.includes("\0")
       )
         return encode({ error: "invalid" });
-      return encode(await read(meshPath(path), cursor, limit));
+      const page = await read(meshPath(path), cursor, limit);
+      return encode(
+        readLiveMeshNodeConfig(root).files ? page : { error: "off" },
+      );
     } catch (error) {
       const code = errorCode(error);
       return encode({

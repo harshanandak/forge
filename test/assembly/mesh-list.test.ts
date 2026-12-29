@@ -38,6 +38,19 @@ test("a permission error survives the listing exchange", async () => {
       "~",
     );
     expect(result).toEqual({ error: "Permission denied on that device." });
+    const revoke = answerList(root, () => {
+      writeMeshNodeConfig(root, { v: 1, files: false });
+      return Promise.resolve({
+        entries: [{ name: "private", kind: "file" as const }],
+      });
+    });
+    expect(
+      await gatherList(
+        { exchange: async (request, signal) => revoke(request, peer, signal) },
+        new AbortController().signal,
+        "~",
+      ),
+    ).toEqual({ error: "File listing is turned off on that device." });
   } finally {
     fleet.remove();
   }
@@ -50,6 +63,13 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
     blockId: manifest.id,
   }));
   const text = renderSkills(entries)[0]!.text;
+  const long = renderSkills(
+    entries.filter((c) => c.op === "mesh.list"),
+    "x".repeat(60),
+  );
+  expect(long.map((file) => file.text).join("")).not.toContain(
+    "- MCP: `catalog_call`",
+  );
   const [cli, human] = text.split("## Human only");
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
@@ -115,8 +135,13 @@ test.if(process.platform === "linux")(
       );
       const next = await folderPage(folder, first.cursor!, 2);
       expect([...first.entries, ...next.entries]).toEqual([
-        expect.objectContaining({ name: "file-\\x80", kind: "file", size: 4 }),
-        { name: first.cursor, kind: "other" },
+        {
+          name: "file-\\x80",
+          kind: "file",
+          size: 4,
+          modifiedMs: expect.any(Number) as number,
+        },
+        { name: first.cursor!, kind: "other" },
         {
           name: "file-\\x81 [invalid UTF-8 / Forge cannot open]",
           kind: "other",

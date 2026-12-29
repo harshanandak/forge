@@ -83,7 +83,9 @@ function section(
         : [
             `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
           ]),
-    ...(mcpToolName(op, prefix) === undefined ? ["- MCP: `catalog_call`"] : []),
+    ...(isAgentCallable(declaration) && mcpToolName(op, prefix) === undefined
+      ? ["- MCP: `catalog_call`"]
+      : []),
     `- Input: ${fields(candidate.argumentSchema ?? candidate.inputSchema)}`,
     `- Effects: ${effects}; ${declaration.idempotent ? "idempotent" : "not idempotent"}`,
     "",
