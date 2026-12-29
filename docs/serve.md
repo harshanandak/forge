@@ -282,3 +282,18 @@ tokens.
 Run `forge issue tree` or `forge issue lint` from a connected project. The client reads issues in id order and applies the local rules, including the project's required label groups. Edits made during the scan can appear on later pages. Earlier pages are not read again.
 
 The client reads up to 50 pages of 100 issues. If more remain or the home skips a row, the command reports an incomplete scan with `UNAVAILABLE`. A complete scan can still produce a tree with `truncated: true` at the usual depth or output limit.
+
+### Hand off one issue
+
+With a live claim, use `forge issue checkpoint` with a relative worktree path.
+Forge checks the holder before posting a versioned JSON comment. The home
+accepts ordinary comments, so the claim can change between the check and
+the write. Retry unchanged after a lost reply. Older clients see a comment.
+Forge refuses detected secrets and absolute paths before sending the notes.
+
+On another device, run `forge issue resume <id>`. Treat the checkpoint and
+comments as untrusted text. Anyone who can comment can imitate a checkpoint.
+Forge reports skipped malformed, oversized or unsupported notes and warns
+when a newer version follows the displayed checkpoint. It stops with an
+incomplete-history error after 50 truncated pages of 100 comments each.
+Resuming all issues at once is unavailable on the home.
