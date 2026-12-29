@@ -1027,7 +1027,7 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
         const binding = dimensions.filter((dim) => afterRoom[dim] < 0);
         expect(binding.length).toBeGreaterThan(0);
         if (mix === "lifecycle" && binding.includes("leases"))
-          expect(complete).toBe(16);
+          expect(complete).toBe(cap.leases);
         expect(head - start).toBe(
           complete * steps.length + steps.indexOf(step),
         );
@@ -1291,7 +1291,7 @@ test(
         store.MINIMUM_SNAPSHOT_BUCKETS,
       );
     for (const dimension of dimensions) {
-      const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 17;
+      const limit = Number.isFinite(hard[dimension]) ? hard[dimension] : 65;
       const before = { ...empty, [dimension]: limit };
       const reserved = { ...empty, [dimension]: 2 };
       for (const delta of [-1, 0, 1]) {
@@ -1619,13 +1619,13 @@ test.each([
 );
 
 test.each(["raw", "typed"] as const)(
-  "B5 refuses the seventeenth %s lease and can reuse a released subject",
+  "B5 refuses the 65th %s lease and can reuse a released subject",
   async (route) => {
     const f = capacityFixture(typedEnv);
     using _db = f.db;
     await provision(f);
     expect((await typed(f, calls.create.call)).status).toBe(200);
-    for (let index = 1; index <= 16; index++)
+    for (let index = 1; index <= 64; index++)
       expect(
         (await sendLease(f, "claim", "work-" + index, "claim-" + index)).status,
       ).toBe(200);
@@ -1633,7 +1633,7 @@ test.each(["raw", "typed"] as const)(
     await refuseRoute(
       f,
       route === "raw"
-        ? () => sendLease(f, "claim", "work-17", "claim-17")
+        ? () => sendLease(f, "claim", "work-65", "claim-65")
         : () => typed(f, calls.claim.call),
       wireError(
         503,
@@ -1641,31 +1641,31 @@ test.each(["raw", "typed"] as const)(
           ? refusalOf(f, cold(f), [
               leaseFrame(
                 "claim",
-                "work-17",
+                "work-65",
                 holder,
-                "claim-17",
+                "claim-65",
                 now,
                 expiry,
                 1,
                 hour,
               ),
             ])
-          : historyFullOf("leases", 17, cap.leases),
+          : historyFullOf("leases", 65, cap.leases),
       ),
     );
     expect(
-      (await sendLease(f, "release", "work-16", "release-16")).status,
+      (await sendLease(f, "release", "work-64", "release-64")).status,
     ).toBe(200);
-    expect(await sendLease(f, "claim", "work-16", "reclaim-16")).toMatchObject({
+    expect(await sendLease(f, "claim", "work-64", "reclaim-64")).toMatchObject({
       status: 200,
-      body: { ok: true, value: { subject: "work-16", generation: 2 } },
+      body: { ok: true, value: { subject: "work-64", generation: 2 } },
     });
     const image = cold(f);
     expect([
       image.entries.lease.size,
       image.entries.witness.size,
       image.entries.outcome.size,
-    ]).toEqual([16, 17, 19]);
+    ]).toEqual([64, 65, 67]);
     assertUsage(f, image);
   },
   timeout,
@@ -1701,22 +1701,22 @@ test(
 );
 
 test(
-  "B5 sixteen live leases refuse a seventeenth new claim and releasing one admits the next new subject",
+  "B5 64 live leases refuse a 65th new claim and releasing one admits the next new subject",
   async () => {
     const f = capacityFixture(typedEnv);
     using _db = f.db;
     const image = await provision(f);
-    for (let index = 1; index <= 16; index++)
+    for (let index = 1; index <= 64; index++)
       useLease(f, image, "claim", "work-" + index, "claim-" + index);
     expect(
-      caught(() => useLease(f, image, "claim", "work-17", "claim-17")),
+      caught(() => useLease(f, image, "claim", "work-65", "claim-65")),
     ).toEqual(
       refusalOf(f, image, [
         leaseFrame(
           "claim",
-          "work-17",
+          "work-65",
           holder,
-          "claim-17",
+          "claim-65",
           now,
           expiry,
           1,
@@ -1724,10 +1724,10 @@ test(
         ),
       ]),
     );
-    useLease(f, image, "release", "work-16", "release-16");
-    const claimed = useLease(f, image, "claim", "work-17", "claim-17-retry");
-    expect(claimed).toMatchObject({ subject: "work-17", generation: 1 });
-    expect(cold(f).entries.lease.size).toBe(17);
+    useLease(f, image, "release", "work-64", "release-64");
+    const claimed = useLease(f, image, "claim", "work-65", "claim-65-retry");
+    expect(claimed).toMatchObject({ subject: "work-65", generation: 1 });
+    expect(cold(f).entries.lease.size).toBe(65);
   },
   timeout,
 );
@@ -1827,12 +1827,12 @@ test(
 );
 
 test(
-  "B5 sixteen expired leases do not block a seventeenth distinct subject",
+  "B5 expired leases at the live limit do not block another distinct subject",
   async () => {
     const f = capacityFixture(typedEnv);
     using _db = f.db;
     const image = await provision(f);
-    for (let index = 1; index <= 16; index++)
+    for (let index = 1; index <= cap.leases; index++)
       useLease(f, image, "claim", "work-" + index, "claim-" + index, holder, 1);
     const afterExpiry = now + 2;
     setSystemTime(afterExpiry);
@@ -1840,14 +1840,14 @@ test(
       f,
       image,
       "claim",
-      "work-17",
-      "claim-work-17",
+      "work-" + (cap.leases + 1),
+      "claim-work-" + (cap.leases + 1),
       holder,
       hour,
     );
     expect(claimed.generation).toBe(1);
     const recovered = cold(f);
-    expect(recovered.entries.lease.size).toBe(17);
+    expect(recovered.entries.lease.size).toBe(cap.leases + 1);
     expect(
       guarded(projection(f, recovered).items.values(), afterExpiry),
     ).toHaveLength(1);
@@ -1920,7 +1920,7 @@ test(
     using _db = f.db;
     const image = await provision(f);
     const claimsAt = (prefix: string, time: number) =>
-      Array.from({ length: 16 }, (_, index) =>
+      Array.from({ length: 64 }, (_, index) =>
         leaseFrame(
           "claim",
           prefix + (index + 1),
@@ -1952,19 +1952,19 @@ test(
 );
 
 test(
-  "B5 release before claim succeeds at sixteen live leases while the reverse batch is atomic and renewal succeeds",
+  "B5 release before claim succeeds at 64 live leases while the reverse batch is atomic and renewal succeeds",
   async () => {
     const f = capacityFixture(typedEnv);
     using _db = f.db;
     const image = await provision(f);
-    const claims = claimFrames(16);
+    const claims = claimFrames(64);
     write(f, image, claims, false);
-    const prior = claims[15]!.lease!;
+    const prior = claims[63]!.lease!;
     const release = leaseFrame(
       "release",
       prior.subject,
       prior.holder,
-      "release-work-16",
+      "release-work-64",
       now + 1,
       expiry,
       1,
@@ -1973,9 +1973,9 @@ test(
     );
     const claim = leaseFrame(
       "claim",
-      "work-17",
+      "work-65",
       holder,
-      "claim-work-17",
+      "claim-work-65",
       now + 2,
       expiry,
       1,
@@ -1989,8 +1989,8 @@ test(
       f,
       image,
       "renew",
-      "work-17",
-      "renew-work-17",
+      "work-65",
+      "renew-work-65",
       holder,
       hour,
       renewalTime,
@@ -2000,7 +2000,7 @@ test(
     expect(Date.parse(renewed.expiresAt)).toBe(renewalTime + hour);
     expect(
       guarded(projection(f, cold(f)).items.values(), renewalTime),
-    ).toHaveLength(16);
+    ).toHaveLength(64);
   },
   timeout,
 );
@@ -2825,12 +2825,12 @@ test(
 );
 
 test(
-  "I2 a legacy seventeenth lease may release but no eighteenth subject may be added",
+  "I2 a legacy 65th lease may release but no 66th subject may be added",
   async () => {
     const f = capacityFixture();
     using _db = f.db;
     await provision(f);
-    const initial = claimFrames(17);
+    const initial = claimFrames(65);
     legacyWrite(f, 0, initial);
     f.restart();
     const prior = initial[0]!.lease!;
@@ -2847,15 +2847,15 @@ test(
     ).toBe(200);
     await refuseRoute(
       f,
-      () => sendLease(f, "claim", "work-18", "new-18"),
+      () => sendLease(f, "claim", "work-66", "new-66"),
       wireError(
         503,
         refusalOf(f, cold(f), [
           leaseFrame(
             "claim",
-            "work-18",
+            "work-66",
             holder,
-            "new-18",
+            "new-66",
             now,
             expiry,
             1,
@@ -2865,7 +2865,7 @@ test(
       ),
     );
     const image = cold(f);
-    expect(image.entries.lease.size).toBe(17);
+    expect(image.entries.lease.size).toBe(65);
     assertUsage(f, image);
   },
   timeout,
@@ -3470,13 +3470,30 @@ test(
 );
 
 test(
-  "X1 more than sixteen imported leases keeps the existing restore refusal",
+  "X1 restore activates and releases all 64 live claims",
+  async () => {
+    const target = capacityFixture();
+    using _target = target.db;
+    const restored = await restore(
+      target,
+      portableArtifact(claimFrames(64)).backup,
+    );
+    expect(restored.entries.lease.size).toBe(64);
+    expect(
+      guarded(projection(target, restored).items.values(), now),
+    ).toHaveLength(0);
+  },
+  timeout,
+);
+
+test(
+  "X1 more than 64 imported leases keeps the existing restore refusal",
   async () => {
     const target = capacityFixture();
     using _target = target.db;
     const tables = tableNames(target);
     const { kv } = target.snapshot();
-    const { backup } = portableArtifact(claimFrames(17));
+    const { backup } = portableArtifact(claimFrames(65));
     const upload = portableUpload(target, backup);
     expect((await upload(0)).status).toBe(200);
     expect((await upload(1)).status).toBe(200);
@@ -3484,7 +3501,8 @@ test(
     expect(reply).toEqual(
       wireError(413, {
         code: "RESTORE_TOO_LARGE",
-        message: "Too many imported leases for activation",
+        message:
+          "Too many live claims (limit 64). Release finished claims on the source project and export again.",
         retry: "never",
       }),
     );
@@ -3498,13 +3516,13 @@ test(
 );
 
 test(
-  "X1 restore refuses twenty released leases plus seventeen live leases",
+  "X1 restore refuses twenty released leases plus 65 live leases",
   async () => {
     const target = capacityFixture();
     using _target = target.db;
     const tables = tableNames(target);
     const { kv } = target.snapshot();
-    const { backup } = portableArtifact(releasedAndLiveFrames(20, 17));
+    const { backup } = portableArtifact(releasedAndLiveFrames(20, 65));
     const upload = portableUpload(target, backup, "forge-cloud-portable/5");
     const finalPage = backup.pages.length - 1;
     for (let page = 0; page < finalPage; page++)
@@ -3513,7 +3531,8 @@ test(
     expect(reply).toEqual(
       wireError(413, {
         code: "RESTORE_TOO_LARGE",
-        message: "Too many imported leases for activation",
+        message:
+          "Too many live claims (limit 64). Release finished claims on the source project and export again.",
         retry: "never",
       }),
     );
@@ -3527,13 +3546,13 @@ test(
 );
 
 test(
-  "X1 recovery fold refuses twenty released leases plus seventeen live leases at activation",
+  "X1 recovery fold refuses twenty released leases plus 65 live leases at activation",
   () => {
     const component = capacityFixture();
     const f = capacityFixture();
     using _component = component.db;
     using _db = f.db;
-    const history = releasedAndLiveFrames(20, 17);
+    const history = releasedAndLiveFrames(20, 65);
     const seedHistory = Array.from({ length: history.length }, (_, index) =>
       record("", "r1", index + 1),
     );

@@ -226,7 +226,7 @@ export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const RAW_TAIL_BYTES = MiB;
 const MAX_JSON_DEPTH = 64;
-const RESTORE_LEASES = 16;
+const RESTORE_LEASES = 64;
 const ACTIVATION_BYTES = 2048;
 const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
@@ -2317,7 +2317,10 @@ export function activateV3(
     if (counted) observedWork.set(imported, counted);
   }
   if (activationResult.live > RESTORE_LEASES)
-    throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
+    throw fail(
+      "RESTORE_TOO_LARGE",
+      `Too many live claims (limit ${RESTORE_LEASES}). Release finished claims on the source project and export again.`,
+    );
   if (validateBucketPages) {
     const usage = { ...imported.usage };
     const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
