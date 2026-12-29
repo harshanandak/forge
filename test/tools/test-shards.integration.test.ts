@@ -45,7 +45,11 @@ test("subsystem scope selects suites from subsystem imports (forge-2462)", () =>
   });
   expect(
     subsystemScope(["src/assembly/board/auth.ts", "test/assembly/board/a.ts"]),
-  ).toEqual({ cloud: false, team: false });
+  ).toEqual({ cloud: true, team: false });
+  expect(subsystemScope(["test/assembly/board/a.ts"])).toEqual({
+    cloud: false,
+    team: false,
+  });
   expect(subsystemScope(["src/core/state/index.ts"])).toEqual({
     cloud: true,
     team: false,
