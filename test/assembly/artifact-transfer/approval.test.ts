@@ -33,8 +33,8 @@ beforeEach(async () => {
   await setGrant(device, one.digest(), sharingGrant);
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
-const since = (from = one.running, of = owner) =>
-  approvedSince(device, SHARE_EFFECT, of, offerSource(from), signal);
+const since = (from = one.running, of = owner, pageSize?: number) =>
+  approvedSince(device, SHARE_EFFECT, of, offerSource(from), signal, pageSize);
 
 test("an approval counts from the grant that began it, however often it is confirmed or widened", async () => {
   expect(await since()).toBe(1);
@@ -46,12 +46,12 @@ test("an approval counts from the grant that began it, however often it is confi
   expect(await since()).toBe(1);
 }, 20_000);
 
-test("an approval confirmed over a hundred times still counts from the grant that began it", async () => {
-  await setGrant(device, one.digest(), sharingGrant, 120);
-  expect(await since()).toBe(1);
+test("an approval confirmed over several history pages still counts from the grant that began it", async () => {
+  await setGrant(device, one.digest(), sharingGrant, 4);
+  expect(await since(one.running, owner, 2)).toBe(1);
   await setGrant(device, one.digest());
-  await setGrant(device, one.digest(), sharingGrant, 110);
-  expect(await since()).toBe(123);
+  await setGrant(device, one.digest(), sharingGrant, 4);
+  expect(await since(one.running, owner, 2)).toBe(7);
 }, 20_000);
 
 test("a grant that was taken back and given again is a new approval", async () => {

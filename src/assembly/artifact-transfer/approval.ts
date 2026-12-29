@@ -69,12 +69,13 @@ function grantedSince(
   trust: StateOwner,
   digest: string,
   effect: string,
+  pageSize: number,
 ): number | undefined {
   let since: number | undefined;
   for (;;) {
     const page = trust.history(TRUST_NAMESPACE, {
       key: digest,
-      limit: GRANT_PAGE,
+      limit: pageSize,
       ...(since === undefined ? {} : { before: since }),
     });
     for (const { data, revision } of page) {
@@ -83,7 +84,7 @@ function grantedSince(
         return since;
       since = revision;
     }
-    if (page.length < GRANT_PAGE) return since;
+    if (page.length < pageSize) return since;
   }
 }
 
@@ -93,13 +94,14 @@ export async function approvedSince(
   owner: Owner,
   from: OfferSource,
   signal: AbortSignal,
+  pageSize: number = GRANT_PAGE,
 ): Promise<number | undefined> {
   if (!installed(owner, from)) return undefined;
   if (from.block === SHIPPED) return 0;
   const state = LocalState.deviceTrust(deviceRoot, "skip");
   try {
     const trust = await state.open(false, signal);
-    return trust && grantedSince(trust, from.block, effect);
+    return trust && grantedSince(trust, from.block, effect, pageSize);
   } finally {
     await state.close();
   }
