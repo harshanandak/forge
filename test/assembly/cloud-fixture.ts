@@ -24,6 +24,7 @@ import { reopenGitScope } from "../../src/assembly/saved-git-scope.ts";
 import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import type {
   CredentialEntry,
+  IssuedCredential,
   CloudBinding,
 } from "../../src/assembly/cloud-profile.ts";
 
@@ -394,7 +395,7 @@ export function credentialJson(
 export function entry(
   now: number,
   change: Partial<CredentialEntry> = {},
-): CredentialEntry {
+): CredentialEntry & IssuedCredential {
   return {
     origin: ORIGIN,
     identity: PROJECT_ID,
@@ -426,6 +427,17 @@ export const json = (
     status,
     headers: { "content-type": "application/json", ...headers },
   });
+export const readEmptyProject: CloudFetch = () =>
+  Promise.resolve(
+    json({
+      ok: true,
+      op: "issue.list",
+      status: "OK",
+      result: { items: [], truncated: false },
+      warnings: [],
+    }),
+  );
+
 export const startBody = (change: Record<string, unknown> = {}) => ({
   ok: true,
   device_code: DEVICE_CODE,

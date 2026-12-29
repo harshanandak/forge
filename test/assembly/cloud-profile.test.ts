@@ -140,8 +140,15 @@ test("a saved credential is found by its exact origin, project UUID and project 
   try {
     const store = credentialStore(openCloudFiles(s.home), { wait: noWait });
     const saved = entry(NOW);
-    await store.save(saved);
+    const { expiresAt: _expiresAt, ...unknown } = saved;
+    await store.save(unknown);
     const key = { origin: ORIGIN, identity: PROJECT_ID, project: PROJECT };
+    expect(store.lookup(key, NOW + 3650 * DAY)).toEqual({
+      id: saved.id,
+      token: saved.token,
+      device: saved.device,
+    });
+    await store.save(saved);
     expect(store.lookup(key, NOW)).toEqual({
       id: saved.id,
       token: saved.token,

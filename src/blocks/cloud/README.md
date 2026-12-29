@@ -31,8 +31,11 @@ self-hosted `forge serve` instead: it stores the resolved base URL and a device 
 `forge serve device mint` in the same private credential file and binding, read only from stdin or a
 file and never printed. URLs may be direct http(s) origins, `ssh://user@host[:port]` (a supervised
 SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel), or
-`tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
-connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
+`tailscale://<machine>` (resolved through the tailscale CLI). Connect first reads the project
+once with the token. If the server refuses it, connect fails with the server's code and saves nothing.
+The server does not send the token's expiry, so none is stored or shown. `forge remote status` says
+`configured`: it reports what is saved on this device and does not contact the server. Run
+`forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
 
 Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
 

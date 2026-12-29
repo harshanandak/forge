@@ -204,8 +204,18 @@ line, and connect never prints it. Mint the token with the client's device
 id (`serve device mint --device <id>`); `forge remote status` reports the
 device id this machine uses once one exists, and `FORGE_DEVICE_ID=<id>`
 pins it before the first connect. A token minted for another device is
-refused by the server with `AUTH_DEVICE_MISMATCH`. The server checks a
-connection with `GET /healthz` before anything is stored.
+refused by the server with `AUTH_DEVICE_MISMATCH`. Before anything is
+stored, connect calls `GET /healthz` and then reads the project once with
+the token. If the server refuses the token (for example `AUTH_EXPIRED`,
+`AUTH_REVOKED`, or `AUTH_INVALID` for another project's token), connect fails
+with that code and saves nothing. The server does not send the token's
+expiry, so connect does not store or show one: `serve device mint` prints it.
+
+`forge remote status` says `configured` when a connection is saved on this
+device. It does not contact the server, so it cannot tell whether the server
+is up or the token still works. Run `forge issue list` to check. A checkout
+connected by an earlier version may still show the 90-day `expiresAt` that
+version made up; connect again to clear it.
 
 Transports:
 

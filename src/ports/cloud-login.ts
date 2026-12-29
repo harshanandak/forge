@@ -23,7 +23,6 @@ export interface RemoteConnectResult {
   readonly project: string;
   readonly device: string;
   readonly tokenId: string;
-  readonly expiresAt: string;
   readonly binding: "created" | "unchanged";
   readonly transport: RemoteTransport;
   readonly supervisorPid?: number;
@@ -32,7 +31,8 @@ export interface RemoteConnectResult {
   readonly tailscaleAddress?: string;
 }
 export interface RemoteStatusResult {
-  readonly status: "connected" | "not-connected";
+  readonly status: "configured" | "not-connected";
+  readonly message?: string;
   readonly origin?: string;
   readonly project?: string;
   readonly device?: string;
@@ -51,6 +51,7 @@ export interface RemoteDisconnectResult {
 }
 export interface RemoteMigrateResult extends RemoteConnectResult {
   readonly status: "migrated";
+  readonly expiresAt: string;
   readonly projectIdentity: string;
   readonly sourceProject: string;
   readonly targetProject: string;

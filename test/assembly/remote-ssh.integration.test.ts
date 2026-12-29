@@ -41,7 +41,7 @@ test.skipIf(notLinux)(
       });
       expect(await one.status()).toMatchObject({ status: "not-connected" });
       const running = {
-        status: "connected",
+        status: "configured",
         transport: "ssh",
         tunnelState: "ready",
         supervisorPid: second["supervisorPid"],

@@ -36,6 +36,7 @@ import {
   OTHER_PROJECT_ID,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
   sandbox,
   startBody,
   tokenFor,
@@ -118,6 +119,7 @@ function world() {
       `${JSON.stringify({ schema: 1, id: identity })}\n`,
     );
     const service = createCloudLogin({
+      fetch: readEmptyProject,
       root,
       home: sb.home,
       deviceRoot: sb.deviceRoot,
@@ -306,7 +308,7 @@ test("disconnecting one checkout leaves the tunnel of another checkout recorded 
     expect(w.killed).toEqual([first.supervisorPid!]);
     expect(w.recordedPids()).toEqual([second.supervisorPid!]);
     expect(await two.service.remoteStatus({})).toMatchObject({
-      status: "connected",
+      status: "configured",
       supervisorPid: second.supervisorPid!,
       tunnelState: "ready",
     });

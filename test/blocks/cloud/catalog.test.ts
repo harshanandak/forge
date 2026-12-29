@@ -39,6 +39,7 @@ import {
   ORIGIN,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
   SECRET,
   startBody,
   pending,
@@ -416,7 +417,7 @@ test("an input that carries a token is refused as invalid and the value is never
 }, 60_000);
 
 test("cloud.remote-connect is declared for a person only, runs through the CLI with the token from a file, and never prints it", async () => {
-  open = await openCloud([], {
+  open = await openCloud([() => readEmptyProject("", {} as never)], {
     healthCheck: () => Promise.resolve(true),
     readTokenFile: () => tokenFor(),
   });
@@ -469,7 +470,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
   expect(status.exitCode).toBe(0);
   expect(JSON.parse(status.stdout)).toMatchObject({
     ok: true,
-    result: { status: "connected", origin: "http://192.168.1.10:8787" },
+    result: { status: "configured", origin: "http://192.168.1.10:8787" },
   });
   const gone = await runCli(open.assembly.catalog, ["remote", "disconnect"], {
     caller: "human",

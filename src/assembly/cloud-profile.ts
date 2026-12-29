@@ -47,6 +47,7 @@ export const HOST_PIN_FILE = "host-pins.json";
 export const BINDING_PATH = ".forge/cloud.json";
 export const LOCAL_BINDING_PATH = ".forge/local.json";
 export const MAX_BOUND_PROJECTS = 64;
+const UNKNOWN_EXPIRY_OLDER_FORGE_READS = "9999-12-31T23:59:59.999Z";
 
 /** A saved credential is found only by all three: the exact origin, project UUID and project name. */
 export interface CredentialKey {
@@ -54,15 +55,17 @@ export interface CredentialKey {
   readonly identity: string;
   readonly project: string;
 }
-/** What the Worker issued; `expiresAt` is the ISO-8601 string it sends. */
 export interface DeviceCredential {
   readonly id: string;
   readonly token: string;
   readonly device: string;
-  readonly expiresAt: string;
+  readonly expiresAt?: string;
   readonly session?: string;
 }
-export interface ProjectGrant extends DeviceCredential {
+export interface IssuedCredential extends DeviceCredential {
+  readonly expiresAt: string;
+}
+export interface ProjectGrant extends IssuedCredential {
   readonly project: string;
 }
 interface ProjectEntry extends ProjectGrant {
@@ -295,7 +298,7 @@ export function parseDeviceCredential(
   wireDevice: string,
   nowMs: number,
   session?: string,
-): DeviceCredential {
+): IssuedCredential {
   let value: Record<string, unknown> | undefined;
   try {
     value = record(JSON.parse(text));
@@ -352,7 +355,7 @@ export function parseFanoutCredential(
   own: string,
   session?: string,
 ): {
-  credential: DeviceCredential;
+  credential: IssuedCredential;
   grants: readonly ProjectGrant[];
   skipped: readonly string[];
 } {
@@ -604,7 +607,7 @@ function parseEntry(
       device,
       id,
       token,
-      expiresAt,
+      ...(expiresAt === UNKNOWN_EXPIRY_OLDER_FORGE_READS ? {} : { expiresAt }),
       ...(session === undefined ? {} : { session }),
     };
   } catch {
@@ -726,13 +729,18 @@ function parseFile(text: string): Record<string, CredentialEntry> {
     map[key] = parseEntry(key, entry, true);
   return map;
 }
-function serialize<T>(
+const asStored = <T extends DeviceCredential>(entry: T): T => ({
+  ...entry,
+  expiresAt: entry.expiresAt ?? UNKNOWN_EXPIRY_OLDER_FORGE_READS,
+});
+function serialize<T extends DeviceCredential>(
   map: Readonly<Record<string, T>>,
   aside: Readonly<Record<string, T>> = {},
 ): string {
   const combined = { ...aside, ...map };
   const entries: Record<string, T> = {};
-  for (const key of Object.keys(combined).sort()) entries[key] = combined[key]!;
+  for (const key of Object.keys(combined).sort())
+    entries[key] = asStored(combined[key]!);
   return `${JSON.stringify({ schema: 1, entries }, null, 2)}\n`;
 }
 
@@ -918,13 +926,18 @@ export function credentialStore(
     },
     lookup(key, nowMs) {
       const found = load()[keyOf(key)];
-      if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
+      if (
+        found === undefined ||
+        (found.expiresAt !== undefined && Date.parse(found.expiresAt) <= nowMs)
+      )
         return undefined;
       return {
         id: found.id,
         token: found.token,
         device: found.device,
-        expiresAt: found.expiresAt,
+        ...(found.expiresAt === undefined
+          ? {}
+          : { expiresAt: found.expiresAt }),
         ...(found.session === undefined ? {} : { session: found.session }),
       };
     },
@@ -1209,7 +1222,7 @@ export function credentialStore(
         );
       const next = {
         ...saved,
-        [keyOf(entry)]: parseEntry(keyOf(entry), entry),
+        [keyOf(entry)]: parseEntry(keyOf(entry), asStored(entry)),
       };
       for (const [name, other] of conflicting)
         if (replacing || ownEarlier(other.origin)) delete next[name];

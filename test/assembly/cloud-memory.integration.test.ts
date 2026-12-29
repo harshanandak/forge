@@ -878,11 +878,14 @@ test("an export of more than one page walks to the same notes after connecting",
     false,
   ));
 
-const loginAnswers = () =>
-  fx.network(
+const connectAnswers = (): CloudFetch => {
+  const login = fx.network(
     () => fx.json(fx.startBody({ device: "laptop" })),
     () => fx.approved(fx.credentialJson(Date.now(), { device: "laptop" })),
   ).fetch;
+  return (url, init) =>
+    (url.endsWith("/command") ? fx.readEmptyProject : login)(url, init);
+};
 const CONNECTS = [
   ["cloud.login", { origin: fx.ORIGIN, project: fx.PROJECT }],
   [
@@ -897,7 +900,7 @@ const CONNECTS = [
 async function unconnected(run: (m: Machine) => Promise<void>) {
   const m = await machine(
     "laptop",
-    { project: fx.PROJECT, fetch: loginAnswers() },
+    { project: fx.PROJECT, fetch: connectAnswers() },
     fx.entry(Date.now()),
   );
   try {

@@ -31,8 +31,10 @@ import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import {
   clock,
+  json,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
   sandbox,
   tokenFor,
   type Sandbox,
@@ -232,6 +234,7 @@ function rig(
     },
   };
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: sb.root,
     home: sb.home,
     deviceRoot: sb.deviceRoot,
@@ -388,7 +391,7 @@ test("a direct LAN connect stores the credential and binding the sync client alr
     ).toBe(LAN_ORIGIN);
     const status = await service.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: LAN_ORIGIN,
       project: PROJECT,
       device: "dev-1",
@@ -501,6 +504,7 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
   const handoff = fakeHandoff(probe.rig.sb);
   const r = probe.rig;
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -568,7 +572,7 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     ).toBe("ready");
     const status = await service.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "http://127.0.0.1:18787",
       transport: "ssh",
       supervisorPid: SUPERVISOR_PID,
@@ -584,6 +588,54 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     r.sb.close();
   }
 }, 10_000);
+
+for (const code of ["AUTH_INVALID", "AUTH_EXPIRED", "AUTH_REVOKED"])
+  test(`an SSH connect whose token the server refuses with ${code} stops its tunnel and saves nothing`, async () => {
+    const sent: string[] = [];
+    const tunnel: { handoff?: FakeHandoff } = {};
+    const { rig: r, service } = rig({
+      process: fakeProcess().port,
+      handoff: { start: (...args) => tunnel.handoff!.start(...args) },
+      fetch: (url) => {
+        sent.push(url);
+        return Promise.resolve(
+          json(
+            {
+              ok: false,
+              status: "FAIL",
+              error: { code, message: "refused", retry: "never" },
+              warnings: [],
+            },
+            401,
+          ),
+        );
+      },
+    });
+    tunnel.handoff = fakeHandoff(r.sb, { alive: r.alive });
+    try {
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: "ssh://user@serve.example.test",
+          project: PROJECT,
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe(code);
+      expect(refused.error.repair).toContain("Nothing was saved");
+      expectNoToken(JSON.stringify(refused.error) + r.lines.join("\n"));
+      expect(sent).toEqual([`http://127.0.0.1:18787/p/${PROJECT}/command`]);
+      expect(r.killed).toEqual([SUPERVISOR_PID]);
+      for (const file of checkoutTunnelFiles(r.sb.root))
+        expect(readTunnelState(r.sb.home, file)).toBeUndefined();
+      expect(existsSync(r.sb.localBinding)).toBe(false);
+      expect(existsSync(r.sb.binding)).toBe(false);
+      expect(
+        existsSync(join(r.sb.home, ".forge", "cloud", "credentials.json")),
+      ).toBe(false);
+    } finally {
+      r.sb.close();
+    }
+  });
 
 test("an SSH connect with no ssh executable is unavailable and stores nothing", async () => {
   const proc = fakeProcess({ unavailable: ["ssh"] });
@@ -611,6 +663,7 @@ test("a cloudflared connect records the quick-tunnel URL the supervisor reports"
   const handoff = fakeHandoff(probe.rig.sb);
   const r = probe.rig;
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1201,6 +1254,7 @@ test("an SSH connect without --project leaves no supervisor running and stores n
   const { rig: r, service } = rig({ process: proc.port });
   const handoff = fakeHandoff(r.sb);
   const withHandoff = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1272,6 +1326,7 @@ test("the ready state of an earlier supervisor is never taken for the replacemen
     writeState: false,
   });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1327,6 +1382,7 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
   const handoff = fakeHandoff(r.sb, { alive: r.alive });
   const ports = [18787, 18788];
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1406,7 +1462,7 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
       ),
     ).toBeUndefined();
     expect(await service.remoteStatus({})).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "http://127.0.0.1:18788",
       transport: "ssh",
     });
@@ -1425,6 +1481,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     alive: r.alive,
   });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1467,6 +1524,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     });
     void handoff;
     const reconnect = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1530,7 +1588,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       ),
     ).toBeUndefined();
     expect(await reconnect.remoteStatus({})).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "https://second-unit.trycloudflare.com",
       transport: "cloudflared",
     });
@@ -1548,6 +1606,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
   });
   try {
     const svc = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1593,7 +1652,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
     });
     const status = await svc.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "https://first-unit.trycloudflare.com",
       tunnelState: "degraded",
     });
@@ -1622,6 +1681,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
       command: FAKE_COMMAND,
     });
     const guarded = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1714,6 +1774,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
     });
     const rewritten = "http://192.168.1.99:8787";
     const racing = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1889,6 +1950,7 @@ test("an SSH connect whose supervisor never writes state still kills the launche
   const r = probe.rig;
   const handoff = fakeHandoff(r.sb, { writeState: false, alive: r.alive });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
