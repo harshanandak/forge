@@ -115,6 +115,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.up": {
+      "cli": "serve.up",
+      "input": "schemas/up-input.json",
+      "output": "schemas/start-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 3700000,
+      "effects": ["external:network", "files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.start": {
       "cli": "serve.start",
       "input": "schemas/start-input.json",

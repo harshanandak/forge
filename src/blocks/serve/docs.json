@@ -114,6 +114,18 @@
         }
       ]
     },
+    "serve.up": {
+      "title": "Set up and start Forge serve",
+      "summary": "Create or resume a home, verify project access and serve until interrupted. Only the owner can run this command.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project"
+          }
+        }
+      ]
+    },
     "serve.start": {
       "title": "Start Forge serve",
       "summary": "Run the Forge serve Node HTTP host in the foreground until interrupted. Add --device-requests <project> to accept requests for local approval. Shutdown drains project queues, checkpoints WAL files, then closes.",

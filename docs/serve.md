@@ -1,5 +1,28 @@
 # Forge serve
 
+## Start your first home
+
+With Forge installed, create `.forge/config.yaml` in your project folder
+(or add the serve entry under your existing `blocks`).
+
+```yaml
+schemaVersion: forge.config/1
+blocks:
+  serve:
+    source: { builtin: forge/serve }
+```
+
+From that folder, run `forge serve up --data-dir ../my-home --project my-project`.
+Wait for **Forge ready**. Forge checks health and project access on
+`127.0.0.1:8787`. Press Ctrl+C to stop. Run the same command to restart
+or finish interrupted setup. Use `--port` to change ports. Set `--host`
+only if you intend to listen on another interface.
+
+Keep `admin.token` inside the home private and outside version control.
+On Unix the home must have mode 0700 and the file 0600. For a home
+created with standalone `serve init`, save its original token there first.
+Forge cannot recover a missing token from its hash.
+
 Forge serve is a Node HTTP host for the runtime-neutral v3 engine over
 Forge's SQLite store. It is the self-hosted counterpart of the Cloudflare
 Worker: no Cloudflare bindings, no Clerk, no OAuth. One SQLite file per
