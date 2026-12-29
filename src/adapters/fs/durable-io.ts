@@ -674,7 +674,6 @@ export const nodeFallbackFiles = {
 };
 export type FallbackFiles = typeof nodeFallbackFiles;
 
-export class PrivateFileReplaced extends Error {}
 const privateFileRefused = (): Error => new Error("Private file refused");
 const privateReadFlags =
   constants.O_RDONLY |
@@ -688,6 +687,7 @@ export function readPrivateText(
   held?: BigIntStats,
   onOpened?: (opened: BigIntStats) => void,
   strictUtf8 = false,
+  allowReplaced = false,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -706,7 +706,7 @@ export function readPrivateText(
     const opened = fstatSync(fd, { bigint: true });
     if (
       !opened.isFile() ||
-      opened.nlink !== 1n ||
+      (opened.nlink !== 1n && !(allowReplaced && opened.nlink === 0n)) ||
       opened.size > BigInt(limit) ||
       (posix &&
         (uid === undefined ||
@@ -714,9 +714,7 @@ export function readPrivateText(
           (opened.mode & 0o7777n) !== 0o600n)) ||
       (held !== undefined && !sameEntry(opened, held))
     )
-      throw opened.nlink === 0n
-        ? new PrivateFileReplaced("Private file refused")
-        : privateFileRefused();
+      throw privateFileRefused();
     onOpened?.(opened);
     const buffer = Buffer.alloc(Number(opened.size));
     let filled = 0;
@@ -730,6 +728,11 @@ export function readPrivateText(
       );
       if (count <= 0) break;
       filled += count;
+    }
+    if (allowReplaced) {
+      const settled = fstatSync(fd, { bigint: true });
+      if (settled.mtimeNs !== opened.mtimeNs || settled.size !== opened.size)
+        throw privateFileRefused();
     }
     if (strictUtf8)
       return new TextDecoder("utf-8", { fatal: true }).decode(

@@ -3,7 +3,6 @@ import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
   inspect as pathInfo,
-  PrivateFileReplaced,
   readPrivateText,
   sameFile,
   writePrivateTextAtomic,
@@ -56,6 +55,29 @@ export function hasMeshNodeConfig(deviceRoot: string): boolean {
     return invalidMeshConfig();
   }
 }
+class SettingsReplaced extends Error {
+  readonly config: MeshNodeConfig;
+  constructor(config: MeshNodeConfig) {
+    super("Settings were replaced while they were read");
+    this.config = config;
+  }
+}
+function wasReplaced(path: string, opened: BigIntStats): boolean {
+  const current = inspect(path);
+  if (!current) return true;
+  if (
+    current.nlink > 1n ||
+    current.uid !== opened.uid ||
+    current.mode !== opened.mode
+  )
+    invalidMeshConfig();
+  return (
+    opened.nlink === 0n ||
+    current.nlink === 0n ||
+    !sameFile(current, opened) ||
+    current.ctimeNs !== opened.ctimeNs
+  );
+}
 function readSnapshot(
   deviceRoot: string,
   path: string,
@@ -66,27 +88,17 @@ function readSnapshot(
   guard?.directory(deviceRoot);
   guard?.file(path);
   let identity: BigIntStats | undefined;
-  const verifyCurrent = (opened: BigIntStats) => {
-    const current = inspect(path);
-    if (
-      !current ||
-      !sameFile(current, opened) ||
-      current.ctimeNs !== opened.ctimeNs ||
-      current.size !== opened.size ||
-      current.nlink !== 1n
-    )
-      invalidMeshConfig();
-  };
   const verifyOpened = (opened: BigIntStats) => {
     if (opened.ino === 0n) invalidMeshConfig();
     identity = opened;
     if (sameFile(held, opened)) return;
     checkDeviceDirectory(deviceRoot);
-    verifyCurrent(opened);
     if (guard) {
+      if (wasReplaced(path, opened)) invalidMeshConfig();
       guard.file(path);
-      verifyCurrent(opened);
-    }
+      if (wasReplaced(path, opened)) invalidMeshConfig();
+    } else if (wasReplaced(path, opened) && !wasReplaced(path, held))
+      invalidMeshConfig();
   };
   const text = readPrivateText(
     deviceRoot,
@@ -95,11 +107,12 @@ function readSnapshot(
     live ? undefined : held,
     live ? verifyOpened : undefined,
     true,
+    live,
   );
   const config = validateMeshNodeConfig(parseJsonWithUniqueNames(text));
   if (live) {
     if (!identity) invalidMeshConfig();
-    verifyCurrent(identity);
+    if (wasReplaced(path, identity)) throw new SettingsReplaced(config);
   }
   return config;
 }
@@ -112,12 +125,13 @@ function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
       return readSnapshot(deviceRoot, path, held, live);
     } catch (error) {
       if (!live) throw error;
-      if (error instanceof PrivateFileReplaced) pause(5);
+      if (error instanceof SettingsReplaced) pause(5);
       const replacement = inspect(path);
       if (!replacement || sameFile(held, replacement)) throw error;
       return readSnapshot(deviceRoot, path, replacement, live);
     }
   } catch (error) {
+    if (error instanceof SettingsReplaced) throw error;
     if (errorCode(error) === "ENOENT") return defaultMeshNodeConfig();
     return invalidMeshConfig();
   }
@@ -130,7 +144,9 @@ export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     try {
       return readConfig(deviceRoot, true);
     } catch (error) {
-      if (retries === 0) throw error;
+      if (retries > 0) continue;
+      if (error instanceof SettingsReplaced) return error.config;
+      throw error;
     }
 }
 const openElsewhere = new Set(["EPERM", "EACCES", "EBUSY"]);
