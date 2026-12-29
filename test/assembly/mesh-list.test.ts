@@ -340,6 +340,40 @@ test("tool request sizes include the prefix and lost results are never retried",
   });
   expect(listenLimits.exchangeMs).toBe(30000);
 }, 5000);
+test("tool request depth and node limits are refused before sending", async () => {
+  let calls = 0;
+  const connection: DeviceConnection = async (_, _signal, use) => {
+    calls++;
+    return use({
+      exchange: () => Promise.reject(new Error("should not send")),
+    });
+  };
+  let deep: Record<string, unknown> = { leaf: true };
+  for (let i = 0; i < 64; i++) deep = { next: deep };
+  await expect(
+    askTools(connection, "desk", "count", deep, new AbortController().signal),
+  ).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message: expect.stringContaining("maxDepth") as string,
+    },
+  });
+  await expect(
+    askTools(
+      connection,
+      "desk",
+      "count",
+      { data: Array(100000).fill(0) },
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message: expect.stringContaining("maxNodes") as string,
+    },
+  });
+  expect(calls).toBe(0);
+}, 5000);
 test("owner cancellation preserves the invocation id and never retries", async () => {
   const stop = new AbortController();
   const connection: DeviceConnection = async (_, _signal, use) =>

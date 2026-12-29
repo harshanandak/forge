@@ -28,13 +28,23 @@ export async function askTools(
       "Choose a tool name of 1 to 128 characters without control characters.",
     );
   const id = randomUUID();
-  const request = Buffer.from(
-    toolsPrefix + JSON.stringify({ id, tool, arguments: args ?? {} }),
-  );
+  const payload = JSON.stringify({ id, tool, arguments: args ?? {} });
+  const request = Buffer.from(toolsPrefix + payload);
   if (request.length > toolBytes)
     refuse(
       "LIMIT_EXCEEDED",
       "Tool requests are limited to 256 KiB (262144 bytes), including the request header.",
+    );
+  const check = parseUntrustedJson(payload, {
+    ...DEFAULT_PARSE_LIMITS,
+    maxBytes: toolBytes,
+  });
+  if (!check.ok)
+    refuse(
+      check.error.code === "LIMIT_EXCEEDED"
+        ? "LIMIT_EXCEEDED"
+        : "INPUT_INVALID",
+      `Tool request is invalid: ${check.error.message}.`,
     );
   const unknownResult = (): never =>
     refuse(
