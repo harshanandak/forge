@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { withBatch } from "../../src/surface/mcp-batch.ts";
+import { discoveryOperations } from "../../src/surface/discovery.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { success } from "../../src/surface/dispatch.ts";
 import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
@@ -9,11 +9,15 @@ const echo = { name: "sample_echo", arguments: { value: "one" } };
 const skipped = { status: "not_run" };
 function setup(callTool: McpTransportHandlers["callTool"], timeout = 1000) {
   const pending = new WeakMap<object, () => Promise<void>>();
-  const batch = withBatch({ listTools: () => [], callTool }, pending, timeout);
+  const batch = createMcpHandlers(
+    fakeCatalog([]),
+    {},
+    { batch: { callTool, pending, timeout } },
+  );
   return {
     pending,
     run: (calls: unknown[], signal?: AbortSignal) =>
-      batch.callTool("forge_batch", { calls }, signal),
+      batch.callTool("catalog_batch", { calls }, signal),
   };
 }
 
@@ -24,12 +28,19 @@ test("ordered calls use the same agent admission and preserve the first refusal"
     candidate("sample.write", { effects: ["project:write"] }),
   ]);
   const single = createMcpHandlers(catalog, { readOnly: true });
-  const batch = withBatch(single, new WeakMap());
-  expect((await batch.listTools()).slice(0, -1)).toEqual([
-    ...single.listTools().map(({ title: _title, ...rest }) => rest),
-  ]);
+  const batch = createMcpHandlers(
+    catalog,
+    { readOnly: true },
+    {
+      batch: {
+        callTool: (...args) => single.callTool(...args),
+        pending: new WeakMap(),
+      },
+    },
+  );
+  expect(batch.listTools().slice(0, -1)).toEqual([...single.listTools()]);
   for (const name of ["private_edit", "sample_write", "missing"]) {
-    const reply = await batch.callTool("forge_batch", {
+    const reply = await batch.callTool("catalog_batch", {
       calls: [echo, { name }, echo],
     });
     expect(reply?.ok).toBe(false);
@@ -53,7 +64,8 @@ test("malformed and nested batches are rejected before any side effects", async 
   for (const calls of [
     [],
     Array(9).fill(echo),
-    [echo, { name: "forge_batch" }],
+    [echo, { name: "catalog_call", arguments: { op: "catalog.batch" } }],
+    [echo, { name: "catalog_batch" }],
     [echo, { name: "x", arguments: 42 }],
     [null],
   ]) {
@@ -160,4 +172,30 @@ test("eight calls forward arguments and abort signals sequentially", async () =>
   expect(answer?.result).toEqual({
     results: seen.map((item) => success("sample.echo", item)),
   });
+}, 5000);
+
+test("catalog.batch is declared, described, and projected only for enabled MCP", async () => {
+  const entry = discoveryOperations.find(({ op }) => op === "catalog.batch");
+  expect(entry?.declaration.input).toBe("catalog/batch.input.schema.json");
+  const off = createMcpHandlers(fakeCatalog([]));
+  expect(off.listTools().some(({ name }) => name === "catalog_batch")).toBe(
+    false,
+  );
+  expect(
+    await off.callTool("catalog_batch", { calls: [echo] }),
+  ).toBeUndefined();
+  const on = createMcpHandlers(
+    fakeCatalog([]),
+    {},
+    {
+      batch: {
+        pending: new WeakMap(),
+        callTool: (...args) => off.callTool(...args),
+      },
+    },
+  );
+  expect(
+    (await on.callTool("catalog_describe", { op: "catalog.batch" }))?.result,
+  ).toMatchObject({ op: "catalog.batch", inputSchema: entry!.inputSchema });
+  expect(on.listTools().at(-1)?.inputSchema).toEqual(entry!.inputSchema);
 }, 5000);

@@ -1,4 +1,3 @@
-﻿import { withBatch } from "../surface/mcp-batch.ts";
 import { createMcpHandlers } from "../surface/mcp.ts";
 import { delivery } from "./write-delivery.ts";
 import { dispatch, type CallOptions } from "../surface/dispatch.ts";
@@ -97,6 +96,7 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         )
           assembly.reportCapture.capture(failure, "mcp");
       };
+      const enabled = process.env.FORGE_MCP_BATCH === "1";
       const buildRequest = () => {
         const metadata = assembly.mcpMetadata();
         const { candidates, exposure, revision } = metadata;
@@ -106,6 +106,14 @@ function providers(assembly: Assembly, options: McpServeOptions) {
           resolveContext,
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
+          ...(enabled
+            ? {
+                batch: {
+                  pending,
+                  callTool: (...args) => value.handlers.callTool(...args),
+                },
+              }
+            : {}),
           compactOperations: COMPACT_MCP_OPERATIONS,
         });
         return { revision, candidates, catalog, exposure, handlers };
@@ -231,7 +239,12 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         handlers: {
           listTools: () =>
             assembly.withTrust(() =>
-              assembly.warmCall(() => request().handlers.listTools()),
+              assembly.warmCall(() => {
+                const tools = request().handlers.listTools();
+                return enabled
+                  ? tools.map(({ title: _title, ...rest }) => rest)
+                  : tools;
+              }),
             ),
           async callTool(name, args, signal) {
             const waiting: (() => Promise<void>)[] = [];
@@ -302,13 +315,7 @@ function providers(assembly: Assembly, options: McpServeOptions) {
           },
         },
       };
-      return {
-        ok: true,
-        value:
-          process.env.FORGE_MCP_BATCH === "1"
-            ? { ...value, handlers: withBatch(value.handlers, pending) }
-            : value,
-      };
+      return { ok: true, value };
     },
   };
 }

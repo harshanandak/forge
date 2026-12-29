@@ -50,6 +50,11 @@
       "summary": "Find commands matching plain words in their names, summaries and docs. Use catalog.describe for schemas and catalog.call to run one.",
       "examples": [{ "input": { "query": "orient issue", "limit": 5 } }]
     },
+    "catalog.batch": {
+      "title": "Run tools in order",
+      "summary": "Local MCP only with FORGE_MCP_BATCH=1. Stops on error. No nesting.",
+      "examples": [{ "input": { "calls": [{ "name": "catalog_list" }] } }]
+    },
     "catalog.call": {
       "title": "Call a command",
       "summary": "Invoke a command by its operation name.",

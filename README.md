@@ -524,7 +524,7 @@ Run `forge catalog --dts > forge.d.ts` to export visible operations as
 `ForgeCatalog`. Use `ForgeCatalog["catalog.describe"]["input"]` for the argument
 type. Runtime validation still applies.
 
-Set `FORGE_MCP_BATCH=1` when starting `forge --mcp` to add `forge_batch`.
+Set `FORGE_MCP_BATCH=1` when starting `forge --mcp` to add `catalog_batch`.
 It is off by default. When enabled, the list omits optional display titles for
 existing tools to stay within the same byte limit. Send one to eight calls, for example
 `{"calls":[{"name":"catalog_list"},{"name":"catalog_describe","arguments":{"op":"catalog.list"}}]}`.

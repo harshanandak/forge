@@ -580,7 +580,7 @@ test("the shipped MCP tool list names its inventory and stays inside its recorde
     expect(Buffer.byteLength(JSON.stringify(enabled))).toBeLessThanOrEqual(
       SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES,
     );
-    expect(enabled.tools.pop()?.name).toBe("forge_batch");
+    expect(enabled.tools.pop()?.name).toBe("catalog_batch");
     expect(enabled.tools).toEqual(
       result.tools.map((item) => {
         const { title: _title, ...rest } = item as {
@@ -1094,7 +1094,10 @@ test("the shipped MCP tool list opt-in runs ordinary calls and stops at invalid 
     const bad = { name: "catalog_describe", arguments: { op: 42 } };
     const batch = {
       method: "tools/call",
-      params: { name: "forge_batch", arguments: { calls: [good, bad, good] } },
+      params: {
+        name: "catalog_batch",
+        arguments: { calls: [good, bad, good] },
+      },
     } as const;
     const off = JSON.parse(await mcpTools(root, env, batch)) as McpReply;
     expect(off.error).toBeDefined();

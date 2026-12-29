@@ -168,6 +168,25 @@ test("shipped tool schemas expand to their original contracts and selected sampl
     try {
       const entries = [...assembly.catalog.list(), ...discoveryOperations];
       const tools = createMcpHandlers(assembly.catalog).listTools();
+      const enabled = createMcpHandlers(
+        assembly.catalog,
+        {},
+        {
+          batch: {
+            pending: new WeakMap(),
+            callTool: () => Promise.resolve(undefined),
+          },
+        },
+      ).listTools();
+      expect(enabled.at(-1)?.name).toBe("catalog_batch");
+      expect(enabled.slice(0, -1)).toEqual([...tools]);
+      expect(
+        Buffer.byteLength(
+          JSON.stringify({
+            tools: enabled.map(({ title: _title, ...rest }) => rest),
+          }),
+        ),
+      ).toBeLessThanOrEqual(143_970);
       const samples = new Map([
         ["memory_search", { query: "notes" }],
         ["memory_add", { level: "device", text: "Save this note" }],

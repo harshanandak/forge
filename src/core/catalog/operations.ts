@@ -101,6 +101,16 @@ export const operations: Record<string, OperationDeclaration> = {
     input: "catalog/skills-sync.input.schema.json",
     callers: ["human", "agent"],
   },
+  "catalog.batch": {
+    output: "catalog/batch.output.schema.json",
+    context: "stateless",
+    idempotent: false,
+    stability: "experimental",
+    effects: ["external:write"],
+    destructive: true,
+    input: "catalog/batch.input.schema.json",
+    callers: ["human", "agent"],
+  },
   "catalog.call": {
     output: "catalog/call.output.schema.json",
     context: "stateless",
