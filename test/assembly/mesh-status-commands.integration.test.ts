@@ -428,7 +428,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-  "mesh get accepts long requests",
+  "mesh get accepts long requests from people and agents while files on requires a person",
   async () => {
     const port = await pickFreePort();
     await trustBothWays(port);
@@ -443,6 +443,12 @@ test.if(posix)(
     writeFileSync(path, "contents");
     expect((await get("first")).ok).toBe(true);
     expect(readFileSync(join(out, "first"), "utf8")).toBe("contents");
+    laptop.env.CLAUDECODE = "1";
+    expect(await laptop.typed(["mesh", "files", "on"])).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect((await get("agent")).ok).toBe(true);
+    expect(readFileSync(join(out, "agent"), "utf8")).toBe("contents");
     await listener.stop();
   },
   30000,

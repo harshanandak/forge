@@ -478,11 +478,6 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "mesh.get",
     handler(async (args, { paths, signal, warnings }) => {
-      if (agentSession(process.env))
-        refuse(
-          "HUMAN_REQUIRED",
-          "Run mesh get yourself outside an agent session.",
-        );
       const connect = connectTrusted(paths.deviceRoot, warnOnClose(warnings));
       return untilStopped(signal, (cancel) =>
         getFile(connect, cancel, args, undefined, (message) => {
