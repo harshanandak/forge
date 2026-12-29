@@ -1728,9 +1728,13 @@ async function decide(
       continue;
     }
     if (decision === "accept") {
-      const problem = services.levels.memoryProblem?.(
-        old.proposal ?? { ...old, previous: [], rejectedProposals: [] },
-      );
+      const problem = services.levels.memoryProblem?.({
+        ...(old.proposal ?? old),
+        approval,
+        versionApproval: approval,
+        previous: [],
+        rejectedProposals: [],
+      });
       if (problem) fail("INPUT_INVALID", problem);
     }
     const proposed = old.proposal?.text ?? old.text;
@@ -2545,6 +2549,8 @@ module.exports = {
         ) {
           const problem = services.levels.memoryProblem?.({
             ...next,
+            approval: input.approval,
+            versionApproval: undefined,
             previous: [],
             rejectedProposals: [],
           });
@@ -2727,9 +2733,7 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
-        ...(services.levels.memoryProblem?.({
-          rejectedProposals: value.rejectedProposals,
-        })
+        ...(services.levels.memoryProblem?.(value)
           ? {}
           : {
               note: present(
@@ -3482,10 +3486,6 @@ module.exports = {
       return { status: "not_found" as const, id: qualified(input.id) };
     }
     const old = existing.value as NoteValue;
-    if (input.undo && old.deleted && old.forgotten) {
-      const problem = services.levels.memoryProblem?.(old.forgotten);
-      if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
-    }
     const approval = approved(
       input.approval,
       "memory.forget",
@@ -3494,6 +3494,13 @@ module.exports = {
         config,
       ),
     );
+    if (input.undo && old.deleted && old.forgotten) {
+      const problem = services.levels.memoryProblem?.({
+        ...old.forgotten,
+        approval,
+      });
+      if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
+    }
     const affected = old.deleted === true ? old.forgotten : old;
     if (
       affected?.tags.includes("rule") &&
@@ -3564,6 +3571,7 @@ module.exports = {
     onReplaced?: () => void;
   }): Promise<object> {
     if ("scope" in input) {
+      requireProject(services);
       const limit = input.limit ?? 25;
       const reserveMs =
         deadline === undefined
