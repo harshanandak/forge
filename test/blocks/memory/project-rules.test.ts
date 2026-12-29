@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -229,7 +230,7 @@ test("memorySnapshot returns manual restore instructions for a backslash path on
   }
 }, 15000);
 
-test("a damaged project rule list refuses writes instead of replacing the file", () => {
+test("a damaged project rule list refuses remember with the repair command and seal repairs it", () => {
   const dir = mkdtempSync(join(tmpdir(), "forge-rules-damaged-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
@@ -238,11 +239,32 @@ test("a damaged project rule list refuses writes instead of replacing the file",
     writeFileSync(file, "{");
     const upgrade = memoryUpgrade(dir, { known: true });
     upgrade.capture(true, undefined, false, id);
-    expect(() => upgrade.remember("note/000000001", stamp)).toThrow(/damaged/i);
-    expect(() => upgrade.seal(true, { "note/000000001": stamp })).toThrow(
-      /damaged/i,
+    expect(() => upgrade.remember("note/000000001", stamp)).toThrow(
+      /damaged.*memory convert --confirm-rules --level project/i,
     );
     expect(readFileSync(file, "utf8")).toBe("{");
+    expect(existsSync(file + ".strict")).toBe(false);
+    upgrade.seal(true, { "note/000000001": stamp });
+    expect(existsSync(file + ".strict")).toBe(true);
+    const reader = memoryUpgrade(dir, { known: true });
+    reader.capture(true, undefined, false, id);
+    expect(reader.legacy(true, "note/000000001", stamp)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("an unreadable project rule list folder refuses both remember and seal", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-dir-"));
+  const id = "0123456789abcdef";
+  const file = join(dir, "memory-rules-" + id);
+  const stamp = JSON.stringify(["rule", ["rule"], "general", undefined]);
+  try {
+    mkdirSync(file);
+    const upgrade = memoryUpgrade(dir, { known: true });
+    upgrade.capture(true, undefined, false, id);
+    expect(() => upgrade.remember("note/000000001", stamp)).toThrow();
+    expect(() => upgrade.seal(true, { "note/000000001": stamp })).toThrow();
     expect(existsSync(file + ".strict")).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -454,19 +454,23 @@ export function memoryUpgrade(
     if (strict || rules[key] !== digest(stamp)) return false;
     return local ? "baseline" : true;
   }
+  function parseRules(text: string) {
+    try {
+      const rules = record(JSON.parse(text));
+      return rules &&
+        Object.values(rules).every(
+          (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+        )
+        ? rules
+        : null;
+    } catch {
+      return null;
+    }
+  }
   function readRules(file: string) {
     if (!cached.has(file)) {
       try {
-        const rules = record(JSON.parse(readFileSync(file, "utf8")));
-        cached.set(
-          file,
-          rules &&
-            Object.values(rules).every(
-              (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
-            )
-            ? rules
-            : null,
-        );
+        cached.set(file, parseRules(readFileSync(file, "utf8")));
       } catch {
         cached.set(file, null);
       }
@@ -496,13 +500,20 @@ export function memoryUpgrade(
     try {
       check?.();
       cached.delete(file);
-      const current = existsSync(file) ? readRules(file) : {};
-      if (!current)
+      let text: string | undefined;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        if (!(e instanceof Error && "code" in e && e.code === "ENOENT"))
+          throw e;
+      }
+      const current = text === undefined ? {} : parseRules(text);
+      if (!current && held)
         refuse(
           "INPUT_INVALID",
-          "The note was saved, but the project rule list is damaged; the rule waits for confirmation.",
+          "The note was saved, but the project rule list is damaged; the rule waits for confirmation. Run forge memory convert --confirm-rules --level project.",
         );
-      const rules = { ...current, ...entries };
+      const rules = { ...(current ?? {}), ...entries };
       writePrivateTextAtomic(file, JSON.stringify(rules));
       cached.set(file, rules);
     } finally {
