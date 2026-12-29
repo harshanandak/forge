@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -26,6 +25,7 @@ import {
   untrustedFileReason,
   writeAllSync,
 } from "../durable-io.ts";
+import { realpath } from "../index.ts";
 
 export interface ArtifactFolderGuard {
   directory(path: string, created: boolean): void;
@@ -157,7 +157,7 @@ function read(path: string, options: ReadOptions, guard?: ArtifactFolderGuard) {
 function deviceStoreRoot(folder: string) {
   const path = resolve(folder);
   try {
-    return join(realpathSync.native(dirname(path)), basename(path));
+    return join(realpath(dirname(path)), basename(path));
   } catch {
     return undefined;
   }
