@@ -1,29 +1,19 @@
 import { commandRule, pathRule } from "#guard-rules";
 import { disablesHooks } from "../blocks/project/detect-hook-bypass.ts";
-
-export type ToolCall = {
-  server: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-  homeDir: string;
-  forgeDir: string;
-  platform: string;
-};
-export type CallDecision =
-  | { result: "run" }
-  | { result: "block" | "require_approval"; rule: string; message: string };
-const paths: Record<string, string[]> = {
-  read_file: ["path"],
-  read_multiple_files: ["paths"],
-  write_file: ["path"],
-  write_pdf: ["path", "outputPath"],
-  create_directory: ["path"],
-  list_directory: ["path"],
-  move_file: ["source", "destination"],
-  start_search: ["path"],
-  get_file_info: ["path"],
-  edit_block: ["file_path"],
-};
+type Location = Record<"homeDir" | "forgeDir" | "platform", string>;
+export type ToolCall = Location &
+  Record<"server" | "tool", string> & { arguments: Record<string, unknown> };
+type Refusal = { result: "block" | "require_approval"; message: string };
+export type CallDecision = { result: "run" } | (Refusal & { rule: string });
+function pathKeys(tool: string) {
+  const single =
+    /^(read_file|write_file|create_directory|list_directory|start_search|get_file_info)$/;
+  if (single.test(tool)) return ["path"];
+  if (tool === "read_multiple_files") return ["paths"];
+  if (tool === "write_pdf") return ["path", "outputPath"];
+  if (tool === "move_file") return ["source", "destination"];
+  if (tool === "edit_block") return ["file_path"];
+}
 const otherTools =
   "get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event";
 const other = new Set(otherTools.split(" "));
@@ -34,13 +24,10 @@ function trimSuffix(value: string, chars: string) {
 }
 function normalize(raw: string, c: ToolCall) {
   const win = c.platform === "win32";
-  let value = raw
-    .replaceAll("\\", "/")
-    .replace(/^\/\/\?\//, "")
-    .replace(
-      /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i,
-      () => c.homeDir.replaceAll("\\", "/"),
-    );
+  const home =
+    /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
+  const path = raw.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
+  let value = path.replace(home, () => c.homeDir.replaceAll("\\", "/"));
   if (win || c.platform === "darwin") value = value.toLowerCase();
   const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
   const parts: string[] = [];
@@ -58,28 +45,29 @@ function normalize(raw: string, c: ToolCall) {
 }
 function* tokenize(text: string, escape: string, literal = false) {
   let words: string[] = [],
-    word = "",
+    word: string | undefined,
     quote = "";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === escape && quote !== "'" && i + 1 < text.length) {
       i++;
-      if (!literal || !quote) word += text[i];
+      if (!literal || !quote) word = (word ?? "") + text[i];
     } else if (quote) {
       if (ch === quote) quote = "";
-      else if (!literal) word += ch;
-    } else if (ch === '"' || (ch === "'" && (literal || escape !== "^")))
+      else if (!literal) word = (word ?? "") + ch;
+    } else if (ch === '"' || (ch === "'" && (literal || escape !== "^"))) {
       quote = ch;
-    else if (/[\s;&|()<>]/.test(ch)) {
-      if (word) words.push(word);
-      word = "";
+      if (!literal) word ??= "";
+    } else if (/[\s;&|()<>]/.test(ch)) {
+      if (word !== undefined) words.push(word);
+      word = undefined;
       if (/[;&|\n()]/.test(ch) && words.length) {
         yield words;
         words = [];
       }
-    } else word += ch;
+    } else word = (word ?? "") + ch;
   }
-  if (word) words.push(word);
+  if (word !== undefined) words.push(word);
   if (words.length) yield words;
 }
 function gitRule(words: string[]) {
@@ -89,31 +77,52 @@ function gitRule(words: string[]) {
     while (words[i]?.startsWith("-")) i += /^-(u|g|C)$/.test(words[i]!) ? 2 : 1;
   }
   const cmd = executable(words[i] ?? "");
-  const assigns = /^(export|set|setx)$/.test(cmd);
-  if (words.slice(0, assigns ? undefined : i + 1).some(disablesHooks))
-    return "hooks";
-  if (cmd === "setx" && disablesHooks(words[i + 1] + "=" + words[i + 2]))
+  const end = /^(export|set|setx)$/.test(cmd) ? undefined : i + 1;
+  if (words.slice(0, end).some(disablesHooks)) return "hooks";
+  if (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
     return "hooks";
   if (cmd !== "git") return;
-  const args = words.slice(i + 1);
-  const bypass =
-    /^(?:--no-verify|--no-hooks|(?:-c|--config-env=)?core\.hookspath(?:=|$))/i;
-  if (args.some((x) => bypass.test(x))) return "hooks";
-  const paired =
+  const pair =
     /^(-[Cc]|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)$/;
-  let at = 0;
-  while (args[at]?.startsWith("-")) at += paired.test(args[at]!) ? 2 : 1;
-  const sub = args[at];
-  const flags = sub ? args.slice(at + 1) : args;
-  if ((!sub || sub === "commit") && flags.some((x) => /^-[a-zA-Z]*n/.test(x)))
-    return "hooks";
-  const force = /^(?:-[a-zA-Z]*f|--force(?:-with-lease)?(?:=|$)|\+.)/;
-  if ((!sub || sub === "push") && flags.some((x) => force.test(x)))
+  const paired =
+    /^--(message|file|grep|author|date|template|reuse-message|reedit-message|push-option|receive-pack|exec|repo|type|default)$/;
+  const [flags, args]: [string[], string[]] = [[], []];
+  let sub = "";
+  while (++i < words.length) {
+    const w = words[i]!;
+    if (w === "--") {
+      args.push(...words.slice(i + 1));
+      break;
+    }
+    if (!sub && !w.startsWith("-")) sub = w;
+    else if (!sub) {
+      const inline = w.replace(/^(-c|--config-env=)/, "");
+      const v = pair.test(w) ? words[++i] : inline;
+      const config = /^(-c|--config-env)/.test(w);
+      if (config && /^core\.hookspath=/i.test(v ?? "")) return "hooks";
+    } else if (!w.startsWith("-")) args.push(w);
+    else if (paired.test(w)) i++;
+    else if (w.startsWith("--")) flags.push(w);
+    else {
+      const takes = sub === "push" ? /o/ : sub === "commit" ? /[mFCct]/ : /f/;
+      const at = w.search(takes);
+      flags.push(at < 0 ? w : w.slice(0, at));
+      if (at === w.length - 1) i++;
+    }
+  }
+  const has = (re: RegExp) => flags.some((x) => re.test(x));
+  const hooks = /^(commit|push|merge|am|rebase|cherry-pick|pull|send-email)$/;
+  if (sub === "commit" && has(/^-[^-]*n/)) return "hooks";
+  if (hooks.test(sub) && has(/^--no-(verify|hooks)$/)) return "hooks";
+  if (sub === "config" && !has(/^--(get|list)/)) {
+    if (args[0] === "set") args.shift();
+    if (args.length > 1 && /^core\.hookspath$/i.test(args[0]!)) return "hooks";
+  }
+  const force = has(/^(-[^-]*f|--force(?:-with-lease)?(?:=|$))/);
+  if (sub === "push" && (force || args.some((x) => /^\+./.test(x))))
     return "force-push";
 }
-const posix = "\\",
-  ps = "`",
-  cmdEscape = "^";
+const [posix, ps, cmdEscape] = ["\\", "`", "^"] as const;
 const advice: Record<string, string> = {
   "too-deep": "Use at most eight levels of arguments.",
   "force-push": "Fetch and reconcile changes before pushing.",
@@ -144,15 +153,13 @@ function pdfSources(content: unknown) {
   if (!Array.isArray(content)) return [];
   return content.map((op: PdfSource | null) => op?.sourcePdfPath);
 }
-export type UserRule = {
+export type UserRule = Refusal & {
   tool?: string;
   field: "command" | "path" | "any";
-  result: "block" | "require_approval";
-  message: string;
 } & (
-  | { words: string[]; pathPrefixes?: never }
-  | { pathPrefixes: string[]; words?: never }
-);
+    | { words: string[]; pathPrefixes?: never }
+    | { pathPrefixes: string[]; words?: never }
+  );
 const clean = (s: string) => s.replace(/\p{Cc}/gu, "");
 const short = (x: unknown) =>
   typeof x === "string" && x.length <= 256 && clean(x).trim().length > 0;
@@ -163,8 +170,7 @@ export function validateRules(value: unknown): UserRule[] {
     const fail = (why: string) => {
       throw new Error("Rule " + (i + 1) + ": " + why);
     };
-    const object = item !== null && typeof item === "object";
-    if (!object || Object.getPrototypeOf(item) !== Object.prototype)
+    if (!item || Object.getPrototypeOf(item) !== Object.prototype)
       fail("expected an object");
     const r = item as Record<string, unknown>;
     const keys = "tool field words pathPrefixes result message".split(" ");
@@ -195,18 +201,17 @@ function shellEscape(cmd: string) {
   if (cmd === "cmd") return cmdEscape;
   return /^(sh|bash|dash|zsh)$/.test(cmd) ? posix : "";
 }
-export function checkCall(
-  c: ToolCall,
-  rules: readonly UserRule[] = [],
-): CallDecision {
+type Rules = readonly UserRule[];
+export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
   const { tool, arguments: a } = c;
+  const norm = (x: string) => normalize(x, c);
+  const run = { result: "run" } as const;
   const desktop = c.server === "desktop-commander";
   const shell = desktop && tool === "start_process" && a.shell;
   const known = typeof shell === "string" && shellEscape(executable(shell));
   const defaults = c.platform === "win32" ? [posix, ps, cmdEscape] : [posix];
   const shells = known && known !== posix ? [known] : defaults;
-  const commands: string[] = [],
-    files: string[] = [];
+  const [commands, files]: [string[], string[]] = [[], []];
   function inspect(text: string, nested?: string): string | undefined {
     commands.push(text);
     const inherited = desktop && commandRule(text);
@@ -247,14 +252,14 @@ export function checkCall(
         if (lists.test(cmd) && args.some((x) => /^env:[\\/*]*$/i.test(x)))
           return "env-dump";
         const reads = /^(cat|type|gc|get-content|more|head|tail|bat|less)$/;
-        if (reads.test(cmd) && args.some((x) => pathRule(normalize(x, c))))
+        if (reads.test(cmd) && args.some((x) => pathRule(norm(x))))
           return "secret-file";
-        if (
-          /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/.test(cmd)
-        ) {
+        const removes =
+          /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
+        if (removes.test(cmd)) {
           for (const arg of args) {
-            const p = normalize(trimSuffix(arg, "*"), c);
-            if (/^(?:[a-z]:)?\/$/i.test(p) || p === normalize(c.homeDir, c))
+            const p = norm(trimSuffix(arg, "*"));
+            if (/^(?:[a-z]:)?\/$/i.test(p) || p === norm(c.homeDir))
               return "rm-root";
           }
         }
@@ -262,10 +267,8 @@ export function checkCall(
   }
   const within = (p: string, dir: string) =>
     p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
-  const forge = normalize(c.forgeDir, c);
   if (!desktop) {
-    if (!rules.some((r) => !r.tool || r.tool === tool))
-      return { result: "run" };
+    if (!rules.some((r) => !r.tool || r.tool === tool)) return run;
     function visit(value: unknown, depth: number): boolean {
       if (depth > 8) return false;
       if (typeof value === "string") {
@@ -283,38 +286,35 @@ export function checkCall(
     const hit = inspect(text);
     if (hit) return block(hit);
   } else if (!other.has(tool)) {
-    if (!Object.hasOwn(paths, tool)) return block("unknown-tool");
-    const values = paths[tool]!.flatMap((k) => a[k]);
+    const values = pathKeys(tool)?.flatMap((k) => a[k]);
+    if (!values) return block("unknown-tool");
     if (tool === "write_pdf")
       for (const x of pdfSources(a.content)) values.push(x);
     for (const file of values) {
       if (typeof file !== "string") continue;
       files.push(file);
-      const p = normalize(file, c);
+      const p = norm(file);
       if (pathRule(p)) return block("secret-file");
-      if (within(p, forge)) return block("forge-directory");
-      if (p === normalize("~/.claude-server-commander/config.json", c))
+      if (within(p, norm(c.forgeDir))) return block("forge-directory");
+      if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }
   }
-  const all = desktop ? commands.concat(files) : commands;
-  const fields = { command: commands, path: files, any: all };
-  let decision: CallDecision = { result: "run" };
+  const any = desktop ? commands.concat(files) : commands;
+  const inputsByField = { command: commands, path: files, any };
+  let decision: CallDecision = run;
   for (const [i, r] of rules.entries()) {
     if (r.tool && r.tool !== tool) continue;
     const { field, words, pathPrefixes, result, message } = r;
-    const inputs = fields[field];
+    const inputs = inputsByField[field];
     const match = words
       ? inputs.some((x) => {
-          for (const s of shells)
-            for (const tokens of tokenize(x, s, true))
-              if (words.every((w) => tokens.includes(w))) return true;
+          for (const shell of shells)
+            for (const t of tokenize(x, shell, true))
+              if (words.every((w) => t.includes(w))) return true;
           return false;
         })
-      : pathPrefixes.some((prefix) => {
-          const dir = normalize(prefix, c);
-          return inputs.some((x) => within(normalize(x, c), dir));
-        });
+      : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));
     if (match) {
       decision = { result, rule: "user-" + (i + 1), message: clean(message) };
       if (result === "block") break;
