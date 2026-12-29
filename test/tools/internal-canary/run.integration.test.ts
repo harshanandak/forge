@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -207,11 +207,22 @@ test(
   TIMEOUT,
 );
 
-function command(action: string, device: string, fault = "", args = {}) {
-  const root = join(pairRoot, device);
+function command(
+  action: string,
+  device: string,
+  fault = "",
+  args = {},
+  base = pairRoot,
+) {
+  const root = join(base, device);
   const project = join(root, "someone-project");
   mkdirSync(project, { recursive: true });
-  const options = { forge: fake, project, machine: `${action} box`, commit };
+  const options = {
+    forge: join(base, "fake-forge.mjs"),
+    project,
+    machine: `${action} box`,
+    commit,
+  };
   const all = Object.entries({ ...options, ...args });
   const env = { ...process.env, FORGE_DEVICE_ROOT: root, FAKE_FAULT: fault };
   const clock =
@@ -233,17 +244,28 @@ function command(action: string, device: string, fault = "", args = {}) {
   const seen = { text: "" };
   for (const stream of [child.stdout, child.stderr])
     stream.on("data", (data: Buffer) => (seen.text += data.toString()));
-  const ended = once(child, "close").then(([code]) => code as number | null);
+  const state = { closed: false, inputError: undefined as Error | undefined };
+  child.stdin.on("error", (error) => {
+    state.inputError = error;
+  });
+  const ended = once(child, "close").then(([code]) => {
+    state.closed = true;
+    return code as number | null;
+  });
   const left = () => [
     ...readdirSync(project),
     ...readdirSync(root).flatMap((name) =>
       name.startsWith("artifact-store-") ? readdirSync(join(root, name)) : [],
     ),
   ];
-  return { child, seen, ended, left, root };
+  return { child, seen, ended, left, root, state };
 }
-async function until(holds: () => boolean) {
-  while (!holds()) await Bun.sleep(50);
+async function until(deadline: number, phase: string, holds: () => boolean) {
+  while (performance.now() < deadline) {
+    if (holds()) return;
+    await Bun.sleep(50);
+  }
+  throw new Error(`Timed out waiting for ${phase}`);
 }
 const asking = (device: string, fault = "", code = "0123456789ab") => {
   const out = join(pairRoot, `${device}.json`);
@@ -253,32 +275,32 @@ const asking = (device: string, fault = "", code = "0123456789ab") => {
   return { ...started, out, result };
 };
 
-function commandLine(pid: number) {
+function commandLine(pid: number, timeout = TIMEOUT) {
   const windows = process.platform === "win32";
   const query = `$ErrorActionPreference = "Stop"; (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
   const shown = windows
     ? spawnSync("powershell.exe", powerShellArgs(query), {
         encoding: "utf8",
         windowsHide: true,
-        timeout: TIMEOUT,
+        timeout,
       })
     : spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
         encoding: "utf8",
-        timeout: TIMEOUT,
+        timeout,
       });
   const gone = !windows && shown.status === 1 && !shown.stderr;
   if (shown.error || (shown.status !== 0 && !gone))
     throw new Error(`Process ${pid} could not be read: ${shown.stderr}`);
   return shown.stdout;
 }
-function helperRunning(pid: number, mark: string) {
+function helperRunning(pid: number, mark: string, timeout = TIMEOUT) {
   try {
     process.kill(pid, 0);
     if (process.platform === "linux") {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       if (stat[stat.lastIndexOf(")") + 2] === "Z") return false;
     }
-    return commandLine(pid).includes(mark);
+    return commandLine(pid, timeout).includes(mark);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ESRCH" || code === "ENOENT") return false;
@@ -331,7 +353,7 @@ test.if(process.platform === "linux")(
     try {
       const message: unknown = (await once(parent.stdout, "data"))[0];
       const pid = Number(message);
-      await until(() =>
+      await until(performance.now() + TIMEOUT / 2, "zombie", () =>
         readFileSync(`/proc/${pid}/stat`, "utf8").includes(") Z "),
       );
       expect(helperRunning(parent.pid!, "readSync")).toBe(true);
@@ -344,26 +366,154 @@ test.if(process.platform === "linux")(
   TIMEOUT,
 );
 
+type Running = ReturnType<typeof command>;
+const exited = ({ child }: Running) =>
+  child.exitCode !== null || child.signalCode !== null;
+
+function remaining(deadline: number) {
+  const ms = Math.floor(deadline - performance.now());
+  if (ms <= 0) throw new Error("Helper check deadline expired");
+  return Math.min(ms, TIMEOUT);
+}
+
+function startOffer(fault = "", base = pairRoot, device = "desk") {
+  const start = performance.now();
+  const finish = start + PAIR_TIMEOUT - 5000;
+  const offer = command("offer", device, fault, { to: "laptop" }, base);
+  return { ...offer, ready: start + 60_000, pairs: finish - 15_000, finish };
+}
+type Offer = ReturnType<typeof startOffer>;
+
+async function pairingCode(offer: Offer, deadline = offer.ready) {
+  await until(
+    deadline,
+    "offer prompt",
+    () => exited(offer) || offer.seen.text.includes("press Enter"),
+  );
+  if (exited(offer)) {
+    await until(
+      Math.min(offer.pairs, performance.now() + 2000),
+      "offer output",
+      () => offer.state.closed,
+    );
+    throw new Error(
+      `Offer exited before prompt (${await offer.ended}): ${offer.seen.text}`,
+    );
+  }
+  const code = /--code ([0-9a-f]{12}) /.exec(offer.seen.text)?.[1];
+  if (!code) throw new Error("Malformed offer pairing code");
+  return code;
+}
+
+async function shutdown(offer: Offer, pending: Running[]) {
+  const end = Math.min(offer.finish, performance.now() + 15_000);
+  for (const pair of pending) if (!exited(pair)) pair.child.kill("SIGKILL");
+  const prompted = offer.seen.text.includes("press Enter");
+  if (!prompted) writeFileSync(join(offer.root, "cancel"), "");
+  if (!exited(offer)) offer.child.stdin.end("\n");
+  const closed = () =>
+    offer.state.closed && pending.every((p) => p.state.closed);
+  while (!closed() && performance.now() < end - 2000) await Bun.sleep(50);
+  if (existsSync(join(offer.root, "put-ready"))) {
+    for (const { pid, mark } of recorded(offer.root))
+      if (helperRunning(pid, mark, remaining(end)))
+        throw new Error("Stalled put still running");
+  }
+  const forced = !exited(offer);
+  if (forced) offer.child.kill("SIGKILL");
+  await until(end, "canary shutdown", closed);
+  if (forced) throw new Error("Offer required forced shutdown");
+  if (prompted && offer.state.inputError) throw offer.state.inputError;
+}
+
+async function withOffer(
+  offer: Offer,
+  run: (pending: Running[]) => Promise<void>,
+) {
+  const pending: Running[] = [];
+  try {
+    await run(pending);
+  } catch (error) {
+    try {
+      await shutdown(offer, pending);
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], String(error), {
+        cause: cleanup,
+      });
+    }
+    throw error;
+  }
+  await shutdown(offer, pending);
+}
+
+for (const fault of ["stall-put", "exit-put"]) {
+  test(
+    `offer cleans up after ${fault} before the prompt`,
+    async () => {
+      const mark = randomUUID();
+      const base = join(sandbox, mark);
+      mkdirSync(base);
+      copyFileSync(fake, join(base, "fake-forge.mjs"));
+      const offer = startOffer(fault, base);
+      const stalled = fault === "stall-put";
+      const failure = await withOffer(offer, async () => {
+        if (stalled) {
+          await until(offer.ready, "put marker", () =>
+            existsSync(join(offer.root, "put-ready")),
+          );
+          const [put] = recorded(offer.root);
+          expect(put!.mark).toBe(mark);
+          expect(helperRunning(put!.pid, mark, remaining(offer.ready))).toBe(
+            true,
+          );
+          expect(
+            offer.left().some((name) => name.startsWith("forge-canary-")),
+          ).toBe(true);
+          await pairingCode(
+            offer,
+            Math.min(offer.ready, performance.now() + 100),
+          );
+        } else await pairingCode(offer);
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(AggregateError);
+      expect((failure as Error).message).toContain(
+        stalled
+          ? "Timed out waiting for offer prompt"
+          : "Offer exited before prompt (2)",
+      );
+      expect(offer.state.closed).toBe(true);
+      expect(await offer.ended).toBe(2);
+      expect(offer.seen.text).toContain(
+        stalled ? "PUT_CANCELLED" : "PUT_FAILED",
+      );
+      if (stalled) {
+        const helpers = recorded(offer.root);
+        expect(helpers).toHaveLength(1);
+        expect(helpers[0]!.mark).toBe(mark);
+        expect(
+          helperRunning(helpers[0]!.pid, mark, remaining(offer.finish)),
+        ).toBe(false);
+      }
+      expect(offer.left()).toEqual([]);
+    },
+    PAIR_TIMEOUT,
+  );
+}
+
 test(
   "a pair passes only when every copy, refusal and cleanup holds, and leaves nothing on either device",
   async () => {
-    const offer = command("offer", "desk", "", { to: "laptop" });
-    const pending: Promise<number | null>[] = [];
-    try {
-      await until(
-        () =>
-          offer.seen.text.includes("press Enter") ||
-          offer.child.exitCode !== null ||
-          offer.child.signalCode !== null,
-      );
-      const code = /--code ([0-9a-f]{12}) /.exec(offer.seen.text)![1]!;
+    const offer = startOffer();
+    await withOffer(offer, async (pending) => {
+      const code = await pairingCode(offer);
       expect(offer.seen.text).toContain(
         '--peer desk --peer-machine "offer box"',
       );
 
       const launch = (device: string, fault = "") => {
         const pair = asking(device, fault, code);
-        pending.push(pair.ended);
+        pending.push(pair);
         return pair;
       };
       const good = launch("laptop");
@@ -373,13 +523,6 @@ test(
         process.platform === "win32"
           ? undefined
           : launch("interrupt", "waiting");
-      const interrupted =
-        stopped &&
-        until(
-          () =>
-            stopped.seen.text.includes("mesh untrust") ||
-            stopped.child.exitCode !== null,
-        ).then(() => stopped.child.kill("SIGINT"));
       const expected = {
         offline: ["trust-removal", "TRANSPORT_UNREACHABLE"],
         "still-allowed": ["trust-removal", "answered OK, not AUTH_FORBIDDEN"],
@@ -397,6 +540,17 @@ test(
         sentence,
         pair: launch(`laptop-${fault}`, fault),
       }));
+      if (stopped) {
+        await until(
+          offer.pairs,
+          "mesh untrust",
+          () => stopped.seen.text.includes("mesh untrust") || exited(stopped),
+        );
+        stopped.child.kill("SIGINT");
+      }
+      await until(offer.pairs, "pair completion", () =>
+        pending.every((pair) => pair.state.closed),
+      );
       expect(await good.ended, good.seen.text).toBe(0);
       expect(good.seen.text).toContain("FORGE_LAUNCHER mesh untrust laptop");
       expect(good.seen.text).toContain(
@@ -408,7 +562,6 @@ test(
         status: "NOT_EXECUTED",
       });
       if (stopped) {
-        await interrupted;
         expect(await stopped.ended).toBe(2);
         expect(stopped.left()).toEqual([]);
         expect(existsSync(stopped.out)).toBe(false);
@@ -431,7 +584,10 @@ test(
       const helpers = recorded(good.root);
       expect(helpers).toHaveLength(3);
       for (const { pid, mark } of helpers)
-        expect(helperRunning(pid, mark), `good helper PID ${pid}`).toBe(false);
+        expect(
+          helperRunning(pid, mark, remaining(offer.pairs)),
+          `good helper PID ${pid}`,
+        ).toBe(false);
 
       for (const { fault, id, sentence, pair } of bad) {
         const { ended, result, seen } = pair;
@@ -455,16 +611,12 @@ test(
       const attempts = recorded(slow.root);
       expect(attempts).toHaveLength(2);
       for (const { pid, mark } of attempts)
-        expect(helperRunning(pid, mark), `slow-start helper PID ${pid}`).toBe(
-          false,
-        );
+        expect(
+          helperRunning(pid, mark, remaining(offer.pairs)),
+          `slow-start helper PID ${pid}`,
+        ).toBe(false);
       expect(slow.left()).toEqual([]);
-    } finally {
-      await Promise.allSettled(pending);
-      if (offer.child.exitCode === null && offer.child.signalCode === null)
-        offer.child.stdin.end("\n");
-      await offer.ended;
-    }
+    });
     expect(await offer.ended, offer.seen.text).toBe(0);
     expect(offer.left()).toEqual([]);
     expect(readFileSync(join(offer.root, "offers.json"), "utf8")).toBe("[]");
@@ -516,9 +668,14 @@ test(
 test.if(process.platform !== "win32")(
   "stopping an offer with a signal removes its files and offers",
   async () => {
-    const offer = command("offer", "stopped/desk", "", { to: "laptop" });
-    await until(() => offer.left().some((name) => name.startsWith("art-")));
-    offer.child.kill("SIGINT");
+    const offer = startOffer("", pairRoot, "stopped/desk");
+    await withOffer(offer, async () => {
+      await until(offer.ready, "first artifact", () =>
+        offer.left().some((name) => name.startsWith("art-")),
+      );
+      offer.child.kill("SIGINT");
+      await until(offer.pairs, "interrupted offer", () => offer.state.closed);
+    });
     expect(await offer.ended).toBe(2);
     expect(offer.left()).toEqual([]);
   },
@@ -593,3 +750,179 @@ test.if(process.platform !== "win32")(
   },
   TIMEOUT,
 );
+
+test(
+  "trust removal tolerates only one unavailable status and never retries a fetch",
+  () => {
+    const preload = `
+    import timers from "node:timers/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const delay = timers.setTimeout;
+    timers.setTimeout = (ms, ...args) => delay(ms === 5000 ? 5 : ms, ...args);
+    syncBuiltinESMExports();
+  `;
+    const source = `
+    import assert from "node:assert/strict";
+    import { pairProofs, runProofs } from ${JSON.stringify(pathToFileURL(script).href)};
+    const proof = pairProofs.find(([id]) => id === "trust-removal");
+    const denied = "AUTH_FORBIDDEN", down = "UNAVAILABLE";
+    async function check(replies, status, sentence, fetches, abort = false) {
+      const stop = new AbortController();
+      const calls = [];
+      const ask = async op => {
+        calls.push(op);
+        if (abort) setImmediate(() => stop.abort());
+        return { code: replies[calls.length - 1] };
+      };
+      const context = { ask, stop, copiedLarge: true, code: "0123456789ab", label: file => file };
+      const [result] = await runProofs([proof], context);
+      assert.equal(result.status, status);
+      assert.match(result.sentence, sentence);
+      assert.deepEqual(calls, replies.map((_, i) => i < replies.length - fetches ? "mesh status" : "artifact fetch"));
+    }
+    await check([down, denied, denied], "PASS", /UNAVAILABLE/, 1);
+    await check([down, down], "FAIL", /status answered UNAVAILABLE/, 0);
+    await check([down, "OK", down], "FAIL", /status answered UNAVAILABLE/, 0);
+    await check([denied, down], "FAIL", /fetch answered UNAVAILABLE/, 1);
+    await check([down], "NOT_EXECUTED", /five minutes/, 0, true);
+  `;
+    const result = spawnSync(
+      node,
+      [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(preload)}`,
+        "--input-type=module",
+        "-e",
+        source,
+      ],
+      { encoding: "utf8", timeout: TIMEOUT },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.match(/restore trust/g)).toHaveLength(5);
+  },
+  TIMEOUT,
+);
+
+for (const mode of ["terminal Ctrl-C", "parent SIGINT"]) {
+  test.if(process.platform !== "win32")(
+    `${mode} stops at the prompt and cleans up before exit`,
+    async () => {
+      const base = mkdtempSync(join(folder, "stop-"));
+      const work = join(base, "work");
+      mkdirSync(work);
+      const out = join(base, "report.json");
+      const ready = join(base, "prompt");
+      const later = join(base, "rollback");
+      const launcher = `
+      const fs = require("node:fs");
+      if (process.argv[3] === "admit" && process.argv[4]?.startsWith("sha256:")) {
+        if (process.env.HOLD_TERM) process.on("SIGTERM", () => {});
+        setTimeout(() => process.exit(1), 20000);
+        fs.writeFileSync(process.env.READY, String(process.pid));
+      } else import(${JSON.stringify(pathToFileURL(fake).href)});
+    `;
+      const npm = `#!/usr/bin/env node
+      const fs = require("node:fs");
+      const root = "node_modules/@southbrick/forge";
+      fs.mkdirSync(root + "/dist/bin", { recursive: true });
+      fs.mkdirSync(root + "/examples/external-hello", { recursive: true });
+      fs.writeFileSync(root + "/examples/external-hello/server.mjs", process.cwd());
+      fs.writeFileSync(root + "/dist/bin/forge.js", ${JSON.stringify(launcher)});
+    `;
+      writeFileSync(join(base, "npm"), npm, { mode: 0o755 });
+      writeFileSync(join(base, "git"), "#!/usr/bin/env node\n", {
+        mode: 0o755,
+      });
+      const preload = `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const mkdir = fs.mkdirSync;
+        fs.mkdirSync = (path, ...args) => {
+          if (path.endsWith("/rollback")) fs.writeFileSync(process.env.LATER, "");
+          return mkdir(path, ...args);
+        };
+        syncBuiltinESMExports();
+      `;
+      const args = {
+        forge: fake,
+        tarball,
+        "previous-tarball": tarball,
+        "expect-sha256": hash("sha256", readFileSync(tarball)),
+        commit,
+        machine: "test",
+        "work-dir": work,
+        out,
+      };
+      const flags = Object.entries(args).flatMap(([key, value]) => [
+        "--" + key,
+        value,
+      ]);
+      let output = "";
+      const child = Bun.spawn(
+        [
+          node,
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          script,
+          "run",
+          "--with-person",
+          ...flags,
+        ],
+        {
+          env: {
+            ...process.env,
+            PATH: base + ":" + process.env.PATH,
+            READY: ready,
+            LATER: later,
+            HOLD_TERM: mode === "parent SIGINT" ? "1" : "",
+          },
+          terminal: {
+            data(_, bytes) {
+              output += Buffer.from(bytes).toString();
+            },
+          },
+        },
+      );
+      const deadline = performance.now() + 25000;
+      let pid = 0;
+      try {
+        await until(
+          deadline,
+          "held prompt",
+          () =>
+            child.exitCode !== null ||
+            (existsSync(ready) && !!readFileSync(ready, "utf8")),
+        );
+        expect(child.exitCode, output).toBeNull();
+        pid = Number(readFileSync(ready, "utf8"));
+        expect(pid).toBeGreaterThan(1);
+        if (mode === "terminal Ctrl-C") child.terminal!.write("\x03");
+        else process.kill(child.pid, "SIGINT");
+        await until(
+          deadline,
+          "stopped canary",
+          () => child.exitCode !== null || child.signalCode !== null,
+        );
+        expect(child.exitCode, output).toBe(2);
+        expect(output).toContain("Stopped. No result was saved.");
+        expect(() => process.kill(pid, 0)).toThrow();
+        pid = 0;
+        expect(existsSync(later)).toBe(false);
+        expect(existsSync(out)).toBe(false);
+        expect(readdirSync(work)).toEqual([]);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        if (pid > 1) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch (error) {
+            expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
+          }
+        }
+        child.terminal?.close();
+      }
+    },
+    TIMEOUT,
+  );
+}

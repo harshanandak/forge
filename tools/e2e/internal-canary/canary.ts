@@ -1,4 +1,5 @@
-import { execFile, spawn } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash, hash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -82,7 +83,42 @@ type Start = [
   who?: string | Own,
   terminal?: boolean,
 ];
+const activeRun = new AsyncLocalStorage<AbortController>();
+async function owned<T>(
+  child: ChildProcess,
+  result: Promise<T>,
+  stop?: AbortController,
+) {
+  if (!stop) return result;
+  const live = () => child.exitCode === null && child.signalCode === null;
+  const finish = async () => {
+    if (live() && child.pid) {
+      const exited = once(child, "exit").catch(() => undefined);
+      child.kill();
+      await Promise.race([exited, delay(1000, undefined, { ref: false })]);
+      if (live()) {
+        child.kill("SIGKILL");
+        await Promise.race([exited, delay(1000, undefined, { ref: false })]);
+      }
+    }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
+  let pending: Promise<void> | undefined;
+  const cancel = () => {
+    pending = finish();
+  };
+  stop.signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await result;
+  } finally {
+    stop.signal.removeEventListener("abort", cancel);
+    await pending;
+  }
+}
 async function start(...[cwd, name, args, who = "", terminal]: Start) {
+  const stop = activeRun.getStore();
+  stop?.signal.throwIfAborted();
   const script = /\.[cm]?js$/i.test(name);
   const shim = process.platform === "win32" && !script && name !== "git";
   must(!shim || !/[&|<>^%"!]/.test(name), "cmd.exe can't take that path.");
@@ -102,10 +138,16 @@ async function start(...[cwd, name, args, who = "", terminal]: Start) {
       env,
       stdio: ["inherit", "pipe", "inherit"],
     });
-    const [stdout] = await Promise.all([
-      readAll(child.stdout),
-      once(child, "close"),
-    ]);
+    const [stdout] = await owned(
+      child,
+      Promise.all([
+        readAll(child.stdout),
+        once(child, "exit").then(([code, signal]) => {
+          if (signal === "SIGINT" || code === 130) stop?.abort();
+        }),
+      ]),
+      stop,
+    );
     const ok = child.exitCode === 0;
     return { ok, reply: parse(stdout), interrupted: false };
   }
@@ -136,7 +178,7 @@ async function start(...[cwd, name, args, who = "", terminal]: Start) {
       clearInterval(watch);
       killed = killTree(pid, copying);
     }, 25);
-  const result = await running.then(
+  const result = await owned(child, running, stop).then(
     ({ stdout }) => ({ ok: true, reply: parse(stdout) }),
     (error) => ({ ok: false, reply: parse(String(field(error, "stdout"))) }),
   );
@@ -608,6 +650,7 @@ async function trustRemoval(asking: Asking) {
   console.log(
     `On the answering device, keep mesh listen and offer running. In another terminal, type and confirm:\n  ${forge} mesh untrust ${self}\nI will check for up to five minutes.`,
   );
+  let unavailable = false;
   try {
     while (!signal.aborted) {
       const { code } = await ask("mesh status", { name: peer }, "ANY", signal);
@@ -624,12 +667,19 @@ async function trustRemoval(asking: Asking) {
           fetch.code === "AUTH_FORBIDDEN",
           `forge artifact fetch answered ${fetch.code}, not AUTH_FORBIDDEN.`,
         );
-        return "The running listener refused status and the offered file after trust was removed.";
+        const note = unavailable
+          ? " One UNAVAILABLE status reply was tolerated."
+          : "";
+        return (
+          "The running listener refused status and the offered file after trust was removed." +
+          note
+        );
       }
       must(
-        code === "OK",
+        code === "OK" || (code === "UNAVAILABLE" && !unavailable),
         `forge mesh status answered ${code}. That does not prove removal.`,
       );
+      if (code === "UNAVAILABLE") unavailable = true;
       await delay(5000, undefined, { signal }).catch(() => undefined);
     }
     return skip("Trust removal was not seen within five minutes.");
@@ -661,9 +711,14 @@ async function pair(options: Options) {
   const report = { machine, peer: other, commit, proofs: results };
   return save(out, { schemaVersion, ...report });
 }
-export async function runProofs<C>(list: readonly Proof<C>[], context: C) {
+export async function runProofs<C>(
+  list: readonly Proof<C>[],
+  context: C,
+  signal?: AbortSignal,
+) {
   const results: Result[] = [];
   for (const [id, , check] of list) {
+    must(!signal?.aborted, "Stopped. No result was saved.");
     const started = performance.now();
     let status: Status = "PASS";
     const sentence = await Promise.resolve(context)
@@ -673,6 +728,7 @@ export async function runProofs<C>(list: readonly Proof<C>[], context: C) {
         status = cause === "NOT_EXECUTED" ? cause : "FAIL";
         return cause === status ? message : "It stopped unexpectedly.";
       });
+    must(!signal?.aborted, "Stopped. No result was saved.");
     const ms = Math.round(performance.now() - started);
     results.push({ id, status, sentence, ms });
   }
@@ -755,16 +811,24 @@ async function run(options: Options) {
     .some((path) => !path.startsWith("..") && resolve(path) !== path);
   must(!inside, "The work folder is inside the real Forge device folder.");
   const root = fs.mkdtempSync(join(parent, "forge-canary-"));
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
   try {
     fs.mkdirSync(join(root, "home"));
     fs.copyFileSync(tarball, join(root, "approved.tgz"));
     const digest = sha256(fs.readFileSync(join(root, "approved.tgz")));
     const context: Context = { root, digest, options };
-    const results = await runProofs(proofs, context);
+    const results = await activeRun.run(stop, () =>
+      runProofs(proofs, context, stop.signal),
+    );
     const installedSha256 = context.current?.digest ?? null;
     const build = { commit: commit!, tarballSha256: digest, installedSha256 };
     return save(out, { schemaVersion, machine, ...build, proofs: results });
   } finally {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }

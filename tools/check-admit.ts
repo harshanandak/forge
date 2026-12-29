@@ -28,6 +28,66 @@ import defaults from "../src/blocks/check/schemas/config.json" with { type: "jso
 import { schemaDefaults } from "../src/core/config/short.ts";
 import { commandArguments } from "../src/blocks/check/command.ts";
 import type { CheckConfig } from "../src/blocks/check/types.ts";
+import { escapeDisplayText } from "../src/contract/display-text.ts";
+import { redactDiagnosticPaths } from "../src/contract/rooted-paths.ts";
+import {
+  classify,
+  MAX_CLASSIFY_INPUT_LENGTH,
+} from "../src/core/classify/index.ts";
+import type {
+  ProcessResult,
+  ProcessOutputEvidence,
+} from "../src/ports/process.ts";
+
+type GitCommand =
+  "rev-parse" | "rev-list" | "worktree" | "checkout" | "clean" | "apply";
+
+function cut(stream: ProcessOutputEvidence) {
+  return (
+    Buffer.from(stream.head, "base64").length +
+      Buffer.from(stream.tail, "base64").length <
+    stream.totalBytes
+  );
+}
+
+export function gitFailure(
+  command: GitCommand,
+  result: ProcessResult,
+  roots: readonly string[],
+) {
+  const evidence = result.outputEvidence;
+  const exit = result.exitCode ?? "unavailable";
+  const causes = [`git ${command} failed: exit ${exit}`];
+  if (result.signal) causes.push(`signal ${result.signal}`);
+  if (result.timedOut) causes.push("timeout");
+  if (!evidence) causes.push("capture evidence unavailable");
+  else if (!evidence.stdout.complete || !evidence.stderr.complete)
+    causes.push("incomplete pipe drainage");
+  let stderr = result.stderr;
+  if (evidence && cut(evidence.stdout)) causes.push("stdout cut");
+  if (evidence && cut(evidence.stderr)) {
+    causes.push("stderr cut");
+    stderr = Buffer.from(evidence.stderr.tail, "base64")
+      .toString("utf8")
+      .replace(/^[^\r\n]*[\r\n]/, "");
+  }
+  const lines = stderr.split(/[\r\n]+/).filter((line) => line.trim());
+  if (lines.every((line) => /^(?:[^:]*:)?\s*\d{1,3}%(\s|$)/.test(line)))
+    causes.push("no reason was visible in the captured output");
+  else {
+    const text = lines.slice(-3).join("\n");
+    if (text.length <= MAX_CLASSIFY_INPUT_LENGTH) {
+      let masked = classify(text).rendered;
+      for (const path of roots)
+        masked = masked
+          .replaceAll(path, "[path]")
+          .replaceAll(path.replaceAll("\\", "/"), "[path]");
+      const safe = redactDiagnosticPaths(masked).slice(0, 512);
+      causes.push(escapeDisplayText(safe, "fragment"));
+    }
+  }
+  return causes.join("; ");
+}
 const usage =
   "Usage: bun tools/check-admit.ts <check-name> <break.patch> --guard <path> [--guard <path> ...] [--replay N] [--max-seconds S]. Missing tools reported with ordinary failure codes cannot be distinguished from intended failures.";
 const DEPENDENCY_FILES = [
@@ -233,8 +293,19 @@ export async function admit(
     tailBytes: config.outputTailBytes,
   };
   const setupCommand = ["bun", "install", "--frozen-lockfile"];
+  const gitRoots = [
+    root,
+    worktree,
+    resolve(input.root),
+    join(tmpdir(), basename(worktree)),
+  ];
   let current = rows[0]!;
-  async function run(args: readonly string[], cwd: string, check = false) {
+  async function run(
+    args: readonly string[],
+    cwd: string,
+    check = false,
+    label?: GitCommand,
+  ) {
     const selected = check ? env : hostEnv,
       executable = processes.resolve(args[0]!, selected);
     if (executable.kind !== "resolved")
@@ -258,13 +329,15 @@ export async function admit(
       result.timedOut ||
       result.signal ||
       result.exitCode === null
-    )
+    ) {
+      if (label) throw new Error(gitFailure(label, result, gitRoots));
       throw new Error("Command timeout, cancellation or incomplete output");
+    }
     const report = recognizer.report();
     if (check && report.kind === "malformed")
       throw new Error("Malformed check report");
     if (check && report.testCount === 0) {
-      const commit = await git(["-C", cwd, "rev-parse", "HEAD"]);
+      const commit = await git("rev-parse", ["HEAD"], cwd);
       const remedy =
         current.name === "break"
           ? "make the break patch fail an assertion, not skip the tests"
@@ -276,13 +349,15 @@ export async function admit(
     const failed = check && !!report.failed;
     return { ...result, passed: result.exitCode === 0 && !failed };
   }
-  async function git(args: string[]) {
-    const result = await run(["git", ...args], root, false);
+  async function git(label: GitCommand, args: string[], dir?: string) {
+    const argv = ["git", ...(dir ? ["-C", dir] : []), label, ...args];
+    const result = await run(argv, root, false, label);
     if (!result.passed || result.truncated)
-      throw new Error(`git ${args[0]} failed: ${result.stderr}`);
+      throw new Error(gitFailure(label, result, gitRoots));
     return result.stdout.trim();
   }
-  const wt = (...args: string[]) => git(["-C", worktree, ...args]);
+  const wt = (label: GitCommand, ...args: string[]) =>
+    git(label, args, worktree);
   async function setup() {
     if (!(await run(dependencies.setup ?? setupCommand, worktree)).passed)
       throw new Error("Setup failed");
@@ -340,8 +415,8 @@ export async function admit(
           await remove(path);
       }
     }
-    const base = await git(["rev-parse", "origin/main"]);
-    await git(["worktree", "add", "--detach", worktree, base]);
+    const base = await git("rev-parse", ["origin/main"]);
+    await git("worktree", ["add", "--detach", worktree, base]);
     const guardTouchesModules = guards.some((path) =>
       /^node_modules(?:[\\/]|$)/i.test(path),
     );
@@ -368,9 +443,11 @@ export async function admit(
         continue;
       }
       const count = `--max-count=${replay}`;
-      const history = ["rev-list", "--first-parent", count, `${base}^`];
+      const history = ["--first-parent", count, `${base}^`];
       const commits =
-        row.name === "replay" ? (await git(history)).split("\n") : [base];
+        row.name === "replay"
+          ? (await git("rev-list", history)).split("\n")
+          : [base];
       if (commits.length < replay && row.name === "replay")
         throw new Error(`Need ${replay} previous first-parent commits`);
       row.result = "pass";

@@ -96,7 +96,7 @@ jobs:
           if [[ "$EVENT" == push ]]; then
             export BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}" HEAD_SHA="$CI_BUILD_SHA"
             COMMENT_GUARD_PATHS+=" tools/check-admit.ts test/structure/fixtures/no-comments-break.patch"
-            COMMENT_GUARD_PATHS+=" src/adapters/process src/adapters/runner-output src/blocks/check src/core/config src/contract"
+            COMMENT_GUARD_PATHS+=" src/adapters/process src/adapters/runner-output src/blocks/check src/core/classify src/core/config src/contract"
             COMMENT_GUARD_PATHS+=" tools/gen schemas src/core/catalog src/core/state src/core/trust"
             COMMENT_GUARD_PATHS+=" src/assembly/docs.json src/assembly/block-docs.ts src/generated"
           fi
