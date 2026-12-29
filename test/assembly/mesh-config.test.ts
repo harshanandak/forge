@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import * as windowsAcl from "../../src/adapters/process/windows-acl.ts";
 import * as durableIo from "../../src/adapters/fs/durable-io.ts";
 import {
   validateMeshNodeConfig,
@@ -413,6 +414,10 @@ for (const kind of ["revoked", "malformed", "oversized", "continuous"])
       try {
         if (kind === "revoked")
           expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
+        else if (kind === "continuous")
+          expect(readLiveMeshNodeConfig(dir)).toEqual(
+            validateMeshNodeConfig(config),
+          );
         else expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
         if (kind === "continuous") expect(reads).toBe(6);
         if (kind === "malformed") expect(reads).toBe(4);
@@ -472,7 +477,7 @@ test("a listener waits out a save that has unlinked the opened settings", () => 
   }
 }, 5000);
 
-test("a listener refuses settings that stay unlinked after three waits", () => {
+test("a listener keeps the last settings when a save outlasts all three waits", () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);
   const realFstat = fs.fstatSync;
@@ -492,7 +497,7 @@ test("a listener refuses settings that stay unlinked after three waits", () => {
     },
   );
   try {
-    expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+    expect(readLiveMeshNodeConfig(dir)).toEqual(validateMeshNodeConfig(config));
     expect(waits).toEqual([5, 5, 5]);
   } finally {
     wait.mockRestore();
@@ -516,6 +521,204 @@ test("a malformed or hard-linked settings file is refused without any wait", () 
     expect(wait).not.toHaveBeenCalled();
   } finally {
     wait.mockRestore();
+  }
+}, 5000);
+
+for (const kind of ["at open", "with a reused file number"])
+  test.skipIf(process.platform === "win32")(
+    "a listener keeps its settings when every read races saves " + kind,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const reused = kind === "with a reused file number";
+      const lstat = fs.lstatSync;
+      const fstat = fs.fstatSync;
+      const numbered = <T extends fs.Stats | fs.BigIntStats | undefined>(
+        stat: T,
+      ): T =>
+        reused && stat?.isFile()
+          ? Object.assign(stat, { ino: 7n, birthtimeNs: 1n })
+          : stat;
+      const named = spyOn(fs, "lstatSync").mockImplementation(((
+        ...args: Parameters<typeof lstat>
+      ) => numbered(lstat(...args))) as typeof lstat);
+      const opened = spyOn(fs, "fstatSync").mockImplementation(((
+        ...args: Parameters<typeof fstat>
+      ) => {
+        const stat = numbered(fstat(...args));
+        if (reading) {
+          reading = false;
+          writeMeshNodeConfig(dir, config);
+        }
+        return stat;
+      }) as typeof fstat);
+      let reading = false;
+      const open = durableIo.readPrivateText;
+      const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+        (...args) => {
+          if (!reused) writeMeshNodeConfig(dir, config);
+          reading = true;
+          return open(...args);
+        },
+      );
+      try {
+        expect(readLiveMeshNodeConfig(dir)).toEqual(
+          validateMeshNodeConfig(config),
+        );
+      } finally {
+        read.mockRestore();
+        opened.mockRestore();
+        named.mockRestore();
+      }
+    },
+    5000,
+  );
+
+test("a listener refuses settings edited in place during every read", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const path = join(dir, "mesh-node.json");
+  const size = fs.statSync(path).size;
+  const fstat = fs.fstatSync;
+  let edits = 0;
+  const opened = spyOn(fs, "fstatSync").mockImplementation(((
+    ...args: Parameters<typeof fstat>
+  ) => {
+    const stat = fstat(...args);
+    writeFileSync(path, JSON.stringify(config).padEnd(size + ++edits));
+    return stat;
+  }) as typeof fstat);
+  const wait = spyOn(Atomics, "wait");
+  try {
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+    expect(wait).not.toHaveBeenCalled();
+  } finally {
+    wait.mockRestore();
+    opened.mockRestore();
+  }
+}, 5000);
+
+for (const kind of ["shared mode", "hard link", "link", "other owner"])
+  test.skipIf(process.platform === "win32")(
+    "a listener refuses settings swapped during every read for a file with " +
+      kind,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      const open = durableIo.readPrivateText;
+      const lstat = fs.lstatSync;
+      let swapped = false;
+      const owner = spyOn(fs, "lstatSync").mockImplementation(((
+        ...args: Parameters<typeof lstat>
+      ) => {
+        const stat = lstat(...args);
+        if (swapped && kind === "other owner" && args[0] === path)
+          Object.assign(stat!, { uid: BigInt(process.geteuid!()) + 1n });
+        return stat;
+      }) as typeof lstat);
+      const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+        (...args) => {
+          swapped = false;
+          rmSync(path, { force: true });
+          rmSync(join(dir, "alias"), { force: true });
+          writeMeshNodeConfig(dir, config);
+          const text = open(...args);
+          writeMeshNodeConfig(dir, config);
+          if (kind === "shared mode") chmodSync(path, 0o644);
+          if (kind === "hard link") linkSync(path, join(dir, "alias"));
+          if (kind === "link") {
+            unlinkSync(path);
+            symlinkSync(join(dir, "alias"), path);
+          }
+          swapped = true;
+          return text;
+        },
+      );
+      const wait = spyOn(Atomics, "wait");
+      try {
+        expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+        expect(wait).not.toHaveBeenCalled();
+      } finally {
+        wait.mockRestore();
+        read.mockRestore();
+        owner.mockRestore();
+      }
+    },
+    5000,
+  );
+
+for (const kind of ["own", "foreign", "foreign then own"])
+  test.skipIf(process.platform === "win32" && kind === "foreign then own")(
+    "Windows checks the owner of the settings it opened: " + kind,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const path = join(dir, "mesh-node.json");
+      const foreign = new Set<bigint>();
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      const save = () =>
+        durableIo.writePrivateTextAtomic(path, JSON.stringify(config));
+      const sid = "S-1-5-21-1";
+      const native = spyOn(windowsAcl, "windowsPrivateFiles").mockReturnValue({
+        sid,
+        owner: (target: string) =>
+          foreign.has(fs.lstatSync(target, { bigint: true }).ino)
+            ? "S-1-5-21-2"
+            : sid,
+        read: (target: string) =>
+          target === path ? `D:P(A;;FA;;;${sid})` : `D:P(A;OICI;FA;;;${sid})`,
+        protect: () => undefined,
+      });
+      const fstat = fs.fstatSync;
+      const held: number[] = [];
+      const opened = spyOn(fs, "fstatSync").mockImplementation(((
+        ...args: Parameters<typeof fstat>
+      ) => {
+        const stat = fstat(...args);
+        if (kind === "foreign then own" && foreign.has(BigInt(stat.ino)))
+          save();
+        return stat;
+      }) as typeof fstat);
+      const open = durableIo.readPrivateText;
+      let opens = 0;
+      const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+        (...args) => {
+          opens++;
+          if (platform.value !== "win32") held.push(fs.openSync(path, "r"));
+          save();
+          if (kind !== "own")
+            foreign.add(fs.lstatSync(path, { bigint: true }).ino);
+          return open(...args);
+        },
+      );
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      try {
+        if (kind === "own")
+          expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(1);
+        else expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
+        expect(opens).toBeGreaterThan(0);
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        read.mockRestore();
+        opened.mockRestore();
+        native.mockRestore();
+        for (const fd of held) fs.closeSync(fd);
+      }
+    },
+    5000,
+  );
+
+test("a removed device is gone from the first read after its save finishes", () => {
+  const dir = deviceDir();
+  for (let save = 0; save < 20; save++) {
+    writeMeshNodeConfig(dir, config);
+    expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(1);
+    writeMeshNodeConfig(dir, { ...config, peers: [] });
+    expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
   }
 }, 5000);
 
