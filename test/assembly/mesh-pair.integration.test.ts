@@ -135,6 +135,7 @@ attended(
       role: "hub" as const,
       tailscale: { machine: "laptop", port: 4422 },
     };
+    saved.enabled = false;
     saved.transports.lan.enabled = false;
     writeMeshNodeConfig(a.root, { ...saved, files: true, peers: [original] });
     writeMeshNodeConfig(b.root, {
@@ -149,6 +150,7 @@ attended(
       expect(await side.done).toBe(0);
     await refusesConnections(repair.port);
     const repaired = readMeshNodeConfig(a.root);
+    expect(repaired.enabled).toBe(true);
     expect(repaired.transports.lan.enabled).toBe(true);
     expect(repaired.files).toBe(true);
     const listenPort = Number(
