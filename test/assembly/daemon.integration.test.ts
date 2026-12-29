@@ -399,6 +399,112 @@ test("integration: closing the daemon under Node drops connections that never fi
   expect(probe.stdout, probe.stderr).toBe("closed");
 }, 30_000);
 
+test("integration: a held read queue lets a claim run once locally and keeps help and unknown commands warm", async () => {
+  const { device, project } = fixture();
+  const cwd = await project("held", ["one"]);
+  const listed = await runLocalCli(cwd, device, ["issue", "list", "--json"]);
+  const { id } = (
+    JSON.parse(listed.stdout) as { result: { items: { id: string }[] } }
+  ).result.items[0]!;
+  const gate = Promise.withResolvers<void>();
+  const engine = createForgeEngine(undefined, gate.promise);
+  const { address, keyPath } = protocol.daemonEndpoint(device);
+  publishDaemonKey(keyPath, key);
+  const contacts: string[][] = [];
+  const server = await startDaemonServer({
+    address,
+    key,
+    onIdle: () => undefined,
+    engine: {
+      run(call) {
+        contacts.push([...call.argv]);
+        return engine.run(call);
+      },
+    },
+  });
+  cleanups.push(async () => {
+    gate.resolve();
+    await server.close();
+    await engine.close();
+  });
+  const env = { FORGE_DEVICE_ROOT: device, FORGE_SESSION: "held-claim" };
+  const run = (argv: string[]) =>
+    engine.run({
+      argv,
+      cwd,
+      env: { ...process.env, ...env },
+    });
+  const waiting = [
+    ["issue", "list", "--json"],
+    ["unknown.operation"],
+    ["issue", "claim", "--help"],
+    ["issue.claim", "-h"],
+    ["help", "issue", "claim"],
+  ];
+  let settled = 0;
+  const pending = waiting.map((argv) =>
+    run(argv).finally(() => {
+      settled++;
+    }),
+  );
+  const immediate = async (argv: string[]) => {
+    const reply = await Promise.race([run(argv), Promise.resolve("queued")]);
+    expect(reply, argv.join(" ")).toMatchObject({ kind: "decline" });
+  };
+  for (const argv of [
+    ["--json", "issue", "--text", "claim", id],
+    ["issue.create", "--json"],
+    ["--hook", "issue.list"],
+    ["--mcp"],
+    ["issue.list", "--input=-"],
+    ["issue", "list", "--input", "-"],
+  ])
+    await immediate(argv);
+  for (const folder of readdirSync("src/blocks")) {
+    const path = join("src/blocks", folder, "forge.block.json");
+    if (!existsSync(path)) continue;
+    const { operations } = JSON.parse(readFileSync(path, "utf8")) as {
+      operations: Record<
+        string,
+        import("../../src/generated/types.ts").OperationDeclaration
+      >;
+    };
+    for (const [op, d] of Object.entries(operations)) {
+      if (!d.effects.length && d.context !== "leased" && !d.foregroundOnly)
+        continue;
+      for (const name of new Set([op, d.cli ?? op, ...(d.formerly ?? [])])) {
+        await immediate([name]);
+        await immediate(["--input", "{}", ...name.split("."), "--json"]);
+      }
+    }
+  }
+  const argv = ["issue", "claim", id, "--json"];
+  const child = Bun.spawn([node, bin, ...argv], {
+    cwd,
+    env: withoutDaemonEnv(env),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [status, out, err] = await Promise.all([
+    child.exited,
+    child.stdout.text(),
+    child.stderr.text(),
+  ]);
+  expect(status, out + err).toBe(0);
+  expect(JSON.parse(out)).toMatchObject({
+    ok: true,
+    result: { id, generation: 1 },
+  });
+  expect(contacts).toEqual([argv]);
+  expect(settled).toBe(0);
+  gate.resolve();
+  const replies = await Promise.all(pending);
+  expect(replies[0]).toMatchObject({ kind: "done", exitCode: 0 });
+  expect(replies[1]).toMatchObject({ kind: "done", exitCode: 3 });
+  for (const reply of replies.slice(2))
+    expect(reply).toMatchObject({ kind: "done", exitCode: 0 });
+}, 120_000);
+
 test("integration: the forge bin prints the daemon reply and falls back in-process on a decline", async () => {
   const { device, project } = fixture();
   const alpha = await project("alpha", ["a1"]);
