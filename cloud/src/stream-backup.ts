@@ -12,6 +12,17 @@ const tables = [
   "stream_heads",
   "stream_requests",
 ];
+const shapes = ["snnon", "ss", "nssnn", "ssnnn", "snsnn"];
+const fits = (v: unknown, t: string) =>
+  t === "s"
+    ? typeof v === "string"
+    : t === "o"
+      ? v === null || typeof v === "string"
+      : typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isConstraint = (e: unknown) =>
+  e instanceof Error &&
+  (String((e as { code?: unknown }).code).includes("SQLITE_CONSTRAINT") ||
+    /unique constraint|constraint failed/i.test(e.message));
 
 export const streamState = (db: SqlDatabase) =>
   db.get(TABLE_PROBE, ["stream_home"])
@@ -23,6 +34,7 @@ export function* streamPages(db: SqlDatabase) {
   let lines: string[] = [];
   let size = 2;
   let ordinal = 0;
+  const counts = tables.map(() => 0);
   const page = () => ({
     id: `stream:${ordinal++}`,
     body: "[" + lines.join(",") + "]",
@@ -37,9 +49,10 @@ export function* streamPages(db: SqlDatabase) {
       if (!rows.length) break;
       for (const { cursor: next, ...row } of rows) {
         cursor = Number(next);
+        counts[index]!++;
         const line = JSON.stringify([index, ...Object.values(row)]);
         const bytes = Buffer.byteLength(line) + 1;
-        if (size + bytes > PAGE_BYTES) {
+        if (lines.length && size + bytes > PAGE_BYTES) {
           yield page();
           lines = [];
           size = 2;
@@ -49,7 +62,13 @@ export function* streamPages(db: SqlDatabase) {
       }
     }
   }
-  if (lines.length) yield page();
+  const end = JSON.stringify([tables.length, ...counts]);
+  if (lines.length && size + Buffer.byteLength(end) + 1 > PAGE_BYTES) {
+    yield page();
+    lines = [];
+  }
+  lines.push(end);
+  yield page();
 }
 
 export function invalidStream() {
@@ -66,8 +85,11 @@ export function restoreStreams(
   read: (id: string) => string | undefined,
 ) {
   let epoch: string | undefined;
+  let [seen, done, last] = [false, false, -1];
+  const counts = tables.map(() => 0);
   for (const member of members) {
     if (!member.id.startsWith("stream:")) continue;
+    seen = true;
     const body = read(member.id);
     if (!body || digestBytes(body) !== member.hash) throw invalidStream();
     let rows: unknown;
@@ -79,6 +101,7 @@ export function restoreStreams(
     if (!Array.isArray(rows) || !rows.length) throw invalidStream();
     for (const row of rows) {
       if (
+        done ||
         !Array.isArray(row) ||
         !row.every(
           (v: unknown) =>
@@ -87,19 +110,32 @@ export function restoreStreams(
       )
         throw invalidStream();
       const [index, ...values] = row as (string | number | null)[];
-      if (typeof index !== "number" || !tables[index]) throw invalidStream();
-      if (index === 0) {
+      if (typeof index !== "number") throw invalidStream();
+      if (index === tables.length) {
         if (
-          epoch !== undefined ||
-          values.length !== 5 ||
-          typeof values[0] !== "string" ||
-          (values[3] !== null && typeof values[3] !== "string") ||
-          typeof values[4] !== "number" ||
-          !Number.isSafeInteger(values[4]) ||
-          values[4] < 0
+          epoch === undefined ||
+          values.length !== tables.length ||
+          !counts.every((n, i) => values[i] === n)
         )
           throw invalidStream();
-        epoch = values[0];
+        done = true;
+        continue;
+      }
+      const shape =
+        index === 4 && values.length === 6 ? "snsnno" : shapes[index];
+      if (
+        !shape ||
+        index < last ||
+        values.length !== shape.length ||
+        !values.every((v, i) => fits(v, shape[i]!))
+      )
+        throw invalidStream();
+      last = index;
+      counts[index]!++;
+      if (index === 0) {
+        if (epoch !== undefined || Number(values[2]) > Number(values[1]))
+          throw invalidStream();
+        epoch = String(values[0]);
         initializeStreams(db);
         db.exec("ALTER TABLE stream_requests ADD COLUMN epoch TEXT");
         db.run(
@@ -109,11 +145,17 @@ export function restoreStreams(
       } else {
         if (epoch === undefined) throw invalidStream();
         if (index === 4) values[5] ??= epoch;
-        db.run(
-          `INSERT INTO ${tables[index]} VALUES (${values.map(() => "?").join()})`,
-          values,
-        );
+        try {
+          db.run(
+            `INSERT INTO ${tables[index]} VALUES (${values.map(() => "?").join()})`,
+            values,
+          );
+        } catch (error) {
+          if (isConstraint(error)) throw invalidStream();
+          throw error;
+        }
       }
     }
   }
+  if (seen && !done) throw invalidStream();
 }

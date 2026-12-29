@@ -954,7 +954,16 @@ export function restoreV3Page(
           restored ? undefined : (error) => (eligible = error),
         );
         if (!restored) {
-          restoreStreams(db, manifest.members, (id) => reader.read(id));
+          try {
+            restoreStreams(db, manifest.members, (id) => reader.read(id));
+          } catch (error) {
+            if (
+              error instanceof ForgeFailure &&
+              error.error.code === "RESTORE_INVALID_ROW"
+            )
+              eligible = error;
+            throw error;
+          }
           if (minReader > 2) stampFormat(db, minReader);
           if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(

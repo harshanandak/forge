@@ -7,7 +7,7 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
-import { restoreStreams } from "../../cloud/src/stream-backup.ts";
+import { restoreStreams, streamPages } from "../../cloud/src/stream-backup.ts";
 import {
   appendStreams,
   BATCH_SIZE,
@@ -30,6 +30,7 @@ import {
   authenticateManifest,
   type Manifest,
   sealOf,
+  signManifest,
   verifyManifest,
 } from "../../cloud/src/v3-seal.ts";
 import { writableStore } from "../../cloud/src/store.ts";
@@ -643,7 +644,10 @@ test(
         ),
       ).toThrow("damaged stream");
     }
-    const good = JSON.stringify([[0, "old-epoch", 0, 0, null, 0]]);
+    const good = JSON.stringify([
+      [0, "old-epoch", 0, 0, null, 0],
+      [5, 1, 0, 0, 0, 0],
+    ]);
     restoreStreams(
       db,
       [{ id: "stream:0", hash: digestBytes(good), bytes: good.length }],
@@ -665,6 +669,235 @@ test(
         entry.device,
       ]),
     ).toHaveLength(1024);
+  },
+  timeout,
+);
+
+const packStreams = (bodies: string[]) => ({
+  members: bodies.map((body, i) => ({
+    id: `stream:${i}`,
+    hash: digestBytes(body),
+    bytes: Buffer.byteLength(body),
+  })),
+  read: (id: string) => bodies[Number(id.slice("stream:".length))],
+});
+
+test(
+  "restoreStreams refuses incomplete, reordered, mistyped, and conflicting stream pages",
+  () => {
+    const source = guardFixture(env);
+    using _source = source.db;
+    const sourceDb = writableStore(source.storage);
+    appendStreams(sourceDb, streamsOn, [
+      entry,
+      ...Array.from({ length: 12 }, (_, i) => ({
+        scope: "user" as const,
+        block: entry.block,
+        name: "events",
+        device: entry.device,
+        author: entry.author,
+        kind: "log" as const,
+        sequence: i + 2,
+        body: JSON.stringify("x".repeat(30000)),
+      })),
+    ]);
+    const pages = [...streamPages(sourceDb)].map((p) => p.body);
+    expect(pages.length).toBeGreaterThan(1);
+
+    const home = [0, "e", 2, 1, null, 0];
+    const kind = [1, '["project","io.example/test","keys"]', "record"];
+    const badCases: [string, string[]][] = [
+      ["dropped last page", pages.slice(0, -1)],
+      ["swapped pages", [pages[1]!, pages[0]!, ...pages.slice(2)]],
+      ["missing end row", [JSON.stringify([home])]],
+      [
+        "extra row after end row",
+        [JSON.stringify([home, [5, 1, 0, 0, 0, 0], kind])],
+      ],
+      [
+        "extra page after end row",
+        [JSON.stringify([home, [5, 1, 0, 0, 0, 0]]), JSON.stringify([kind])],
+      ],
+      ["count mismatch", [JSON.stringify([home, [5, 1, 1, 0, 0, 0]])]],
+      ["home row twice", [JSON.stringify([home, home, [5, 2, 0, 0, 0, 0]])]],
+      [
+        "non-home row first",
+        [JSON.stringify([kind, home, [5, 1, 1, 0, 0, 0]])],
+      ],
+      [
+        "wrong table order",
+        [
+          JSON.stringify([
+            home,
+            [2, 1, "s", "{}", 0, 0],
+            kind,
+            [5, 1, 1, 1, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "wrong value count",
+        [JSON.stringify([home, [1, "s"], [5, 1, 1, 0, 0, 0]])],
+      ],
+      [
+        "extra value on non-request table",
+        [JSON.stringify([home, [1, "s", "log", "extra"], [5, 1, 1, 0, 0, 0]])],
+      ],
+      [
+        "bad request epoch type",
+        [
+          JSON.stringify([
+            home,
+            [4, "d", 1, "h", 1, 0, 123],
+            [5, 1, 0, 0, 0, 1],
+          ]),
+        ],
+      ],
+      [
+        "bad floor above txSeq",
+        [
+          JSON.stringify([
+            [0, "e", 1, 2, null, 0],
+            [5, 1, 0, 0, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "bad floor negative",
+        [
+          JSON.stringify([
+            [0, "e", 1, -1, null, 0],
+            [5, 1, 0, 0, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "bad floor fraction",
+        [
+          JSON.stringify([
+            [0, "e", 1, 0.5, null, 0],
+            [5, 1, 0, 0, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "bad txSeq negative",
+        [
+          JSON.stringify([
+            [0, "e", -1, 0, null, 0],
+            [5, 1, 0, 0, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "bad txSeq fraction",
+        [
+          JSON.stringify([
+            [0, "e", 1.5, 0, null, 0],
+            [5, 1, 0, 0, 0, 0],
+          ]),
+        ],
+      ],
+      [
+        "duplicate primary key",
+        [JSON.stringify([home, kind, kind, [5, 1, 2, 0, 0, 0]])],
+      ],
+    ];
+    const failed: string[] = [];
+    for (const [label, bodies] of badCases) {
+      const f = guardFixture(env);
+      using _f = f.db;
+      const db = writableStore(f.storage);
+      const { members, read } = packStreams(bodies);
+      try {
+        restoreStreams(db, members, read);
+        failed.push(`${label}: did not throw`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!message.includes("Missing or damaged stream backup page"))
+          failed.push(`${label}: ${message}`);
+      }
+    }
+    expect(failed).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "page-by-page restore clears staged state after a digest-valid bad stream page so a good restore succeeds",
+  async () => {
+    const source = await populated();
+    using _source = source.db;
+    const db = writableStore(source.storage);
+    appendStreams(db, streamsOn, [entry]);
+    const good = await exportBackup(source);
+    const badBody = JSON.stringify([[0, "e", 1, 2, null, 0]]);
+    const { mac: _mac, ...unsigned } = good.manifest;
+    const badPagesMeta = good.manifest.pages.map((m) =>
+      m.id === "stream:0"
+        ? {
+            ...m,
+            bytes: Buffer.byteLength(badBody),
+            hash: digestBytes(badBody),
+          }
+        : m,
+    );
+    const badManifest = signManifest(source.seal(), {
+      ...unsigned,
+      pages: badPagesMeta,
+    });
+    const badPin = digestBytes(canonicalJson(badManifest));
+    const badPages = good.pages.map((p) =>
+      p.id === "stream:0" ? { id: p.id, body: badBody } : p,
+    );
+
+    const target = guardFixture(env, { key: source.env.V3_SEAL_KEY as string });
+    using _target = target.db;
+    for (const [page, member] of badPages.entries()) {
+      const reply = await target.send(
+        "restore",
+        {
+          page,
+          ...member,
+          ...(page === 0 ? { manifest: badManifest } : {}),
+        },
+        page === 0 ? { "X-Forge-Manifest-Digest": badPin } : {},
+      );
+      if (page === badPages.length - 1) {
+        expect(reply.body).toMatchObject({
+          ok: false,
+          error: { code: "RESTORE_INVALID_ROW" },
+        });
+      } else {
+        expect(reply.status).toBe(200);
+      }
+    }
+    expect(
+      target.db
+        .query(
+          "SELECT name FROM sqlite_schema WHERE name IN ('stream_home','cloud_v3_root','cloud_v3_restore')",
+        )
+        .all(),
+    ).toEqual([]);
+
+    for (const [page, member] of good.pages.entries()) {
+      const reply = await target.send(
+        "restore",
+        {
+          page,
+          ...member,
+          ...(page === 0 ? { manifest: good.manifest } : {}),
+        },
+        page === 0 ? { "X-Forge-Manifest-Digest": good.pin } : {},
+      );
+      expect(reply).toMatchObject({
+        status: 200,
+        body: {
+          ok: true,
+          value: { page, verified: page === good.pages.length - 1 },
+        },
+      });
+    }
   },
   timeout,
 );
