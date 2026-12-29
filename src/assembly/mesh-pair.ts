@@ -155,7 +155,10 @@ export async function pair(
         keys.read()?.publicKeyPem() !== own.publicKeyPem
       )
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
-      const sharing = cfg.files || mesh.readMeshTools(root, true)?.enabled;
+      const sharing =
+        cfg.files ||
+        cfg.settings !== undefined ||
+        mesh.readMeshTools(root, true)?.enabled;
       return trustedPeer(own, cfg.peers, peer, sharing);
     }
     const device: JoinDevice = {

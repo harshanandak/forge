@@ -110,3 +110,9 @@ From the laptop, run `forge mesh list desk` for the desk's home folder or
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
 Confirm `forge mesh files off` on the desk to stop listing immediately.
+
+## Share settings with another device
+
+Confirm `forge mesh settings on` in your settings folder (or `--path <dir>`) to
+share committed bundles (at most 8 MiB, secret-free) while listening. Starts off
+and blocks pairing new devices. Run `forge mesh settings off` to stop.

@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import { listenAddresses } from "./mesh-listen-addresses.ts";
 import { tailSelf } from "./mesh-tailscale.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { resolve, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createProcessPort } from "../adapters/process/index.ts";
 import { bindContext } from "../contract/context.ts";
@@ -26,6 +26,10 @@ import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
+import {
+  answerSettingsBundle,
+  settingsPrefix,
+} from "./agent-config/settings-carrier.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
@@ -205,6 +209,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     role: config.role,
     key: text,
     files: config.files === true,
+    settings: config.settings !== undefined,
     tools: toolsStatus(readMeshTools(deviceRoot)),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
@@ -353,6 +358,21 @@ const files: Run = async ({ mode }, { paths, request }) => {
   });
   return { mode };
 };
+const settings: Run = async ({ mode, path }, { paths, request }) => {
+  const dir =
+    mode === "on" ? resolve(typeof path === "string" ? path : paths.root) : "";
+  const ask = dir
+    ? `Share committed settings from ${quoteDisplayText(dir)} with trusted devices.`
+    : "Stop trusted devices fetching settings from this device.";
+  const ok = await paths.attendedApproval?.(ask, ask);
+  if (!ok || !consumeOwnerApproval(ok, request.op, request.input))
+    refuse("APPROVAL_REQUIRED", "Run forge mesh settings in a terminal.");
+  await withMeshLock(paths.deviceRoot, () => {
+    const { settings: _s, ...c } = readMeshNodeConfig(paths.deviceRoot);
+    writeMeshNodeConfig(paths.deviceRoot, dir ? { ...c, settings: dir } : c);
+  });
+  return { mode };
+};
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 async function untilStopped<T>(
@@ -450,6 +470,7 @@ export async function answerDevices(
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
     [listPrefix.trimEnd()]: answerList(deviceRoot),
+    [settingsPrefix.trimEnd()]: answerSettingsBundle(deviceRoot),
   });
   try {
     const listener = await listenMesh(
@@ -560,6 +581,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.untrust", handler(untrust)],
   ["mesh.listen", handler(listen)],
   ["mesh.files", handler(files)],
+  ["mesh.settings", handler(settings)],
   [
     "mesh.list",
     handler(async ({ name, path = "" }, { paths, signal, warnings }) =>
