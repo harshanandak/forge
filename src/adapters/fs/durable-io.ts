@@ -1026,13 +1026,16 @@ export function windowsFilePath(path: string): boolean {
   if (/^(?:\/\/\?\/)?[a-z]:\//i.test(normalized)) return true;
   if (!normalized.startsWith("//")) return false;
   const [host, share] = parts.slice(/^\/\/\?\/unc\//i.test(normalized) ? 4 : 2);
-  return !!host && host !== "?" && !!share && !/^(pipe|ipc\$)$/i.test(share);
+  return (
+    !!host && host !== "?" && !!share && !/^(pipe|mailslot|ipc\$)$/i.test(share)
+  );
 }
 export type CopyEnd = {
   bytes: number;
   digest: string;
   state: "same" | "changed";
 };
+const copyError = (code: string) => Object.assign(new Error(), { code });
 export function openSource(
   path: string,
   inspectSize: (info: BigIntStats) => bigint = (info) => info.size,
@@ -1046,13 +1049,13 @@ export function openSource(
     (process.platform === "win32" && !windowsFilePath(path)) ||
     !statSync(path).isFile()
   )
-    throw Object.assign(new Error(), { code: "file" });
+    throw copyError("file");
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = constants;
   const fd = openSync(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOCTTY ?? 0));
   const stat = () => fstatSync(fd, { bigint: true });
   try {
     const before = stat();
-    if (!before.isFile()) throw Object.assign(new Error(), { code: "file" });
+    if (!before.isFile()) throw copyError("file");
     const size = inspectSize(before);
     const hash = createHash("sha256");
     let bytes = 0;
@@ -1105,7 +1108,8 @@ export function destination(
   let written = 0;
   let path = resolve(local ?? ".");
   const folder =
-    !local || statSync(path, { throwIfNoEntry: false })?.isDirectory();
+    /[\\/]$/.test(local ?? "/") ||
+    statSync(path, { throwIfNoEntry: false })?.isDirectory();
   const temp = join(folder ? path : dirname(path), "." + randomUUID() + ".tmp");
   const fd = createPrivateFile(temp, false);
   let closed = false,
@@ -1137,12 +1141,8 @@ export function destination(
     try {
       retry(() => linkSync(temp, to));
     } catch (error) {
-      if (
-        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/.test(
-          errorCode(error) ?? "",
-        )
-      )
-        throw error;
+      const unsupported = /^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/;
+      if (!unsupported.test(errorCode(error) ?? "")) throw error;
       throw new Error(
         "This disk cannot protect an existing file. Use --replace to copy anyway.",
         { cause: error },
@@ -1176,8 +1176,9 @@ export function destination(
           throw new Error("Give a local name for this file.");
         path = join(path, name);
       }
-      if (!replace && inspect(path))
-        throw new Error("File exists. Use --replace to replace it.");
+      const entry = inspect(path);
+      if (entry?.isDirectory()) throw copyError("EISDIR");
+      if (entry && !replace) throw copyError("EEXIST");
     },
     write(data) {
       writeAllSync(fd, data);

@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../contract/failure.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { meshPath } from "./mesh-list.ts";
@@ -11,7 +12,7 @@ import type { MeshAnswer } from "./mesh-exchange.ts";
 
 export const getPrefix = "forge.mesh-get/1 ";
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const messages = {
+const messages: Record<string, string> = {
   off: "File sharing is turned off on that device.",
   file: "Not a regular file.",
   changed: "The file changed during the copy. Try again.",
@@ -25,18 +26,14 @@ const messages = {
   failed: "Could not copy this file.",
 };
 function message(code: string) {
-  return Object.hasOwn(messages, code)
-    ? messages[code as keyof typeof messages]
-    : messages.failed;
+  return Object.hasOwn(messages, code) ? messages[code]! : messages.failed!;
 }
 export function answerGet(
   root: string,
   open: typeof io.openSource = io.openSource,
 ): MeshAnswer["handle"] {
-  const active = new Map<
-    AbortSignal,
-    { source: ReturnType<typeof open>; close(): void }
-  >();
+  type Transfer = { source: ReturnType<typeof open>; close(): void };
+  const active = new Map<AbortSignal, Transfer>();
   return (request, peer, signal) => {
     function check() {
       signal.throwIfAborted();
@@ -92,11 +89,10 @@ export function answerGet(
   };
 }
 function failureMessage(error: unknown) {
-  return error instanceof Error &&
-    !io.errorCode(error) &&
-    !(error instanceof SyntaxError)
-    ? error.message
-    : message(io.errorCode(error) ?? "failed");
+  const code = io.errorCode(error);
+  if (code || !(error instanceof Error) || error instanceof SyntaxError)
+    return message(code ?? "failed");
+  return error.message;
 }
 function protect(temp: string) {
   const acl = windowsPrivateFiles();
@@ -112,8 +108,8 @@ export async function getFile(
   prepare: typeof io.destination = io.destination,
 ): Promise<{ path: string; bytes: number }> {
   const path = String(args.path);
-  const local = args.local as string | undefined,
-    replace = args.replace === true;
+  const replace = args.replace === true;
+  const local = args.local as string | undefined;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     let output: ReturnType<typeof prepare> | undefined;
@@ -154,7 +150,10 @@ export async function getFile(
       return { path: target.finish(end.bytes, end.digest), bytes: end.bytes };
     } catch (error) {
       signal.throwIfAborted();
-      if (!exchanging) refuse("UNAVAILABLE", failureMessage(error));
+      if (error instanceof ForgeFailure) {
+        if (!attempt || error.error.code !== "TRANSPORT_UNREACHABLE")
+          throw error;
+      } else if (!exchanging) refuse("UNAVAILABLE", failureMessage(error));
       const delay = [1000, 2000, 4000, 8000, 8000][attempt];
       if (!delay) throw error;
       output?.dispose();

@@ -42,6 +42,8 @@ test("Windows devices and pipe shares are rejected before opening", () => {
     "C:/dir/CON. /",
     "//?/C:/NUL.txt",
     "//host/ipc$/",
+    "//host/MailSlot/x",
+    "//?/UNC/host/mailslot/x",
     String.raw`\\.\PhysicalDrive0`,
     String.raw`\\.\pipe\x`,
     String.raw`\\?\pipe\x`,
