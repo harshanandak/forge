@@ -286,7 +286,7 @@ test("serve refuses unsupported storage before reading history", async () => {
   const { createV3Host } = await import("../../cloud/src/serve-bridge.ts");
   const { writableStore } = await import("../../cloud/src/store.ts");
   const { f } = await ready();
-  raiseMarker(f, 4);
+  raiseMarker(f, STORAGE_READER_VERSION + 1);
   const host = createV3Host();
   expect(() =>
     host.sync.info(writableStore(f.storage), String(f.env.V3_SEAL_KEY)),

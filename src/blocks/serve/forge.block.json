@@ -55,6 +55,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.device-list": {
+      "cli": "serve.device.list",
+      "input": "schemas/device-requests-input.json",
+      "output": "schemas/device-list-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.device-requests": {
       "cli": "serve.device.requests",
       "input": "schemas/device-requests-input.json",

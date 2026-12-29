@@ -15,6 +15,7 @@ import {
   addPending,
   approve,
   deny,
+  rotateApproval,
   hasApproval,
   linkApproval,
   pending,
@@ -309,6 +310,19 @@ for (const [kind, open] of Object.entries(databases)) {
       }),
     ).toBe(true);
   });
+
+  check(
+    "rotating a linked hash keeps the fifteen approved fields",
+    async (db) => {
+      const id = approved(db);
+      const { token } = await redeem(db, proof(id));
+      const before = entryOf(db, id)!;
+      const tokenHash = sha("replacement");
+      rotateApproval(db, seal, sha(token.split(".")[1]!), tokenHash, start + 5);
+      expect(entryOf(db, id)).toEqual({ ...before, tokenHash });
+      expect(Object.keys(entryOf(db, id)!)).toHaveLength(15);
+    },
+  );
 
   check(
     "a link stores the token row's hash, not the full token's",

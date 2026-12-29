@@ -13,6 +13,7 @@ import type { WsServerPort, WsServerSocket } from "../ports/ws-server.ts";
 import {
   fail,
   fromFailure,
+  RenewalUnavailable,
   refusal,
   statusOf,
   unknownCommand,
@@ -637,7 +638,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
         if (revoke.db !== record.db) continue;
         if (revoke.project !== undefined && revoke.project !== record.project)
           continue;
-        closeSyncSocket(record.socket, "revoked");
+        closeSyncSocket(
+          record.socket,
+          revoke.replaced ? "replaced" : "revoked",
+        );
       }
     });
   }
@@ -667,12 +671,16 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
   };
 
-  const hideStorageFault = async <T>(check: () => Promise<T>): Promise<T> => {
+  const hideStorageFault = async <T>(
+    check: () => Promise<T>,
+    route: string,
+  ): Promise<T> => {
     try {
       return await check();
     } catch (error) {
       if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_"))
         throw error;
+      if (route === "token/renew") throw error;
       console.error(JSON.stringify(scrubServeStorageError(error)));
       throw fail("AUTH_INVALID", "Token is not valid");
     }
@@ -750,7 +758,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
             }
           };
           return (await inspect().catch(retry)) ?? pending;
-        });
+        }, route.route);
         if (accepted === undefined)
           throw fail("AUTH_INVALID", "Token is not valid");
         if (formatFault !== undefined) throw formatFault;
@@ -785,7 +793,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       throw fail("AUTH_FORBIDDEN", "Commands need a device token");
     return {
       kind: "device",
-      ...(await (accepted ? check() : hideStorageFault(check))),
+      ...(await (accepted ? check() : hideStorageFault(check, route.route))),
     };
   };
 
@@ -1274,11 +1282,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (reply.stream !== undefined)
         await sendStream(request, response, reply);
       else send(request, response, reply, discard);
-    } catch (error) {
+    } catch (cause) {
+      const renew = route.route === "token/renew";
+      const error =
+        renew &&
+        !(cause instanceof RenewalUnavailable) &&
+        (!(cause instanceof ForgeFailure) || statusOf(cause.error.code) >= 500)
+          ? new RenewalUnavailable()
+          : cause;
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
         const failure =
-          mcp && error.error.code.startsWith("AUTH_")
+          (mcp || renew) && error.error.code.startsWith("AUTH_")
             ? fail("AUTH_INVALID", "Token is not valid")
             : error;
         send(request, response, fromFailure(failure, state), discard);

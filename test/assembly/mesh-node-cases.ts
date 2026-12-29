@@ -26,10 +26,10 @@ import {
   withPeer,
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
+import { listenAddresses } from "../../src/assembly/mesh-listen-addresses.ts";
 import { listPrefix } from "../../src/assembly/mesh-list.ts";
 import {
   answerDevices,
-  listenAddresses,
   listenLimits,
 } from "../../src/assembly/mesh-commands.ts";
 import { answerByStart } from "../../src/assembly/mesh-answer.ts";
@@ -495,12 +495,14 @@ check(
     const interfaces = () => ({
       Ethernet: [entry("10.1.2.3")],
       WSL: [entry("172.16.1.1")],
+      Docker: [entry("172.31.0.1")],
+      tailscale0: [entry("100.64.1.2")],
       Public: [entry("8.8.8.8")],
     });
     const missing = () => Promise.resolve(undefined);
     await assert.rejects(
       listenAddresses(["lan"], undefined, missing, interfaces)(),
-      /Ethernet.*10.1.2.3.*WSL.*172.16.1.1/,
+      /Ethernet.*10.1.2.3.*WSL.*172.16.1.1.*Docker.*172.31.0.1/,
     );
     for (const ip of ["8.8.8.8", "192.168.1.55", "0.0.0.0", "::"])
       await assert.rejects(
@@ -511,6 +513,48 @@ check(
       listenAddresses(["tailscale"], undefined, missing, interfaces)(),
       /Start Tailscale/,
     );
+    await assert.rejects(
+      listenAddresses(["lan"], undefined, missing, () => ({}))(),
+      /private IPv4/,
+    );
+    const single = listenAddresses(["lan"], undefined, missing, () => ({
+      Ethernet: [
+        entry("192.168.0.1"),
+        entry("::ffff:10.0.0.1"),
+        entry("::"),
+        entry("0.0.0.0"),
+      ],
+    }));
+    assert.deepEqual(await single(), ["192.168.0.1"]);
+    for (const ip of [
+      "100.63.255.255",
+      "100.128.0.1",
+      "::ffff:100.64.1.2",
+      "::",
+      "0.0.0.0",
+    ]) {
+      await assert.rejects(
+        listenAddresses(
+          ["tailscale"],
+          undefined,
+          () => Promise.resolve(ip),
+          () => ({ tailscale0: [entry(ip)] }),
+        )(),
+        /Start Tailscale/,
+      );
+    }
+    const tail = () => Promise.resolve("100.64.1.2");
+    let name = "Ethernet";
+    const readTail = listenAddresses(["tailscale"], undefined, tail, () => ({
+      [name]: [entry("100.64.1.2")],
+    }));
+    await assert.rejects(readTail(), /Start Tailscale/);
+    name = "Tailscale";
+    assert.deepEqual(await readTail(), ["100.64.1.2"]);
+    name = "Ethernet";
+    assert.deepEqual(await readTail(), []);
+    name = "tailscale0";
+    assert.deepEqual(await readTail(), ["100.64.1.2"]);
     const read = listenAddresses(
       ["lan", "tailscale"],
       "10.1.2.3",

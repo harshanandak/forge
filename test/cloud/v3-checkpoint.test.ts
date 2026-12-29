@@ -3801,10 +3801,10 @@ for (const damage of ["missing", "altered", "extra", "mac"] as const) {
 }
 
 test(
-  "v3 restore refuses to activate more than sixteen imported leases",
+  "v3 restore refuses to activate more than 64 imported leases",
   () =>
     withPortable(async (target, { head }, source) => {
-      const extra = 18;
+      const extra = 66;
       await withFixture(async (donor) => {
         for (let i = 0; i < extra - 1; i++) {
           if (i === 1) setSystemTime(T0 + 2);

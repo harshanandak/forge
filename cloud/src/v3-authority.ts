@@ -601,6 +601,7 @@ export function authorityFault(
     create ||
     operation === "issue.apply" ||
     operation === "issue.dep" ||
+    operation === "issue.reopen" ||
     operation === "issue.update" ||
     operation === "issue.comment" ||
     operation === "issue.link" ||

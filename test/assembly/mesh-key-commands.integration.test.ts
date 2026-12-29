@@ -130,6 +130,10 @@ test("a device that trusts nobody cannot listen", async () => {
 test("an agent session cannot start listening", async () => {
   await ready();
   desk.env.CLAUDECODE = "1";
+  expect(await desk.run("mesh", "listen", "--on", "lan")).toMatchObject({
+    ok: false,
+    error: { code: "HUMAN_REQUIRED" },
+  });
   expect(await desk.run("mesh", "listen")).toMatchObject({
     ok: false,
     error: { code: "HUMAN_REQUIRED" },

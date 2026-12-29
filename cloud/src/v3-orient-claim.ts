@@ -40,6 +40,16 @@ function claimOrRefusal(command: Command): Response | Record<string, unknown> {
   }
 }
 
+export function orientSnapshot(
+  db: Command[0],
+  seal: Command[1],
+  image: () => Command[2],
+  text: string,
+  host: Command[4],
+): Response {
+  return db.transaction(() => commandV3(db, seal, image(), text, host));
+}
+
 export async function mcpCommandV3(...command: Command): Promise<Response> {
   const [db, seal, image, text, host] = command;
   const body: unknown = JSON.parse(text);
