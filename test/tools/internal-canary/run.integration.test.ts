@@ -293,9 +293,20 @@ function commandLine(pid: number, timeout = TIMEOUT) {
     throw new Error(`Process ${pid} could not be read: ${shown.stderr}`);
   return shown.stdout;
 }
-function helperRunning(pid: number, mark: string, timeout = TIMEOUT) {
+function helperRunning(
+  pid: number,
+  mark: string,
+  timeout = TIMEOUT,
+  probe = (id: number) => process.kill(id, 0),
+) {
   try {
-    process.kill(pid, 0);
+    probe(pid);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    if (code !== "EPERM") throw error;
+  }
+  try {
     if (process.platform === "linux") {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       if (stat[stat.lastIndexOf(")") + 2] === "Z") return false;
@@ -331,6 +342,15 @@ test(
       await once(helper, "spawn");
       expect(helperRunning(helper.pid!, mark)).toBe(true);
       expect(helperRunning(helper.pid!, randomUUID())).toBe(false);
+      const denied = () => {
+        throw Object.assign(new Error("Permission denied"), { code: "EPERM" });
+      };
+      expect(helperRunning(helper.pid!, mark, TIMEOUT, denied)).toBe(true);
+      expect(helperRunning(helper.pid!, randomUUID(), TIMEOUT, denied)).toBe(
+        false,
+      );
+      if (process.platform === "win32")
+        expect(helperRunning(4, mark)).toBe(false);
     } finally {
       helper.kill("SIGKILL");
       await exited;
