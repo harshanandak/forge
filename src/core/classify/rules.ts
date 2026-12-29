@@ -71,7 +71,7 @@ const URL_PASSWORD_SOURCE =
 const EMBEDDED_START = String.raw`(?<=\w)`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
-const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36}";
+const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36,}";
 const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
 const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
 const STRIPE_BODY = "[0-9A-Za-z]{24,}";
@@ -149,7 +149,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
     embeddedSource:
       "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
       EMBEDDED_START +
-      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|xox[abcprs]-${SLACK_BODY}|rk_live_${STRIPE_BODY})`,
+      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|xox[abcprs]-[0-9A-Za-z-]{10,}|rk_live_${STRIPE_BODY})`,
   },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(

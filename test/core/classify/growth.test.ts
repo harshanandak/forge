@@ -191,6 +191,22 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
   ]);
 }, 5000);
 
+const slackId = "1".repeat(12);
+for (const [kind, token] of [
+  [
+    "Slack user",
+    "xoxp-" + [slackId, slackId, slackId, "a".repeat(32)].join("-"),
+  ],
+  ["Slack bot", "xoxb-" + [slackId, slackId, "b".repeat(24)].join("-")],
+  ["GitHub refresh", "ghr_" + "Z9".repeat(38)],
+] as const) {
+  for (const suffix of ["", "y"]) {
+    test(`redacts the entire embedded ${kind} token with suffix '${suffix}'`, () => {
+      expect(classify("x" + token + suffix).rendered).toBe("x[redacted]");
+    }, 5000);
+  }
+}
+
 test.each([
   "walkthroughs_completed",
   "boroughs_population",
