@@ -69,6 +69,13 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels & {
+    snapshot?: (local: boolean) => {
+      path: string;
+      store: string;
+      restore: string;
+    };
+    legacy?: (local: boolean, key: string, stamp: string) => boolean;
+    seal?: (local: boolean) => void;
     memoryProblem?: (note: unknown) => string | undefined;
     confirmRule?: (ask: string) => Promise<boolean>;
   };
@@ -1123,6 +1130,11 @@ function searchText(
     ? { text: value.proposal.text, trust: "unreviewed" }
     : { text: value.text, trust: trustOf(record, value) };
 }
+function evidence(value: NoteValue) {
+  return value.status === "proposed" && !value.tags.includes("rule")
+    ? { evidence: "saved without the owner's confirmation" as const }
+    : {};
+}
 function present(
   source: Source,
   id: string,
@@ -1140,6 +1152,7 @@ function present(
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value, servedRevision),
+    ...evidence(value),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
@@ -1175,6 +1188,7 @@ function row(source: Source, { id, record, value }: Note) {
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value),
+    ...evidence(value),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     tags: [...value.tags],
@@ -1909,7 +1923,135 @@ async function listProjects({
   return { projects, ...(end < all.length && { next: key(all[end - 1]!) }) };
 }
 
+async function convert({
+  services,
+  input = {},
+}: {
+  services: Services;
+  input?: { preview?: boolean; confirmRules?: boolean; level?: Level };
+}) {
+  const source = await writeTarget(services, input.level ?? "device");
+  const local = source.level === "project";
+  const { state } = source;
+  const { levels } = services;
+  let fresh = 0,
+    alreadyConverted = 0;
+  const rules: string[] = [],
+    flagged: string[] = [];
+  const active: Note[] = [],
+    edits: Note[] = [];
+  let after = 0;
+  const now = Date.now();
+  for (;;) {
+    const page = notePage(source, {
+      after,
+      limit: LIST_LIMIT,
+      descending: false,
+    });
+    for (const note of page) {
+      const { value: v, id } = note;
+      if (v.deleted || isExpired(v, now)) continue;
+      const edit = v.proposal;
+      const rule = v.tags.includes("rule");
+      const unmarked = rule && !v.status && !confirmedRule(v);
+      if (!unmarked && !edit && v.status !== "proposed") continue;
+      if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
+        flagged.push(id);
+        continue;
+      }
+      if (unmarked) active.push(note);
+      if (unmarked || rule || edit?.tags.includes("rule")) rules.push(id);
+      else if (edit) {
+        if (
+          !edit.withdrawn &&
+          !(edit.validTo && Date.parse(edit.validTo) <= now)
+        )
+          edits.push(note);
+      } else if (v.from) alreadyConverted++;
+      else fresh++;
+    }
+    if (page.length < LIST_LIMIT) break;
+    after = page.at(-1)!.number;
+  }
+  const counts = {
+    new: fresh,
+    alreadyConverted,
+    edits: edits.length,
+    rules: rules.length,
+    flagged: flagged.length,
+  };
+  if (input.preview) return { counts };
+  const result = { counts, rules, flagged };
+  const marker = "meta/converted";
+  const prior = state.get(marker);
+  if (
+    !input.confirmRules &&
+    !edits.length &&
+    (prior || (!fresh && !rules.length))
+  )
+    return result;
+  const snapshot = levels.snapshot?.(local);
+  if (!snapshot) fail("HUMAN_REQUIRED", "Run forge memory convert locally.");
+  if (input.confirmRules) {
+    const entries: BatchEntry[] = [];
+    for (const { id, record, value } of active) {
+      const stamp = ruleStamp(value);
+      if (
+        await levels.confirmRule?.("Confirm " + id + " or leave out: " + stamp)
+      )
+        entries.push({
+          key: record.key,
+          value: { ...value, ruleStamp: stamp },
+          expectRevision: record.revision,
+        });
+    }
+    if (
+      !levels.seal ||
+      !(await levels.confirmRule?.(
+        `Permanently require typed confirmation for ${source.prefix} rules. Keep ${entries.length} of ${active.length} unconfirmed active rules.`,
+      ))
+    )
+      fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
+    if (entries.length) state.putMany(entries);
+    levels.seal(local);
+  } else
+    for (const { id, record, value } of edits) {
+      const { proposal, ...original } = value;
+      const { at, validTo, ...fields } = proposal!;
+      const counter = readCounter(state, NOTE_COUNTER);
+      const last = counter.last + 1;
+      const split: NoteValue = {
+        ...fields,
+        createdAt: at,
+        ...(validTo ? { validTo } : {}),
+        from: id,
+        previous: [],
+        status: "proposed",
+      };
+      state.putMany([
+        {
+          key: NOTE_COUNTER,
+          value: { last },
+          expectRevision: counter.revision,
+        },
+        { key: noteKey(last), value: split, expectRevision: 0 },
+        {
+          key: record.key,
+          value: {
+            ...original,
+            textRevision: value.textRevision ?? record.revision,
+          },
+          expectRevision: record.revision,
+        },
+      ]);
+    }
+  if (!input.confirmRules && !prior)
+    state.put(marker, true, { expectRevision: 0 });
+  return { ...result, snapshot };
+}
+
 module.exports = {
+  "memory.convert": convert,
   "memory.projects": listProjects,
   "memory.scope": ({
     config = {},
@@ -1940,7 +2082,7 @@ module.exports = {
     counts.set(scope, 0);
     let waiting = 0;
     let unstamped = 0;
-    let firstRule = "";
+
     const rules: {
       scope: string;
       text: string;
@@ -1994,8 +2136,14 @@ module.exports = {
             continue;
           if (!confirmedRule(note.value)) {
             unstamped++;
-            firstRule ||= note.id;
-            continue;
+            if (
+              !services.levels.legacy?.(
+                source.level === "project",
+                note.record.key,
+                ruleStamp(note.value),
+              )
+            )
+              continue;
           }
           rules.push({
             scope: noteScope,
@@ -2084,9 +2232,7 @@ module.exports = {
     if (unstamped)
       lines.push(
         unstamped +
-          " unconfirmed rules omitted. Owner: forge memory show " +
-          firstRule +
-          " then forge memory accept --input with items containing the shown id, revision and text.",
+          " rules await owner confirmation. Run forge memory convert --confirm-rules for device and --level project for project rules.",
       );
     const packet = fence([...lines, text].join("\n"), "memory:rules");
     let utf8Bytes = 0;

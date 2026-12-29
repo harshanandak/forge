@@ -627,6 +627,21 @@ export class LocalState {
       throw error;
     }
   }
+  memorySnapshot(): { path: string; store: string; restore: string } {
+    const db = this.#entries.get(true)!.handle.value;
+    const root = this.#projectRoot;
+    const copy = backUpStore(db, "memory", root ? "project" : "device", root);
+    const path = join(
+      root ? join(root, PROJECT_BACKUPS) : dirname(this.#path),
+      copy.name,
+    );
+    const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+    return {
+      path,
+      store: this.#path,
+      restore: `sqlite3 ${quote(this.#path)} ${quote(".restore " + JSON.stringify(path))}`,
+    };
+  }
   #initialize(
     owner: StateOwner,
     db: SqlDatabase,

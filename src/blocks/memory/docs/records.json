@@ -1,6 +1,12 @@
 {
   "schemaVersion": "forge.docs/1",
   "operations": {
+    "memory.convert": {
+      "title": "Convert waiting notes",
+      "summary": "Preview waiting evidence or confirm existing rules at a terminal.",
+      "description": "Use preview for counts only. Run without preview to snapshot and split local edits. Use confirmRules to choose active rules and end legacy loading permanently for this store.",
+      "examples": [{ "input": { "preview": true } }]
+    },
     "memory.projects": {
       "title": "List registered memory projects",
       "summary": "List the projects whose memory you can search.",

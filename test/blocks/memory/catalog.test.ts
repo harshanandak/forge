@@ -46,6 +46,7 @@ test("forge/memory is a registered first-party source that resolves to its folde
 }, 30_000);
 
 const operations = {
+  "memory.convert": { effects: ["memory:write"], humanOnly: true },
   "memory.scope": { effects: [], humanOnly: false },
   "memory.attach": { effects: [], humanOnly: false },
   "memory.add": { effects: ["memory:write"], humanOnly: false },

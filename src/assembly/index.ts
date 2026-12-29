@@ -15,13 +15,16 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { consumeDirectRequest } from "../../bin/forge.ts";
 import {
   existsSync,
+  linkSync,
+  unlinkSync,
+  writeFileSync,
   lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -383,12 +386,74 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   if (expiresAt - now <= 2 * advisoryMs) return "claim lease is too short";
 }
 
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+function memoryUpgrade(root: string, project: string) {
+  const path = (local: boolean) =>
+    join(root, "memory-rules-" + (local ? digest(project) : "device"));
+  function capture(
+    local: boolean,
+    owner: import("../core/state/index.ts").StateOwner | undefined,
+  ) {
+    const file = path(local);
+    if (!owner || existsSync(file) || !existsSync(root)) return;
+    const rules: Record<string, string> = {};
+    let from = "note/";
+    for (;;) {
+      const page = owner.listRange("forge/memory", {
+        from,
+        to: "note0",
+        limit: 1000,
+      });
+      for (const { key, value } of page) {
+        const v = value as Record<string, string> & { tags?: string[] };
+        if (
+          !v?.tags?.includes("rule") ||
+          v.deleted ||
+          v.status ||
+          (v.validTo && Date.parse(v.validTo) <= Date.now())
+        )
+          continue;
+        const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
+        if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
+      }
+      if (page.length < 1000) break;
+      from = page.at(-1)!.key + "\0";
+    }
+    const temp = file + "." + randomUUID();
+    writeFileSync(temp, JSON.stringify(rules), { mode: 0o600, flag: "wx" });
+    try {
+      linkSync(temp, file);
+    } catch (error) {
+      if (!existsSync(file)) throw error;
+    } finally {
+      unlinkSync(temp);
+    }
+  }
+  function legacy(local: boolean, key: string, stamp: string) {
+    const file = path(local);
+    return (
+      existsSync(file) &&
+      !existsSync(file + ".strict") &&
+      (JSON.parse(readFileSync(file, "utf8")) as Record<string, string>)[
+        key
+      ] === digest(stamp)
+    );
+  }
+  function seal(local: boolean) {
+    const file = path(local) + ".strict";
+    if (!existsSync(file)) writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+  }
+  return { capture, legacy, seal };
+}
+
 const APPROVALS_NAMESPACE = "forge/core-approvals";
 const DEVICE_MEMORY: BlockInstance = {
   source: { builtin: "forge/memory" },
   config: { levels: { human: "nearest", agent: "required" } },
 };
 const DEVICE_MEMORY_OPS = new Set([
+  "memory.convert",
   "memory.scope",
   "memory.projects",
   "memory.rules",
@@ -5089,6 +5154,10 @@ async function assemble(
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
             const traceSessions: { finish(): void }[] = [];
+            const upgrade = memoryUpgrade(deviceRoot, stateRoot);
+            const converting = target?.declaredOp === "memory.convert";
+            const preview =
+              converting && record(request.input)?.preview === true;
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
@@ -5286,7 +5355,9 @@ async function assemble(
                   operationWritesNamespace(
                     operation.declaredOp,
                     scope.effects,
-                  ) && !replayedIntent;
+                  ) &&
+                  !replayedIntent &&
+                  !preview;
                 const deviceProject = interfaceSatisfies(
                   DEVICE_PROJECT_STATE,
                   binding.interface,
@@ -5327,6 +5398,10 @@ async function assemble(
                     onCommitted: () => {
                       call.didCommit = true;
                     },
+                    ...(namespace === "forge/memory" &&
+                      !preview && {
+                        captureRules: (owner) => upgrade.capture(true, owner),
+                      }),
                     onStorePath: (storeKey, dbPath) => {
                       storePaths.set(storeKey, dbPath);
                     },
@@ -5342,7 +5417,10 @@ async function assemble(
                       target?.blockId === "forge/memory" &&
                       current.blocks.get(instance)?.shipped
                     )
-                      Object.assign(opened.levels, { memoryProblem });
+                      Object.assign(opened.levels, {
+                        memoryProblem,
+                        legacy: upgrade.legacy,
+                      });
                     if (
                       target?.blockId === "forge/memory" &&
                       current.blocks.get(instance)?.shipped &&
@@ -5353,6 +5431,14 @@ async function assemble(
                       !scope.checking
                     ) {
                       Object.assign(opened.levels, {
+                        ...(converting && {
+                          seal: upgrade.seal,
+                          snapshot: (local: boolean) =>
+                            (local
+                              ? projectState
+                              : deviceState
+                            ).memorySnapshot(),
+                        }),
                         confirmRule: async (ask: string) => {
                           const { stdin, stderr } = tty();
                           if (!attendedTerminal(process.env, stdin, stderr))
@@ -5399,6 +5485,8 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
+                if (namespace === "forge/memory" && !preview)
+                  upgrade.capture(!onDevice, owner);
                 if (showing || topping || promoting) {
                   if (showing) {
                     const [{ showReport }, obs] = await Promise.all([

@@ -173,6 +173,7 @@
         "id": {
           "$ref": "defs.json#/$defs/NoteId"
         },
+        "evidence": { "const": "saved without the owner's confirmation" },
         "status": { "$ref": "defs.json#/$defs/NoteStatus" },
         "trust": { "$ref": "defs.json#/$defs/Trust" },
         "proposal": { "$ref": "defs.json#/$defs/Proposal" },

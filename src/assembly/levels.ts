@@ -324,6 +324,7 @@ export function openLevels(options: {
   readonly replaceRegistration?: boolean;
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
+  readonly captureRules?: (owner: StateOwner | undefined) => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
@@ -472,6 +473,7 @@ export function openLevels(options: {
     handles.push(lease);
     const owner = lease.value;
     options.verifyOwner?.(owner);
+    options.captureRules?.(owner);
     const name = projectName(options.stateRoot);
     let id = identityOf(owner);
     // A reader looks at the manifest only for a store that already has an identity.

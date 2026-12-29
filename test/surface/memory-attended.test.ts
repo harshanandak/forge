@@ -180,3 +180,64 @@ for (const [verb, mode] of attendedCases)
       note: { status: "proposed", revision: item.revision },
     });
   }, 30_000);
+
+test("three unchanged device rules load until terminal confirmation permanently closes the old reader", async () => {
+  const tty = terminal(true, true);
+  h = await openHarness(
+    ["memory"],
+    {},
+    {
+      terminal: {
+        ...tty,
+        code: (ask, code) =>
+          Promise.resolve(ask.includes("leave-this") ? undefined : code),
+      },
+    },
+  );
+  const root = h.deviceRoot;
+  const seed = async (n: number, text: string, revision: number) => {
+    const store = LocalState.deviceRecords(root);
+    try {
+      const owner = (await store.open(true))!;
+      owner.put(
+        "forge/memory",
+        "note/" + String(n).padStart(9, "0"),
+        { text, tags: ["rule"], links: [], previous: [], scope: "general" },
+        { kind: "agent", id: "fixture" },
+        { expectRevision: revision },
+      );
+    } finally {
+      await store.close();
+    }
+  };
+  await seed(1, "keep-this", 0);
+  await seed(2, "leave-this", 0);
+  await seed(3, "old-third", 0);
+  const rules = async () =>
+    (
+      done(await h!.call("memory.rules", { notes: true })) as {
+        text: { text: string };
+      }
+    ).text.text;
+  const first = await rules();
+  for (const text of ["keep-this", "leave-this", "old-third", "3 rules await"])
+    expect(first).toContain(text);
+  await seed(3, "new-third", 1);
+  expect(await rules()).not.toContain("new-third");
+  expect(
+    (
+      await h.call(
+        "memory.convert",
+        { confirmRules: true },
+        { caller: "agent" },
+      )
+    ).ok,
+  ).toBe(false);
+  live.on = true;
+  done(await h.call("memory.convert", { confirmRules: true }));
+  live.on = false;
+  expect(await rules()).toContain("keep-this");
+  expect(await rules()).not.toContain("leave-this");
+  await seed(2, "leave-this", 1);
+  expect(await rules()).not.toContain("leave-this");
+}, 30000);
