@@ -885,3 +885,139 @@ test("lane registry survives a reverted display prefix for show, start and close
   );
   expect(close(id, { dropped: "Prefix recovery" }).ok).toBe(true);
 }, 30000);
+
+const asideInput = {
+  pr: undefined,
+  noPr: true,
+  dropped: "Save for later",
+  setAside: true,
+};
+
+test("set aside restores raw bytes, staged content and deletions without moving a branch, stash or main index", async () => {
+  const { id, lane, head } = await closeFixture();
+  const dir = String(lane.worktree);
+  const index = join(repo, ".git/index");
+  const before = readFileSync(index);
+  const stash = git(["stash", "list"]);
+  const data = Buffer.from([0, 255, 13, 10, 0, 9]);
+  writeFileSync(join(dir, "tracked"), "staged");
+  git(["add", "tracked"], dir);
+  unlinkSync(join(dir, "tracked"));
+  writeFileSync(join(dir, "new file"), data);
+  mkdirSync(join(dir, "dist"));
+  const exclude = join(repo, ".git/info/exclude");
+  const previous = readFileSync(exclude, "utf8");
+  writeFileSync(exclude, previous + "\ndist/\n");
+  writeFileSync(join(dir, "dist", "never-saved"), "ignored");
+  try {
+    const result = close(id, asideInput);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const ref = String(result.result.setAside);
+    expect(ref.startsWith("refs/forge/set-aside/" + id + "/")).toBe(true);
+    expect(result.result.ignoredCount).toBe(1);
+    expect(JSON.stringify(result.result)).not.toContain("never-saved");
+    expect(existsSync(dir)).toBe(false);
+    expect(readFileSync(index)).toEqual(before);
+    expect(git(["stash", "list"])).toBe(stash);
+    expect(git(["rev-parse", String(lane.branch)])).toBe(head);
+    expect(git(["show", ref + "^:tracked"])).toBe("staged");
+    const [command, ...args] = result.result.restore as string[];
+    expect(command).toBe("git");
+    git(args);
+    expect(readFileSync(join(dir, "new file"))).toEqual(data);
+    expect(existsSync(join(dir, "tracked"))).toBe(false);
+    expect(existsSync(join(dir, "dist", "never-saved"))).toBe(false);
+    git(["worktree", "remove", dir]);
+  } finally {
+    writeFileSync(exclude, previous);
+  }
+}, 30000);
+
+test("sensitive paths stop set aside before publishing or closing", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  writeFileSync(join(dir, "credentials.pem"), "private");
+  const index = git(["rev-parse", "--absolute-git-dir"], dir);
+  const before = readFileSync(join(index, "index"));
+  expect(close(id, asideInput).error?.message).toContain("sensitive");
+  expect(git(["for-each-ref", "refs/forge/set-aside/" + id])).toBe("");
+  expect(readFileSync(join(index, "index"))).toEqual(before);
+  expect(readFileSync(join(dir, "credentials.pem"), "utf8")).toBe("private");
+  expect((await call("issue.show", { id })).result.status).toBe("open");
+}, 30000);
+
+test("an edit on publication refuses close and keeps both versions", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  const hook = join(repo, ".git/hooks/reference-transaction");
+  writeFileSync(join(dir, "draft"), "first");
+  writeFileSync(
+    hook,
+    `#!/bin/sh\nif test "$1" = committed && grep -q refs/forge/set-aside/; then printf second > "${dir.replaceAll("\\", "/")}/draft"; fi\nexit 0\n`,
+    { flag: "wx", mode: 0o755 },
+  );
+  try {
+    expect(close(id, asideInput).error?.message).toContain(
+      "changed after saving",
+    );
+    const ref = git([
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/forge/set-aside/" + id,
+    ]);
+    expect(git(["show", ref + ":draft"])).toBe("first");
+    expect(readFileSync(join(dir, "draft"), "utf8")).toBe("second");
+    expect((await call("issue.show", { id })).result.status).toBe("open");
+  } finally {
+    unlinkSync(hook);
+  }
+}, 30000);
+
+test("set aside keeps the recovery ref when Windows holds the lane directory open", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  writeFileSync(join(dir, "draft"), "kept");
+  const holder = spawn("node", ["-e", "setInterval(()=>{},1000)"], {
+    cwd: dir,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  const stopped = new Promise((done) => holder.once("exit", done));
+  try {
+    const reply = close(id, asideInput);
+    expect(reply.exit, JSON.stringify(reply)).toBe(
+      process.platform === "win32" ? 2 : 0,
+    );
+    expect(git(["show", String(reply.result.setAside) + ":draft"])).toBe(
+      "kept",
+    );
+    if (process.platform === "win32")
+      expect(reply.result.leftover).toMatchObject({ empty: true });
+  } finally {
+    holder.kill();
+    await stopped;
+  }
+}, 30000);
+
+test("a rejected private ref keeps the issue and dirty lane open", async () => {
+  const { id, lane } = await closeFixture();
+  const dir = String(lane.worktree);
+  const hook = join(repo, ".git/hooks/reference-transaction");
+  writeFileSync(join(dir, "draft"), "not saved");
+  const { setAside, ...normal } = asideInput;
+  expect(setAside).toBe(true);
+  expect(close(id, normal).error?.message).toContain("not clean");
+  writeFileSync(
+    hook,
+    '#!/bin/sh\nif test "$1" = prepared && grep -q refs/forge/set-aside/; then exit 1; fi\nexit 0\n',
+    { flag: "wx", mode: 0o755 },
+  );
+  try {
+    expect(close(id, asideInput).ok).toBe(false);
+    expect(git(["for-each-ref", "refs/forge/set-aside/" + id])).toBe("");
+    expect(readFileSync(join(dir, "draft"), "utf8")).toBe("not saved");
+    expect((await call("issue.show", { id })).result.status).toBe("open");
+  } finally {
+    unlinkSync(hook);
+  }
+}, 30000);

@@ -1,3 +1,4 @@
+import { plainChildName } from "../../blocks/device/paths.ts";
 import {
   fchmodSync,
   closeSync,
@@ -92,6 +93,8 @@ export interface CloneFilesService {
   write(path: string, text: string, options?: CloneFileWriteOptions): void;
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
+  safeLanePath?(path: string): boolean;
+  temporaryIndex?(): { path: string; release(): void };
   reserveLane?(
     path: string,
     lanes: string,
@@ -1357,6 +1360,25 @@ function createCloneFilesAccess(
           regularFile &&
           (process.platform === "win32" || (info.mode & 0o111n) !== 0n),
         size: Number(info.size),
+      };
+    },
+    safeLanePath(path: string) {
+      return path.split("/").every(plainChildName);
+    },
+    temporaryIndex() {
+      checkActive();
+      if (!options.write)
+        failure("EFFECT_UNDECLARED", "Temporary index requires write access");
+      const folder = mkdtempSync(
+        join(validateRoot(roots.common), "forge-index-"),
+      );
+      const path = join(folder, "index");
+      return {
+        path,
+        release() {
+          if (stat(path)) removeDurable(path);
+          removePrivateDirectory(folder);
+        },
       };
     },
     reserveLane(path: string, lanes: string) {

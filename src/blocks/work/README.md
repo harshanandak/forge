@@ -83,6 +83,8 @@ On a cloud-bound project, `forge issue close <id> --pr <number>` (or MCP `issue.
 
 Local closing requires `receipt`, naming an existing verified PASS receipt from the configured check block, or `withoutReceipt`, a nonblank written exemption available to any caller (also supported on cloud). The read-only `forge.receipts@1` binding supplies local verified evidence; work never reads the check namespace. The receipt id or exemption survives `issue.show`. `reason` remains a separate close note and cannot waive the receipt requirement. An unknown, damaged or non-PASS receipt is refused before any write, including when an exemption is also supplied.
 
+A dirty lane blocks close unless you pass `--set-aside`. Run the returned `restore` argument array from the main checkout to recover the files in a detached worktree. The permanent `setAside` ref holds the working files, its parent holds the staged tree and its grandparent is the unchanged lane head. Sensitive names, conflicts and submodules stop capture. Ignored files are counted but never saved. Protected ignored paths still require `--discard-ignored`.
+
 `forge lane close <id> --pr <number> --hosted-evidence` accepts the merge-time CI Gate result for the exact head of a merged PR in `harshanandak/forge`. The PR defines its workflow and the human merge is the safeguard. `forge issue show` displays the saved evidence string. `forge check show` looks up stored local receipts only.
 
 The receipts slot is optional so state-only hosts can compose work independently. Without that binding, a supplied `receipt` is refused with `RECEIPTS_UNAVAILABLE`, even if `withoutReceipt` is also supplied. Omit `receipt` to close with an explicit `withoutReceipt` reason; omitting both still returns `RECEIPT_REQUIRED`.
