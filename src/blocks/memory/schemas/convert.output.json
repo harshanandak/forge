@@ -10,7 +10,16 @@
     "flagged": { "type": "array", "items": { "type": "string" } },
     "snapshot": {
       "type": "object",
-      "additionalProperties": { "type": "string" }
+      "properties": {
+        "path": { "type": "string" },
+        "store": { "type": "string" },
+        "restore": {
+          "type": "string",
+          "description": "Node SQLite restore command or manual instructions for shell-sensitive paths."
+        }
+      },
+      "required": ["path", "store", "restore"],
+      "additionalProperties": false
     }
   },
   "required": ["counts"],

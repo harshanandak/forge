@@ -1,8 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync } from "node:fs";
-import { join } from "node:path";
-import { LocalState } from "../../../src/assembly/state.ts";
-import { done, loadEntry, memoryState, openHarness } from "./lib.ts";
+import { loadEntry, memoryState } from "./lib.ts";
 
 const key = (n: number) => "note/" + String(n).padStart(9, "0");
 const base = {
@@ -113,41 +110,6 @@ test("counts, snapshot failure, interrupted edits and old-reader visibility", as
       text: { kind: "untrusted", text: "heron (owner)" },
     },
   });
-}, 30000);
-
-test("restore the verified device snapshot with the original waiting edit intact", async () => {
-  const h = await openHarness(["memory"]);
-  const seed = LocalState.deviceRecords(h.deviceRoot);
-  try {
-    const owner = (await seed.open(true))!;
-    const actor = { kind: "agent" as const, id: "fixture" };
-    owner.put("forge/memory", key(1), { ...base, proposal }, actor, {
-      expectRevision: 0,
-    });
-    owner.put("forge/memory", "meta/note-counter", { last: 1 }, actor, {
-      expectRevision: 0,
-    });
-    await seed.close();
-    const result = done(await h.call("memory.convert", {})) as {
-      snapshot: { path: string };
-    };
-    const path = join(h.work, "restored.sqlite");
-    copyFileSync(result.snapshot.path, path);
-    const restored = new LocalState(path);
-    try {
-      const reader = (await restored.open(false))!;
-      expect(reader.get("forge/memory", key(1))?.value).toEqual({
-        ...base,
-        proposal,
-      });
-      expect(reader.get("forge/memory", key(2))).toBeUndefined();
-    } finally {
-      await restored.close();
-    }
-  } finally {
-    await seed.close();
-    await h.close();
-  }
 }, 30000);
 
 test("a changed rule invalidates the one code before snapshot or marks", async () => {

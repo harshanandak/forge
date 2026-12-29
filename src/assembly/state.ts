@@ -639,12 +639,19 @@ export class LocalState {
       root ? join(root, PROJECT_BACKUPS) : dirname(this.#path),
       copy.name,
     );
-    const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-    return {
-      path,
-      store: this.#path,
-      restore: `sqlite3 ${quote(this.#path)} ${quote(".restore " + JSON.stringify(path))}`,
-    };
+    const store = this.#path;
+    const code = [
+      "const{DatabaseSync:D,backup}=require('node:sqlite')",
+      "const check=path=>{const db=new D(path,{readOnly:true});db.prepare('SELECT 1 FROM state_records LIMIT 1').get();",
+      "if(db.prepare('PRAGMA integrity_check').get().integrity_check==='ok')return db;throw Error('SQLite integrity check failed')}",
+      "backup(check(process.argv[1]),process.argv[2]).then(()=>{check(process.argv[2]).close();console.log('Restored')})",
+    ].join(";");
+    const unsafe = /[$`"%!\r\n]/;
+    const restore =
+      unsafe.test(path) || unsafe.test(store)
+        ? "Stop Forge. Use Node's SQLite backup API to restore snapshot.path to snapshot.store. Check integrity before and after restoring."
+        : `node -e "${code}" "${path}" "${store}"`;
+    return { path, store, restore };
   }
   #initialize(
     owner: StateOwner,

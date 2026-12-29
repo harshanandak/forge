@@ -24,6 +24,6 @@ Forge checks new notes, edits and shared notes before saving or sending them. If
 
 ## Upgrade waiting notes
 
-Run `forge memory convert --preview` for counts, then `forge memory convert --json`. Repeat with `--level project` for the local project. Stop Forge before running the returned SQLite restore command. Restoring replaces later writes too. Shared homes are outside this conversion.
+Run `forge memory convert --preview` for counts, then `forge memory convert --json`. Repeat with `--level project` for the local project. To restore, stop Forge first. Everything written after the backup is lost. Run the Node command in `snapshot.restore`. If a shell could expand either path, Forge returns instructions instead. Use Node’s SQLite backup API to copy `snapshot.path` to `snapshot.store` after checking the backup, then check the restored store. Shared homes are outside this conversion.
 
 Until you run `forge memory convert --confirm-rules` at a terminal, unchanged active rules recorded before the first ordinary write or after the conversion snapshot can still influence sessions without proof of your approval. This includes any unsafe rule already present then. Repeat for the local project with `--level project`. Review the full list and type one code. Use `--leave-out '["device/note-2"]'` to exclude rules by ID. The device keeps this decision outside the database. Anyone with direct access to your account can change those files. Older Forge versions ignore this decision and may drop approval fields when editing notes.
