@@ -134,8 +134,14 @@ export function prepareWindowsDevicePath(
           close,
         };
       const child = join(parent, basename(missing));
-      fs.mkdir(child, { mode: 0o700 });
-      const created = security?.inspectDeviceDirectory?.(child);
+      try {
+        fs.mkdir(child, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (scan(child).kind !== "existing") return refuse();
+      }
+      const created =
+        held.get(child) ?? security?.inspectDeviceDirectory?.(child);
       if (!created) return refuse();
       held.set(child, created);
       if (!created.safe(false, false)) return refuse();
