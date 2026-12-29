@@ -24,11 +24,14 @@ const paths: Record<string, string[]> = {
   get_file_info: ["path"],
   edit_block: ["file_path"],
 };
-const other = new Set(
-  `get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event`.split(
-    " ",
-  ),
-);
+const otherTools =
+  "get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event";
+const other = new Set(otherTools.split(" "));
+function trimSuffix(value: string, chars: string) {
+  let end = value.length;
+  while (end && chars.includes(value[end - 1]!)) end--;
+  return value.slice(0, end);
+}
 function normalize(raw: string, c: ToolCall) {
   const win = c.platform === "win32";
   let value = raw
@@ -48,11 +51,7 @@ function normalize(raw: string, c: ToolCall) {
       else if (!root) parts.push(part);
       continue;
     }
-    if (win) {
-      let end = part.length;
-      while (end && /[. ]/.test(part[end - 1]!)) end--;
-      part = part.slice(0, end);
-    }
+    if (win) part = trimSuffix(part, ". ");
     if (part && part !== ".") parts.push(part);
   }
   return root + parts.join("/");
@@ -118,17 +117,16 @@ function inspect(
       const args = words.slice(1);
       const git = desktop && gitRule(words);
       if (git) return git;
-      const power = /^(pwsh|powershell)$/.test(cmd);
+      const inner = shellEscape(cmd);
       if (
         desktop &&
-        power &&
+        inner === ps &&
         args.some((x) => /^[-/](?:e|ec|en|enc\w*)$/i.test(x))
       )
         return "encoded-command";
-      const inner = shellEscape(cmd);
       if (inner && !nested) {
         let at = 0;
-        if (power) {
+        if (inner === ps) {
           while (args[at]?.startsWith("-")) {
             const flag = args[at++]!;
             if (/^-f(ile)?$/i.test(flag)) {
@@ -145,7 +143,7 @@ function inspect(
           at = args.findIndex((x) => option.test(x)) + 1 || args.length;
         }
         if (at < args.length) {
-          const body = args.slice(at).join(" ");
+          const body = inner === posix ? args[at]! : args.slice(at).join(" ");
           const hit = inspect(body, c, [inner], commands, true);
           if (hit) return hit;
         }
@@ -163,9 +161,7 @@ function inspect(
         return "secret-file";
       if (/^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/.test(cmd)) {
         for (const arg of args) {
-          let end = arg.length;
-          while (end && arg[end - 1] === "*") end--;
-          const p = normalize(arg.slice(0, end), c);
+          const p = normalize(trimSuffix(arg, "*"), c);
           if (/^(?:[a-z]:)?\/$/i.test(p) || p === normalize(c.homeDir, c))
             return "rm-root";
         }
@@ -190,6 +186,7 @@ const advice: Record<string, string> = {
 function block(rule: string): CallDecision {
   return { result: "block", rule, message: rule + ": " + advice[rule] };
 }
+type PdfSource = { sourcePdfPath?: unknown };
 function pdfSources(content: unknown) {
   if (typeof content === "string" && content.trimStart().startsWith("[")) {
     try {
@@ -199,9 +196,7 @@ function pdfSources(content: unknown) {
     }
   }
   if (!Array.isArray(content)) return [];
-  return content.map(
-    (op: { sourcePdfPath?: unknown } | null) => op?.sourcePdfPath,
-  );
+  return content.map((op: PdfSource | null) => op?.sourcePdfPath);
 }
 export type UserRule = {
   tool?: string;
@@ -222,11 +217,8 @@ export function validateRules(value: unknown): UserRule[] {
     const fail = (why: string) => {
       throw new Error("Rule " + (i + 1) + ": " + why);
     };
-    if (
-      !item ||
-      typeof item !== "object" ||
-      Object.getPrototypeOf(item) !== Object.prototype
-    )
+    const object = item !== null && typeof item === "object";
+    if (!object || Object.getPrototypeOf(item) !== Object.prototype)
       fail("expected an object");
     const r = item as Record<string, unknown>;
     const keys = "tool field words pathPrefixes result message".split(" ");
@@ -263,15 +255,15 @@ export function checkCall(
 ): CallDecision {
   const { tool, arguments: a } = c;
   const desktop = c.server === "desktop-commander";
-  const shell =
-    desktop && tool === "start_process" && typeof a.shell === "string"
-      ? executable(a.shell)
-      : "";
-  const known = shellEscape(shell);
+  const shell = desktop && tool === "start_process" && a.shell;
+  const known = typeof shell === "string" && shellEscape(executable(shell));
   const defaults = c.platform === "win32" ? [posix, ps, cmdEscape] : [posix];
   const shells = known && known !== posix ? [known] : defaults;
   const commands: string[] = [],
     files: string[] = [];
+  const within = (p: string, dir: string) =>
+    p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
+  const forge = normalize(c.forgeDir, c);
   if (!desktop) {
     if (!rules.some((r) => !r.tool || r.tool === tool))
       return { result: "run" };
@@ -293,27 +285,21 @@ export function checkCall(
     if (hit) return block(hit);
   } else if (!other.has(tool)) {
     if (!Object.hasOwn(paths, tool)) return block("unknown-tool");
-    const values = paths[tool]!.map((k) => a[k]).flat();
+    const values = paths[tool]!.flatMap((k) => a[k]);
     if (tool === "write_pdf")
       for (const x of pdfSources(a.content)) values.push(x);
-    for (const x of values) if (typeof x === "string") files.push(x);
-  }
-  const normalized = files.map((x) => normalize(x, c));
-  const within = (p: string, dir: string) =>
-    p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
-  const forge = normalize(c.forgeDir, c);
-  if (desktop)
-    for (const p of normalized) {
+    for (const file of values) {
+      if (typeof file !== "string") continue;
+      files.push(file);
+      const p = normalize(file, c);
       if (pathRule(p)) return block("secret-file");
       if (within(p, forge)) return block("forge-directory");
       if (p === normalize("~/.claude-server-commander/config.json", c))
         return block("settings");
     }
-  const fields = {
-    command: commands,
-    path: files,
-    any: desktop ? commands.concat(files) : commands,
-  };
+  }
+  const all = desktop ? commands.concat(files) : commands;
+  const fields = { command: commands, path: files, any: all };
   let decision: CallDecision = { result: "run" };
   for (const [i, r] of rules.entries()) {
     if (r.tool && r.tool !== tool) continue;

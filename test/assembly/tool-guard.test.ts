@@ -228,6 +228,28 @@ const deny = {
   result: "block" as const,
   message: "Restricted",
 };
+test("nested shells distinguish command text from positional data", () => {
+  const rules = validateRules([ask]);
+  const run = (command: string) =>
+    checkCall(call("start_process", { command }), rules);
+  for (const shell of ["sh", "bash", "dash", "zsh"]) {
+    expect(
+      run(shell + " -c 'printf \"%s\\n\" \"$@\"' -- 'deploy prod'").result,
+    ).toBe("run");
+    expect(run(shell + " -c 'deploy prod' -- data").result).toBe(
+      "require_approval",
+    );
+  }
+  for (const command of [
+    'cmd /c "deploy" "prod"',
+    ["pwsh", ...powerShellArgs("'deploy'"), "'prod'"].join(" "),
+  ])
+    expect(run(command).result).toBe("require_approval");
+  expect(run("bash -c 'git push --force' -- data")).toMatchObject({
+    result: "block",
+    rule: "force-push",
+  });
+}, 3000);
 test("whole unquoted tokens must belong to one command", () => {
   const rules = validateRules([ask]);
   for (const command of [
