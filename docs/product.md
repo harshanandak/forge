@@ -246,6 +246,8 @@ Name and trust your own devices, listen, ask one for its status and copy the fil
 - Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
 - Docs `docs/mesh.md`
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
+- `forge/mesh` / `mesh.guard-check` · CLI `forge mesh guard check` · MCP human-only
+- `forge/mesh` / `mesh.guard-set` · CLI `forge mesh guard set` · MCP human-only
 - `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
 - `forge/mesh` / `mesh.list` · CLI `forge mesh list` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only

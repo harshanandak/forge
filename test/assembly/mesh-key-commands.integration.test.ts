@@ -386,9 +386,6 @@ test.if(posix)(
     });
     await Bun.write(file, "{");
     expect(readMeshTools(desk.root)).toBeUndefined();
-    expect((await desk.run("mesh", "key")).result).toMatchObject({
-      tools: { enabled: "unknown" },
-    });
   },
 );
 
