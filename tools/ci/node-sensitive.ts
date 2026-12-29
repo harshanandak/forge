@@ -1,6 +1,8 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/assembly/tool-guard.test.ts":
+    "Checks Node command examples as data without launching them.",
   "test/adapters/process/owner-exit.integration.test.ts":
     "Kills a Node tunnel owner and verifies that the tunnel ends.",
   "test/tools/internal-canary/report.test.ts":
