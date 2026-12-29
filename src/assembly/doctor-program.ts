@@ -37,7 +37,11 @@ export type RemoteProgram =
       readonly version: string;
       readonly doctor: string;
     }
-  | { readonly kind: "missing"; readonly detail: string };
+  | {
+      readonly kind: "missing";
+      readonly probe?: boolean;
+      readonly detail: string;
+    };
 
 const POSIX_PATH = /^\/(?:[^\p{C}'\\]{0,500}\/)?(?:forge-next|forge)$/u;
 const WINDOWS_PATH =
@@ -124,6 +128,7 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
   }
   return {
     kind: "missing",
+    probe: posix && listed?.exitCode === 0,
     detail:
       ordered.length === 0
         ? `Found neither ${NEWEST_NAME_FIRST.join(" nor ")} there. Install ${FORGE_PACKAGE} on that machine.`

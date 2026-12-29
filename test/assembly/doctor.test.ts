@@ -1,3 +1,4 @@
+import { hostProbe } from "../../src/adapters/process/doctor-host.ts";
 import { randomUUID } from "node:crypto";
 import { realpathSync, chmodSync } from "node:fs";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -106,7 +107,8 @@ async function probe(
         stdout: remote?.stdout ?? stdout,
         stderr: "",
         exitCode: remote?.code ?? 0,
-        timedOut: path.endsWith(options.hang ?? "never"),
+        timedOut:
+          command === options.hang || path.endsWith(options.hang ?? "never"),
         durationMs: 1,
         signal: null,
         truncated: false,
@@ -765,3 +767,138 @@ test("healthy records pass, cancellation and a held lock stay incomplete within 
     rmSync(base, { recursive: true, force: true });
   }
 }, 15000);
+
+const ready = [...Array<string>(14).fill("y"), "v24.15.0", "94", ""];
+async function inspectHost(fields: string[], stop?: "abort" | "timeout") {
+  const controller = new AbortController();
+  const commands: string[] = [];
+  const r = await probe({
+    hosts: ["lab"],
+    signal: controller.signal,
+    ...(stop === "timeout" ? { hang: hostProbe } : {}),
+    machine(command) {
+      commands.push(command);
+      if (command === "uname -s") return linux(command);
+      if (command === POSIX_SEARCH) return { stdout: "", code: 0 };
+      if (stop === "abort") controller.abort();
+      return { stdout: fields.join("\n"), code: 0 };
+    },
+  });
+  expect(commands).toEqual(["uname -s", POSIX_SEARCH, hostProbe]);
+  expect(r.calls.at(-1)).toMatchObject({
+    timeoutMs: 8000,
+    maxOutputBytes: 65536,
+    sensitive: true,
+  });
+  return r;
+}
+
+for (const [index, code] of [
+  "distribution",
+  "libc",
+  "architecture",
+  "root",
+  "ownership",
+  "launcher",
+  "git",
+  "certificates",
+  "packageManager",
+  "ps",
+  "df",
+  "cat",
+  "vmstat",
+  "prefix",
+].entries()) {
+  test(
+    "doctor isolates missing host prerequisite " + code,
+    async () => {
+      const r = await inspectHost(ready.with(index, "n"));
+      expect(r.code).toBe(index < 6 ? 1 : 2);
+      expect(r.text).toContain(code + ": ");
+      expect(r.value.result).toMatchObject({
+        checks: {
+          "lab/prerequisites": {
+            status: index < 6 ? "failed" : "not finished",
+          },
+        },
+      });
+    },
+    5000,
+  );
+}
+
+test("musl, root and a foreign launcher outrank missing ps and low disk in order", async () => {
+  const r = await inspectHost(
+    ready.with(1, "n").with(3, "n").with(5, "n").with(9, "n").with(15, "95"),
+  );
+  expect(r.code).toBe(1);
+  expect(r.text).toMatch(/libc: .*root: .*launcher: .*ps: .*disk: /);
+}, 5000);
+
+for (const [version, supported] of [
+  ["missing", false],
+  ["v24.14.0", false],
+  ["v24.15.0", true],
+  ["v25.0.0", false],
+  ["v26.0.0", true],
+  ["26.1.0", true],
+] as const) {
+  test(
+    "host prerequisites without Forge on Node " + version,
+    async () => {
+      const r = await inspectHost(ready.with(14, version));
+      expect(r.code).toBe(2);
+      expect(r.value.result).toMatchObject({
+        checks: {
+          "lab/doctor": { status: "not finished" },
+          "lab/prerequisites": { status: supported ? "pass" : "not finished" },
+        },
+      });
+      if (!supported) expect(r.text).toContain("node: Install Node");
+    },
+    5000,
+  );
+}
+
+test("doctor never accepts or repeats malformed, oversized or incomplete evidence", async () => {
+  for (const fields of [
+    ready.with(0, "u"),
+    ready.with(0, "/home/private-user"),
+    ready.with(14, "v26.0.0 private-user"),
+    ready.with(15, "unknown"),
+    ready.slice(1),
+    ["private-user".repeat(6000)],
+    [...ready, ""],
+  ]) {
+    const r = await inspectHost(fields);
+    expect(r.value.result).toMatchObject({
+      checks: { "lab/prerequisites": { status: "not finished" } },
+    });
+    expect(r.text).not.toContain("private-user");
+  }
+}, 10000);
+
+test("doctor discards a prerequisite reply after abort or timeout", async () => {
+  for (const stop of ["abort", "timeout"] as const) {
+    const r = await inspectHost(ready, stop);
+    expect(r.value.result).toMatchObject({
+      checks: { "lab/prerequisites": { status: "not finished" } },
+    });
+  }
+}, 5000);
+
+test("usable Forge and unreachable hosts skip the prerequisite command", async () => {
+  for (const reachable of [true, false]) {
+    const launches: (readonly string[])[] = [];
+    await probe({
+      hosts: ["lab"],
+      launches,
+      machine: reachable ? linux : () => ({ stdout: "", code: 255 }),
+    });
+    const commands = launches
+      .filter((args) => args.includes("--"))
+      .map((args) => args.at(-1));
+    expect(commands).not.toContain(hostProbe);
+    if (!reachable) expect(commands).toEqual(["uname -s"]);
+  }
+}, 5000);

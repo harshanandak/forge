@@ -3,6 +3,8 @@ import { validateResultEnvelope } from "../generated/validators.ts";
 import inputSchema from "../core/config/schemas/doctor.input.json" with { type: "json" };
 import outputSchema from "../core/config/schemas/doctor.output.json" with { type: "json" };
 import { FORGE_PACKAGE, findForge, programName } from "./doctor-program.ts";
+import { hostProbe } from "../adapters/process/doctor-host.ts";
+import { diskLimit, parseHost, prerequisites } from "./doctor-host.ts";
 import { sshOptions } from "./ssh-options.ts";
 import { randomUUID } from "node:crypto";
 import { hostname, homedir, userInfo } from "node:os";
@@ -347,7 +349,7 @@ export async function doctor(
       ? unavailable
       : usage.length !== 2 || !usage.every(Number.isFinite)
         ? unfinished
-        : usage.some((n) => n >= 95)
+        : usage.some((n) => n >= diskLimit)
           ? "failed"
           : "pass",
   };
@@ -480,6 +482,21 @@ export async function doctor(
     const program = await findForge((command) => launch(host, command));
     if (program.kind === "missing") {
       checks[host + "/doctor"] = { status: unfinished, detail: program.detail };
+      if (program.probe) {
+        const reply = await launch(host, hostProbe);
+        const facts =
+          reply?.exitCode === 0 && !signal?.aborted
+            ? parseHost(reply.stdout)
+            : undefined;
+        const result = facts && prerequisites(facts);
+        checks[host + "/prerequisites"] = {
+          status: result?.status ?? unfinished,
+          detail: result
+            ? result.problems.map((p) => p.code + ": " + p.remedy).join(" ") ||
+              "Prerequisites are present. Forge is still needed."
+            : "Could not verify prerequisites. Check access and retry.",
+        };
+      }
       continue;
     }
     const { path, version } = program;
