@@ -4636,6 +4636,13 @@ async function assemble(
             try {
               const snapshot = lease.value?.readSnapshot(() => undefined);
               return snapshot && snapshot.identity + "/" + snapshot.generation;
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                error.message === "no such table: state_store_generation"
+              )
+                return undefined;
+              throw error;
             } finally {
               await lease.close();
             }
@@ -4739,7 +4746,8 @@ async function assemble(
             recheck,
           );
           deadline.remaining();
-          const changed = before !== (await generation());
+          const changed =
+            before !== undefined && before !== (await generation());
           deadline.remaining();
           checkCancellation(signal);
           if (changed && pass === 0) continue;
