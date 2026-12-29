@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -35,6 +35,7 @@ type Envelope = {
     id?: string;
     digest?: string;
     pack?: string;
+    inconsistent?: true;
     lease?: { expiresAt?: string };
     status?: string;
   };
@@ -533,3 +534,50 @@ test("issue orient still returns its packet when git log uses up the recheck bud
     "Recheck unavailable: git log timed out",
   );
 }, 60_000);
+
+for (const writes of [0, 1, 2]) {
+  test(`local orient reads each section once per pass with ${writes} intervening writes`, async () => {
+    const id = await created({ title: "Generation check" });
+    const invoke = assembly.catalog.invoke.bind(assembly.catalog);
+    const reads: string[] = [];
+    let writing = false;
+    let shows = 0;
+    const spy = spyOn(assembly.catalog, "invoke").mockImplementation(
+      async (...args) => {
+        if (writing) return invoke(...args);
+        const answer = await invoke(...args);
+        const op = args[0].op;
+        if (op === "issue.show" || op === "issue.links") reads.push(op);
+        if (op === "issue.show" && ++shows <= writes) {
+          writing = true;
+          const linked =
+            shows === 1
+              ? await forge(["issue", "claim", id])
+              : await forge([
+                  "issue",
+                  "link",
+                  "--input",
+                  JSON.stringify({
+                    id,
+                    relation: "relates",
+                    url: "https://example.test/" + shows,
+                  }),
+                ]);
+          writing = false;
+          expect(linked.ok).toBe(true);
+        }
+        return answer;
+      },
+    );
+    try {
+      const result = await forge(["issue", "orient", id]);
+      expect(result.ok).toBe(true);
+      const pass = ["issue.show", "issue.links"];
+      expect(reads).toEqual(writes ? [...pass, ...pass] : pass);
+      expect(result.result?.inconsistent).toBe(writes === 2 ? true : undefined);
+      if (writes) expect(result.result?.pack).toContain("- Claim:");
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+}

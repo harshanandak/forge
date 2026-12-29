@@ -4526,10 +4526,14 @@ async function assemble(
         const routed = route === "cloud" || route === "coordinator";
         const traceable =
           workOperation === "issue.show" && request.dryRun !== true;
-        if (
+        let orientDeadline: ReturnType<typeof invocationDeadline> | undefined;
+        for (
+          let pass = 0;
+          pass < 2 &&
           target?.admitted === true &&
           target.blockId === "forge/work" &&
-          target.declaredOp === "issue.orient"
+          target.declaredOp === "issue.orient";
+          pass++
         ) {
           if (!target.declaration.callers.includes(request.caller))
             refuse(
@@ -4570,7 +4574,7 @@ async function assemble(
                   "Call the cloud /mcp issue_orient tool for the cloud issue packet, or issue.show and issue.links, and read its linked Context Docs from the local docs/context folder.",
               },
             );
-          const deadline = invocationDeadline(
+          const deadline = (orientDeadline ??= invocationDeadline(
             {
               declared: target.declaration.timeoutMs,
               configured:
@@ -4580,7 +4584,7 @@ async function assemble(
               embedding: undefined,
             },
             { now: Date.now },
-          );
+          ));
           deadline.remaining();
           checkCancellation(signal);
           const invokeNested = async (
@@ -4627,6 +4631,16 @@ async function assemble(
             orientLinksFromRecords,
             projectOrientPacket,
           } = await loadIssueOrient();
+          const generation = async () => {
+            const lease = await projectState.acquire(false, signal);
+            try {
+              const snapshot = lease.value?.readSnapshot(() => undefined);
+              return snapshot && snapshot.identity + "/" + snapshot.generation;
+            } finally {
+              await lease.close();
+            }
+          };
+          const before = await generation();
           const item = orientItemFromShow(await nested("issue.show"));
           if (item === undefined)
             refuse("INTERNAL", "issue.show returned an unreadable issue");
@@ -4725,7 +4739,15 @@ async function assemble(
             recheck,
           );
           deadline.remaining();
-          const result = { id: item.id, pack };
+          const changed = before !== (await generation());
+          deadline.remaining();
+          checkCancellation(signal);
+          if (changed && pass === 0) continue;
+          const result = {
+            id: item.id,
+            pack,
+            ...(changed ? { inconsistent: true } : {}),
+          };
           if (!block.validate(operation.declaration.output, result))
             refuse("OUTPUT_INVALID", "Invalid issue.orient result.");
           return success(request.op, result);
