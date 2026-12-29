@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["devices"],
+  "properties": {
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "created", "expires", "revoked"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "created": { "type": ["integer", "null"] },
+          "expires": { "type": "integer" },
+          "revoked": { "type": ["integer", "null"] }
+        }
+      }
+    }
+  }
+}

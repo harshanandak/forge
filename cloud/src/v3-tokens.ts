@@ -47,14 +47,17 @@ const SHAPES: Record<string, string> = {
   harness: label("harness", true),
   expires_at: time("expires_at", false),
   revoked_at: time("revoked_at", true),
+  renewal: label("renewal", true),
   mac: exact("mac", 81),
   approver: `approver IS NULL OR ${exact("approver", 64)}`,
 };
 const COLUMNS = Object.keys(SHAPES);
 
-const tokenRead = (withApprover: boolean) => {
+const tokenRead = (withApprover: boolean, renewal = false) => {
   const columns = COLUMNS.filter(
-    (column) => withApprover || column !== "approver",
+    (column) =>
+      (withApprover || column !== "approver") &&
+      (renewal || column !== "renewal"),
   );
   const selected = columns.map(
     (c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`,
@@ -62,15 +65,19 @@ const tokenRead = (withApprover: boolean) => {
   if (!withApprover) selected.push("NULL AS approver");
   return `WITH guarded AS (SELECT ${columns.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${columns.join(", ")} FROM ${V3_TOKENS} WHERE id=?) SELECT (${columns.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${selected.join(", ")} FROM guarded`;
 };
+const BOUND_LEGACY = tokenRead(false, true);
+const BOUND_READ = tokenRead(true, true);
 export const TOKEN_READ = tokenRead(true);
 const TOKEN_READ_LEGACY = tokenRead(false);
 const TOKEN_BATCH_MAX = 64;
-const TOKEN_BATCH_GUARDED = `${COLUMNS.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${COLUMNS.join(", ")}`;
-const TOKEN_BATCH_SELECTED = `(${COLUMNS.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${COLUMNS.map((c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`).join(", ")}`;
-const tokenBatchRead = (count: number) =>
-  `WITH guarded AS (SELECT id AS match_id, ${TOKEN_BATCH_GUARDED} FROM ${V3_TOKENS} WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})) SELECT match_id, ${TOKEN_BATCH_SELECTED} FROM guarded`;
-
+const tokenBatchRead = (count: number, renewal: boolean) => {
+  const columns = renewal ? COLUMNS : COLUMNS.filter((c) => c !== "renewal");
+  const TOKEN_BATCH_GUARDED = `${columns.map((c) => `(${SHAPES[c]}) AS ${c}_ok`).join(", ")}, ${columns.join(", ")}`;
+  const TOKEN_BATCH_SELECTED = `(${columns.map((c) => `${c}_ok`).join(" AND ")}) AS shape_ok, ${columns.map((c) => `CASE WHEN ${c}_ok THEN ${c} END AS ${c}`).join(", ")}`;
+  return `WITH guarded AS (SELECT id AS match_id, ${TOKEN_BATCH_GUARDED} FROM ${V3_TOKENS} WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})) SELECT match_id, ${TOKEN_BATCH_SELECTED} FROM guarded`;
+};
 const CREATE = `CREATE TABLE IF NOT EXISTS ${V3_TOKENS} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, agent TEXT, harness TEXT, expires_at INTEGER NOT NULL, revoked_at INTEGER, mac TEXT NOT NULL, approver TEXT) WITHOUT ROWID`;
+const RENEWAL_COLUMN = `SELECT 1 FROM pragma_table_info('${V3_TOKENS}') WHERE name='renewal'`;
 const APPROVER_COLUMN = `SELECT 1 FROM pragma_table_info('${V3_TOKENS}') WHERE name='approver'`;
 
 function openTokenTable(db: SqlDatabase) {
@@ -127,13 +134,26 @@ function tokenRow(row: SqlRow | undefined, id: string) {
     harness,
     expiresAt,
     revokedAt,
+    ...(typeof row.renewal === "string" ? { renewal: row.renewal } : {}),
     approver: typeof approver === "string" ? approver : null,
   };
   return { fields, mac };
 }
 
 const readStored = (db: SqlDatabase, id: string, approver: boolean) =>
-  tokenRow(db.get(approver ? TOKEN_READ : TOKEN_READ_LEGACY, [id]), id);
+  tokenRow(
+    db.get(
+      db.get(RENEWAL_COLUMN)
+        ? approver
+          ? BOUND_READ
+          : BOUND_LEGACY
+        : approver
+          ? TOKEN_READ
+          : TOKEN_READ_LEGACY,
+      [id],
+    ),
+    id,
+  );
 
 function stored(db: SqlDatabase, id: string) {
   if (!openTokenTable(db)) return undefined;
@@ -166,7 +186,10 @@ export function authenticV3Tokens(
   if (unique.length === 0 || !openTokenTable(db)) return out;
   for (let offset = 0; offset < unique.length; offset += TOKEN_BATCH_MAX) {
     const slice = unique.slice(offset, offset + TOKEN_BATCH_MAX);
-    const rows = db.all(tokenBatchRead(slice.length), slice);
+    const rows = db.all(
+      tokenBatchRead(slice.length, !!db.get(RENEWAL_COLUMN)),
+      slice,
+    );
     for (const row of rows) {
       const id = row.match_id;
       if (typeof id !== "string") continue;
@@ -211,6 +234,9 @@ export function tokenInventory(db: SqlDatabase, seal: Seal) {
 export const TOKEN_INVENTORY_READS = [
   TABLE_PROBE,
   APPROVER_COLUMN,
+  RENEWAL_COLUMN,
+  BOUND_LEGACY,
+  BOUND_READ,
   IDS,
   TOKEN_READ,
   TOKEN_READ_LEGACY,
@@ -383,6 +409,7 @@ export function insertV3Token(
   now: number,
   approver: string | null = null,
   retire?: RetireTokens,
+  renewal?: () => string,
 ): Record<string, string> & { id: string; token: string } {
   const approverDigest = approver === null ? null : requiredApprover(approver);
   admitV3TokenInput(input);
@@ -409,8 +436,11 @@ export function insertV3Token(
       );
     purgeExpiredTokens(db, seal, now, retire);
     if (!openTokenTable(db)) db.exec(CREATE);
+    const binding = renewal?.();
+    if (binding !== undefined && !db.get(RENEWAL_COLUMN))
+      db.exec(`ALTER TABLE ${V3_TOKENS} ADD COLUMN renewal TEXT`);
     db.run(
-      `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver${binding === undefined ? "" : ", renewal"}) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?${binding === undefined ? "" : ", ?"})`,
       [
         id,
         fields.hash,
@@ -419,8 +449,12 @@ export function insertV3Token(
         agent,
         harness,
         fields.expiresAt,
-        signToken(seal, fields),
+        signToken(
+          seal,
+          binding === undefined ? fields : { ...fields, renewal: binding },
+        ),
         approverDigest,
+        ...(binding === undefined ? [] : [binding]),
       ],
     );
   });

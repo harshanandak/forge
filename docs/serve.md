@@ -85,7 +85,7 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid. Restore also rotates each restored
+minted device tokens valid until expiry. After a restore, release claims, mint new tokens and reconnect devices before they can renew. Restore also rotates each restored
 project's sync epoch (a salt stored in the project database, read on
 every restart), so a restored timeline never shares an epoch with the
 original it was copied from: a client reconnecting with its
@@ -276,3 +276,9 @@ conformance job (`cloud/conformance/serve.ts`) starts the published
 `forge serve` and drives the command, lease, checkpoint, presence, sync
 socket and restart journeys over HTTP and WebSocket with real device
 tokens.
+
+## Device renewal
+
+Add `--public-key <key>` to `forge serve device mint` to bind a raw base64url Ed25519 public key. Only a device with both the current bearer and the matching signing key can renew. Use HTTPS or the same private host allowed by connect. Existing devices must release claims, get a new keyed mint and reconnect once. Use `forge serve device list --data-dir <dir> --project <project>` to see access dates. Unknown creation dates are null.
+
+POST `/p/<project>/token/renew` with the bearer and JSON fields `newHash`, `time` and `signature`. Sign the UTF-8 JSON array `["forge/serve/token-renew/v1",project,id,oldHash,newHash,time]` without whitespace. Hash each secret suffix with SHA-256 in lowercase hex. Use Unix milliseconds within two minutes of home time and base64url for the signature. The response keeps the id and sets expiry seven days ahead. The previous bearer stops working immediately.

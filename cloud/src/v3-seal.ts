@@ -277,6 +277,7 @@ export interface TokenFields {
   readonly harness: string | null;
   readonly expiresAt: number;
   readonly revokedAt: number | null;
+  readonly renewal?: string;
   readonly approver: string | null;
 }
 
@@ -291,6 +292,7 @@ const tokenParts = ({ scope }: Seal, t: TokenFields) => [
   t.harness,
   t.expiresAt,
   t.revokedAt,
+  ...(t.renewal === undefined ? [] : ["renew/v1", t.renewal]),
   ...(t.approver === null ? [] : [t.approver]),
 ];
 

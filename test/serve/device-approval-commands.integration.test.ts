@@ -745,7 +745,7 @@ function applicant() {
 async function network(
   forge: ReturnType<typeof server>,
   selected: string | undefined,
-  run: (post: typeof send) => Promise<void>,
+  run: (post: PostDevice) => Promise<void>,
 ) {
   const port = await freePort();
   const stop = new AbortController();
@@ -811,7 +811,12 @@ async function network(
 
 const askPath = "/device/request";
 const redeemPath = "/device/redeem";
-type PostDevice = Parameters<Parameters<typeof network>[2]>[0];
+type PostDevice = (
+  path: string,
+  input: unknown,
+  headers?: Record<string, string>,
+  method?: string,
+) => Promise<{ status: number; headers: Record<string, string>; text: string }>;
 async function fileRequest(
   post: PostDevice,
   client: ReturnType<typeof applicant>,
@@ -945,6 +950,14 @@ check(
         expect(JSON.parse(winner.text)).toEqual({ token });
         const read = await exercise(post, token);
         const id = token.split(".")[0]!.slice(4);
+        expect(await forge.device("list", {})).toMatchObject({
+          ok: true,
+          result: {
+            devices: [
+              { id, name: labels.device, created: null, revoked: null },
+            ],
+          },
+        });
         expect((await forge.device("revoke", { id })).ok).toBe(true);
         expect((await read()).status).toBe(401);
         for (const secret of [token, proof.signature, proof.publicKey])

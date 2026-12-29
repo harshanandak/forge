@@ -637,7 +637,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
         if (revoke.db !== record.db) continue;
         if (revoke.project !== undefined && revoke.project !== record.project)
           continue;
-        closeSyncSocket(record.socket, "revoked");
+        closeSyncSocket(
+          record.socket,
+          revoke.replaced ? "replaced" : "revoked",
+        );
       }
     });
   }
@@ -1278,7 +1281,10 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (error instanceof ForgeFailure) {
         const state = route.kind === "project" && route.state;
         const failure =
-          mcp && error.error.code.startsWith("AUTH_")
+          (mcp && error.error.code.startsWith("AUTH_")) ||
+          (route.route === "token/renew" &&
+            (error.error.code.startsWith("AUTH_") ||
+              error.error.code === "UNAVAILABLE"))
             ? fail("AUTH_INVALID", "Token is not valid")
             : error;
         send(request, response, fromFailure(failure, state), discard);
