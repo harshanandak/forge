@@ -71,6 +71,72 @@ export function gitRunner(
   };
 }
 
+export async function syncStatus(
+  root: string,
+  applied: boolean,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const unavailable = ["unavailable"];
+  try {
+    const git = gitRunner(root, 3000, signal);
+    const options = [
+      "--no-lazy-fetch",
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+    ];
+    const filters = await git.run("list filter names", [
+      ...options,
+      "config",
+      "--null",
+      "--name-only",
+      "--get-regexp",
+      "^filter\\..*\\.(clean|process|required)$",
+    ]);
+    if (
+      filters.timedOut ||
+      filters.truncated ||
+      ![0, 1].includes(filters.exitCode ?? -1)
+    )
+      return unavailable;
+    for (const key of filters.stdout.split("\0").filter(Boolean)) {
+      if (!/^filter\.[\w.-]+\.(clean|process|required)$/.test(key))
+        return unavailable;
+      options.push("-c", key + (key.endsWith(".required") ? "=false" : "="));
+    }
+    const result = await git.run("status", [
+      ...options,
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--ahead-behind",
+      "--ignore-submodules=all",
+      "--untracked-files=normal",
+      "--no-renames",
+    ]);
+    if (result.timedOut || result.exitCode !== 0 || result.truncated)
+      return unavailable;
+    const counts = /^# branch\.ab \+(\d+) -(\d+)$/m.exec(result.stdout);
+    const states: string[] = [];
+    if (!counts) states.push("no upstream");
+    else {
+      const ahead = Number(counts[1]) > 0;
+      const behind = Number(counts[2]) > 0;
+      if (ahead && behind) states.push("split");
+      else if (ahead) states.push("ahead");
+      else if (behind) states.push("behind");
+    }
+    if (/^[12u?] /m.test(result.stdout)) states.push("uncommitted");
+    else if (!applied && counts && Number(counts[1]) === 0)
+      states.push("pulled, not applied");
+    if (states.length === 0) states.push("up to date");
+    return states;
+  } catch {
+    signal?.throwIfAborted();
+    return unavailable;
+  }
+}
+
 export function stepFailure(step: string, result: ProcessResult): never {
   const detail = result.timedOut
     ? "timed out"

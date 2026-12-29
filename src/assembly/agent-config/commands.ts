@@ -77,6 +77,7 @@ import {
   assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
   fetchUpstream,
+  syncStatus,
   gitRunner,
   commitSha,
   completedHead,
@@ -226,6 +227,11 @@ async function check(
   });
   return {
     report: {
+      sync: await syncStatus(
+        root,
+        applied?.bundleDigest === bundle.bundleDigest,
+        _signal,
+      ),
       profile: bundle.manifest.profile.name,
       digest: bundle.bundleDigest,
       files: instructions.files.map((file) => ({
