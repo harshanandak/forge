@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { refuse } from "../core/trust/index.ts";
+import type { Warning } from "../generated/types.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { validToolName } from "./tool-server.ts";
 
 export const toolsPrefix = "forge.mesh-tools/1 ";
 export const toolBytes = 262144;
+const logWarning = "The answering device could not record this call.";
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -15,6 +17,7 @@ export async function askTools(
   tool: unknown,
   args: unknown,
   signal: AbortSignal,
+  warn?: (warning: Warning) => void,
 ): Promise<object> {
   if (tool !== undefined && !validToolName(tool))
     refuse(
@@ -59,6 +62,11 @@ export async function askTools(
       "Update Forge on the answering device to use mesh tools.",
     );
   if (value.id !== id) return unknownResult();
+  const note =
+    typeof value.warning === "string" && value.warning ? logWarning : "";
+  const emitWarning = () =>
+    note &&
+    warn?.({ code: "TOOLS_LOG_FAILED", message: `Call ${id}: ${note}` });
   if (typeof value.error === "string") {
     const known =
       /^(INVOCATION_CANCELLED|INVOCATION_TIMEOUT|INPUT_INVALID|OUTPUT_INVALID|LIMIT_EXCEEDED|BLOCK_EXECUTION_FAILED)$/;
@@ -66,7 +74,9 @@ export async function askTools(
       typeof value.code === "string" && known.test(value.code)
         ? value.code
         : "UNAVAILABLE";
-    refuse(code, "Call " + id + ": " + value.error, { observed: { id } });
+    refuse(code, `Call ${id}: ${value.error}${note && " " + note}`, {
+      observed: { id },
+    });
   }
   if (
     !object(value.result) ||
@@ -83,7 +93,9 @@ export async function askTools(
       )
     )
       return unknownResult();
+    emitWarning();
     return { id, tools };
   }
+  emitWarning();
   return { id, answer: value.result };
 }

@@ -77,8 +77,14 @@ export function answerTools(
     let rule = "allowed";
     function finish(result: string, value: object, code?: string) {
       const durationMs = Math.round(clock() - start);
-      if (tool) record(root, { ...base, result, rule, code, durationMs });
-      return encode({ id, ...value });
+      let warning: string | undefined;
+      if (tool)
+        try {
+          record(root, { ...base, result, rule, code, durationMs });
+        } catch {
+          warning = "The answering device could not record this call.";
+        }
+      return encode({ id, ...value, ...(warning && { warning }) });
     }
     const fail = (error: string, code = "UNAVAILABLE") =>
       finish("failed", { error, code }, code);

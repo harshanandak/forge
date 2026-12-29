@@ -621,7 +621,9 @@ const remoteTools: Run = async (args, { paths, signal, warnings }) => {
   const connect = connectTrusted(paths.deviceRoot, warn, limits);
   const { name, tool, arguments: input } = args;
   return untilStopped(signal, (cancel) =>
-    askTools(connect, String(name), tool, input, cancel),
+    askTools(connect, String(name), tool, input, cancel, (w) =>
+      warnings.push(w),
+    ),
   );
 };
 const status: Run = async (args, { paths, signal: parent, warnings }) => {

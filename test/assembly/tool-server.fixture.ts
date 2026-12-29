@@ -76,6 +76,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "count":
         reply(id, { count: ++count, cancellations, pid: process.pid });
         break;
+      case "tool-error":
+        reply(id, {
+          isError: true,
+          content: [{ type: "text", text: "boom" }],
+        });
+        break;
       case "hold":
         held = id;
         break;

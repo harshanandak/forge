@@ -326,8 +326,9 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { agentSession } from "../../src/assembly/identity.ts";
 import { readFileSync, writeFileSync } from "node:fs";
+import * as io from "../../src/adapters/fs/durable-io.ts";
 import { answerTools } from "../../src/assembly/mesh-tools.ts";
-import { toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
+import { askTools, toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
 import {
   writeMeshNodeConfig,
   writeMeshTools,
@@ -385,6 +386,7 @@ function answering(
       result?: Record<string, unknown>;
       error?: string;
       code?: string;
+      warning?: string;
     };
     expect(reply.id).toBe(id);
     return reply;
@@ -718,6 +720,129 @@ test("two callers during one start share a single process", async () => {
     await d.close();
     expect(await waitUntilGone(pids)).toBe(true);
   } finally {
+    await d.close();
+  }
+});
+
+for (const outcome of ["ok", "error", "timeout"] as const)
+  test(
+    "outcome log failure keeps " +
+      outcome +
+      " result with one write attempt and a short warning",
+    async () => {
+      let ticks = 0;
+      let armed = false;
+      const d = answering("fixture", "fixture", () =>
+        armed ? (ticks++ < 3 ? 0 : 55000) : 0,
+      );
+      const write = io.writePrivateTextAtomic;
+      let writes = 0;
+      const spy = spyOn(io, "writePrivateTextAtomic").mockImplementation(
+        (...args) => {
+          if (args[0].endsWith("mesh-tools.jsonl") && ++writes >= 2)
+            throw new Error("ENOSPC: " + d.folder);
+          return write(...args);
+        },
+      );
+      try {
+        d.access(true);
+        await d.ask();
+        if (outcome === "timeout") armed = true;
+        const tool =
+          outcome === "error"
+            ? "tool-error"
+            : outcome === "timeout"
+              ? "start_process"
+              : "count";
+        const reply = await d.ask(tool, {});
+        expect(writes).toBe(2);
+        expect(reply.warning).toMatch(/could not record/i);
+        expect(reply.warning).not.toContain(d.folder);
+        if (outcome === "ok") {
+          expect(reply.error).toBeUndefined();
+          expect(reply.result?.count).toBe(1);
+        } else if (outcome === "error") {
+          expect(reply.error).toBeUndefined();
+          expect(reply.result?.isError).toBe(true);
+        } else {
+          expect(reply.code).toBe("INVOCATION_TIMEOUT");
+          expect(reply.error).toContain("list_sessions");
+        }
+        const warnings: { code: string; message: string }[] = [];
+        const connect = async (
+          _device: string,
+          _signal: AbortSignal,
+          use: (channel: {
+            exchange: (request: Uint8Array) => Promise<Uint8Array>;
+          }) => Promise<Uint8Array>,
+        ) =>
+          use({
+            exchange: (request) => {
+              const { id } = JSON.parse(
+                Buffer.from(request).subarray(toolsPrefix.length).toString(),
+              ) as { id: string };
+              return Promise.resolve(
+                Buffer.from(JSON.stringify({ ...reply, id })),
+              );
+            },
+          });
+        if (outcome === "timeout") {
+          const failure = await askTools(
+            connect as Parameters<typeof askTools>[0],
+            "desk",
+            tool,
+            {},
+            new AbortController().signal,
+          ).catch((cause: unknown) => cause);
+          expect(failure).toMatchObject({
+            error: {
+              code: "INVOCATION_TIMEOUT",
+              message: expect.stringMatching(/could not record/i) as string,
+            },
+          });
+        } else {
+          const answer = await askTools(
+            connect as Parameters<typeof askTools>[0],
+            "desk",
+            tool,
+            {},
+            new AbortController().signal,
+            (warning) => warnings.push(warning),
+          );
+          expect(answer).toMatchObject({ answer: reply.result });
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]?.message).toMatch(/could not record/i);
+          expect(warnings[0]?.message).not.toContain(d.folder);
+        }
+      } finally {
+        spy.mockRestore();
+        await d.close();
+      }
+    },
+  );
+
+test("unwritable log before a call sends nothing and fails", async () => {
+  const d = answering();
+  const write = io.writePrivateTextAtomic;
+  let block = true;
+  let writes = 0;
+  const spy = spyOn(io, "writePrivateTextAtomic").mockImplementation(
+    (...args) => {
+      if (block && args[0].endsWith("mesh-tools.jsonl")) {
+        writes++;
+        throw new Error("ENOSPC");
+      }
+      return write(...args);
+    },
+  );
+  try {
+    d.access(true);
+    await expect(d.ask("count")).rejects.toThrow("ENOSPC");
+    expect(writes).toBe(1);
+    block = false;
+    expect((await d.ask("count")).result?.count).toBe(1);
+  } finally {
+    spy.mockRestore();
     await d.close();
   }
 });
