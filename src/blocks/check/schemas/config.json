@@ -48,6 +48,17 @@
             }
           ]
         },
+        "githubReceipts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workflow"],
+          "properties": {
+            "workflow": {
+              "type": "string",
+              "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$"
+            }
+          }
+        },
         "receiptChecks": {
           "default": [],
           "type": "array",

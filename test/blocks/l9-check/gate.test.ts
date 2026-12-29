@@ -94,6 +94,30 @@ function fixture(
     failRead?: boolean;
   } = {},
 ) {
+  const actions = new Map<string, unknown>([
+    [
+      "jobs/1",
+      {
+        id: 1,
+        name: "CI Gate",
+        head_sha: head,
+        run_id: 42,
+        conclusion: "success",
+      },
+    ],
+    [
+      "runs/42",
+      {
+        id: 42,
+        head_sha: head,
+        path: ".github/workflows/ci.yml",
+        event: "pull_request",
+        conclusion: "success",
+        repository: { full_name: "org/repo" },
+        pull_requests: [{ number: 7 }],
+      },
+    ],
+  ]);
   let policyReads = 0;
   const records = new Map<string, StateRecord>();
   let receiptHead = head;
@@ -181,7 +205,14 @@ function fixture(
         expect(options.env.GH_TOKEN).toBe("test-placeholder");
         if (throwProcess) throw new Error("process failed");
         let stdout: string;
-        if (args[0] === "pr" && args[1] === "view") {
+        if (args[0] === "pr" && args[1] === "merge") stdout = "";
+        else if (args.includes("state,headRefOid,mergeCommit"))
+          stdout = JSON.stringify({
+            state: "MERGED",
+            headRefOid: head,
+            mergeCommit: { oid: base },
+          });
+        else if (args[0] === "pr" && args[1] === "view") {
           headHistory.push(views === 0 ? head : laterHead);
           stdout = JSON.stringify({
             headRefOid: ++views === 1 ? head : laterHead,
@@ -199,7 +230,13 @@ function fixture(
         } else if (args[0] === "pr" && args[1] === "checks")
           stdout = JSON.stringify(checks);
         else if (args[0] === "api") {
-          if (args.some((arg) => arg.includes("statusCheckRollup"))) {
+          if (args[1]?.startsWith("repos/org/repo/actions/")) {
+            const response = actions.get(
+              args[1].slice("repos/org/repo/actions/".length),
+            );
+            if (response === undefined) throw new Error("Actions read failed");
+            stdout = JSON.stringify(response);
+          } else if (args.some((arg) => arg.includes("statusCheckRollup"))) {
             expect(args).toContain(`head=${head}`);
             stdout = JSON.stringify(
               ciPages ?? [ciPage(pinnedChecks ?? checks)],
@@ -266,6 +303,7 @@ function fixture(
   };
   const check = createCheck(services);
   return {
+    actions,
     records,
     calls,
     headHistory,
@@ -1198,3 +1236,189 @@ test("gate passes GITHUB_TOKEN and GITHUB_ENTERPRISE_TOKEN and gh config folders
     }
   }
 }, 5000);
+
+const hostedConfig: CheckConfig = {
+  ...config,
+  gate: {
+    requiredChecks: ["CI Gate"],
+    receiptChecks: ["structure"],
+    githubReceipts: { workflow: ".github/workflows/ci.yml" },
+  },
+};
+const hostedResult = {
+  receipt: `github-actions:check-run:1:${head}:success`,
+  receiptKind: "github-actions",
+  runUrl: "https://github.com/org/repo/actions/runs/42",
+};
+
+test("Actions evidence is opt-in and a covering local receipt takes priority", async () => {
+  const f = fixture();
+  await refuses(f, "RECEIPT_MISSING");
+  const pass = await f.receipt();
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    receipt: pass.id,
+    receiptKind: "local",
+  });
+  expect(f.calls.some((args) => args[1]?.includes("/actions/"))).toBe(false);
+  expect(await f.gate()).not.toHaveProperty("receiptKind");
+}, 1000);
+
+test("the accepted job wins even with a newer skipped title edit run", async () => {
+  const f = fixture();
+  f.alter({
+    checks: [
+      { name: "CI Gate", state: "SUCCESS" },
+      { name: "Edited PR title", state: "SKIPPED" },
+    ],
+  });
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    ...hostedResult,
+  });
+  expect(
+    f.calls
+      .filter((args) => args[1]?.includes("/actions/"))
+      .map((args) => args[1]),
+  ).toEqual([
+    "repos/org/repo/actions/jobs/1",
+    "repos/org/repo/actions/runs/42",
+  ]);
+}, 1000);
+
+test("a successful commit status cannot serve as an Actions job", async () => {
+  const f = fixture();
+  const page = ciPage([{ name: "CI Gate", state: "SUCCESS" }]);
+  Object.assign(
+    (
+      page.data.repository.object.statusCheckRollup.contexts.nodes as object[]
+    )[0]!,
+    { __typename: "StatusContext", context: "CI Gate", state: "SUCCESS" },
+  );
+  f.alter({ ciPages: [page] });
+  await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+}, 1000);
+
+for (const [path, patch] of [
+  ["jobs/1", { id: 2 }],
+  ["jobs/1", { name: "other" }],
+  ["jobs/1", { head_sha: base }],
+  ["jobs/1", { conclusion: "skipped" }],
+  ["runs/42", { id: 43 }],
+  ["runs/42", { head_sha: base }],
+  ["runs/42", { path: ".github/workflows/other.yml" }],
+  ["runs/42", { event: "push" }],
+  ["runs/42", { repository: { full_name: "org/other" } }],
+  ["runs/42", { pull_requests: [{ number: 8 }] }],
+  ["runs/42", { pull_requests: [{ number: 7 }, { number: 8 }] }],
+  ["runs/42", { conclusion: "failure" }],
+] as const) {
+  test(`Actions refuses ${path} with ${JSON.stringify(patch)}`, async () => {
+    const f = fixture();
+    Object.assign(f.actions.get(path) as object, patch);
+    await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+  }, 1000);
+}
+for (const path of ["jobs/1", "runs/42"]) {
+  for (const response of [undefined, null]) {
+    test(`Actions refuses ${path} response ${response}`, async () => {
+      const f = fixture();
+      f.actions.set(path, response);
+      await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+    }, 1000);
+  }
+}
+for (const path of [
+  ".github/workflows/ci.yml",
+  ".forge/config.yaml",
+  "tools/ci/select.ts",
+]) {
+  for (const file of [
+    { filename: path, status: "modified" },
+    { filename: "other.ts", previous_filename: path, status: "renamed" },
+  ]) {
+    test(`Actions cannot cover ${file.status} ${path}`, async () => {
+      const f = fixture();
+      f.alter({ filePages: [[file]] });
+      await refuses(f, "RECEIPT_MISSING", hostedConfig);
+      expect(f.calls.some((args) => args[1]?.includes("/actions/"))).toBe(
+        false,
+      );
+    }, 1000);
+  }
+}
+test("all required checks need Actions evidence", async () => {
+  const f = fixture();
+  f.alter({
+    checks: [
+      { name: "CI Gate", state: "SUCCESS" },
+      { name: "other", state: "SUCCESS" },
+    ],
+  });
+  await refuses(f, "GITHUB_EVIDENCE_INVALID", {
+    ...config,
+    gate: { ...hostedConfig.gate, requiredChecks: ["CI Gate", "other"] },
+  });
+}, 1000);
+
+test("a local failure blocks Actions evidence", async () => {
+  const f = fixture();
+  await f.receipt({ exit: 1 });
+  await refuses(f, "RECEIPT_NOT_PASS", hostedConfig);
+}, 1000);
+
+test("dirty and incomplete local runs allow Actions evidence", async () => {
+  const f = fixture();
+  trackedChanges(f.services, [["changed.ts"]]);
+  await f.receipt();
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    ...hostedResult,
+  });
+  const g = fixture();
+  let count = 0;
+  Object.assign(g.services, {
+    snapshot: () =>
+      Promise.resolve({
+        head,
+        filesDigest: "sha256:" + (++count === 1 ? "a" : "b").repeat(64),
+      }),
+  });
+  expect((await g.receipt()).status).toBe("INCOMPLETE");
+  expect(await g.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    ...hostedResult,
+  });
+}, 1000);
+
+test("pr.merge carries the Actions receipt and link through readback", async () => {
+  const f = fixture();
+  const handlers = entry as unknown as {
+    "pr.merge"(
+      args: HandlerArgs<{ pr: number }, CheckConfig, CatalogServices>,
+    ): Promise<unknown>;
+  };
+  const result = await handlers["pr.merge"]({
+    input: { pr: 7 },
+    config: hostedConfig,
+    deadline: Date.now() + 120000,
+    signal: new AbortController().signal,
+    services: {
+      process: f.services.process,
+      state: f.services.state,
+      output: f.services.output,
+      crypto: checkCrypto,
+      files: {
+        root: f.services.root,
+        read: () => undefined,
+        snapshot: f.services.snapshot,
+      },
+      environment: { select: () => f.services.environment },
+    },
+  });
+  expect(result).toMatchObject({
+    outcome: "MERGED",
+    ...hostedResult,
+    gate: { verdict: "PASS", ...hostedResult },
+  });
+}, 1000);

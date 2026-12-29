@@ -122,6 +122,17 @@ The gate selects the configured environment plus `GH_TOKEN`, `GITHUB_TOKEN`,
 `GH_HOST`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR` and
 `XDG_CONFIG_HOME` for `gh`; values are never included in the result.
 
+### GitHub merge receipts
+
+Set `gate.githubReceipts: { "workflow": ".github/workflows/ci.yml" }` only when every required job guarantees the configured receipt checks.
+Turn this on only after every installed Forge that reads this config supports it, because older versions refuse unknown settings.
+Without a covering local PASS, Forge verifies each accepted Actions job and its successful pull request run against the workflow, repository, head and sole PR number.
+Commit statuses cannot substitute. Changes under `.github/`, `tools/ci/` or `.forge/`, including rename sources, need a local PASS.
+A local FAIL still blocks, while incomplete or dirty evidence alone does not. Results include `receiptKind` and, for Actions, `runUrl`.
+Both local and hosted checks trust the PR’s scripts, dependencies and TypeScript configuration, so reviewers must catch changes that bypass checks.
+
+### Check results
+
 `forge check run` derives its envelope from the accepted receipt: PASS is `ok:true`
 and exit 0; FAIL is `ok:false` and exit 1; INCOMPLETE and NOT_EXECUTED are `ok:false`
 and exit 2. These use the shared surface exit policy (`src/surface/result.ts`), never

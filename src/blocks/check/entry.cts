@@ -948,6 +948,8 @@ async function gate(
   const doors: string[] = [];
   const requiredReviews = config.gate?.requiredReviews ?? [];
   const reviews: NonNullable<GateResult["reviews"]>[number][] = [];
+  const github = hostedHead ? undefined : config.gate?.githubReceipts;
+  let runUrl: string | undefined;
   let head = "",
     receipt: string | undefined,
     unresolvedThreads = 0;
@@ -1141,7 +1143,14 @@ async function gate(
     const passing = current.filter((value) => value.status === "PASS");
     const receiptChecks = config.gate?.receiptChecks ?? [];
     const rejected = newestRejectingReceipt(
-      current,
+      github
+        ? current.filter(
+            (item) =>
+              item.status === "FAIL" ||
+              (item.status !== "INCOMPLETE" &&
+                !item.reason.startsWith("TRACKED_INPUTS_DIRTY:")),
+          )
+        : current,
       receiptChecks.length ? receiptChecks : null,
     );
     if (rejected)
@@ -1163,7 +1172,7 @@ async function gate(
     );
     eligible.sort(compareReceipts);
     receipt = rejected ? undefined : eligible[0]?.id;
-    if (!hostedHead && !receipt && !rejected) {
+    const missingReceipt = () => {
       const code = !candidates.length
         ? "RECEIPT_MISSING"
         : !verified.length
@@ -1177,7 +1186,8 @@ async function gate(
         code,
         "No verified PASS receipt for this head covers all configured receipt checks",
       );
-    }
+    };
+    if (!hostedHead && !github && !receipt && !rejected) missingReceipt();
     const required = hostedHead
       ? ["CI Gate"]
       : (config.gate?.requiredChecks ?? "github-required");
@@ -1448,6 +1458,7 @@ async function gate(
       );
     };
     let nonStrictStatus: string | undefined;
+    let protectedPath = false;
     const filenames = new Set<string>();
     for (const [index, page] of filePages.entries()) {
       if (
@@ -1515,6 +1526,8 @@ async function gate(
             path.split("/").includes("..")
           )
             invalid();
+          if (/^(?:\.github|tools\/ci|\.forge)\//.test(path))
+            protectedPath = true;
           if (
             (config.gate?.doorPaths ?? []).some((glob) =>
               doorMatches(path, glob),
@@ -1526,6 +1539,61 @@ async function gate(
       }
     }
     if (filenames.size !== pr.changedFiles) invalid();
+    if (github && !receipt && !rejected) {
+      if (protectedPath) missingReceipt();
+      else if (!reasons.length) {
+        const fullName = `${repository[2]}/${repository[3]}`;
+        const actions = async (path: string): Promise<unknown> =>
+          JSON.parse(
+            await gh([
+              "api",
+              `repos/${fullName}/actions/${path}`,
+              "--hostname",
+              repository[1]!,
+            ]),
+          );
+        const jobs = await Promise.all(
+          [...newest.values()].map(async ({ id }, index) => {
+            if (!id) invalid();
+            const job = await actions(`jobs/${id}`);
+            if (
+              !isRecord(job) ||
+              job.id !== id ||
+              job.name !== checks[index]?.name ||
+              job.head_sha !== head ||
+              job.conclusion !== "success" ||
+              !integer(job.run_id) ||
+              job.run_id < 1
+            )
+              invalid();
+            const run = await actions(`runs/${job.run_id}`);
+            if (
+              !isRecord(run) ||
+              run.id !== job.run_id ||
+              run.head_sha !== head ||
+              run.path !== github.workflow ||
+              run.event !== "pull_request" ||
+              run.conclusion !== "success" ||
+              !isRecord(run.repository) ||
+              run.repository.full_name !== fullName ||
+              !Array.isArray(run.pull_requests) ||
+              run.pull_requests.length !== 1 ||
+              !isRecord(run.pull_requests[0]) ||
+              run.pull_requests[0].number !== input.pr
+            )
+              invalid();
+            return {
+              id,
+              url: `https://${repository[1]}/${fullName}/actions/runs/${run.id}`,
+            };
+          }),
+        );
+        const job = jobs.sort((a, b) => b.id - a.id)[0];
+        if (!job) invalid();
+        receipt = `github-actions:check-run:${job.id}:${head}:success`;
+        runUrl = job.url;
+      }
+    }
     if (doors.length)
       refuse(
         "DOOR_PATH_TOUCHED",
@@ -1650,6 +1718,14 @@ async function gate(
     verdict: reasons.length ? "REFUSED" : "PASS",
     head,
     ...(receipt ? { receipt } : {}),
+    ...(github && receipt
+      ? {
+          receiptKind: runUrl
+            ? ("github-actions" as const)
+            : ("local" as const),
+        }
+      : {}),
+    ...(runUrl ? { runUrl } : {}),
     ...(requiredReviews.length ? { reviews } : {}),
     checks,
     unresolvedThreads,
@@ -1720,6 +1796,8 @@ async function prMerge(args: Call<GateInput>): Promise<MergeResult> {
     head: evidence.head,
     gate: evidence,
     ...(evidence.receipt ? { receipt: evidence.receipt } : {}),
+    ...(evidence.receiptKind ? { receiptKind: evidence.receiptKind } : {}),
+    ...(evidence.runUrl ? { runUrl: evidence.runUrl } : {}),
   };
   const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if (
