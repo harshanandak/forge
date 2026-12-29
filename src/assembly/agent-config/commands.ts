@@ -78,12 +78,12 @@ import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
   refuseFilteredPaths,
-  type GitRunner,
   assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
   fetchUpstream,
   syncStatus,
   gitRunner,
+  readGit,
   commitSha,
   completedHead,
   headUnavailable,
@@ -1110,19 +1110,8 @@ function visible(value: unknown) {
 }
 
 async function previewTree(root: string, device: string, signal?: AbortSignal) {
-  const runner = gitRunner(root, 55000, signal);
-  const options = [
-    "--no-optional-locks",
-    "--no-lazy-fetch",
-    "--no-replace-objects",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-  ];
-  const git: GitRunner = {
-    run: (step, args, input) => runner.run(step, [...options, ...args], input),
-  };
+  const options = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"];
+  const git = await readGit(root, 55000, options, signal);
   const read = async (...args: string[]) => {
     const result = await git.run(args[0]!, args);
     mustSucceed(args[0]!, result);
@@ -1159,7 +1148,7 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
         const [mode, , id, size] = row.slice(0, tab).split(/ +/);
         if (!/^100(644|755)$/.test(mode!))
           conflict(`Remove link or submodule ${visible(path)}.`);
-        return [path, { id: id!, size: Number(size) }];
+        return [path, { mode, id: id!, size: Number(size) }];
       }),
     );
   };
@@ -1224,7 +1213,9 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       target,
       incoming: loadAndRender(temp),
       prefix,
-      paths: paths.filter((p) => local.get(p)?.id !== incoming.get(p)?.id),
+      paths,
+      local,
+      remote: incoming,
     };
   } finally {
     removePrivateTreeNow(temp);
@@ -1339,9 +1330,15 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     covered.add(prefix + file.path);
   if (bundle.manifest.profile.blocks)
     covered.add(prefix + bundle.manifest.profile.blocks);
-  for (const path of paths)
+  for (const path of paths) {
+    const from = tree.local.get(path),
+      to = tree.remote.get(path);
+    if (from?.id === to?.id && from?.mode === to?.mode) continue;
+    if (from && to && from.mode !== to.mode)
+      preview.push(`mode ${visible(path)} ${from.mode} -> ${to.mode}`);
     if (!covered.has(path))
       preview.push("not covered by trust: " + visible(path));
+  }
   for (const write of plan.writes)
     if (write.changed) preview.push("target " + visible(write.path));
   if (Buffer.byteLength(JSON.stringify(preview)) > 48000)

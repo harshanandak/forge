@@ -1,5 +1,7 @@
+import * as os from "node:os";
+import { olderGit } from "./older-git.ts";
 import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -33,16 +35,6 @@ import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.jso
 setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
-const { foreground } = (await import(
-  new URL(
-    "../../../dist/src/assembly/agent-config/commands.js",
-    import.meta.url,
-  ).href
-)) as typeof import("../../../src/assembly/agent-config/commands.ts");
-const { ForgeFailure } = (await import(
-  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
-)) as typeof import("../../../src/contract/failure.ts");
-
 const schemas: Readonly<Record<string, SchemaObject>> = {
   "setup.init": initInput,
   "setup.trust": trustInput,
@@ -98,7 +90,7 @@ function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
   return signal;
 }
 
-function world(subdirectory = "") {
+function world(subdirectory = "", source = false) {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
   );
@@ -148,6 +140,25 @@ function world(subdirectory = "") {
       signal?: AbortSignal,
       configRoot = root,
     ): Promise<ResultEnvelope> => {
+      const { foreground } = (
+        source
+          ? await import("../../../src/assembly/agent-config/commands.ts")
+          : await import(
+              new URL(
+                "../../../dist/src/assembly/agent-config/commands.js",
+                import.meta.url,
+              ).href
+            )
+      ) as typeof import("../../../src/assembly/agent-config/commands.ts");
+      const { ForgeFailure } = (
+        source
+          ? await import("../../../src/contract/failure.ts")
+          : await import(
+              new URL("../../../dist/src/contract/failure.js", import.meta.url)
+                .href
+            )
+      ) as typeof import("../../../src/contract/failure.ts");
+
       const request: InvocationRequest = {
         schemaVersion: "forge.invocation/1",
         requestId: `req-${op}`,
@@ -1359,8 +1370,8 @@ test.skipIf(process.platform !== "win32")(
   60_000,
 );
 
-function previewWorld(folder = "") {
-  const w = world(folder);
+function previewWorld(folder = "", source = false) {
+  const w = world(folder, source);
   const a = w.laptop("sender"),
     b = w.laptop("receiver");
   const runGit = (...args: string[]) => git(a.root, w.gitHome, args);
@@ -1399,6 +1410,42 @@ function previewWorld(folder = "") {
   };
   return { ...w, a, b, publish, preview, runGit };
 }
+
+test("older Git previews a full clone and refuses a partial clone before reading HEAD", async () => {
+  using w = previewWorld("", true);
+  using _home = spyOn(os, "homedir").mockReturnValue(w.b.home);
+  expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+  using old = olderGit();
+  const preview = () => w.b.run("setup.pull", { preview: true });
+  expect(await preview()).toMatchObject({ ok: true });
+  git(w.b.root, w.gitHome, [
+    "config",
+    "remote.origin.partialclonefilter",
+    "blob:none",
+  ]);
+  old.calls.length = 0;
+  expect(JSON.stringify(await preview())).toContain("Git 2.45");
+  expect(old.calls.some((args) => args.includes("rev-parse"))).toBe(false);
+}, 60000);
+
+test("setup preview lists mode-only changes inside and outside trust", async () => {
+  using w = previewWorld("", true);
+  using _home = spyOn(os, "homedir").mockReturnValue(w.b.home);
+  expect((await w.b.run("setup.init", {}, approve)).ok).toBe(true);
+  w.a.writeConfig("notes.md", "notes");
+  w.publish();
+  git(w.b.root, w.gitHome, ["pull", "--ff-only"]);
+  w.runGit("update-index", "--chmod=+x", "agent-config.yaml", "notes.md");
+  w.runGit("commit", "-m", "permissions");
+  w.runGit("push");
+  const result = await w.b.run("setup.pull", { preview: true });
+  expect(result).toMatchObject({ ok: true });
+  if (!result.ok) return;
+  const { preview } = result.result as { preview: string[] };
+  expect(preview).toContain('mode "agent-config.yaml" 100644 -> 100755');
+  expect(preview).toContain('mode "notes.md" 100644 -> 100755');
+  expect(preview).toContain('not covered by trust: "notes.md"');
+}, 60000);
 
 for (const field of ["args", "url", "env", "headers", "provider"]) {
   test(`setup preview shows only ${field} changed in full without writing`, async () => {
