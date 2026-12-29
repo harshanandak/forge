@@ -88,7 +88,7 @@ async function setup(lookup = options.lookup) {
     },
   };
   const parsed = readJoinLine(invite.line);
-  async function wire() {
+  async function wire(body = j.own) {
     const raw = await dial();
     const ready = Promise.withResolvers<{
       link: ReturnType<typeof openLink>;
@@ -110,9 +110,9 @@ async function setup(lookup = options.lookup) {
     await base.prove(randomBytes(32), signal);
     const { link, n } = await ready.promise;
     const b = base.binding;
-    const t = joinTranscript(b, i.own, n, j.own);
+    const t = joinTranscript(b, i.own, n, body);
     const claim = {
-      body: j.own,
+      body,
       signature: sign(
         null,
         Buffer.concat([Buffer.from("forge-join-claim/1\0"), t]),
@@ -182,6 +182,40 @@ async function check(
   }
 }
 const invalid = { status: "refused", reason: "invalid" };
+await check("claim takes inviter name", async ({ wire, invite }) => {
+  const a = await wire({ ...j.own, nodeId: i.own.nodeId });
+  assert.deepEqual(await a.send(encode(a.claim)), {
+    status: "refused",
+    reason: "trusted",
+  });
+  await assert.rejects(invite.result, { message: "trusted" });
+});
+for (const nodeId of [i.own.nodeId, "alias"]) {
+  await check("own invite " + nodeId, async ({ client, codes, invite }) => {
+    const own = { ...i.own, nodeId };
+    const lookup = mock.fn(() => own);
+    await assert.rejects(join({ ...client, ...i, own, lookup }), {
+      message: "trusted",
+    });
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(codes.length, 0);
+    assert.equal(invite.confirm("00000000"), "none waiting");
+  });
+}
+let broken = false;
+await check(
+  "broken peer at confirmation",
+  async ({ client, invite }) => {
+    const shown = Promise.withResolvers<string>();
+    const attempt = join({ ...client, showCode: shown.resolve });
+    const value = await shown.promise;
+    broken = true;
+    assert.equal(invite.confirm(value), "over");
+    await assert.rejects(attempt, { message: "invalid" });
+    await assert.rejects(invite.result, { message: "invalid" });
+  },
+  () => (broken ? { ...j.own, publicKeyPem: "broken" } : undefined),
+);
 await check("good join", async ({ invite, client, codes }) => {
   assert.deepEqual((await join(client)).peer, i.own);
   assert.deepEqual((await invite.result).peer, j.own);

@@ -58,6 +58,11 @@ type JoinResult = {
   repair: boolean;
 };
 function existing(d: JoinDevice, peer: JoinPeer) {
+  if (
+    d.own.nodeId === peer.nodeId ||
+    canonicalJoinPeer(d.own).publicKeyPem === peer.publicKeyPem
+  )
+    return "conflict";
   const known = d.lookup(peer);
   if (!known) return undefined;
   return known.nodeId === peer.nodeId &&
@@ -143,7 +148,13 @@ export function openInvite(d: InviteOptions): LiveInvite {
       finish(refused("wrong-code"));
       return "wrong code";
     }
-    const known = existing(d, first.peer);
+    let known: ReturnType<typeof existing>;
+    try {
+      known = existing(d, first.peer);
+    } catch {
+      finish(refused("invalid"));
+      return "over";
+    }
     if (known === "conflict") {
       finish(refused("trusted"));
       return "over";
