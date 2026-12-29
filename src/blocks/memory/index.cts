@@ -2945,6 +2945,8 @@ module.exports = {
             : { similarTo: hint.similarTo }),
         };
       }
+      if (input.text !== undefined && old.proposal !== undefined)
+        checkEdit(old.proposal);
       const stamps = shown(source.state, existing, old);
       const value = fields(
         input.text === undefined
@@ -2957,7 +2959,9 @@ module.exports = {
               }))
               .slice(-MAX_VERSIONS),
         {
-          ...(removed === undefined ? old : withoutProposal(old)),
+          ...(removed === undefined && input.text === undefined
+            ? old
+            : withoutProposal(old)),
           ...dates(source.state, existing, old),
           changedAt: contentTime(source.state, existing, old),
           ...(input.text === undefined
