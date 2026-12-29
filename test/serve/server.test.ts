@@ -820,6 +820,8 @@ for (const scenario of [
   "revoked",
   "missing handle",
   "failed open",
+  "busy",
+  "wrong while busy",
 ] as const) {
   test(`read-only SQLITE_CANTOPEN during project authorization: ${scenario}`, async () => {
     const registryDb = makeDatabase();
@@ -842,6 +844,7 @@ for (const scenario of [
     const [id, secret] = second.token.split(".") as [string, string];
     const wrong =
       id + "." + (secret.startsWith("A") ? "B" : "A") + secret.slice(1);
+    const busy = scenario === "busy" || scenario === "wrong while busy";
     const inspecting = deferred();
     const competing = deferred();
     const opening = deferred();
@@ -853,6 +856,12 @@ for (const scenario of [
       async () => {
         opening.resolve();
         await release.promise;
+        if (busy)
+          throw new ForgeFailure({
+            code: "UNAVAILABLE",
+            message: "Project busy",
+            retry: "safe",
+          });
         if (scenario === "failed open") throw new Error("open failed");
         return db;
       },
@@ -867,6 +876,10 @@ for (const scenario of [
           }
           competing.resolve();
           await opening.promise;
+          if (busy && inspections > 2) {
+            if (scenario === "busy") release.resolve();
+            return db;
+          }
         }
         throw Object.assign(new Error("cannot open"), {
           code: "SQLITE_CANTOPEN",
@@ -878,7 +891,7 @@ for (const scenario of [
     projects.opened = (project) => {
       lookups += 1;
       const pending = opened(project);
-      if (pending !== undefined) release.resolve();
+      if (pending !== undefined && !busy) release.resolve();
       return pending;
     };
     const calls: ServeCall[] = [];
@@ -897,13 +910,25 @@ for (const scenario of [
         scenario === "missing handle" ? undefined : command(first.token);
       if (initial) await inspecting.promise;
       const response = await command(
-        scenario === "wrong" || scenario === "missing handle"
+        scenario === "wrong while busy" ||
+          scenario === "wrong" ||
+          scenario === "missing handle"
           ? wrong
           : second.token,
       );
       release.resolve();
       const original = await initial;
-      if (scenario === "valid") {
+      if (scenario === "busy") {
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: "UNAVAILABLE",
+            retry: "safe",
+            message: "Project busy",
+          },
+        });
+        expect(calls).toHaveLength(0);
+      } else if (scenario === "valid") {
         expect([original?.status, response.status]).toEqual([200, 200]);
         expect(JSON.stringify(log.mock.calls)).not.toContain(
           "serve.project_storage_failed",
@@ -916,6 +941,10 @@ for (const scenario of [
             code: scenario === "revoked" ? "AUTH_REVOKED" : "AUTH_INVALID",
           },
         });
+        if (scenario === "wrong while busy") {
+          expect(original?.status).toBe(503);
+          expect(calls).toHaveLength(0);
+        }
         if (scenario === "wrong" || scenario === "revoked") {
           expect(original?.status).toBe(200);
           expect(calls.map((call) => call.auth)).toMatchObject([

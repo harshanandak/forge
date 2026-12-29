@@ -717,33 +717,44 @@ export function createServeServer(options: ServeOptions): ServeServer {
       if (!admin && route.kind === "project") {
         let formatFault: Error | undefined;
         const { project } = route;
+        let pending = options.projects.opened(project);
+        const inspect = () =>
+          options.projects.inspect(project, async (db, seal) => {
+            const identity = await checkToken(route, db, seal, presented);
+            try {
+              tokens.checkFormat?.(db);
+            } catch (error) {
+              formatFault = error as Error;
+            }
+            return identity;
+          });
         const accepted = await hideStorageFault(async () => {
-          const opened = options.projects.opened(project);
-          if (opened !== undefined) return opened;
-          try {
-            return await options.projects.inspect(project, async (db, seal) => {
-              const identity = await checkToken(route, db, seal, presented);
-              try {
-                tokens.checkFormat?.(db);
-              } catch (error) {
-                formatFault = error as Error;
-              }
-              return identity;
-            });
-          } catch (error) {
+          if (pending && knownHandles.has(project)) return pending;
+          const retry = async (error: unknown) => {
             if (
               error instanceof ForgeFailure &&
               error.error.code.startsWith("AUTH_")
             )
               throw error;
-            const pending = options.projects.opened(project);
-            if (pending === undefined) throw error;
-            return pending;
-          }
+            pending ??= options.projects.opened(project);
+            try {
+              return (await inspect()) ?? pending;
+            } catch (retryError) {
+              if (
+                !pending ||
+                (retryError instanceof ForgeFailure &&
+                  retryError.error.code.startsWith("AUTH_"))
+              )
+                throw retryError;
+              return pending;
+            }
+          };
+          return (await inspect().catch(retry)) ?? pending;
         });
         if (accepted === undefined)
           throw fail("AUTH_INVALID", "Token is not valid");
         if (formatFault !== undefined) throw formatFault;
+        if (pending) await pending;
       }
       const handle = await options.projects.open(route.project);
       knownHandles.set(route.project, handle);
