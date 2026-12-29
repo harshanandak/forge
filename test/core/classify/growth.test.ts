@@ -55,6 +55,7 @@ const examples: [string, string][] = [
     (prefix): [string, string] => ["stripe-key", prefix + body],
   ),
   ["forge/token-prefix", "fct_" + "a".repeat(16) + "." + "Z".repeat(43)],
+  ["forge/token-prefix", "sk-proj-" + body.slice(0, 20)],
   ...["ghp_", "github_pat_", "sk-proj-", "xoxb-", "rk_live_", "AIza"].map(
     (prefix): [string, string] => [
       "forge/token-prefix",
@@ -186,6 +187,9 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
 
 test("ordinary names and noncanonical embedded prefixes stay public", () => {
   for (const input of [
+    "task-proj-migration",
+    "disk-proj-settings",
+    "task-proj-board-view",
     "task-cancellation-controller",
     "disk-space-allocation-limit",
     "risk-assessment-configuration",

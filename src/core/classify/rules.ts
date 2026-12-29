@@ -143,7 +143,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
     embeddedSource:
       "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
       EMBEDDED_START +
-      "(?:AIza[0-9A-Za-z_-]{35}|(?:gh[psour]_|github_pat_|sk-proj-|xox[abcprs]-|rk_live_)[A-Za-z0-9_~+=-]{8,})",
+      "(?:AIza[0-9A-Za-z_-]{35}|sk-proj-[A-Za-z0-9_~+=-]{20,}|(?:gh[psour]_|github_pat_|xox[abcprs]-|rk_live_)[A-Za-z0-9_~+=-]{8,})",
   },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
