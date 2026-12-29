@@ -924,7 +924,7 @@ const callerModule = (await import(
     .href
 )) as typeof import("../../src/adapters/store-sqlite/caller.ts");
 
-function controlledEngine(limit = 12, beforeRead?: () => void) {
+function controlledEngine(limit = 12, beforeRead?: (name: string) => void) {
   const { root, device, configured } = fixture();
   const gates = new Map<string, Promise<void>>();
   const entered = new Map<
@@ -945,10 +945,18 @@ function controlledEngine(limit = 12, beforeRead?: () => void) {
       const name = options.providers!.env!.FORGE_SESSION!;
       return {
         ...assembly,
+        reportCapture: {
+          ...assembly.reportCapture,
+          async drain() {
+            entered.get("drain-" + name)?.resolve();
+            await gates.get("drain-" + name);
+            await assembly.reportCapture.drain();
+          },
+        },
         catalog: {
           ...assembly.catalog,
           async invoke(...args) {
-            beforeRead?.();
+            beforeRead?.(name);
             starts.push(name);
             entered.get(name)?.resolve();
             await gates.get(name);
@@ -1157,3 +1165,27 @@ test("integration: a failed workspace open leaves the next caller free to retry"
   expect(await next).toMatchObject({ kind: "done", exitCode: 0 });
   expect(attempts).toBe(2);
 }, 30000);
+
+for (const outcome of ["busy", "failure"]) {
+  test(`integration: ${outcome} waits for its own reports while another project replies`, async () => {
+    const f = controlledEngine(2, (name) => {
+      if (name !== "a") return;
+      if (outcome === "failure") throw new Error("failed read");
+      callerModule.recordContention({ code: "SQLITE_LOCKED" });
+    });
+    const drain = f.block("drain-a");
+    let replied = false;
+    const first = f.run("a").finally(() => {
+      replied = true;
+    });
+    await drain.started;
+    expect(await f.run("b")).toMatchObject({ kind: "done", exitCode: 0 });
+    expect(replied).toBe(false);
+    drain.release();
+    expect(await first).toMatchObject(
+      outcome === "busy"
+        ? { kind: "decline", reason: "busy" }
+        : { kind: "done", exitCode: 1 },
+    );
+  }, 30000);
+}
