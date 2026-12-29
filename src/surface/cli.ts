@@ -1,3 +1,4 @@
+import { catalogDeclarations } from "./catalog-dts.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
@@ -199,6 +200,14 @@ export async function runCli(
   } = flags;
   const dryRun = flags.dryRun || options.dryRun;
   const tokens = [...flags.tokens];
+  const separator = tokens.indexOf("--");
+  const format = tokens.indexOf("--dts");
+  if (
+    tokens[0] === "catalog" &&
+    format > 0 &&
+    (separator < 0 || format < separator)
+  )
+    return catalogDeclarations(catalog, options, argv.length === 2 && !dryRun);
   try {
     if (flags.problem !== undefined) throw new Error(flags.problem);
     const first = tokens.shift();
