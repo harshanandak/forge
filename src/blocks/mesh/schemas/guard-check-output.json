@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "rule"],
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": ["allowed", "refused", "needs approval"]
+    },
+    "rule": {
+      "type": ["string", "null"]
+    }
+  }
+}
