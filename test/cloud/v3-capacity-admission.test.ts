@@ -1027,7 +1027,7 @@ function fillMix(f: Fixture, image: Image, mix: CapacityMix) {
         const binding = dimensions.filter((dim) => afterRoom[dim] < 0);
         expect(binding.length).toBeGreaterThan(0);
         if (mix === "lifecycle" && binding.includes("leases"))
-          expect(complete).toBe(16);
+          expect(complete).toBe(cap.leases);
         expect(head - start).toBe(
           complete * steps.length + steps.indexOf(step),
         );
@@ -1827,12 +1827,12 @@ test(
 );
 
 test(
-  "B5 sixteen expired leases do not block a seventeenth distinct subject",
+  "B5 expired leases at the live limit do not block another distinct subject",
   async () => {
     const f = capacityFixture(typedEnv);
     using _db = f.db;
     const image = await provision(f);
-    for (let index = 1; index <= 16; index++)
+    for (let index = 1; index <= cap.leases; index++)
       useLease(f, image, "claim", "work-" + index, "claim-" + index, holder, 1);
     const afterExpiry = now + 2;
     setSystemTime(afterExpiry);
@@ -1840,14 +1840,14 @@ test(
       f,
       image,
       "claim",
-      "work-17",
-      "claim-work-17",
+      "work-" + (cap.leases + 1),
+      "claim-work-" + (cap.leases + 1),
       holder,
       hour,
     );
     expect(claimed.generation).toBe(1);
     const recovered = cold(f);
-    expect(recovered.entries.lease.size).toBe(17);
+    expect(recovered.entries.lease.size).toBe(cap.leases + 1);
     expect(
       guarded(projection(f, recovered).items.values(), afterExpiry),
     ).toHaveLength(1);
