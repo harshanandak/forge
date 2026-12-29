@@ -430,10 +430,12 @@ const cooldown = {
 function captureStreams(
   streams: unknown,
   files: Record<string, string> = { "cooldown.json": "{}" },
+  id = "example.org/sample",
 ) {
   return captureFiles(
     capturedFiles(
       capturedManifest({
+        id,
         distribution: { schemaVersion: "forge.distribution/2", streams },
       }),
       files,
@@ -448,7 +450,7 @@ for (const [kind, scope, offline] of [
 ])
   test(`capture accepts ${scope} ${kind} with ${offline}`, () => {
     const streams = {
-      "router/cooldown": { ...cooldown, scope, kind, offline },
+      cooldown: { ...cooldown, scope, kind, offline },
     };
     assert.deepEqual(
       captureStreams(streams).manifest.distribution?.streams,
@@ -471,7 +473,7 @@ for (const [change, error] of [
 ] as const)
   test(`capture refuses stream fields ${JSON.stringify(change)}`, () => {
     assert.throws(
-      () => captureStreams({ "router/cooldown": { ...cooldown, ...change } }),
+      () => captureStreams({ cooldown: { ...cooldown, ...change } }),
       error,
     );
   }, 5000);
@@ -481,18 +483,28 @@ for (const field of Object.keys(cooldown))
     assert.throws(
       () =>
         captureStreams({
-          "router/cooldown": { ...cooldown, [field]: undefined },
+          cooldown: { ...cooldown, [field]: undefined },
         }),
       /INPUT_INVALID/,
     );
   }, 5000);
 
+test("two blocks can each declare a local cooldown stream", () => {
+  for (const id of ["example.org/sample", "other.org/sample"]) {
+    const { manifest } = captureStreams({ cooldown }, undefined, id);
+    assert.equal(manifest.id, id);
+    assert.deepEqual(manifest.distribution?.streams, { cooldown });
+  }
+}, 5000);
+
 test("capture bounds the stream map and checks names", () => {
   for (const streams of [
     {},
     { "bad name": cooldown },
+    { "forge/memory": cooldown },
+    { "~builtin/x": cooldown },
     Object.fromEntries(
-      Array.from({ length: 17 }, (_, i) => ["router/item" + i, cooldown]),
+      Array.from({ length: 17 }, (_, i) => ["item" + i, cooldown]),
     ),
   ])
     assert.throws(() => captureStreams(streams), /INPUT_INVALID/);
@@ -500,8 +512,8 @@ test("capture bounds the stream map and checks names", () => {
 
 test("every stream schema is captured, checked and digested", () => {
   const streams = {
-    "router/cooldown": cooldown,
-    "router/events": { ...cooldown, kind: "log", schema: "events.json" },
+    cooldown,
+    events: { ...cooldown, kind: "log", schema: "events.json" },
   };
   const capture = (schema: string) =>
     captureStreams(streams, { "cooldown.json": "{}", "events.json": schema });

@@ -75,8 +75,8 @@ into a digest before executing code.
   imitate a terminal.
 - `stability: stable` marks the public operation contract stable.
 
-A block may also declare `distribution`, an optional `forge.distribution/1`
-object saying what it wants to distribute: `manifest.publish` asks to publish
+A block may declare `distribution` using `forge.distribution/1` or
+`forge.distribution/2`. In version 1, `manifest.publish` asks to publish
 the block's manifest, and `state` names the state the block wants shared with
 its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
 and a `schema` file captured inside the block directory; `containsSecrets`
@@ -160,7 +160,10 @@ Free-text error messages are omitted because they may contain credentials or pri
 ## Request sharing by stream
 
 This is a request and nothing is shared yet. Undeclared streams stay on the device.
-Use `forge.distribution/2` to name 1 to 16 streams using state namespace names.
+Version 2 has no `state` field, so blocks that use `block enroll` should stay on version 1 for now.
+Use `forge.distribution/2` to declare 1 to 16 streams. Each name is a single
+kebab-case segment local to the block. The manifest ID and local name together
+identify the stream, so two blocks can both declare `cooldown`.
 For example, a router can ask for its cooldown list to follow the user.
 
 ```json
@@ -168,7 +171,7 @@ For example, a router can ask for its cooldown list to follow the user.
   "distribution": {
     "schemaVersion": "forge.distribution/2",
     "streams": {
-      "router/cooldown": {
+      "cooldown": {
         "scope": "user",
         "kind": "record",
         "offline": "queue",
@@ -184,6 +187,7 @@ Each stream needs all five fields. Choose `user` or `project` scope. A `record`
 can request `refuse` or `queue` while offline. A `log` requires `queue`.
 The schema must be a relative path to a valid JSON Schema inside the block.
 Forge captures it in the block digest. Only `containsSecrets: false` is allowed.
+Readers must preserve unknown fields they find in stream data.
 
 ## Check, add, admit, use
 
