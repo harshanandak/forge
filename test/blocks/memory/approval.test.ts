@@ -474,3 +474,28 @@ test("removing approval enforcement reproduces the protected-note authority faul
   ).toMatchObject({ status: "forgotten" });
   expect(state.get(key)!.value).toMatchObject({ deleted: true });
 });
+
+test("editing a proposed rule refuses inline approval before writing", async () => {
+  for (const approval of [owner, agent]) {
+    const { entry, state, services } = setup();
+    state.put(
+      key,
+      { ...original, status: "proposed", proposedForget: false },
+      { expectRevision: 1 },
+    );
+    const writes = state.counts.put;
+    await expect(
+      entry["memory.add"]!({
+        input: { id: "note-1", text: "revised rule", approval },
+        services,
+      }),
+    ).rejects.toMatchObject({
+      error: {
+        code: "INPUT_INVALID",
+        message:
+          "Edit without approval, then use memory accept to approve the proposed note.",
+      },
+    });
+    expect(state.counts.put).toBe(writes);
+  }
+}, 30_000);
