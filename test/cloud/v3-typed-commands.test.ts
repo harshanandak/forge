@@ -3011,7 +3011,7 @@ test.each(modes)(
     const opened = await send(f, show);
     expect(opened.body).toMatchObject({ result: { status: "open" } });
     expect(opened.body).not.toHaveProperty("result.lease");
-    expect(checkStoredFormat(f.storage)).toEqual({
+    expect(checkStoredFormat(f.storage, 4)).toEqual({
       ok: true,
       requiredVersion: 4,
     });
