@@ -886,6 +886,52 @@ test("lane registry survives a reverted display prefix for show, start and close
   expect(close(id, { dropped: "Prefix recovery" }).ok).toBe(true);
 }, 30000);
 
+test.each(["direct", "retry", "edit"])(
+  "set aside after fast-forward handles %s",
+  async (mode) => {
+    const { id, lane, head } = await closeFixture("delivery-" + mode);
+    const dir = String(lane.worktree);
+    const input = { receipt: await receipt(), setAside: true };
+    git(["--git-dir", origin, "update-ref", "refs/pull/42/head", head]);
+    git(["reset", "--hard", "HEAD^"], dir);
+    const exclude = join(repo, ".git/info/exclude");
+    const previous = readFileSync(exclude, "utf8");
+    writeFileSync(exclude, previous + "\nignored-draft\n");
+    try {
+      mkdirSync(join(dir, "dist"));
+      writeFileSync(join(dir, "dist", "ignored-draft"), "ignored");
+      const files = ["tracked", "draft"];
+      for (const file of files) writeFileSync(join(dir, file), file + " edit");
+      if (mode !== "direct") {
+        git(["worktree", "lock", dir]);
+        const stopped = close(id, input);
+        git(["worktree", "unlock", dir]);
+        expect(stopped.error?.message).toContain("locked");
+        if (mode === "edit") {
+          writeFileSync(join(dir, "draft"), "later");
+          expect(close(id, input).error?.message).toContain(
+            "Lane changed after saving",
+          );
+          expect(readFileSync(join(dir, "draft"), "utf8")).toBe("later");
+          writeFileSync(join(dir, "draft"), "draft edit");
+        }
+      }
+      const result = close(id, input);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(existsSync(dir)).toBe(false);
+      const ref = String(result.result.setAside);
+      expect(git(["rev-parse", ref + "~2"])).toBe(head);
+      expect(result.result.ignoredCount).toBe(1);
+      expect(git(["ls-tree", ref, "dist/ignored-draft"])).toBe("");
+      for (const file of files)
+        expect(git(["show", ref + ":" + file])).toBe(file + " edit");
+    } finally {
+      writeFileSync(exclude, previous);
+    }
+  },
+  60000,
+);
+
 const asideInput = {
   pr: undefined,
   noPr: true,

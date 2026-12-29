@@ -7005,7 +7005,7 @@ const cleanup = {
       };
       const clean = async () => {
         ignored = await checkClean(worktree, branch, head, resume);
-        if (!input.setAside) return;
+        if (!input.setAside || (!dropped && head !== pull.headRefOid)) return;
         if (!captured && !progress) {
           captured = await snapshot();
           const commit = (tree: string, parent: string) =>
@@ -7249,10 +7249,19 @@ const cleanup = {
           ["merge-base", "--is-ancestor", head, pull.headRefOid!],
           worktree,
         );
-        await run(["merge", "--ff-only", pull.headRefOid!], worktree);
+        await run(
+          [
+            "merge",
+            "--ff-only",
+            ...(input.setAside ? ["--no-overwrite-ignore"] : []),
+            pull.headRefOid!,
+          ],
+          worktree,
+        );
         head = await run(["rev-parse", "HEAD"], worktree);
         if (head !== pull.headRefOid)
           refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
+        if (input.setAside) await clean();
         next = [resume];
       }
       if (dropped && !noPr && head !== pull.headRefOid)
@@ -7303,7 +7312,7 @@ const cleanup = {
         ...(input.setAside
           ? {
               setAside: asideRef,
-              ignoredCount: captured?.ignoredCount ?? progress?.ignoredCount,
+              ignoredCount: progress?.ignoredCount ?? captured?.ignoredCount,
             }
           : {}),
         dropped,
