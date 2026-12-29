@@ -144,6 +144,29 @@ attended(
       role: "off",
       peers: [],
     });
+    const mismatched = await open();
+    const mismatchClient = start(b, "join", "--port", String(mismatched.port));
+    await mismatchClient.wait(/Paste the invite line/);
+    mismatchClient.send(mismatched.line + "\r");
+    for (const side of [mismatched.server, mismatchClient])
+      expect(await side.done).not.toBe(0);
+    await refusesConnections(mismatched.port);
+    expect(mismatched.server.output()).toContain(
+      `${original.nodeId} is already saved as hub, not worker. Run forge mesh untrust ${original.nodeId}, then pair again.`,
+    );
+    expect(mismatched.server.output()).not.toContain("Type the code");
+    expect(readMeshNodeConfig(a.root)).toEqual({
+      ...saved,
+      files: true,
+      peers: [original],
+    });
+    expect(readMeshNodeConfig(b.root).peers).toEqual([]);
+    writeMeshNodeConfig(b.root, {
+      ...readMeshNodeConfig(b.root),
+      enabled: false,
+      role: "hub",
+      peers: [],
+    });
     const repair = await pending();
     expect(repair.server.output()).toContain(
       `${original.nodeId} (hub) requests access`,

@@ -808,7 +808,7 @@ for (const [inviter, joiner] of [
   [false, true],
   [true, true],
 ] as const) {
-  const stored = { ...j.own, role: "hub" as const };
+  const stored = { ...j.own };
   await check(
     `repair inviter=${inviter} joiner=${joiner}`,
     async ({ invite, client, codes, roles }) => {
@@ -835,6 +835,10 @@ for (const peer of [
   { ...other.own, nodeId: i.own.nodeId },
 ])
   assert.throws(() => trustedPeer(i.own, [j.own], peer), /INPUT_CONFLICT/);
+assert.throws(
+  () => trustedPeer(i.own, [{ ...j.own, role: "hub" }], j.own),
+  /laptop is already saved as hub, not worker\. Run forge mesh untrust laptop, then pair again\./,
+);
 assert.throws(() => trustedPeer(i.own, [], j.own, true), /INPUT_CONFLICT/);
 assert.throws(
   () => trustedPeer(i.own, [j.own, j.own], j.own),

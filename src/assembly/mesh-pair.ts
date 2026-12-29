@@ -84,10 +84,10 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
       addresses: [host],
       port,
       acceptedRole: "worker",
-      pending(peer, role) {
-        options.acceptedRole = role;
+      pending(peer) {
+        options.acceptedRole = peer.role;
         void ask(
-          `${peer.nodeId} (${role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
+          `${peer.nodeId} (${peer.role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
         )
           .then((code) => live.confirm(code))
           .catch(() => live.close());
@@ -120,6 +120,11 @@ export function trustedPeer(
     if (!name && !sameKey) continue;
     if (known || p === own || !name || !sameKey)
       refuse("INPUT_CONFLICT", "This device name or key is already in use.");
+    if (p.role !== peer.role)
+      refuse(
+        "INPUT_CONFLICT",
+        `${peer.nodeId} is already saved as ${p.role}, not ${peer.role}. Run forge mesh untrust ${peer.nodeId}, then pair again.`,
+      );
     known = p;
   }
   if (!known && sharing)
@@ -137,7 +142,7 @@ export async function pair(
   const { signal, ask } = tty;
   let remotePort: number | undefined;
   let lookupError: unknown;
-  let shown: string | undefined;
+  let shown: boolean | undefined;
   try {
     const keys = meshIdentity(root);
     const key = await keys.acquire();
@@ -159,15 +164,9 @@ export async function pair(
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
       const sharing = cfg.files || mesh.readMeshTools(root, true)?.enabled;
       const known = trustedPeer(own, cfg.peers, peer, sharing);
-      const current = JSON.stringify([
-        peer.nodeId,
-        known?.role ?? peer.role,
-        fingerprint(peer.publicKeyPem),
-        !!known,
-      ]);
-      if (shown && current !== shown)
+      if (shown !== undefined && !!known !== shown)
         refuse("INPUT_CONFLICT", "Trust changed during pairing.");
-      shown = current;
+      shown = !!known;
       return known;
     }
     const device: JoinDevice = {
