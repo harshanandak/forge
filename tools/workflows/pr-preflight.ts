@@ -5,9 +5,9 @@ import lintVersion from "../bun-lint-version.json" with { type: "json" };
 import { sourceScans } from "./source-scans.ts";
 
 const USAGE =
-  "usage: bun tools/workflows/pr-preflight.ts [--all | --filter <pattern>]";
+  "usage: bun tools/workflows/pr-preflight.ts [--affected | --all | --filter <pattern>]";
 
-export type Step = { name: string; args: string[] };
+export type Step = { name: string; args: string[]; requiresPass?: boolean };
 
 export function preflightSteps(
   argv: readonly string[],
@@ -15,45 +15,60 @@ export function preflightSteps(
 ): Step[] {
   const { values } = parseArgs({
     args: [...argv],
-    options: { all: { type: "boolean" }, filter: { type: "string" } },
+    options: {
+      affected: { type: "boolean" },
+      all: { type: "boolean" },
+      filter: { type: "string" },
+    },
   });
-  if (values.all && values.filter !== undefined)
-    throw new Error("--all and --filter cannot be combined");
+  if (Object.keys(values).length > 1)
+    throw new Error("choose only one of --affected, --all or --filter");
   if (values.filter === "") throw new Error("--filter needs a pattern");
   const pinned =
     revision === lintVersion.revision
       ? []
       : ["x", `bun@${lintVersion.package}`];
-  const scans = sourceScans();
-  const tests: Step[] = values.all
-    ? [{ name: "all tests", args: ["run", "test"] }]
-    : values.filter === undefined
-      ? [
-          {
-            name: "affected tests",
-            args: [
-              ...["run", "test:changed"],
-              ...scans.flatMap((path) => ["--path-ignore-patterns", path]),
-            ],
-          },
-          {
-            name: "source scans",
-            args: ["test", "--timeout", "30000", ...scans],
-          },
-        ]
-      : [
-          { name: "build", args: ["run", "build"] },
-          {
-            name: "filtered tests",
-            args: ["test", "--timeout", "30000", values.filter],
-          },
-        ];
-  return [
+  const steps: Step[] = [
     { name: "typecheck", args: ["run", "check"] },
     { name: "lint", args: [...pinned, "run", "lint"] },
     { name: "format", args: [...pinned, "run", "fmt", "--check"] },
-    ...tests,
   ];
+  if (values.all) {
+    steps.push({
+      name: "all tests",
+      args: ["run", "test"],
+      requiresPass: true,
+    });
+  } else if (values.filter !== undefined) {
+    steps.push(
+      { name: "build", args: ["run", "build"], requiresPass: true },
+      {
+        name: "filtered tests",
+        args: ["test", "--timeout", "30000", values.filter],
+        requiresPass: true,
+      },
+    );
+  } else {
+    const scans = sourceScans();
+    steps.push(
+      { name: "build", args: ["run", "build"] },
+      {
+        name: "source scans",
+        args: ["test", "--timeout", "30000", ...scans],
+      },
+    );
+    if (values.affected)
+      steps.push({
+        name: "affected tests",
+        args: [
+          "run",
+          "test:changed",
+          ...scans.flatMap((path) => ["--path-ignore-patterns", path]),
+        ],
+        requiresPass: true,
+      });
+  }
+  return steps;
 }
 
 export function runSteps(
@@ -61,7 +76,12 @@ export function runSteps(
   run: (step: Step) => number | null,
   write: (line: string) => void,
 ): number {
-  for (const [index, step] of steps.entries()) {
+  let result = 0;
+  for (const step of steps) {
+    if (result !== 0 && step.requiresPass) {
+      write(`preflight INCOMPLETE: ${step.name} did not run`);
+      continue;
+    }
     write(`preflight: ${step.name}`);
     const status = run(step);
     if (status === 0) continue;
@@ -69,12 +89,10 @@ export function runSteps(
     write(
       `preflight ${code === 2 ? "INCOMPLETE" : "FAIL"}: ${step.name}; do not push`,
     );
-    for (const skipped of steps.slice(index + 1))
-      write(`preflight INCOMPLETE: ${skipped.name} did not run`);
-    return code;
+    if (result !== 1) result = code;
   }
-  write("preflight PASS");
-  return 0;
+  if (result === 0) write("preflight PASS");
+  return result;
 }
 
 if (import.meta.main) {

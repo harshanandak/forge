@@ -62,7 +62,7 @@ Forge review rules. See [AGENTS.md](AGENTS.md). CI guards what it can (`test/str
 - Use titled `ADR-NNN` records for durable choices. Refer to decisions by name.
 - Reports lead with a plain answer, then evidence and what would change it.
 - PR caps: 330 non-test lines for security, state or cloud code (including record admission), about 600 elsewhere, none for deletion-only PRs. Tests default to 2 times the changed code lines plus 100. Tie extra rows to real cases in the PR. Count additions plus deletions with `git diff --numstat origin/main...HEAD`, split test and non-test.
-- CI is the test gate; locally only preflight's affected and source-scan tests, and once a file whose own setup broke CI.
+- Run tests in GitHub CI. Beyond preflight source scans, run tests locally only when CI jobs have queued for over 10 minutes.
 - Review ends with no P0/P1 and own regressions fixed; file adjacent findings. At most 2 review rounds per mechanism, then write a 3-line threat model (asset, threat, mitigation) and choose ship, simplify or park. Never waive P0/P1.
 - The pull request title is a conventional commit title; it becomes the changelog line. Do not edit the changelog by hand.
 - PR CI budget: 12 minutes wall. Explain additions over ~30 s in the PR. The CI Gate prints wall time.
