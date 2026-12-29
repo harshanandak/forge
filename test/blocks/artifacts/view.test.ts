@@ -336,3 +336,34 @@ test("attributes exhaust the event budget even on one tag", async () => {
     fixture("<p" + " a".repeat(20000) + ">safe</p>").run(),
   ).rejects.toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
 }, 10_000);
+
+test("large preformatted reports keep tabs as spaces and retain newlines", async () => {
+  const result = await fixture(
+    "<pre>start\n" + "\t".repeat(50_000) + "end</pre>",
+  ).run();
+  expect(result).toContain("start\n" + " ".repeat(200_000) + "end");
+  expect(result.length).toBeLessThanOrEqual(262_144);
+}, 30_000);
+
+test("near-limit text reserves space for notices and complete characters", async () => {
+  const result = await fixture("<style></style>" + "a".repeat(262_110)).run({
+    personalData: true,
+  });
+  expect(result.length).toBeLessThanOrEqual(262_144);
+  expect(result).toContain("personal data");
+  expect(result).toContain("Styles are ignored");
+  expect(result).toContain(
+    "View truncated. Get the full file with forge artifact get <id> <output>.",
+  );
+  expect(result).toContain("Elements left out: 1");
+}, 30_000);
+
+test("control-heavy pages stop at a complete escape after scanning even the unseen suffix", async () => {
+  const controls = "\x1b".repeat(60_000);
+  const result = await fixture(controls).run();
+  expect(result.length).toBeLessThanOrEqual(262_144);
+  expect(result).toMatch(/^Simplified HTML view\n(?:\\u001b)+\nView truncated/);
+  await expect(
+    fixture(controls + "<p>gh&#112;_" + "a1B2".repeat(9) + "</p>").run(),
+  ).rejects.toMatchObject({ error: { code: "SECRET_FOUND" } });
+}, 30_000);

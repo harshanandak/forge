@@ -6,6 +6,7 @@ import {
   openProjectFileBytes,
   type ProjectFileBytes,
 } from "../adapters/fs/clone-files.ts";
+import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
 import { classify } from "../core/classify/classify.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
@@ -334,12 +335,25 @@ export function createArtifactStoreService(
           lines.push(
             "Styles are ignored except for inline hiding rules. Hidden text may be shown.",
           );
-        lines.push(escapeDisplayText(text), "Elements left out: " + omitted);
+        const position = lines.length;
+        lines.push("", "Elements left out: " + omitted);
         if (omitted)
           lines.push(
             "Hidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
           );
         checkActive();
+        const escaped = escapeDisplayText(text.replaceAll("\t", "    "));
+        const available =
+          DEFAULT_PARSE_LIMITS.maxStringLength - lines.join("\n").length;
+        const notice =
+          "\nView truncated. Get the full file with forge artifact get <id> <output>.";
+        lines[position] =
+          escaped.length <= available
+            ? escaped
+            : escaped
+                .slice(0, available - notice.length)
+                .replace(/[\uD800-\uDBFF]$|\\(?:u[0-9a-f]{0,3})?$/u, "") +
+              notice;
         return lines.join("\n");
       } catch (error) {
         if (error instanceof RangeError)
