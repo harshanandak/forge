@@ -145,6 +145,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   MCP_INSTALL_FAILED: ["never"],
   MEMORY_LOCAL_ONLY_NOTES: ["never"],
   MEMORY_LOCAL_ONLY_NOTES_UNKNOWN: ["never"],
+  MEMORY_REFUSED: ["never"],
   MEMORY_SHARED: ["never"],
   MEMORY_THIS_DEVICE_ONLY: ["never"],
   MERGE_FILES_UNVERIFIABLE: ["never"],

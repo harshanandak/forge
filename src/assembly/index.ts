@@ -439,7 +439,11 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
     const rules = cached.get(file);
     return rules ? rules[key] === digest(stamp) : "damaged";
   }
-  return { capture, legacy };
+  function seal(local: boolean) {
+    const file = paths[Number(local)]! + ".strict";
+    if (!existsSync(file)) publishMemoryRecord(file, "");
+  }
+  return { capture, legacy, seal };
 }
 
 const APPROVALS_NAMESPACE = "forge/core-approvals";
@@ -448,6 +452,7 @@ const DEVICE_MEMORY: BlockInstance = {
   config: { levels: { human: "nearest", agent: "required" } },
 };
 const DEVICE_MEMORY_OPS = new Set([
+  "memory.convert",
   "memory.scope",
   "memory.projects",
   "memory.rules",
@@ -5147,6 +5152,21 @@ async function assemble(
               };
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
+            const converting = target?.declaredOp === "memory.convert";
+            const preview =
+              converting && record(request.input)?.preview === true;
+            if (converting && record(request.input)?.confirmRules === true) {
+              const { stdin, stderr } = tty();
+              if (
+                mcp ||
+                request.caller !== "human" ||
+                !attendedTerminal(process.env, stdin, stderr)
+              )
+                refuse(
+                  "HUMAN_REQUIRED",
+                  "Confirm rules at a terminal outside an agent session.",
+                );
+            }
             const traceSessions: { finish(): void }[] = [];
             const registration = { known: false };
             const upgrade = memoryUpgrade(deviceRoot, registration);
@@ -5347,7 +5367,9 @@ async function assemble(
                   operationWritesNamespace(
                     operation.declaredOp,
                     scope.effects,
-                  ) && !replayedIntent;
+                  ) &&
+                  !replayedIntent &&
+                  !preview;
                 const deviceProject = interfaceSatisfies(
                   DEVICE_PROJECT_STATE,
                   binding.interface,
@@ -5395,7 +5417,7 @@ async function assemble(
                     },
                     ...(namespace === "forge/memory" && {
                       captureRules: (owner, id) =>
-                        upgrade.capture(true, owner, write, id),
+                        upgrade.capture(true, owner, write && !converting, id),
                     }),
                     onStorePath: (storeKey, dbPath) => {
                       storePaths.set(storeKey, dbPath);
@@ -5415,6 +5437,18 @@ async function assemble(
                       Object.assign(opened.levels, {
                         memoryProblem,
                         legacy: upgrade.legacy,
+                        ...(converting &&
+                          write &&
+                          !scope.checking && {
+                            seal: upgrade.seal,
+                            snapshot: (local: boolean) =>
+                              (local
+                                ? projectState
+                                : deviceState
+                              ).memorySnapshot((owner) =>
+                                upgrade.capture(local, owner, true),
+                              ),
+                          }),
                       });
                     if (
                       target?.blockId === "forge/memory" &&
@@ -5446,6 +5480,7 @@ async function assemble(
                             )
                             .finally(() => process.off("SIGINT", cancel));
                           if (answer !== "confirmed") return false;
+                          if (converting) return true;
                           const { direct } = await openApproval(request);
                           checkCancellation(scope.signal);
                           directApproval({
@@ -5483,7 +5518,7 @@ async function assemble(
                 leases.push(lease);
                 const owner = lease.value;
                 if (namespace === "forge/memory" && onDevice)
-                  upgrade.capture(false, owner, write);
+                  upgrade.capture(false, owner, write && !converting);
                 if (showing || topping || promoting) {
                   if (showing) {
                     const [{ showReport }, obs] = await Promise.all([

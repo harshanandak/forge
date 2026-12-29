@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer" }
+    },
+    "rules": { "type": "array", "items": { "type": "string" } },
+    "flagged": { "type": "array", "items": { "type": "string" } },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "store": { "type": "string" },
+        "restore": {
+          "type": "string",
+          "description": "Node SQLite restore command or manual instructions for shell-sensitive paths."
+        }
+      },
+      "required": ["path", "store", "restore"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["counts"],
+  "additionalProperties": false
+}

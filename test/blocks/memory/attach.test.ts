@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { localCall } from "../../../src/assembly/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
@@ -540,12 +541,30 @@ integrationTest(
 );
 
 integrationTest(
-  "integration: an oversized restored note returns ok with an omission and the full-read command",
+  "integration: an oversized legacy note returns ok with an omission and the full-read command",
   async () => {
     const h = await openHarness(["memory"]);
     try {
       const text = "x".repeat(262_144);
-      await restore(h, 1, text);
+      const seed = LocalState.deviceRecords(h.deviceRoot);
+      try {
+        const owner = (await seed.open(true))!;
+        owner.put(
+          "forge/memory",
+          "note/000000001",
+          {
+            text,
+            scope: "general",
+            tags: ["on:memory"],
+            links: [],
+            previous: [],
+          },
+          { kind: "agent", id: "fixture" },
+          { expectRevision: 0 },
+        );
+      } finally {
+        await seed.close();
+      }
       const result = done(
         await h.call("memory.attach", { ids: ["device/note-1"] }),
       ) as { text: { text: string }; receipt: Receipt };
