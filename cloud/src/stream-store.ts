@@ -1,4 +1,3 @@
-import { ForgeFailure } from "../../src/contract/failure.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import { validateBlockId } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -29,20 +28,11 @@ type Position = { epoch: string; txSeq: number };
 type Switch = { FORGE_HOME_STREAMS?: string };
 const present = (db: SqlDatabase) => !!db.get(TABLE_PROBE, [HOME]);
 
-export function requireStreamFreeBackup(db: SqlDatabase) {
-  if (present(db))
-    throw new ForgeFailure({
-      code: "UNAVAILABLE",
-      message: "V3 checkpoints and exports cannot include home streams",
-      retry: "never",
-    });
-}
-
 function enabled(env: Switch) {
   if (env.FORGE_HOME_STREAMS !== "1") throw new Error("Home streams disabled");
 }
 
-function initialize(db: SqlDatabase) {
+export function initializeStreams(db: SqlDatabase) {
   if (present(db)) return;
   stampFormat(db, 4);
   db.exec("CREATE TABLE stream_home(epoch TEXT, txSeq INTEGER, floor INTEGER)");
@@ -141,7 +131,7 @@ function append(db: SqlDatabase, item: StreamItem, epoch: string) {
   if (prior) {
     if (prior.digest !== digest) throw new Error("Stream request id reused");
     return {
-      epoch,
+      epoch: String(prior.epoch ?? epoch),
       txSeq: Number(prior.txSeq),
       revision: Number(prior.revision),
     };
@@ -173,12 +163,10 @@ function append(db: SqlDatabase, item: StreamItem, epoch: string) {
       txSeq,
       deleted,
     ]);
-  db.run("INSERT INTO stream_requests VALUES (?,?,?,?,?)", [
-    ...id,
-    digest,
-    txSeq,
-    revision,
-  ]);
+  db.run(
+    "INSERT INTO stream_requests(device,sequence,digest,txSeq,revision) VALUES (?,?,?,?,?)",
+    [...id, digest, txSeq, revision],
+  );
   return { epoch, txSeq, revision };
 }
 
@@ -191,7 +179,7 @@ export function appendStreams(
   if (!items.length || items.length > BATCH_SIZE)
     throw new Error("Stream batch size limit");
   return db.transaction(() => {
-    initialize(db);
+    initializeStreams(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
     return items.map((item) => append(db, item, epoch));
   });

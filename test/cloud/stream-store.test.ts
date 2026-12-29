@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { storageOf } from "../../cloud/conformance/storage.ts";
 import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
-import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
   appendStreams,
@@ -15,8 +14,6 @@ import {
   RevisionConflict,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
-import { checkpointV3 } from "../../cloud/src/v3-checkpoint.ts";
-import { exportV3 } from "../../cloud/src/v3-export.ts";
 import { hasPriorV3RestoreState } from "../../cloud/src/v3-store.ts";
 
 setDefaultTimeout(10000);
@@ -221,27 +218,10 @@ test("body, batch, page and live key limits fail explicitly and deletion frees c
   );
 });
 
-test("checkpoint and portable export refuse streams and restore sees occupied storage", async () => {
-  const { db, write, storage } = fixture();
+test("restore sees occupied stream storage", () => {
+  const { db, write } = fixture();
   write(record);
-  const seal = {
-    scope: "a",
-    keys: [{ id: "a", bytes: Buffer.alloc(32) }],
-  } as const;
   expect(hasPriorV3RestoreState(db)).toBe(true);
-  expect(() => exportV3(db, seal, "a", Project.admitLeaseRequest)).toThrow(
-    "cannot include home streams",
-  );
-  await expect(
-    checkpointV3(
-      db,
-      seal,
-      storage,
-      undefined,
-      () => {},
-      Project.admitLeaseRequest,
-    ),
-  ).rejects.toThrow("cannot include home streams");
 });
 
 test("one removal takes at most a batch and subsequent floors never retreat", () => {
