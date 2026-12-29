@@ -12,6 +12,17 @@ import {
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 
+export {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  truncateSync,
+  writeFileSync,
+  utimesSync,
+} from "node:fs";
+
 export const forge: string = resolve(
   import.meta.dirname,
   "../../dist/bin/forge.js",
