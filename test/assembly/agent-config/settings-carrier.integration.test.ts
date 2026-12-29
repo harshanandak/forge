@@ -1,0 +1,581 @@
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  type KeyObject,
+} from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { duplexPair } from "node:stream";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
+import {
+  acceptMeshExchange,
+  createMeshExchange,
+} from "../../../src/assembly/mesh-exchange.ts";
+import {
+  readMeshNodeConfig,
+  writeMeshNodeConfig,
+} from "../../../src/assembly/mesh-config.ts";
+import { trustedPeer } from "../../../src/assembly/mesh-pair.ts";
+import { openMesh } from "../../../src/assembly/node-mesh.ts";
+import { validateMeshNodeConfig } from "../../../src/contract/mesh-config.ts";
+import {
+  answerSettingsBundle,
+  encodeSettingsRequest,
+  SETTINGS_BUNDLE_BYTES,
+  settingsPrefix,
+} from "../../../src/assembly/agent-config/settings-carrier.ts";
+import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
+import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
+import { digest, refuse } from "../../../src/core/trust/index.ts";
+
+const SETTINGS_ERRORS: Record<string, string> = {
+  off: "Settings sharing is turned off on that device.",
+  invalid: "Invalid settings request.",
+  "not-full": "The settings folder on that device is not a full Git clone.",
+  detached: "The settings folder on that device is not on a committed branch.",
+  "too-large": "The settings bundle exceeds 8 MiB.",
+  secret: "Secret found in the settings history to be sent.",
+  changed: "The settings branch changed during the transfer.",
+  failed: "Could not prepare the settings bundle on that device.",
+};
+
+function decodeSettingsReply(bytes: Uint8Array) {
+  if (bytes.length > MESSAGE_BYTES) return;
+  const end = Buffer.from(bytes.subarray(0, 1024)).indexOf(10);
+  if (end < 0) return;
+  const line = Buffer.from(bytes.subarray(0, end)).toString("utf8");
+  if (!line.startsWith(settingsPrefix)) return;
+  const value = parseJsonWithUniqueNames(
+    line.slice(settingsPrefix.length),
+  ) as Record<string, unknown>;
+  if (typeof value.error === "string")
+    return value as { error: keyof typeof SETTINGS_ERRORS; files?: string[] };
+  if (value.same === true)
+    return value as { commit: string; branch: string; same: true };
+  return {
+    commit: value.commit as string,
+    branch: value.branch as string,
+    digest: value.digest as string,
+    size: value.size as number,
+    piece: bytes.subarray(end + 1),
+  };
+}
+
+async function fetchSettingsBundle(
+  exchange: (req: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>,
+  have: string | undefined,
+  signal: AbortSignal,
+) {
+  let offset = 0;
+  let commit: string | undefined;
+  let branch: string | undefined;
+  let bundleDigest: string | undefined;
+  let size = 0;
+  const pieces: Uint8Array[] = [];
+  for (;;) {
+    const raw = await exchange(
+      encodeSettingsRequest(have, offset, commit, bundleDigest),
+      signal,
+    ).catch(() => refuse("UNAVAILABLE", "Connection lost."));
+    const reply =
+      decodeSettingsReply(raw) ?? refuse("VERIFY_FAILED", "Invalid reply.");
+    if ("error" in reply) {
+      const files = reply.files?.length ? `: ${reply.files.join(", ")}` : "";
+      refuse(
+        reply.error === "too-large" ? "LIMIT_EXCEEDED" : "UNAVAILABLE",
+        `${SETTINGS_ERRORS[reply.error]}${files}`,
+      );
+    }
+    if ("same" in reply)
+      return {
+        kind: "same" as const,
+        commit: reply.commit,
+        branch: reply.branch,
+      };
+    if (reply.size > SETTINGS_BUNDLE_BYTES)
+      refuse("LIMIT_EXCEEDED", SETTINGS_ERRORS["too-large"]!);
+    if (offset === 0) ({ commit, branch, digest: bundleDigest, size } = reply);
+    else if (
+      reply.commit !== commit ||
+      reply.branch !== branch ||
+      reply.digest !== bundleDigest ||
+      reply.size !== size
+    )
+      refuse("VERIFY_FAILED", "Changed during transfer.");
+    pieces.push(reply.piece);
+    offset += reply.piece.length;
+    if (offset < size) continue;
+    const body = Buffer.concat(pieces);
+    if (body.length !== size || digest(body) !== bundleDigest)
+      refuse("VERIFY_FAILED", "Bundle digest does not match.");
+    return {
+      kind: "bundle" as const,
+      commit,
+      branch,
+      digest: bundleDigest,
+      body,
+    };
+  }
+}
+import { answerByStart } from "../../../src/assembly/mesh-answer.ts";
+
+setDefaultTimeout(60_000);
+
+const MANIFEST = `schemaVersion: forge.agent-config/1
+profile:
+  name: personal
+  dataRule: discount
+  harnesses: [claude]
+  instructions: [instructions/shared/behavior.md]
+`;
+
+const FAKE_TOKEN = ["ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"].join("");
+
+function git(cwd: string, home: string, args: readonly string[]): string {
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const key of Object.keys(env))
+    if (GIT_LOCATION_VARIABLES.has(key.toUpperCase()))
+      Reflect.deleteProperty(env, key);
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env,
+    windowsHide: true,
+  });
+  if (result.exitCode !== 0)
+    throw new Error(
+      `git ${args.join(" ")} failed: ${result.stderr.toString()}`,
+    );
+  return result.stdout.toString();
+}
+
+function writeText(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function makeWorld() {
+  const work = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-settings-carrier-")),
+  );
+  const gitHome = join(work, "git-home");
+  const bare = join(work, "remote.git");
+  const seed = join(work, "seed");
+  mkdirSync(gitHome);
+  mkdirSync(seed);
+  git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
+  writeText(
+    join(seed, ".forge/config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: {
+        "agent-config": { source: { builtin: "forge/agent-config" } },
+      },
+    }),
+  );
+  writeText(join(seed, "agent-config.yaml"), MANIFEST);
+  writeText(join(seed, "instructions/shared/behavior.md"), "Be direct.\n");
+  git(seed, gitHome, ["init", "-b", "main"]);
+  git(seed, gitHome, ["config", "user.name", "Seed"]);
+  git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
+  git(seed, gitHome, ["config", "commit.gpgsign", "false"]);
+  git(seed, gitHome, ["add", "-A"]);
+  git(seed, gitHome, ["commit", "-m", "seed"]);
+  git(seed, gitHome, ["remote", "add", "origin", bare]);
+  git(seed, gitHome, ["push", "-u", "origin", "main"]);
+  const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
+
+  const deskRepo = join(work, "desk", "config");
+  const deskDevice = join(work, "desk", "device");
+  git(work, gitHome, ["clone", bare, deskRepo]);
+  git(deskRepo, gitHome, ["config", "user.name", "desk"]);
+  git(deskRepo, gitHome, ["config", "user.email", "desk@example.test"]);
+  git(deskRepo, gitHome, ["config", "commit.gpgsign", "false"]);
+
+  const hub = generateKeyPairSync("ed25519");
+  const worker = generateKeyPairSync("ed25519");
+  const untrusted = generateKeyPairSync("ed25519");
+  const hubPem = hub.publicKey
+    .export({ format: "pem", type: "spki" })
+    .toString();
+  const workerPem = worker.publicKey
+    .export({ format: "pem", type: "spki" })
+    .toString();
+
+  writeMeshNodeConfig(deskDevice, {
+    v: 1,
+    enabled: true,
+    nodeId: "desk",
+    role: "hub",
+    peers: [{ nodeId: "laptop", role: "worker", publicKeyPem: workerPem }],
+  });
+
+  const enableSettings = (path: string | null = deskRepo) => {
+    const { settings: _prev, ...cfg } = readMeshNodeConfig(deskDevice);
+    writeMeshNodeConfig(deskDevice, {
+      ...cfg,
+      ...(path === null ? {} : { settings: path }),
+    });
+  };
+
+  const askInProcess = async <T>(
+    opts: {
+      peerId?: string;
+      peerKey?: KeyObject;
+      onHandle?: (count: number, cut: () => void) => void;
+    },
+    use: (
+      exchange: (req: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>,
+      signal: AbortSignal,
+    ) => Promise<T>,
+  ): Promise<T> => {
+    const [near, far] = duplexPair();
+    near.once("close", () => far.destroy());
+    far.once("close", () => near.destroy());
+    const signal = new AbortController().signal;
+    const handler = answerByStart({
+      [settingsPrefix.trimEnd()]: answerSettingsBundle(deskDevice),
+    });
+    let count = 0;
+    const served = acceptMeshExchange(
+      far,
+      {
+        role: "hub",
+        privateKey: hub.privateKey,
+        lookup: (id) =>
+          id === "laptop"
+            ? { role: "worker", publicKey: worker.publicKey }
+            : undefined,
+        async handle(req, peer, over) {
+          opts.onHandle?.(++count, () => far.destroy());
+          return handler(req, peer, over);
+        },
+      },
+      signal,
+      5000,
+    ).catch(() => undefined);
+    try {
+      const target = { role: "hub" as const, publicKey: hub.publicKey };
+      const self = {
+        nodeId: opts.peerId ?? "laptop",
+        role: "worker" as const,
+        privateKey: opts.peerKey ?? worker.privateKey,
+      };
+      return await openMesh(
+        target,
+        [
+          {
+            kind: "tailscale",
+            probe: () => Promise.resolve(true),
+            connect: () => createMeshExchange(near, signal, 5000),
+          },
+        ],
+        signal,
+        async (channel) => {
+          await channel.authenticate(self, target, signal);
+          return use((req, over) => channel.exchange(req, over), signal);
+        },
+      );
+    } finally {
+      near.destroy();
+      await served;
+    }
+  };
+
+  return {
+    work,
+    gitHome,
+    bare,
+    seedSha,
+    deskRepo,
+    deskDevice,
+    hubPem,
+    workerPem,
+    untrusted,
+    enableSettings,
+    askInProcess,
+    cleanup: () => rmSync(work, { recursive: true, force: true }),
+  };
+}
+
+test("settings sharing is off by default and blocks pairing new devices when on", () => {
+  const w = makeWorld();
+  try {
+    expect(readMeshNodeConfig(w.deskDevice).settings).toBeUndefined();
+    const untrustedPem = w.untrusted.publicKey
+      .export({ format: "pem", type: "spki" })
+      .toString();
+    w.enableSettings();
+    expect(readMeshNodeConfig(w.deskDevice).settings).toBe(w.deskRepo);
+    expect(() =>
+      validateMeshNodeConfig({
+        v: 1,
+        enabled: true,
+        nodeId: "desk",
+        role: "hub",
+        settings: "relative/path",
+        peers: [],
+      }),
+    ).toThrow("INPUT_INVALID");
+    expect(() =>
+      trustedPeer(
+        { nodeId: "desk", role: "hub", publicKeyPem: w.hubPem },
+        [{ nodeId: "laptop", role: "worker", publicKeyPem: w.workerPem }],
+        { nodeId: "tablet", role: "worker", publicKeyPem: untrustedPem },
+        true,
+      ),
+    ).toThrow("Disable sharing before adding a device.");
+    w.enableSettings(null);
+    expect(readMeshNodeConfig(w.deskDevice).settings).toBeUndefined();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses when switch is off or device is untrusted", async () => {
+  const w = makeWorld();
+  try {
+    await expect(
+      w.askInProcess({}, (exchange, signal) =>
+        fetchSettingsBundle(exchange, undefined, signal),
+      ),
+    ).rejects.toThrow(/turned off/i);
+
+    w.enableSettings();
+    await expect(
+      w.askInProcess(
+        { peerId: "stranger", peerKey: w.untrusted.privateKey },
+        (exchange, signal) => fetchSettingsBundle(exchange, undefined, signal),
+      ),
+    ).rejects.toThrow();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender returns committed branch bundle and incremental bundle without secrets", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeText(
+      join(w.deskRepo, "instructions/shared/behavior.md"),
+      "Be concise.\n",
+    );
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "second"]);
+    const secondSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    writeText(join(w.deskRepo, "instructions/shared/behavior.md"), "Dirty.\n");
+
+    const full = await w.askInProcess({}, (exchange, signal) =>
+      fetchSettingsBundle(exchange, undefined, signal),
+    );
+    expect(full.kind).toBe("bundle");
+    if (full.kind !== "bundle") return;
+    expect(full.commit).toBe(secondSha);
+    expect(full.branch).toBe("refs/heads/main");
+    expect(full.digest).toBe(
+      `sha256:${createHash("sha256").update(full.body).digest("hex")}`,
+    );
+
+    const inc = await w.askInProcess({}, (exchange, signal) =>
+      fetchSettingsBundle(exchange, w.seedSha, signal),
+    );
+    expect(inc.kind).toBe("bundle");
+    if (inc.kind !== "bundle") return;
+    expect(inc.commit).toBe(secondSha);
+    expect(inc.body.length).toBeLessThanOrEqual(full.body.length);
+
+    const same = await w.askInProcess({}, (exchange, signal) =>
+      fetchSettingsBundle(exchange, secondSha, signal),
+    );
+    expect(same).toEqual({
+      kind: "same",
+      commit: secondSha,
+      branch: "refs/heads/main",
+    });
+    expect(readdirSync(w.deskRepo).some((n) => n.includes("bundle"))).toBe(
+      false,
+    );
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses a secret in an older commit and names the file without the secret", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeText(
+      join(w.deskRepo, "instructions/shared/note.md"),
+      `${FAKE_TOKEN}\n`,
+    );
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "leak"]);
+    writeText(join(w.deskRepo, "instructions/shared/note.md"), "cleaned\n");
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "clean"]);
+
+    let message = "";
+    try {
+      await w.askInProcess({}, (exchange, signal) =>
+        fetchSettingsBundle(exchange, w.seedSha, signal),
+      );
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("instructions/shared/note.md");
+    expect(message).not.toContain(FAKE_TOKEN);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses a shallow clone and a bundle above 8 MiB", async () => {
+  const w = makeWorld();
+  try {
+    const shallow = join(w.work, "shallow");
+    git(w.work, w.gitHome, [
+      "clone",
+      "--depth",
+      "1",
+      `file://${w.bare}`,
+      shallow,
+    ]);
+    w.enableSettings(shallow);
+    await expect(
+      w.askInProcess({}, (exchange, signal) =>
+        fetchSettingsBundle(exchange, undefined, signal),
+      ),
+    ).rejects.toThrow(/full Git clone/i);
+
+    w.enableSettings(w.deskRepo);
+    const big = Buffer.alloc(SETTINGS_BUNDLE_BYTES + 1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 131 + 17) & 0xff;
+    writeFileSync(join(w.deskRepo, "big.bin"), big);
+    git(w.deskRepo, w.gitHome, ["add", "big.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "too big"]);
+    await expect(
+      w.askInProcess({}, (exchange, signal) =>
+        fetchSettingsBundle(exchange, w.seedSha, signal),
+      ),
+    ).rejects.toThrow(/8 MiB/i);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("receiver refuses a changed byte, wrong size, and a cut connection", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const raw = await w.askInProcess({}, async (exchange, signal) => {
+      const reply = await exchange(encodeSettingsRequest(undefined, 0), signal);
+      return reply;
+    });
+    const decoded = decodeSettingsReply(raw);
+    expect(decoded && "piece" in decoded).toBe(true);
+    if (!decoded || !("piece" in decoded)) return;
+    const tampered = Buffer.from(raw);
+    tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 0xff;
+    await expect(
+      fetchSettingsBundle(
+        () => Promise.resolve(tampered),
+        undefined,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/digest/i);
+
+    const huge = Buffer.from(
+      `${settingsPrefix}${JSON.stringify({ commit: w.seedSha, branch: "refs/heads/main", digest: `sha256:${"0".repeat(64)}`, size: SETTINGS_BUNDLE_BYTES + 1 })}\n`,
+    );
+    await expect(
+      fetchSettingsBundle(
+        () => Promise.resolve(huge),
+        undefined,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/8 MiB/i);
+
+    const blob = randomBytes(1_500_000);
+    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    writeFileSync(join(w.deskRepo, "data.bin"), blob);
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+    const multi = await w.askInProcess({}, (exchange, signal) =>
+      fetchSettingsBundle(exchange, w.seedSha, signal),
+    );
+    expect(multi.kind).toBe("bundle");
+    if (multi.kind === "bundle")
+      expect(multi.body.length).toBeGreaterThan(1_048_576);
+    await expect(
+      w.askInProcess(
+        { onHandle: (count, cut) => count === 2 && cut() },
+        (exchange, signal) => fetchSettingsBundle(exchange, w.seedSha, signal),
+      ),
+    ).rejects.toThrow(/lost/i);
+    expect(existsSync(join(w.deskRepo, ".git/index.lock"))).toBe(false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses invalid request, detached HEAD, partial clone, and mid-transfer change", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const bad = await w.askInProcess({}, (ex, sig) =>
+      ex(Buffer.from(`${settingsPrefix}bad`), sig),
+    );
+    expect(decodeSettingsReply(bad)).toEqual({ error: "invalid" });
+
+    const blob = randomBytes(1_500_000);
+    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    writeFileSync(join(w.deskRepo, "data.bin"), blob);
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi"]);
+    const first = decodeSettingsReply(
+      await w.askInProcess({}, (ex, sig) =>
+        ex(encodeSettingsRequest(w.seedSha, 0), sig),
+      ),
+    );
+    expect(first && "piece" in first).toBe(true);
+    if (!first || !("piece" in first)) return;
+    await expect(
+      w.askInProcess(
+        {
+          onHandle: (count) => {
+            if (count === 2) {
+              writeText(join(w.deskRepo, "next.md"), "moved\n");
+              git(w.deskRepo, w.gitHome, ["add", "next.md"]);
+              git(w.deskRepo, w.gitHome, ["commit", "-m", "moved"]);
+            }
+          },
+        },
+        (ex, sig) => fetchSettingsBundle(ex, w.seedSha, sig),
+      ),
+    ).rejects.toThrow(/changed/i);
+
+    git(w.deskRepo, w.gitHome, ["checkout", "--detach", "HEAD"]);
+    await expect(
+      w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, undefined, sig)),
+    ).rejects.toThrow(/committed branch/i);
+
+    git(w.deskRepo, w.gitHome, ["checkout", "main"]);
+    git(w.deskRepo, w.gitHome, ["config", "extensions.partialclone", "origin"]);
+    await expect(
+      w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, undefined, sig)),
+    ).rejects.toThrow(/full Git clone/i);
+  } finally {
+    w.cleanup();
+  }
+});
