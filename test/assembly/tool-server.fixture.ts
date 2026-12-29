@@ -1,9 +1,13 @@
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const send = (message: object) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const reply = (id: number, result: object) => send({ id, result });
 const mode = process.argv[2];
+const delayMs = Number(process.argv[3] ?? 0);
+const pidFile = process.argv[4];
+if (pidFile) appendFileSync(pidFile, process.pid + "\n");
 if (mode === "flood" || mode === "long") {
   if (mode === "long") send({ id: "x".repeat(129), method: "roots/list" });
   else for (let id = 0; id < 10000; id++) send({ id, method: "roots/list" });
@@ -32,12 +36,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(id, { pong: true });
     continue;
   }
-  if (method === "initialize")
+  if (method === "initialize") {
+    if (delayMs > 0)
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     reply(id, {
       protocolVersion: params.protocolVersion,
       serverInfo: { name: mode },
     });
-  else if (method === "notifications/initialized") initialized = true;
+  } else if (method === "notifications/initialized") initialized = true;
   else if (method === "tools/list" && initialized) {
     reply(id, {
       padding: mode === "pages" ? "x".repeat(2 ** 20) : undefined,

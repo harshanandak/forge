@@ -30,9 +30,25 @@ function record(root: string, event: object) {
     lines + JSON.stringify({ at: Date.now(), ...event }) + "\n",
   );
 }
+function race<T>(work: Promise<T>, ms: number, cancel?: AbortSignal) {
+  let abort = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<undefined>((resolve) => {
+    abort = () => resolve(undefined);
+    if (cancel?.aborted) return abort();
+    timer = setTimeout(abort, ms);
+    cancel?.addEventListener("abort", abort, { once: true });
+  });
+  return Promise.race([work, limit]).finally(() => {
+    clearTimeout(timer);
+    cancel?.removeEventListener("abort", abort);
+  });
+}
 export function answerTools(
   root: string,
   clock: () => number = () => performance.now(),
+  callMs = 55000,
+  startupMs?: number,
 ): {
   handle: MeshAnswer["handle"];
   close(): Promise<void>;
@@ -77,6 +93,13 @@ export function answerTools(
           (tool === "start_process" ? " Check list_sessions." : ""),
         "INVOCATION_TIMEOUT",
       );
+    const notSent = (why: string) =>
+      fail(why + " Nothing was sent; it is safe to ask again.");
+    let sent = false;
+    const lost = () =>
+      sent
+        ? fail("Connection lost. Result unknown.")
+        : notSent("Connection lost before sending.");
     const allowed = access(root);
     const pinned = allowed && resolvePinnedPeer(allowed.config, peer.nodeId);
     if (
@@ -111,18 +134,23 @@ export function answerTools(
     if (connection.aborted || !isDeepStrictEqual(allowed, access(root)))
       return cancelled();
     if (!slot) {
-      const next = launch(root, allowed);
+      const next = launch(root, allowed, startupMs);
       slot = next;
       void next.closed.then(() => {
         if (slot === next) slot = undefined;
       });
     }
     const current = slot;
-    const deadline = AbortSignal.timeout(
-      Math.max(0, Math.ceil(55000 + start - clock())),
-    );
+    if (!current.live()) return cancelled();
+    const left = () => Math.max(0, Math.ceil(callMs + start - clock()));
     try {
-      const server = await current.ready;
+      const server = await race(current.ready, left(), connection);
+      if (!server) {
+        if (!current.live()) return cancelled();
+        return connection.aborted
+          ? lost()
+          : notSent("Tool server is still starting.");
+      }
       const refused = guard(
         server.name === "desktop-commander" ? server.name : name,
       );
@@ -133,19 +161,17 @@ export function answerTools(
         !isDeepStrictEqual(allowed.settings, readMeshTools(root))
       )
         return cancelled();
-      if (clock() - start >= 55000) return expired();
+      if (clock() - start >= callMs)
+        return notSent("No time left before sending.");
+      if (tool) sent = true;
       const result = tool
-        ? await Promise.race([
+        ? await race(
             server.call(tool, args as Record<string, unknown>, connection),
-            new Promise<undefined>((resolve) =>
-              deadline.addEventListener("abort", () => resolve(undefined), {
-                once: true,
-              }),
-            ),
-          ])
+            left(),
+          )
         : { tools: server.tools };
       if (!current.live()) return cancelled();
-      if (connection.aborted) return fail("Connection lost. Result unknown.");
+      if (connection.aborted) return lost();
       if (!result) return expired();
       if (encode(result).length > toolBytes)
         return fail(
@@ -157,7 +183,7 @@ export function answerTools(
       return finish(result.isError === true ? "error" : "ok", { result });
     } catch (error) {
       if (current.stop.signal.aborted) return cancelled();
-      if (connection.aborted) return fail("Connection lost. Result unknown.");
+      if (connection.aborted) return lost();
       if (error instanceof ForgeFailure)
         return fail(
           error.error.message +

@@ -35,6 +35,7 @@ export const validToolName = (name: unknown): name is string =>
   !/\p{Cc}/u.test(name);
 const maxBytes = 2 ** 21;
 const answerBytes = 2 ** 24;
+const requestWindowMs = 60000;
 const bounds = {
   ...DEFAULT_PARSE_LIMITS,
   maxBytes,
@@ -65,6 +66,7 @@ export async function open(
   port: ProcessPort = defaultPort,
   clock: () => number = () => performance.now(),
   deviceRoot: string = daemonDeviceRoot(process.env),
+  startupMs: number = requestWindowMs,
 ): Promise<ToolServer> {
   const failure = (message: string, code = "BLOCK_EXECUTION_FAILED") =>
     new ForgeFailure({
@@ -193,7 +195,7 @@ export async function open(
     if (typeof method === "string") {
       if (id !== undefined) {
         const now = clock();
-        requests = requests.filter((time) => now - time < 60000);
+        requests = requests.filter((time) => now - time < requestWindowMs);
         if (
           requests.push(now) > 64 ||
           (typeof id !== "number" &&
@@ -291,7 +293,7 @@ export async function open(
   }
   const deadline = setTimeout(
     () => end(failure("startup timed out", "INVOCATION_TIMEOUT")),
-    10000,
+    startupMs,
   );
   try {
     const { protocolVersion, serverInfo } = await started.promise;

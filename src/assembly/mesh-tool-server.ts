@@ -30,12 +30,25 @@ type Server = {
   closed: Promise<void>;
   stop: AbortController;
 };
-export function launch(root: string, initial: Access): Server {
+export function launch(
+  root: string,
+  initial: Access,
+  startupMs?: number,
+): Server {
   const stop = new AbortController();
   const { program, args } = initial.settings;
   const { signal } = stop;
   const env = environment();
-  const ready = open(program, args, env, signal, undefined, undefined, root);
+  const ready = open(
+    program,
+    args,
+    env,
+    signal,
+    undefined,
+    undefined,
+    root,
+    startupMs,
+  );
   function live() {
     try {
       if (isDeepStrictEqual(initial, access(root))) return !signal.aborted;

@@ -23,7 +23,12 @@ const program = Bun.which("node")!;
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tool-server-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
+const start = (
+  adapter?: typeof port,
+  mode = "",
+  clock?: () => number,
+  startupMs?: number,
+) =>
   open(
     program,
     [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
@@ -32,6 +37,7 @@ const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
     adapter,
     clock,
     root,
+    startupMs,
   );
 async function usingServer(
   run: (
@@ -215,7 +221,9 @@ for (const [mode, message] of [
   ["silent", "startup timed out"],
 ] as const)
   test("startup rejects " + mode, async () => {
-    await expect(start(undefined, mode)).rejects.toThrow(message);
+    await expect(
+      start(undefined, mode, undefined, mode === "silent" ? 200 : undefined),
+    ).rejects.toThrow(message);
   });
 
 test("spaced pings receive empty results across multiple minutes", async () => {
@@ -325,7 +333,12 @@ import {
   writeMeshTools,
 } from "../../src/assembly/mesh-config.ts";
 
-function answering(mode = "fixture", name = "fixture", clock?: () => number) {
+function answering(
+  mode = "fixture",
+  name = "fixture",
+  clock?: () => number,
+  options?: { args?: readonly string[]; callMs?: number; startupMs?: number },
+) {
   const folder = join(root, randomUUID());
   const { publicKey } = generateKeyPairSync("ed25519");
   const peer = { nodeId: "caller", role: "worker" as const, publicKey };
@@ -345,9 +358,18 @@ function answering(mode = "fixture", name = "fixture", clock?: () => number) {
   const settings = {
     program,
     name,
-    args: [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
+    args: [
+      join(import.meta.dirname, "tool-server.fixture.ts"),
+      mode,
+      ...(options?.args ?? []),
+    ],
   };
-  const server = answerTools(folder, clock);
+  const server = answerTools(
+    folder,
+    clock,
+    options?.callMs,
+    options?.startupMs,
+  );
   const access = (on: boolean) => writeMeshTools(folder, settings, on);
   async function ask(tool?: string, args: object = {}, caller = peer) {
     const id = randomUUID();
@@ -529,17 +551,172 @@ test.if(process.platform === "linux")(
   },
 );
 
-test("the 55 second start_process deadline includes startup and names list_sessions", async () => {
+test("a timed out start_process call names list_sessions", async () => {
   let ticks = 0;
-  const d = answering("fixture", "fixture", () => (ticks++ === 0 ? 0 : 55000));
+  let armed = false;
+  const d = answering("fixture", "fixture", () =>
+    armed ? (ticks++ < 3 ? 0 : 55000) : 0,
+  );
   try {
     d.access(true);
+    await d.ask();
+    armed = true;
     expect(
       await d.ask("start_process", { command: "echo hello" }),
     ).toMatchObject({
       code: "INVOCATION_TIMEOUT",
       error: expect.stringContaining("list_sessions") as string,
     });
+  } finally {
+    await d.close();
+  }
+});
+
+async function waitForPids(file: string) {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const pids = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(Number);
+      if (pids.length) return pids;
+    } catch {
+      await Bun.sleep(20);
+    }
+  }
+  throw new Error("fixture did not record a pid");
+}
+
+test("slow start returns still starting and the second call reuses the same process", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["350", pidFile],
+    callMs: 100,
+    startupMs: 3000,
+  });
+  try {
+    d.access(true);
+    const first = await d.ask("count");
+    expect(first.error).toContain("still starting");
+    expect(first.error).toContain("Nothing was sent");
+    expect(first.error).toContain("safe to ask again");
+    expect(first.error).not.toContain("result unknown");
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    let second = await d.ask("count");
+    for (let i = 0; i < 40 && second.error?.includes("still starting"); i++)
+      second = await d.ask("count");
+    expect(second.result?.count).toBe(1);
+    expect(second.result?.pid).toBe(pids[0]);
+    expect(await waitForPids(pidFile)).toEqual(pids);
+    await d.close();
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a server that never gets ready is ended at the total startup limit", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 120,
+    startupMs: 1200,
+  });
+  try {
+    d.access(true);
+    const first = await d.ask("count");
+    expect(first.error).toContain("still starting");
+    expect(first.error).toContain("Nothing was sent");
+    expect(first.error).not.toContain("result unknown");
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a caller waiting through the total startup limit gets startup timed out", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 3000,
+    startupMs: 800,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    const pids = await waitForPids(pidFile);
+    const reply = await pending;
+    expect(reply.code).toBe("INVOCATION_TIMEOUT");
+    expect(reply.error).toContain("startup timed out");
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+for (const mode of [
+  "off",
+  "revoke",
+  "disabled",
+  "changed",
+  "broken",
+  "close",
+] as const)
+  test(mode + " stops a tool server during startup", async () => {
+    const pidFile = join(root, randomUUID() + ".pids");
+    const d = answering("fixture", "fixture", undefined, {
+      args: ["3000", pidFile],
+      callMs: 4000,
+      startupMs: 5000,
+    });
+    try {
+      d.access(true);
+      const pending = d.ask("count");
+      const pids = await waitForPids(pidFile);
+      if (mode === "off") d.access(false);
+      if (mode === "revoke")
+        writeMeshNodeConfig(d.folder, { ...d.config, peers: [] });
+      if (mode === "disabled")
+        writeMeshNodeConfig(d.folder, { ...d.config, enabled: false });
+      if (mode === "changed")
+        writeMeshTools(
+          d.folder,
+          {
+            program,
+            name: "other",
+            args: [join(import.meta.dirname, "tool-server.fixture.ts")],
+          },
+          true,
+        );
+      if (mode === "broken")
+        writeFileSync(join(d.folder, "mesh-tools.json"), "{");
+      if (mode === "close") await d.close();
+      expect((await pending).code).toBe("INVOCATION_CANCELLED");
+      expect(await waitUntilGone(pids)).toBe(true);
+    } finally {
+      await d.close();
+    }
+  });
+
+test("two callers during one start share a single process", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["250", pidFile],
+    callMs: 3000,
+    startupMs: 5000,
+  });
+  try {
+    d.access(true);
+    const [a, b] = await Promise.all([d.ask("count"), d.ask("count")]);
+    expect([a.result?.count, b.result?.count].sort()).toEqual([1, 2]);
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    await d.close();
+    expect(await waitUntilGone(pids)).toBe(true);
   } finally {
     await d.close();
   }
