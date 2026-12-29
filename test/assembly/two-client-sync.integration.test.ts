@@ -440,12 +440,12 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     expect(readdirSync(join(a.cwd, ".forge"))).not.toContain("state.sqlite");
     a.env.FORGE_DEVICE_ROOT = connectedRoot;
-    const id = String(
-      (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
-    );
-    const other = String(
-      (await b.issue("create", { title: "Indigo", kind: "task" }))["id"],
-    );
+    const [amber, indigo] = await settleClients([
+      a.issue("create", { title: "Amber", kind: "task" }),
+      b.issue("create", { title: "Indigo", kind: "task" }),
+    ]);
+    const id = String(amber["id"]);
+    const other = String(indigo["id"]);
     async function received(reader: typeof a, id: string, title: string) {
       expect((await reader.issue("list"))["items"]).toContainEqual(
         expect.objectContaining({ id, title }),
@@ -470,38 +470,31 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     await b.issue("claim", { id: other });
     const update = { id: other, expectRevision: 1, title: "Violet" };
-    await b.issue("update", update);
-    const stale = await b.run([
-      "issue",
-      "update",
-      "--input",
-      JSON.stringify({ ...update, title: "Stale" }),
-    ]);
-    expect(stale.ok ? "accepted" : stale.error.code).toBe("REVISION_CONFLICT");
-    expect(await b.issue("show", { id: other })).toMatchObject({
-      title: "Violet",
-      revision: 2,
-    });
     const search = async (c: typeof a, level: string, query: string) =>
       (await c.call(["memory", "search", "--level", level, "--query", query]))[
         "hits"
       ];
     const shared = "marigold";
     const local = "periwinkle";
-    await a.call([
-      "memory",
-      "add",
-      "--input",
-      JSON.stringify({ level: "project", text: shared }),
+    const add = (level: string, text: string) =>
+      a.call(["memory", "add", "--input", JSON.stringify({ level, text })]);
+    await settleClients([b.issue("update", update), add("project", shared)]);
+    const [stale] = await settleClients([
+      b.run([
+        "issue",
+        "update",
+        "--input",
+        JSON.stringify({ ...update, title: "Stale" }),
+      ]),
+      add("device", local),
     ]);
+    expect(stale.ok ? "accepted" : stale.error.code).toBe("REVISION_CONFLICT");
+    expect(await b.issue("show", { id: other })).toMatchObject({
+      title: "Violet",
+      revision: 2,
+    });
     expect(await search(b, "project", shared)).toMatchObject([
       { text: { kind: "untrusted", text: shared } },
-    ]);
-    await a.call([
-      "memory",
-      "add",
-      "--input",
-      JSON.stringify({ level: "device", text: local }),
     ]);
     const [ownDevice, otherDevice] = await settleClients([
       search(a, "device", local),

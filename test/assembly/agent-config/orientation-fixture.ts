@@ -174,9 +174,12 @@ export function fixture(identity: Record<string, string> = {}) {
     bindProject,
     preflightFile,
     preflightStamp,
-    startAsync: (hook = "hook.session-start") =>
+    startAsync: (
+      hook = "hook.session-start",
+      input: object = { session_id: "one", cwd: root },
+    ) =>
       Bun.spawn([node, bin, "--hook", hook], {
-        ...launch(root, { session_id: "one", cwd: root }),
+        ...launch(root, input),
         stdout: "pipe",
         stderr: "ignore",
       }),
