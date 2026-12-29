@@ -23,18 +23,14 @@ const program = Bun.which("node")!;
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tool-server-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = (
-  adapter?: typeof port,
-  mode = "",
-  timing?: { clock: () => number; lifetimeMs: number },
-) =>
+const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
   open(
     program,
     [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
     env,
-    AbortSignal.timeout(timing?.lifetimeMs ?? 15000),
+    AbortSignal.timeout(15000),
     adapter,
-    timing?.clock,
+    clock,
     root,
   );
 async function usingServer(
@@ -217,26 +213,23 @@ for (const [mode, message] of [
 
 test("spaced pings receive empty results across multiple minutes", async () => {
   let now = 0;
-  const server = await start(undefined, "", {
-    clock: () => now,
-    lifetimeMs: 60000,
-  });
+  const server = await start(undefined, "", () => now);
   try {
-    const ping = () => server.call("ping", {}, AbortSignal.timeout(10000));
+    const signal = AbortSignal.timeout(10000);
     for (let i = 0; i < 130; i++) {
       now += 1000;
-      expect(await ping()).toEqual({ pong: true });
+      expect(await server.call("ping", {}, signal)).toEqual({ pong: true });
     }
     now += 60000;
-    for (let i = 0; i < 64; i++) await ping();
-    const refused = ping();
+    for (let i = 0; i < 64; i++) await server.call("ping", {}, signal);
+    const refused = server.call("ping", {}, signal);
     await Promise.allSettled([refused]);
     await expect(refused).rejects.toThrow("invalid MCP message");
     await server.closed;
   } finally {
     await server.close();
   }
-}, 60000);
+});
 
 test("malformed JSON before converse prevents late initialization", async () => {
   let late: () => void = () => {
