@@ -1012,7 +1012,8 @@ async function gate(
         ...(hostedHead ? ["--repo", repo] : []),
         "--json",
         "headRefOid,headRefName,baseRefOid,state,mergeStateStatus,url,changedFiles,baseRefName,mergeable" +
-          (requiredReviews.length ? ",author" : ""),
+          (requiredReviews.length ? ",author" : "") +
+          (github ? ",headRepositoryOwner" : ""),
       ]),
     );
     if (
@@ -1034,6 +1035,7 @@ async function gate(
     return value as {
       headRefOid: string;
       headRefName: string;
+      headRepositoryOwner?: unknown;
       baseRefOid: string;
       baseRefName?: unknown;
       mergeable?: unknown;
@@ -1523,10 +1525,16 @@ async function gate(
             path.startsWith("/") ||
             path.includes("\\") ||
             [...path].some((char) => char.charCodeAt(0) < 32) ||
-            path.split("/").includes("..")
+            path
+              .split("/")
+              .some((part) => !part || part === "." || part === "..")
           )
             invalid();
-          if (/^(?:\.github|tools\/ci|\.forge)\//.test(path))
+          if (
+            /^(?:\.github|tools\/ci|\.forge|tools\/git-executable\.ts)(?:\/|$)/i.test(
+              path,
+            )
+          )
             protectedPath = true;
           if (
             (config.gate?.doorPaths ?? []).some((glob) =>
@@ -1539,59 +1547,150 @@ async function gate(
       }
     }
     if (filenames.size !== pr.changedFiles) invalid();
-    if (github && !receipt && !rejected) {
-      if (protectedPath) missingReceipt();
-      else if (!reasons.length) {
+    if (github && !rejected) {
+      if (protectedPath) {
+        const blocking = newestRejectingReceipt(current, receiptChecks);
+        if (blocking) {
+          receipt = undefined;
+          refuse(
+            blocking.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
+              ? "TRACKED_INPUTS_DIRTY"
+              : "RECEIPT_NOT_PASS",
+            "Protected paths require a clean local PASS for this head",
+          );
+        } else if (!receipt) missingReceipt();
+      } else if (!receipt && !reasons.length) {
         const fullName = `${repository[2]}/${repository[3]}`;
-        const actions = async (path: string): Promise<unknown> =>
+        const read = async (path: string): Promise<unknown> =>
           JSON.parse(
             await gh([
               "api",
-              `repos/${fullName}/actions/${path}`,
+              `repos/${fullName}/${path}`,
               "--hostname",
               repository[1]!,
             ]),
           );
-        const jobs = await Promise.all(
-          [...newest.values()].map(async ({ id }, index) => {
-            if (!id) invalid();
-            const job = await actions(`jobs/${id}`);
-            if (
-              !isRecord(job) ||
-              job.id !== id ||
-              job.name !== checks[index]?.name ||
-              job.head_sha !== head ||
-              job.conclusion !== "success" ||
-              !integer(job.run_id) ||
-              job.run_id < 1
-            )
-              invalid();
-            const run = await actions(`runs/${job.run_id}`);
-            if (
-              !isRecord(run) ||
-              run.id !== job.run_id ||
-              run.head_sha !== head ||
-              run.path !== github.workflow ||
-              run.event !== "pull_request" ||
-              run.conclusion !== "success" ||
-              !isRecord(run.repository) ||
-              run.repository.full_name !== fullName ||
-              !Array.isArray(run.pull_requests) ||
-              run.pull_requests.length !== 1 ||
-              !isRecord(run.pull_requests[0]) ||
-              run.pull_requests[0].number !== input.pr
-            )
-              invalid();
-            return {
-              id,
-              url: `https://${repository[1]}/${fullName}/actions/runs/${run.id}`,
-            };
-          }),
-        );
-        const job = jobs.sort((a, b) => b.id - a.id)[0];
-        if (!job) invalid();
-        receipt = `github-actions:check-run:${job.id}:${head}:success`;
-        runUrl = job.url;
+        const owner = githubLogin(pr.headRepositoryOwner);
+        const history = async (
+          path: string,
+          size: number,
+          visit: (row: Record<string, unknown>) => void,
+        ) => {
+          const seen = new Set<number>();
+          for (let page = 1; page <= 10; page++) {
+            const rows = await read(
+              `${path}${path.includes("?") ? "&" : "?"}per_page=${size}&page=${page}`,
+            );
+            if (!Array.isArray(rows) || rows.length > size) invalid();
+            for (const row of rows) {
+              if (
+                !isRecord(row) ||
+                !integer(row.id) ||
+                row.id < 1 ||
+                seen.has(row.id)
+              )
+                invalid();
+              seen.add(row.id);
+              visit(row);
+            }
+            if (rows.length < size) return;
+          }
+          invalid();
+        };
+        try {
+          if (
+            !REVIEWER.test(owner) ||
+            typeof pr.baseRefName !== "string" ||
+            !pr.baseRefName.trim()
+          )
+            invalid();
+          let found = false;
+          await history(
+            `pulls?state=all&head=${encodeURIComponent(owner + ":" + pr.headRefName)}`,
+            10,
+            (row) => {
+              if (
+                (row.state !== "open" && row.state !== "closed") ||
+                !integer(row.number) ||
+                row.number < 1 ||
+                !isRecord(row.head) ||
+                row.head.ref !== pr.headRefName ||
+                typeof row.head.sha !== "string" ||
+                !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.head.sha)
+              )
+                invalid();
+              if (row.number === input.pr) {
+                if (found || row.head.sha !== head || row.state !== "open")
+                  invalid();
+                found = true;
+              } else if (row.head.sha === head)
+                refuse(
+                  "GITHUB_HEAD_SHARED",
+                  "Another pull request shares this head; a local PASS is required",
+                );
+            },
+          );
+          if (!found) invalid();
+          await history(`issues/${input.pr}/events`, 100, (row) => {
+            if (typeof row.event !== "string" || !row.event.trim()) invalid();
+            if (row.event === "base_ref_changed")
+              refuse(
+                "GITHUB_BASE_CHANGED",
+                "Retargeted pull requests require a local PASS",
+              );
+          });
+        } catch {
+          active();
+          if (timedOut) invalid();
+          refuse(
+            "GITHUB_HISTORY_INVALID",
+            "Cannot verify pull request history; a local PASS is required",
+          );
+        }
+        if (!reasons.length) {
+          const jobs = await Promise.all(
+            [...newest.values()].map(async ({ id }, index) => {
+              if (!id) invalid();
+              const job = await read(`actions/jobs/${id}`);
+              if (
+                !isRecord(job) ||
+                job.id !== id ||
+                job.name !== checks[index]?.name ||
+                job.head_sha !== head ||
+                job.conclusion !== "success" ||
+                !integer(job.run_id) ||
+                job.run_id < 1
+              )
+                invalid();
+              const run = await read(`actions/runs/${job.run_id}`);
+              if (
+                !isRecord(run) ||
+                run.id !== job.run_id ||
+                run.head_sha !== head ||
+                run.head_branch !== pr.headRefName ||
+                run.status !== "completed" ||
+                run.path !== github.workflow ||
+                run.event !== "pull_request" ||
+                run.conclusion !== "success" ||
+                !isRecord(run.repository) ||
+                run.repository.full_name !== fullName ||
+                !Array.isArray(run.pull_requests) ||
+                run.pull_requests.length !== 1 ||
+                !isRecord(run.pull_requests[0]) ||
+                run.pull_requests[0].number !== input.pr
+              )
+                invalid();
+              return {
+                id,
+                url: `https://${repository[1]}/${fullName}/actions/runs/${run.id}`,
+              };
+            }),
+          );
+          const job = jobs.sort((a, b) => b.id - a.id)[0];
+          if (!job) invalid();
+          receipt = `github-actions:check-run:${job.id}:${head}:success`;
+          runUrl = job.url;
+        }
       }
     }
     if (doors.length)
@@ -1681,14 +1780,17 @@ async function gate(
       refuse("BASE_NOT_UPDATED", "Base branch policy changed during the gate");
     const after = await view();
     if (nonStrictStatus && after.url !== pr.url) invalid();
-    if (after.headRefOid !== head)
+    if (
+      after.headRefOid !== head ||
+      (runUrl && after.headRefName !== pr.headRefName)
+    )
       refuse(
         "HEAD_MOVED",
         "Pull request head changed while the gate read evidence",
       );
     if (
       after.baseRefOid !== pr.baseRefOid ||
-      (nonStrictStatus && after.baseRefName !== pr.baseRefName)
+      ((nonStrictStatus || runUrl) && after.baseRefName !== pr.baseRefName)
     )
       refuse(
         "BASE_MOVED",

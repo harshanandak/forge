@@ -126,9 +126,10 @@ The gate selects the configured environment plus `GH_TOKEN`, `GITHUB_TOKEN`,
 
 Set `gate.githubReceipts: { "workflow": ".github/workflows/ci.yml" }` only when every required job guarantees the configured receipt checks.
 Turn this on only after every installed Forge that reads this config supports it, because older versions refuse unknown settings.
-Without a covering local PASS, Forge verifies each accepted Actions job and its successful pull request run against the workflow, repository, head and sole PR number.
-Commit statuses cannot substitute. Changes under `.github/`, `tools/ci/` or `.forge/`, including rename sources, need a local PASS.
-A local FAIL still blocks, while incomplete or dirty evidence alone does not. Results include `receiptKind` and, for Actions, `runUrl`.
+Without a covering local PASS, Forge verifies each accepted Actions job and its successful pull request run against the workflow, repository, head SHA, branch and PR number.
+A retargeted PR needs a local PASS. So does a head SHA shared with another open or closed PR from the same owner and branch, or a PR whose history cannot be verified.
+Commit statuses cannot substitute. Changes to `.github`, `tools/ci`, `.forge`, `tools/git-executable.ts` or their contents, including case variants and rename sources, need a local PASS.
+A local FAIL still blocks, while incomplete or dirty evidence alone does not block ordinary changes. Results include `receiptKind` and, for Actions, `runUrl`.
 Both local and hosted checks trust the PR’s scripts, dependencies and TypeScript configuration, so reviewers must catch changes that bypass checks.
 
 ### Check results

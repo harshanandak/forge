@@ -82,6 +82,15 @@ const config: CheckConfig = {
   maxInputBytes: 1048576,
   environment: [],
 };
+const pullPage =
+  "repos/org/repo/pulls?state=all&head=org%3Afeat%2Fx&per_page=10&page=";
+const eventPage = "repos/org/repo/issues/7/events?per_page=100&page=";
+const currentPull = {
+  id: 7,
+  number: 7,
+  state: "open",
+  head: { ref: "feat/x", sha: head },
+};
 function fixture(
   headRefName: unknown = "feat/x",
   policy: {
@@ -94,6 +103,10 @@ function fixture(
     failRead?: boolean;
   } = {},
 ) {
+  const history = new Map<string, unknown>([
+    [pullPage + "1", [currentPull]],
+    [eventPage + "1", []],
+  ]);
   const actions = new Map<string, unknown>([
     [
       "jobs/1",
@@ -109,6 +122,8 @@ function fixture(
       "runs/42",
       {
         id: 42,
+        head_branch: "feat/x",
+        status: "completed",
         head_sha: head,
         path: ".github/workflows/ci.yml",
         event: "pull_request",
@@ -217,6 +232,7 @@ function fixture(
           stdout = JSON.stringify({
             headRefOid: ++views === 1 ? head : laterHead,
             headRefName,
+            headRepositoryOwner: { login: "org" },
             baseRefOid: views === 1 ? base : laterBase,
             baseRefName: views === 1 ? "main" : (policy.laterName ?? "main"),
             mergeable:
@@ -230,7 +246,9 @@ function fixture(
         } else if (args[0] === "pr" && args[1] === "checks")
           stdout = JSON.stringify(checks);
         else if (args[0] === "api") {
-          if (args[1]?.startsWith("repos/org/repo/actions/")) {
+          if (history.has(args[1]!))
+            stdout = JSON.stringify(history.get(args[1]!));
+          else if (args[1]?.startsWith("repos/org/repo/actions/")) {
             const response = actions.get(
               args[1].slice("repos/org/repo/actions/".length),
             );
@@ -303,6 +321,7 @@ function fixture(
   };
   const check = createCheck(services);
   return {
+    history,
     actions,
     records,
     calls,
@@ -1254,6 +1273,13 @@ const hostedResult = {
 test("Actions evidence is opt-in and a covering local receipt takes priority", async () => {
   const f = fixture();
   await refuses(f, "RECEIPT_MISSING");
+  expect(
+    f.calls
+      .flat()
+      .some((arg) =>
+        /headRepositoryOwner|pulls\?|\/events|\/actions\//.test(arg),
+      ),
+  ).toBe(false);
   const pass = await f.receipt();
   expect(await f.gate(hostedConfig)).toMatchObject({
     verdict: "PASS",
@@ -1305,6 +1331,8 @@ for (const [path, patch] of [
   ["jobs/1", { head_sha: base }],
   ["jobs/1", { conclusion: "skipped" }],
   ["runs/42", { id: 43 }],
+  ["runs/42", { head_branch: "other" }],
+  ["runs/42", { status: "in_progress" }],
   ["runs/42", { head_sha: base }],
   ["runs/42", { path: ".github/workflows/other.yml" }],
   ["runs/42", { event: "push" }],
@@ -1332,6 +1360,12 @@ for (const path of [
   ".github/workflows/ci.yml",
   ".forge/config.yaml",
   "tools/ci/select.ts",
+  ".GiTHub/ci.yml",
+  ".forge",
+  ".github",
+  "tools/ci",
+  "TOOLS/CI/x",
+  "tools/git-executable.ts",
 ]) {
   for (const file of [
     { filename: path, status: "modified" },
@@ -1421,4 +1455,107 @@ test("pr.merge carries the Actions receipt and link through readback", async () 
     ...hostedResult,
     gate: { verdict: "PASS", ...hostedResult },
   });
+}, 1000);
+
+for (const state of ["open", "closed"]) {
+  test(`Actions refuses another ${state} PR with the same head`, async () => {
+    const f = fixture();
+    f.history.set(pullPage + "1", [
+      currentPull,
+      { ...currentPull, id: 8, number: 8, state },
+    ]);
+    await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
+  }, 1000);
+}
+test("Actions checks closed PRs on the second page", async () => {
+  const f = fixture();
+  f.history.set(pullPage + "1", [
+    currentPull,
+    ...Array.from({ length: 9 }, (_, i) => ({
+      ...currentPull,
+      id: i + 10,
+      number: i + 10,
+      head: { ref: "feat/x", sha: base },
+    })),
+  ]);
+  f.history.set(pullPage + "2", [
+    { ...currentPull, id: 8, number: 8, state: "closed" },
+  ]);
+  await refuses(f, "GITHUB_HEAD_SHARED", hostedConfig);
+}, 1000);
+test("Actions refuses a base change on the second event page", async () => {
+  const f = fixture();
+  f.history.set(
+    eventPage + "1",
+    Array.from({ length: 100 }, (_, i) => ({ id: i + 1, event: "labeled" })),
+  );
+  f.history.set(eventPage + "2", [{ id: 101, event: "base_ref_changed" }]);
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+}, 1000);
+for (const [name, path, rows] of [
+  ["missing current PR", pullPage, []],
+  [
+    "malformed head",
+    pullPage,
+    [currentPull, { ...currentPull, id: 9, number: 9, head: null }],
+  ],
+  ["malformed event", eventPage, [{ id: 1 }]],
+  [
+    "truncated events",
+    eventPage,
+    [{ id: 1, event: "labeled", body: "x".repeat(262144) }],
+  ],
+] as const) {
+  test(`Actions refuses ${name}`, async () => {
+    const f = fixture();
+    f.history.set(path + "1", rows);
+    await refuses(f, "GITHUB_HISTORY_INVALID", hostedConfig);
+  }, 1000);
+}
+for (const filename of ["src/./file", "src//file", "src/../file"]) {
+  test(`Actions rejects invalid path ${filename}`, async () => {
+    const f = fixture();
+    f.alter({ filePages: [[{ filename, status: "modified" }]] });
+    await refuses(f, "GITHUB_EVIDENCE_INVALID", hostedConfig);
+  }, 1000);
+}
+const protectedFiles = [
+  [{ filename: ".github/workflows/ci.yml", status: "modified" }],
+];
+test("protected changes accept a clean local PASS with Actions enabled", async () => {
+  const f = fixture();
+  f.alter({ filePages: protectedFiles });
+  const pass = await f.receipt();
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    receiptKind: "local",
+    receipt: pass.id,
+  });
+}, 1000);
+test("protected changes report dirty tracked inputs", async () => {
+  const f = fixture();
+  f.alter({ filePages: protectedFiles });
+  trackedChanges(f.services, [["changed.ts"]]);
+  await f.receipt();
+  await refuses(f, "TRACKED_INPUTS_DIRTY", hostedConfig);
+}, 1000);
+test("a newer INCOMPLETE leaves an older PASS usable only for ordinary changes", async () => {
+  const f = fixture();
+  const pass = await f.receipt();
+  let count = 0;
+  Object.assign(f.services, {
+    snapshot: () =>
+      Promise.resolve({
+        head,
+        filesDigest: "sha256:" + (++count === 1 ? "a" : "b").repeat(64),
+      }),
+  });
+  expect((await f.receipt()).status).toBe("INCOMPLETE");
+  expect(await f.gate(hostedConfig)).toMatchObject({
+    verdict: "PASS",
+    receipt: pass.id,
+    receiptKind: "local",
+  });
+  f.alter({ filePages: protectedFiles });
+  await refuses(f, "RECEIPT_NOT_PASS", hostedConfig);
 }, 1000);
