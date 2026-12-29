@@ -171,10 +171,11 @@ const operations = {
       const deadline = 60_000;
       const wait = `setTimeout(() => {}, ${deadline})`;
       const options = { detached: true, stdio: "ignore", windowsHide: true };
-      const helper = spawn(process.execPath, ["-e", wait], options);
+      const mark = randomUUID();
+      const helper = spawn(process.execPath, ["-e", wait, mark], options);
       const exited = once(helper, "exit");
       const helpers = join(device, "helpers");
-      fs.appendFileSync(helpers, `${helper.pid}\n`);
+      fs.appendFileSync(helpers, `${helper.pid} ${mark}\n`);
       const attempts = fs.readFileSync(helpers, "utf8").trim().split("\n");
       const interrupt = attempts.length === INTERRUPTED_ATTEMPT;
       const sample = join(device, "previous-prefix");
