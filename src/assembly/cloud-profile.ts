@@ -820,13 +820,19 @@ export function credentialStore(
     all: Entries,
     name: string,
     r?: Renewal,
-    siblings: string[] = [],
+    peers: string[] = [name],
+    pending?: Record<string, string>,
   ) {
     if (!r && files.read(side) === undefined) return;
     const entries = renewals(all, true);
-    if (r) entries[name] = { ...r, id: all[name]!.id };
+    if (r)
+      for (const key of peers)
+        entries[key] = {
+          ...r,
+          id: all[key]!.id,
+          ...(pending && { pending: pending[key]! }),
+        };
     else delete entries[name];
-    for (const sibling of siblings) entries[sibling] = entries[name]!;
     const text = JSON.stringify({ schema: 1, entries });
     if (Buffer.byteLength(text) > 65536) throw integrity();
     files.write(side, text);
@@ -1040,41 +1046,59 @@ export function credentialStore(
         const { resolveStoredCredential } =
           await import("./cloud-credential.ts");
         const handles = options.handles;
-        const save = (state: Renewal) => writeRenewal(all, name, state);
+        const peers = Object.keys(all).filter(
+          (k) => all[k]!.id === id && all[k]!.project === project,
+        );
+        const save = (state: Renewal, pending?: Record<string, string>) =>
+          writeRenewal(all, name, state, peers, pending);
+        const refsOf = (pick: (k: string) => string) =>
+          peers.flatMap((k) => credentialTokenHandle(pick(k), id) ?? []);
         const digest = (t: string) => crypto.hash("sha256", t.split(".")[1]!);
         const week = 604800000;
         const signal = AbortSignal.timeout(5000);
-        const promote = async (ref: string, since: number, expiry: number) => {
-          const expiresAt = new Date(expiry).toISOString();
-          accepted = { id, device, token, expiresAt };
-          const old: string[] = [];
-          const siblings: string[] = [];
-          const stagedHandles: string[] = [];
+        let made: string[] = [];
+        const stage = async () => {
+          const existing = renewals(all, true),
+            refs: Record<string, string> = {};
           try {
-            for (const [key, current] of Object.entries(all)) {
-              if (current.id !== id || current.project !== project) continue;
-              const handle = credentialTokenHandle(current.token, id);
-              if (handle) old.push(handle);
-              let next = ref;
-              if (key !== name) {
-                siblings.push(key);
-                if (credentialTokenHandle(ref, id)) {
-                  const staged = await referenced({
-                    [key]: { ...current, token },
-                  });
-                  if (!staged) throw integrity();
-                  next = staged[key]!.token;
-                  stagedHandles.push(credentialTokenHandle(next, id)!);
-                } else if (handle) throw integrity();
+            for (const k of peers) {
+              const kept = existing[k]?.pending,
+                handle = credentialTokenHandle(all[k]!.token, id);
+              if (kept) {
+                if (handle && !credentialTokenHandle(kept, id))
+                  throw integrity();
+                refs[k] = kept;
+              } else {
+                const next = await referenced({ [k]: { ...all[k]!, token } });
+                if (!next && handle) throw integrity();
+                const ref = (refs[k] = next?.[k]?.token ?? token);
+                const added = credentialTokenHandle(ref, id);
+                if (added) made.push(added);
               }
-              all[key] = { ...current, token: next, expiresAt };
             }
-            persist(files.read(CREDENTIAL_FILE), all);
           } catch (error) {
-            await dropStaged(stagedHandles);
+            await dropStaged(made);
             throw error;
           }
-          writeRenewal(all, name, { since }, siblings);
+          return refs;
+        };
+        const promote = async (
+          refs: Record<string, string>,
+          since: number,
+          expiry: number,
+        ) => {
+          const expiresAt = new Date(expiry).toISOString();
+          accepted = { id, device, token, expiresAt };
+          const old = refsOf((k) => all[k]!.token);
+          try {
+            for (const k of peers)
+              all[k] = { ...all[k]!, token: refs[k]!, expiresAt };
+            persist(files.read(CREDENTIAL_FILE), all);
+          } catch (error) {
+            await dropStaged(made);
+            throw error;
+          }
+          save({ since });
           await dropStaged(old);
           return accepted;
         };
@@ -1087,7 +1111,7 @@ export function credentialStore(
           try {
             const deps = { ...opts, signal, now: () => now };
             await proveToken(deps, entry, candidate);
-            return await promote(r.pending, r.sent!, r.sent! + week);
+            return await promote(await stage(), r.sent!, r.sent! + week);
           } catch (error) {
             if (!(
               error instanceof ForgeFailure &&
@@ -1106,13 +1130,9 @@ export function credentialStore(
         const proof = [domain, project, id, digest(old.token), newHash, now];
         const bytes = Buffer.from(JSON.stringify(proof));
         const signature = crypto.sign(null, bytes, key).toString("base64url");
-        let pending = r.pending;
-        if (!pending) {
-          const staged = await referenced({ [name]: { ...entry, token } });
-          if (!staged && !inlineCloudToken(entry.token, id)) throw integrity();
-          pending = staged?.[name]?.token ?? token;
-        }
-        save({ since: r.since, pending, sent: now });
+        const refs = await stage();
+        save({ since: r.since, sent: now }, refs);
+        made = [];
         const http = await import("../adapters/http/index.ts");
         const url = origin + "/p/" + project + "/token/renew";
         const authorization = "Bearer " + old.token;
@@ -1139,11 +1159,14 @@ export function credentialStore(
             end > now &&
             end <= now + week + 120000
           )
-            return await promote(pending, now, end);
+            return await promote(refs, now, end);
           if (record(body?.error)?.code !== "UNKNOWN_COMMAND")
             throw integrity();
         }
-        if (status < 500) save({ since: r.since, retry: now + 86400000 });
+        if (status < 500) {
+          save({ since: r.since, retry: now + 86400000 });
+          await dropStaged(refsOf((k) => refs[k]!));
+        }
         warn(failure);
         return old;
       } catch {

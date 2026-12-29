@@ -680,3 +680,221 @@ test("a transient renewal read failure preserves another project's pending recov
     f.close();
   }
 });
+
+for (const mode of ["file", "handles"]) {
+  test(
+    "lost renewal answer through A recovers through B and then A in " + mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        const otherProject = {
+          ...second,
+          project: "other",
+          identity: OTHER_PROJECT_ID,
+        };
+        const otherDevice = {
+          ...f.initial,
+          origin: "http://127.0.0.1:4203",
+          id: "bbbbbbbbbbbbbbbb",
+          token: f.initial.token.replace(f.initial.id, "bbbbbbbbbbbbbbbb"),
+          device: "dev-2",
+          localDevice: "dev-2",
+        };
+        await f.store().save(second);
+        await f.store().save(otherProject);
+        await f.store().save(otherDevice);
+        const origins: string[] = [];
+        f.state.extra = (url, init) => {
+          origins.push(new URL(url).origin);
+          const token = init.headers.authorization!.slice(7);
+          if (hash(token) !== f.state.live) return Promise.resolve(denied());
+          if (url.endsWith("/command")) return Promise.resolve(success());
+          f.state.bodies.push(init.body!);
+          const { newHash } = JSON.parse(init.body!) as { newHash: string };
+          f.state.live = newHash;
+          return Promise.reject(Error("lost"));
+        };
+        const untouched = () =>
+          Object.entries(
+            (
+              JSON.parse(f.files.read(CREDENTIAL_FILE)!) as {
+                entries: Record<string, CredentialEntry>;
+              }
+            ).entries,
+          ).filter(([, e]) => e.project === "other" || e.id === otherDevice.id);
+        const beforeUntouched = JSON.stringify(untouched());
+        const write = f.files.write.bind(f.files);
+        let renewalWrites = 0;
+        f.files.write = (name, text) => {
+          if (name === "renewals.json") renewalWrites++;
+          write(name, text);
+        };
+        await f.resolve();
+        expect(renewalWrites).toBe(1);
+        const pendingEntries = (
+          JSON.parse(f.files.read("renewals.json")!) as {
+            entries: Record<string, CredentialEntry["renewal"]>;
+          }
+        ).entries;
+        const pendingA =
+          pendingEntries[
+            [f.initial.origin, f.initial.identity, f.initial.project].join("|")
+          ]?.pending;
+        const pendingB =
+          pendingEntries[
+            [second.origin, second.identity, second.project].join("|")
+          ]?.pending;
+        expect(pendingA).toBeDefined();
+        expect(pendingB).toBeDefined();
+        if (secrets) expect(pendingB).not.toBe(pendingA);
+        const fromB = await resolveCredential(f.store(), second, half);
+        expect(hash(fromB.token)).toBe(f.state.live);
+        const fromA = await f.resolve();
+        expect(fromA.token).toBe(fromB.token);
+        expect(origins).toEqual([f.initial.origin, second.origin]);
+        expect(f.state.requests).toEqual(["renew", "probe"]);
+        if (secrets) {
+          expect(secrets.size).toBe(4);
+          expect(f.store().lookup(second, half)?.token).not.toBe(
+            f.store().lookup(f.initial, half)?.token,
+          );
+        }
+        expect(
+          f.store().lookup(f.initial, half)?.renewal?.pending,
+        ).toBeUndefined();
+        expect(
+          f.store().lookup(second, half)?.renewal?.pending,
+        ).toBeUndefined();
+        expect(JSON.stringify(untouched())).toBe(beforeUntouched);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+for (const mode of ["file", "handles"]) {
+  test(
+    "a crash after staging renewals.json and before the request recovers through B in " +
+      mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        await f.store().save(second);
+        const write = f.files.write.bind(f.files);
+        f.files.write = (name, text) => {
+          write(name, text);
+          if (name === "renewals.json") throw Error("crash");
+        };
+        await f.resolve();
+        f.files.write = write;
+        expect(f.state.requests).toEqual([]);
+        const pendingA = f.store().lookup(f.initial, half)?.renewal?.pending;
+        const pendingB = f.store().lookup(second, half)?.renewal?.pending;
+        expect(pendingA).toBeDefined();
+        expect(pendingB).toBeDefined();
+        if (secrets) expect(pendingB).not.toBe(pendingA);
+        const origins: string[] = [];
+        f.state.extra = (url, init) => {
+          origins.push(new URL(url).origin);
+          const token = init.headers.authorization!.slice(7);
+          if (hash(token) !== f.state.live) return Promise.resolve(denied());
+          if (url.endsWith("/command")) return Promise.resolve(success());
+          const { newHash } = JSON.parse(init.body!) as { newHash: string };
+          f.state.live = newHash;
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              value: { id: f.initial.id, expiresAt: half + 7 * DAY },
+            }),
+          );
+        };
+        const fromB = await resolveCredential(f.store(), second, half);
+        expect(hash(fromB.token)).toBe(f.state.live);
+        expect((await f.resolve()).token).toBe(fromB.token);
+        expect(origins).toEqual([second.origin, second.origin]);
+        expect(f.state.requests).toEqual(["probe", "renew"]);
+        expect(
+          f.store().lookup(f.initial, half)?.renewal?.pending,
+        ).toBeUndefined();
+        expect(
+          f.store().lookup(second, half)?.renewal?.pending,
+        ).toBeUndefined();
+        if (secrets) expect(secrets.size).toBe(2);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+test("staging the second sibling handle fails with nothing sent and nothing left behind", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    await f.store().save(second);
+    const beforeHandles = [...secrets.keys()].sort();
+    const beforeRenewals = f.files.read("renewals.json");
+    let sets = 0;
+    const store = credentialStore(f.files, {
+      handles: {
+        backend: "memory",
+        get: (name: string) => Promise.resolve(secrets.get(name)),
+        set: (name: string, value: string) => {
+          if (++sets === 2)
+            return Promise.resolve({
+              kind: "unavailable" as const,
+              reason: "full",
+              remedy: "retry",
+            });
+          secrets.set(name, value);
+          return Promise.resolve(true as const);
+        },
+        delete: (name: string) => {
+          secrets.delete(name);
+          return Promise.resolve(true as const);
+        },
+      },
+      renewal: {
+        root: f.initial.origin,
+        mayWrite: true,
+        key: () => pair.privateKey,
+        fetch: f.fetch,
+        warn: (message) => f.warnings.push(message),
+      },
+    });
+    const result = await resolveCredential(store, f.initial, half);
+    expect(result.token).toBe(f.initial.token);
+    expect(f.state.requests).toEqual([]);
+    expect(f.files.read("renewals.json")).toBe(beforeRenewals);
+    expect([...secrets.keys()].sort()).toEqual(beforeHandles);
+  } finally {
+    f.close();
+  }
+});
+
+test("a 404 refusal clears pending state and drops staged handles for all siblings", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    await f.store().save(second);
+    const beforeHandles = [...secrets.keys()].sort();
+    f.state.fault = "404";
+    expect((await f.resolve()).token).toBe(f.initial.token);
+    expect(f.store().lookup(f.initial, half)?.renewal?.pending).toBeUndefined();
+    expect(f.store().lookup(second, half)?.renewal?.pending).toBeUndefined();
+    expect(f.store().lookup(f.initial, half)?.renewal?.retry).toBe(half + DAY);
+    expect(f.store().lookup(second, half)?.renewal?.retry).toBe(half + DAY);
+    expect([...secrets.keys()].sort()).toEqual(beforeHandles);
+  } finally {
+    f.close();
+  }
+});
