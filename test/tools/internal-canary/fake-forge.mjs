@@ -53,12 +53,14 @@ const operations = {
   "block.admit": ({ digest }) => {
     if (!process.stdin.isTTY || !process.stderr.isTTY)
       refuse("APPROVAL_REQUIRED");
-    if (digest !== source()) refuse("INPUT_INVALID");
+    if (fault === "declined") refuse("APPROVAL_REQUIRED");
+    if (fault === "admit-fails" || digest !== source()) refuse("INPUT_INVALID");
     write(admitted, digest);
     return {};
   },
   "config.grant": ({ digest, effects }) => {
     if (
+      fault === "grant-declined" ||
       !process.stdin.isTTY ||
       !process.stderr.isTTY ||
       digest !== read(admitted) ||

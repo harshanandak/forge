@@ -514,6 +514,18 @@ test(
 );
 
 test.if(process.platform !== "win32")(
+  "a declined question is not executed, and any other refusal fails",
+  async () => {
+    const answers = ["declined", "grant-declined", "admit-fails"].map((fault) =>
+      example(fault, true),
+    );
+    const statuses = (await Promise.all(answers)).map(({ status }) => status);
+    expect(statuses).toEqual(["NOT_EXECUTED", "NOT_EXECUTED", "FAIL"]);
+  },
+  TIMEOUT,
+);
+
+test.if(process.platform !== "win32")(
   "the external example needs both admissions, correct answers and removal",
   async () => {
     expect((await example("", true, false)).status).toBe("NOT_EXECUTED");

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { text as readAll } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 
@@ -99,10 +100,14 @@ async function start(...[cwd, name, args, who = "", terminal]: Start) {
     const child = spawn(file, [...before, ...args], {
       cwd,
       env,
-      stdio: "inherit",
+      stdio: ["inherit", "pipe", "inherit"],
     });
-    await once(child, "close");
-    return { ok: child.exitCode === 0, reply: undefined, interrupted: false };
+    const [stdout] = await Promise.all([
+      readAll(child.stdout),
+      once(child, "close"),
+    ]);
+    const ok = child.exitCode === 0;
+    return { ok, reply: parse(stdout), interrupted: false };
   }
   const options = {
     cwd,
@@ -275,8 +280,12 @@ async function externalBlock(context: Context) {
     skip("Run with --with-person in a terminal to approve the example.");
   }
   const confirm = async (args: string[]) => {
-    const answer = await start(cwd, bin, args, "", true);
-    must(answer.ok, "Forge did not confirm the change.");
+    const { ok, reply } = await start(cwd, bin, args, "", true);
+    if (field(field(reply, "error"), "code") === "APPROVAL_REQUIRED") {
+      await remove();
+      skip("Forge did not get a person's approval for the example.");
+    }
+    must(ok, "Forge did not confirm the change.");
   };
   const check = async (digest: unknown) => {
     must(

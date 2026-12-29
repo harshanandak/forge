@@ -24,7 +24,8 @@ node canary.ts run \
   asks it for its version. It never installs, updates or switches it.
 - Use `--with-person` in your own terminal. Read Forge's questions. Type each
   confirmation into Forge itself. Without the flag or a terminal, the script
-  checks refusal and removal but marks `external-block` as not executed.
+  checks refusal and removal but marks `external-block` as not executed. A
+  declined or expired question does the same.
 - `--previous-tarball` is optional. Without it, `rollback` is not executed.
 - `--machine` is the label shown in results. Don't use the real host name.
 - `--work-dir` is optional: an existing folder to work in, instead of the system
