@@ -5443,11 +5443,21 @@ async function assemble(
                           const { stdin, stderr } = tty();
                           if (!attendedTerminal(process.env, stdin, stderr))
                             return false;
-                          const answer = await codeConfirmation(
-                            ask,
-                            (text, code, deadline) =>
-                              readCode(text, code, deadline, scope.signal),
-                          );
+                          if (!scope.duringPrompt) return false;
+                          const interrupt = new AbortController();
+                          const cancel = () => interrupt.abort();
+                          const signal = AbortSignal.any([
+                            scope.signal,
+                            interrupt.signal,
+                          ]);
+                          process.once("SIGINT", cancel);
+                          const answer = await scope
+                            .duringPrompt(ATTENDED_CODE_LIFETIME_MS, () =>
+                              codeConfirmation(ask, (text, code, deadline) =>
+                                readCode(text, code, deadline, signal),
+                              ),
+                            )
+                            .finally(() => process.off("SIGINT", cancel));
                           if (answer !== "confirmed") return false;
                           const { direct } = await openApproval(request);
                           checkCancellation(scope.signal);

@@ -88,6 +88,10 @@ export interface ServiceScope {
   readonly checking?: boolean;
   readonly signal: AbortSignal;
   readonly deadline: number;
+  readonly duringPrompt?: <T>(
+    limit: number,
+    read: () => Promise<T>,
+  ) => Promise<T>;
   readonly deadlineNow?: () => number;
   readonly processContainment: "supervised" | "strict";
 }
@@ -581,6 +585,27 @@ export class Runtime {
           timeoutMs,
         );
       };
+      const duringPrompt = async <T>(limit: number, read: () => Promise<T>) => {
+        const original = scope.deadline;
+        const begin = clock.now();
+        const setBound = (deadline: number) => {
+          scope.startHandler(Math.min(deadline, expiry));
+          armDeadline(
+            Math.max(
+              1,
+              Math.min(TIMEOUT_BOUNDS.maximum, Math.ceil(scope.remainingMs())),
+            ),
+          );
+        };
+        setBound(original + limit);
+        try {
+          return await read();
+        } finally {
+          const elapsed = Math.max(0, clock.now() - begin);
+          setBound(original + Math.min(limit, elapsed));
+          scope.check();
+        }
+      };
       armDeadline(
         inherited
           ? Math.max(1, Math.ceil(scope.remainingMs()))
@@ -593,6 +618,7 @@ export class Runtime {
             operation.instance,
             flight.context,
             Object.freeze({
+              duringPrompt,
               onCleanup: (cleanup: ServiceCleanup) => {
                 cleanups.add(cleanup);
                 return () => {
@@ -691,7 +717,8 @@ export class Runtime {
             }),
           ),
         );
-        budget.remaining();
+        if (scope.remainingMs() <= 0)
+          refuse("INVOCATION_TIMEOUT", "Invocation deadline exceeded");
       } finally {
         scope.stop();
         await opened.handle.close();
