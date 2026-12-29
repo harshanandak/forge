@@ -3,7 +3,9 @@ import {
   readPrivateText,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
+import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
+import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { dirname, join, resolve } from "node:path";
@@ -399,6 +401,52 @@ export async function waitForServeStop(
   }
 }
 
+const ACL_SUPERVISION = {
+  cleanupTimeoutMs: 5000,
+  pollIntervalMs: 25,
+  drainTimeoutMs: 250,
+  maxConcurrent: 1,
+};
+
+async function secureServeUpHome(dataDir: string): Promise<void> {
+  try {
+    const native = windowsPrivateFiles();
+    const created = !pathExists(dataDir);
+    if (created) ensurePrivateDirectory(dataDir);
+    if (created || !pathExists(join(dataDir, "admin.token")))
+      privateFileGuard(native, { requireOwner: true }).directory(dataDir);
+    const verify = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    const toHarden: string[] = [];
+    for (const file of [
+      join(dataDir, "serve-meta.sqlite"),
+      join(dataDir, "serve.lock.sqlite"),
+    ]) {
+      if (!pathExists(file)) continue;
+      try {
+        verify.file(file);
+      } catch {
+        toHarden.push(file);
+      }
+    }
+    if (toHarden.length > 0)
+      await hardenPrivatePaths(
+        toHarden,
+        createProcessPort({ supervision: ACL_SUPERVISION }),
+        process.env as Readonly<Record<string, string>>,
+      );
+  } catch (error) {
+    refuse(
+      "UNAVAILABLE",
+      error instanceof Error
+        ? error.message
+        : "Private ACL application or verification failed",
+    );
+  }
+}
+
 const handler =
   (execute: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -420,16 +468,8 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    if (
-      op === "serve.up" &&
-      process.platform === "win32" &&
-      !pathExists(dataDir)
-    ) {
-      ensurePrivateDirectory(dataDir);
-      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
-        dataDir,
-      );
-    }
+    if (op === "serve.up" && process.platform === "win32")
+      await secureServeUpHome(dataDir);
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
