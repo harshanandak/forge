@@ -898,3 +898,207 @@ test("a 404 refusal clears pending state and drops staged handles for all siblin
     f.close();
   }
 });
+
+for (const mode of ["file", "handles"]) {
+  for (const kind of ["connect", "reconnect"]) {
+    test(
+      "sibling " +
+        kind +
+        " after A fails to apply keeps every sibling on the same token in " +
+        mode,
+      async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+          if (kind === "reconnect") await f.store().save(second);
+          f.state.fault = "busy before";
+          expect((await f.resolve()).token).toBe(f.initial.token);
+          const pendingA = f.store().lookup(f.initial, half)?.renewal?.pending;
+          expect(pendingA).toBeDefined();
+          if (kind === "connect") {
+            const { renewal: _r, ...withoutRenewal } = second;
+            await f.store().save(withoutRenewal);
+          } else {
+            await f.store().save({ ...second, renewal: { since: start } });
+          }
+          expect(
+            f.store().lookup(second, half)?.renewal?.pending,
+          ).toBeUndefined();
+          f.state.fault = "lost";
+          const bAttempt = await resolveCredential(f.store(), second, half);
+          expect(bAttempt.token).toBe(f.initial.token);
+          const renewalsAfterStage = (
+            JSON.parse(f.files.read("renewals.json")!) as {
+              entries: Record<string, CredentialEntry["renewal"]>;
+            }
+          ).entries;
+          const stagedA =
+            renewalsAfterStage[
+              [f.initial.origin, f.initial.identity, f.initial.project].join(
+                "|",
+              )
+            ]?.pending;
+          const stagedB =
+            renewalsAfterStage[
+              [second.origin, second.identity, second.project].join("|")
+            ]?.pending;
+          expect(stagedA).toBeDefined();
+          expect(stagedB).toBeDefined();
+          const readPending = (ref: string) =>
+            secrets ? secrets.get(ref.slice("forge-handle/1/".length)) : ref;
+          expect(readPending(stagedA!)).toBe(readPending(pendingA!));
+          expect(readPending(stagedB!)).toBe(readPending(pendingA!));
+          f.state.fault = "";
+          const fromA = await f.resolve();
+          const fromB = await resolveCredential(f.store(), second, half);
+          expect(fromA.token).toBe(fromB.token);
+          expect(hash(fromA.token)).toBe(f.state.live);
+          expect(
+            f.store().lookup(f.initial, half)?.renewal?.pending,
+          ).toBeUndefined();
+          expect(
+            f.store().lookup(second, half)?.renewal?.pending,
+          ).toBeUndefined();
+          if (secrets) {
+            expect(secrets.size).toBe(kind === "connect" ? 2 : 3);
+            expect(f.store().lookup(second, half)?.token).not.toBe(
+              f.store().lookup(f.initial, half)?.token,
+            );
+          }
+        } finally {
+          f.close();
+        }
+      },
+    );
+  }
+}
+
+test("plain pending token promotes into a handle after another login migrates the entry", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    f.state.fault = "lost";
+    await f.resolve();
+    const pendingPlain = f.saved().renewal!.pending!;
+    expect(pendingPlain).toStartWith("fct_");
+    const secrets = new Map<string, string>();
+    const withHandles = (mayWrite = true) =>
+      credentialStore(f.files, {
+        handles: {
+          backend: "memory",
+          get: (name: string) => Promise.resolve(secrets.get(name)),
+          set: (name: string, value: string) => {
+            secrets.set(name, value);
+            return Promise.resolve(true as const);
+          },
+          delete: (name: string) => {
+            secrets.delete(name);
+            return Promise.resolve(true as const);
+          },
+        },
+        renewal: {
+          root: f.initial.origin,
+          mayWrite,
+          key: () => pair.privateKey,
+          fetch: f.fetch,
+          warn: (message) => f.warnings.push(message),
+        },
+      });
+    const other = entry(start, {
+      origin: "http://127.0.0.1:4209",
+      identity: OTHER_PROJECT_ID,
+      project: "other",
+      id: "cccccccccccccccc",
+      token: f.initial.token.replace(f.initial.id, "cccccccccccccccc"),
+    });
+    await withHandles().save(other);
+    expect(withHandles().lookup(f.initial, half)?.token).toStartWith(
+      "forge-handle/1/",
+    );
+    expect(withHandles().lookup(f.initial, half)?.renewal?.pending).toBe(
+      pendingPlain,
+    );
+    f.state.fault = "";
+    const recovered = await resolveCredential(withHandles(), f.initial, half);
+    expect(recovered.token).toBe(pendingPlain);
+    expect(hash(recovered.token)).toBe(f.state.live);
+    const stored = withHandles().lookup(f.initial, half)!;
+    expect(stored.token).toStartWith("forge-handle/1/");
+    expect(stored.renewal?.pending).toBeUndefined();
+    expect(secrets.get(stored.token.slice("forge-handle/1/".length))).toBe(
+      pendingPlain,
+    );
+    expect(secrets.size).toBe(2);
+  } finally {
+    f.close();
+  }
+});
+
+test("replacing a sibling pending handle with a different token drops the old handle only after saving", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    await f.store().save(second);
+    const keyA = [f.initial.origin, f.initial.identity, f.initial.project].join(
+      "|",
+    );
+    const keyB = [second.origin, second.identity, second.project].join("|");
+    const staleHandle = `cloud-token/${f.initial.id}/0123456789abcdef`;
+    const staleToken = `fct_${f.initial.id}.${"Z".repeat(43)}`;
+    secrets.set(staleHandle, staleToken);
+    f.files.write(
+      "renewals.json",
+      JSON.stringify({
+        schema: 1,
+        entries: {
+          [keyA]: { id: f.initial.id, since: start },
+          [keyB]: {
+            id: f.initial.id,
+            since: start,
+            pending: `forge-handle/1/${staleHandle}`,
+            sent: half - 1000,
+          },
+        },
+      }),
+    );
+    const third = { ...f.initial, origin: "http://127.0.0.1:4203" };
+    await f.store().save(third);
+    const keyC = [third.origin, third.identity, third.project].join("|");
+    const otherHandle = `cloud-token/${f.initial.id}/fedcba9876543210`;
+    const otherToken = `fct_${f.initial.id}.${"Y".repeat(43)}`;
+    secrets.set(otherHandle, otherToken);
+    const current = JSON.parse(f.files.read("renewals.json")!) as {
+      entries: Record<string, CredentialEntry["renewal"] & { id: string }>;
+    };
+    current.entries[keyC] = {
+      id: f.initial.id,
+      since: start,
+      pending: `forge-handle/1/${otherHandle}`,
+      sent: half - 1000,
+    };
+    f.files.write("renewals.json", JSON.stringify(current));
+    const write = f.files.write.bind(f.files);
+    f.files.write = (name, text) => {
+      if (name === "renewals.json") throw Error("crash before save");
+      write(name, text);
+    };
+    f.state.fault = "busy before";
+    await f.resolve();
+    f.files.write = write;
+    expect(secrets.has(otherHandle)).toBe(true);
+    f.state.fault = "";
+    const recovered = await f.resolve();
+    expect(recovered.token).toBe(staleToken);
+    expect(secrets.has(otherHandle)).toBe(false);
+    expect(secrets.has(staleHandle)).toBe(true);
+    expect(
+      secrets.get(
+        f.store().lookup(third, half)!.token.slice("forge-handle/1/".length),
+      ),
+    ).toBe(staleToken);
+  } finally {
+    f.close();
+  }
+});

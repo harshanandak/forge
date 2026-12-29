@@ -1017,9 +1017,15 @@ export function credentialStore(
       const due = (all: Entries) => {
         const e = all[name];
         if (!e?.expiresAt) return;
-        const r = renewals(all)[name],
-          end = Date.parse(e.expiresAt);
-        if (!r || r.pending) return r;
+        const states = renewals(all),
+          r = states[name],
+          end = Date.parse(e.expiresAt),
+          peer = Object.keys(all)
+            .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
+            .map((k) => states[k])
+            .find((s) => s?.pending);
+        if (!r || r.pending) return r ?? peer;
+        if (peer) return { ...peer, since: r.since };
         if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
           return r;
       };
@@ -1056,25 +1062,31 @@ export function credentialStore(
         const digest = (t: string) => crypto.hash("sha256", t.split(".")[1]!);
         const week = 604800000;
         const signal = AbortSignal.timeout(5000);
-        let made: string[] = [];
+        let made: string[] = [],
+          replaced: string[] = [];
         const stage = async () => {
           const existing = renewals(all, true),
             refs: Record<string, string> = {};
           try {
             for (const k of peers) {
               const kept = existing[k]?.pending,
-                handle = credentialTokenHandle(all[k]!.token, id);
-              if (kept) {
-                if (handle && !credentialTokenHandle(kept, id))
-                  throw integrity();
+                handle = credentialTokenHandle(all[k]!.token, id),
+                kh = kept && credentialTokenHandle(kept, id),
+                raw = kh
+                  ? await handleStore?.get(kh).catch(() => undefined)
+                  : kept;
+              if (kept && Boolean(kh) === Boolean(handle) && raw === token) {
                 refs[k] = kept;
-              } else {
-                const next = await referenced({ [k]: { ...all[k]!, token } });
-                if (!next && handle) throw integrity();
-                const ref = (refs[k] = next?.[k]?.token ?? token);
-                const added = credentialTokenHandle(ref, id);
-                if (added) made.push(added);
+                continue;
               }
+              if (kh) replaced.push(kh);
+              const next = await referenced({ [k]: { ...all[k]!, token } });
+              if (!next && handle) throw integrity();
+              const added = credentialTokenHandle(
+                (refs[k] = next?.[k]?.token ?? token),
+                id,
+              );
+              if (added) made.push(added);
             }
           } catch (error) {
             await dropStaged(made);
@@ -1099,7 +1111,7 @@ export function credentialStore(
             throw error;
           }
           save({ since });
-          await dropStaged(old);
+          await dropStaged([...old, ...replaced]);
           return accepted;
         };
         let token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
@@ -1133,6 +1145,8 @@ export function credentialStore(
         const refs = await stage();
         save({ since: r.since, sent: now }, refs);
         made = [];
+        await dropStaged(replaced);
+        replaced = [];
         const http = await import("../adapters/http/index.ts");
         const url = origin + "/p/" + project + "/token/renew";
         const authorization = "Bearer " + old.token;
