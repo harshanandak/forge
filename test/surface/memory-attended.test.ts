@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -180,6 +181,63 @@ for (const [verb, mode] of attendedCases)
       note: { status: "proposed", revision: item.revision },
     });
   }, 30_000);
+
+test("reads preserve old rules and the first write freezes their contents", async () => {
+  h = await openHarness(["memory"]);
+  const root = h.deviceRoot;
+  const seed = async (n: number, text: string, revision: number) => {
+    const store = LocalState.deviceRecords(root);
+    try {
+      const owner = (await store.open(true))!;
+      owner.put(
+        "forge/memory",
+        "note/" + String(n).padStart(9, "0"),
+        { text, tags: ["rule"], links: [], previous: [], scope: "general" },
+        { kind: "agent", id: "fixture" },
+        { expectRevision: revision },
+      );
+    } finally {
+      await store.close();
+    }
+  };
+  await seed(1, "keep-this", 0);
+  await seed(2, "leave-this", 0);
+  await seed(3, "old-third", 0);
+  const rules = async () =>
+    (
+      done(await h!.call("memory.rules", { notes: true })) as {
+        text: { text: string };
+      }
+    ).text.text;
+  const before = readdirSync(root);
+  const first = await rules();
+  for (const text of ["keep-this", "leave-this", "old-third", "3 rules await"])
+    expect(first).toContain(text);
+  const file = join(root, "memory-rules-device");
+  expect(existsSync(file)).toBe(false);
+  expect(readdirSync(root)).toEqual(before);
+  done(
+    await h.call(
+      "memory.add",
+      { id: "device/note-3", expectRevision: 1, text: "agent edit" },
+      { caller: "agent" },
+    ),
+  );
+  expect(existsSync(file)).toBe(true);
+  expect(await rules()).not.toContain("agent edit");
+  await seed(3, "new-third", 2);
+  expect(await rules()).not.toContain("new-third");
+  await seed(4, "new-fourth", 0);
+  expect(await rules()).not.toContain("new-fourth");
+  expect(await rules()).toContain("keep-this");
+  writeFileSync(file + ".strict", "");
+  expect(await rules()).not.toContain("keep-this");
+  unlinkSync(file + ".strict");
+  writeFileSync(file, "{");
+  const damaged = await rules();
+  expect(damaged).toContain("Damaged memory-rules");
+  expect(damaged).not.toContain("keep-this");
+}, 30000);
 
 for (const delays of [
   [20000],

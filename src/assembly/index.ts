@@ -21,7 +21,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -34,6 +34,7 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { publishMemoryRecord } from "./memory-record.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
@@ -381,6 +382,64 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   if (!Number.isFinite(expiresAt)) return "claim expiry unavailable";
   if (now === undefined) return "lease authority clock unavailable";
   if (expiresAt - now <= 2 * advisoryMs) return "claim lease is too short";
+}
+
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+function memoryUpgrade(root: string, registration: { known: boolean }) {
+  const paths = [join(root, "memory-rules-device"), ""];
+  const cached = new Map<string, Record<string, unknown> | null>();
+  function capture(
+    local: boolean,
+    owner: import("../core/state/index.ts").StateOwner | undefined,
+    write: boolean,
+    id?: string,
+  ) {
+    if (id) paths[1] = join(root, "memory-rules-" + id);
+    const file = paths[Number(local)]!;
+    if (!write || !owner || existsSync(file) || existsSync(file + ".strict"))
+      return;
+    const rules: Record<string, string> = {};
+    for (const { key, value } of local && !registration.known
+      ? []
+      : owner.list("forge/memory", "note/")) {
+      const v = value as Record<string, string> & { tags?: string[] };
+      if (
+        !v?.tags?.includes("rule") ||
+        v.deleted ||
+        v.status ||
+        (v.validTo && Date.parse(v.validTo) <= Date.now())
+      )
+        continue;
+      const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
+      if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
+    }
+    publishMemoryRecord(file, JSON.stringify(rules));
+  }
+  function legacy(local: boolean, key: string, stamp: string) {
+    const file = paths[Number(local)]!;
+    if (existsSync(file + ".strict")) return false;
+    if (!cached.has(file)) {
+      if (!existsSync(file)) return !local || registration.known;
+      try {
+        const rules = record(JSON.parse(readFileSync(file, "utf8")));
+        cached.set(
+          file,
+          rules &&
+            Object.values(rules).every(
+              (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+            )
+            ? rules
+            : null,
+        );
+      } catch {
+        cached.set(file, null);
+      }
+    }
+    const rules = cached.get(file);
+    return rules ? rules[key] === digest(stamp) : "damaged";
+  }
+  return { capture, legacy };
 }
 
 const APPROVALS_NAMESPACE = "forge/core-approvals";
@@ -5089,6 +5148,8 @@ async function assemble(
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
             const traceSessions: { finish(): void }[] = [];
+            const registration = { known: false };
+            const upgrade = memoryUpgrade(deviceRoot, registration);
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
@@ -5327,6 +5388,15 @@ async function assemble(
                     onCommitted: () => {
                       call.didCommit = true;
                     },
+                    registrationStatus: (owner, id, known) => {
+                      registration.known = known;
+                      if (!known && write)
+                        upgrade.capture(true, owner, true, id);
+                    },
+                    ...(namespace === "forge/memory" && {
+                      captureRules: (owner, id) =>
+                        upgrade.capture(true, owner, write, id),
+                    }),
                     onStorePath: (storeKey, dbPath) => {
                       storePaths.set(storeKey, dbPath);
                     },
@@ -5342,7 +5412,10 @@ async function assemble(
                       target?.blockId === "forge/memory" &&
                       current.blocks.get(instance)?.shipped
                     )
-                      Object.assign(opened.levels, { memoryProblem });
+                      Object.assign(opened.levels, {
+                        memoryProblem,
+                        legacy: upgrade.legacy,
+                      });
                     if (
                       target?.blockId === "forge/memory" &&
                       current.blocks.get(instance)?.shipped &&
@@ -5409,6 +5482,8 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
+                if (namespace === "forge/memory" && onDevice)
+                  upgrade.capture(false, owner, write);
                 if (showing || topping || promoting) {
                   if (showing) {
                     const [{ showReport }, obs] = await Promise.all([
