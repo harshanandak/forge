@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  classify,
   compileRule,
   DETECTOR_RULES,
 } from "../../../src/core/classify/index.ts";
@@ -40,6 +41,28 @@ const cases: Record<string, string[][]> = {
   "pii/PHONE_NUMBER": [["+123-123."]],
 };
 
+const body = "Z9".repeat(30);
+const segment = "eyJ" + body;
+const examples: [string, string][] = [
+  ["aws-access-key-id", "AKIA" + body.slice(0, 16)],
+  ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
+  ["github-token", "ghp_" + "Z".repeat(255)],
+  ["google-api-key", "AIza" + body.slice(0, 35)],
+  ["jwt", [segment, segment, body].join(".")],
+  ["openai-api-key", "sk-proj-" + body],
+  ["slack-token", "xoxb-" + body.slice(0, 48)],
+  ...["sk_live_", "sk_test_", "rk_live_", "rk_test_"].map(
+    (prefix): [string, string] => ["stripe-key", prefix + body],
+  ),
+  ["forge/token-prefix", "fct_" + "a".repeat(16) + "." + "Z".repeat(43)],
+  ...["ghp_", "github_pat_", "sk-proj-", "xoxb-", "rk_live_", "AIza"].map(
+    (prefix): [string, string] => [
+      "forge/token-prefix",
+      prefix + (prefix === "AIza" ? body.slice(0, 35) : body),
+    ],
+  ),
+];
+
 for (const rule of SCAN_RULES) {
   test(
     rule.id +
@@ -47,7 +70,15 @@ for (const rule of SCAN_RULES) {
       " scales on hostile windows",
     () => {
       const { pattern } = compileRule(rule, "gd");
-      for (const [unit, prefix = ""] of cases[rule.id]!) {
+      const windows = [...cases[rule.id]!];
+      if (rule.source === rule.embeddedSource) {
+        const token = examples.find(([id]) => id === rule.id)![1];
+        const unit = "x" + token + "_ ";
+        expect(pattern.exec(unit)?.index).toBe(1);
+        pattern.lastIndex = 0;
+        windows.push([unit]);
+      }
+      for (const [unit, prefix = ""] of windows) {
         let previous = 0;
         for (const size of [25000, 50000, 100000]) {
           const input =
@@ -113,38 +144,29 @@ test("candidate boundaries use the same Unicode folding as the rule", () => {
 }, 5000);
 
 test("embedded tokens preserve original offsets and overlapping boundary matches", () => {
-  const body = "Z9".repeat(30);
-  const segment = "eyJ" + body;
-  const examples: [string, string][] = [
-    ["aws-access-key-id", "AKIA" + body.slice(0, 16)],
-    ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
-    ["github-token", "ghp_" + body],
-    ["google-api-key", "AIza" + body.slice(0, 35)],
-    ["jwt", [segment, segment, body].join(".")],
-    ["openai-api-key", "sk-" + body],
-    ["slack-token", "xoxb-" + body.slice(0, 30)],
-    ["stripe-key", "sk_live_" + body],
-    ...[
-      "fct_",
-      "ghp_",
-      "github_pat_",
-      "sk-proj-",
-      "xoxb-",
-      "rk_live_",
-      "AIza",
-    ].map((prefix): [string, string] => ["forge/token-prefix", prefix + body]),
-  ];
   for (const [id, token] of examples) {
     const rules = SCAN_RULES.filter((rule) => rule.id === id);
-    for (const lead of ["a", "7", "_"]) {
-      const input = lead + token;
-      const spans = rules.flatMap((rule) =>
-        Array.from(
-          input.matchAll(compileRule(rule, "gd").pattern),
-          (m) => m.indices![0],
-        ),
-      );
-      expect(spans, id).toEqual([[1, input.length]]);
+    for (const word of ["a", "7", "_"]) {
+      for (const [lead, tail] of [
+        [word, ""],
+        ["", word],
+        [word, word],
+      ] as const) {
+        const input = lead + token + tail;
+        const covers = ({ start, end }: { start: number; end: number }) =>
+          start === lead.length && end >= lead.length + token.length;
+        expect(
+          rules.some((rule) => {
+            const match = compileRule(rule, "gd").pattern.exec(input);
+            return (
+              match &&
+              covers({ start: match.index, end: match.index + match[0].length })
+            );
+          }),
+          id,
+        ).toBe(true);
+        expect(classify(input).findings.some(covers), id).toBe(true);
+      }
     }
   }
   const token = "ghp_" + body;
@@ -161,3 +183,39 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
     [1, text.length],
   ]);
 }, 5000);
+
+test("ordinary names and noncanonical embedded prefixes stay public", () => {
+  for (const input of [
+    "task-cancellation-controller",
+    "disk-space-allocation-limit",
+    "risk-assessment-configuration",
+    "src/task-scheduler-implementation.ts",
+    "feat/task-cancellation-handling",
+    "aGHP_" + body,
+    "aSK-PROJ-" + body,
+    "ask-" + body,
+  ])
+    expect(classify(input).findings).toEqual([]);
+  const legacy = "sk-" + body.slice(0, 48);
+  expect(classify("a" + legacy).findings[0]?.start).toBe(1);
+  expect(classify("sk-" + body.slice(0, 20)).findings[0]?.start).toBe(0);
+}, 5000);
+
+test("embedded rules stay quiet on seeded base64url, hex and base64", () => {
+  const embedded = SCAN_RULES.filter(
+    (rule) => rule.source === rule.embeddedSource,
+  ).map((rule) => compileRule(rule));
+  let seed = 42;
+  const letters =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (const alphabet of [letters + "-_", "0123456789abcdef", letters + "+/"]) {
+    for (let i = 0; i < 32; i++) {
+      const input = Array.from({ length: 80000 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return alphabet[Math.floor((seed / 2 ** 32) * alphabet.length)];
+      }).join("");
+      for (const { pattern, definition } of embedded)
+        expect(pattern.test(input), definition.id).toBe(false);
+    }
+  }
+}, 30000);

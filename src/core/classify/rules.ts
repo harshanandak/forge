@@ -74,10 +74,11 @@ function tokenRule(
   id: string,
   source: string,
   secretGroups: readonly number[],
+  embeddedSource = source.replace("(?i)", "").replaceAll(String.raw`\b`, ""),
 ): DetectorRuleDefinition {
   return {
     ...gitleaksRule(id, source, secretGroups),
-    embeddedSource: source.replace(String.raw`\b`, EMBEDDED_START),
+    embeddedSource,
   };
 }
 
@@ -94,8 +95,19 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     [1],
   ),
   tokenRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
-  tokenRule("jwt", JWT_SOURCE, [1]),
-  tokenRule("openai-api-key", "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b", [1]),
+  tokenRule(
+    "jwt",
+    JWT_SOURCE,
+    [1],
+    JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
+  ),
+  tokenRule(
+    "openai-api-key",
+    "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
+    [1],
+    EMBEDDED_START +
+      "(sk-(?:proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{48}(?![A-Za-z0-9])))",
+  ),
   gitleaksRule(
     "private-key",
     "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
@@ -129,9 +141,9 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
       "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
     ),
     embeddedSource:
-      "(?i)" +
+      "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
       EMBEDDED_START +
-      "(?:fct_|gh[psour]_|github_pat_|sk-proj-|xox[abcprs]-|rk_live_|AIza)[A-Za-z0-9_~+=-]{8,}",
+      "(?:AIza[0-9A-Za-z_-]{35}|(?:gh[psour]_|github_pat_|sk-proj-|xox[abcprs]-|rk_live_)[A-Za-z0-9_~+=-]{8,})",
   },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
