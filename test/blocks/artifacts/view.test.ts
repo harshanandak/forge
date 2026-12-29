@@ -92,7 +92,7 @@ function fixture(
       connect: unexpected,
     },
   );
-  const run = async (changes: Record<string, unknown> = {}) => {
+  const services = (changes: Record<string, unknown> = {}) => {
     const value = {
       id,
       key,
@@ -106,13 +106,21 @@ function fixture(
       get: (row: string) =>
         project === "one" && row === "artifact:" + id ? { value } : undefined,
     };
+    return { state, store: service };
+  };
+  const run = async (changes: Record<string, unknown> = {}) => {
     try {
-      return await view({ input: { id }, services: { state, store: service } });
+      return await view({ input: { id }, services: services(changes) });
     } finally {
       opened.mockRestore();
     }
   };
-  return { run, reads: () => reads };
+  return {
+    run,
+    services,
+    restore: () => opened.mockRestore(),
+    reads: () => reads,
+  };
 }
 
 test("HTML fragments preserve text around inline elements", () => {
@@ -294,6 +302,20 @@ test("CLI prints the complete foreground result while agents and background call
   expect(f.reads()).toBe(1);
   f = fixture("<p>hello</p>");
   const json = await runCli(catalog, [...args, "--json"], human);
+  const ordinary = {
+    ...entry,
+    declaration: { ...entry.declaration, foregroundOnly: false },
+  };
+  f = fixture("<p>hello</p>");
+  const wrapped = await runCli(
+    { ...catalog, list: () => [ordinary] },
+    args,
+    human,
+  );
+  expect(JSON.parse(wrapped.stdout)).toMatchObject({
+    ok: true,
+    result: "Simplified HTML view\n| hello\nElements left out: 0",
+  });
   expect(JSON.parse(json.stdout)).toMatchObject({
     ok: true,
     result: "Simplified HTML view\n| hello\nElements left out: 0",
@@ -396,7 +418,14 @@ test("inline labels can join tokens without a word boundary", async () => {
 test("expanded text above the limit refuses the whole page", async () => {
   await expect(
     fixture("<pre>" + "\t".repeat(65536) + "x</pre>").run(),
-  ).rejects.toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
+  ).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message:
+        "Page text is 262145 characters. The limit is 262144 characters. " +
+        get,
+    },
+  });
 }, 30000);
 test("media stays inline and omitted cells keep their place", () => {
   expect(htmlText("<td><img> ok</td><td>43</td>").text).toBe(
@@ -439,10 +468,29 @@ test("text, comments and processing instructions each consume parser events", ()
   ])
     expect(() => htmlText(source)).toThrow(RangeError);
 }, 5000);
-test("the runtime gives an attended artifact view a foreground service scope", async () => {
+async function invoke(
+  source: string,
+  op = "artifact.view",
+  caller = "human",
+  foregroundAgent = false,
+) {
   const root = new URL("../../../blocks/artifacts/", import.meta.url);
   const block = captureBlock(Bun.fileURLToPath(root), blockCapture);
-  const catalog = new Catalog(
+  class TestCatalog extends Catalog {
+    override resolve(name: string) {
+      const resolved = super.resolve(name);
+      if (!foregroundAgent || name !== "artifact.list") return resolved;
+      const { operation } = resolved;
+      return {
+        ...resolved,
+        operation: {
+          ...operation,
+          declaration: { ...operation.declaration, foregroundOnly: true },
+        },
+      };
+    }
+  }
+  const catalog = new TestCatalog(
     {
       schemaVersion: "forge.config/1",
       blocks: { artifact: { source: { path: "./artifacts" } } },
@@ -457,28 +505,51 @@ test("the runtime gives an attended artifact view a foreground service scope", a
   const request = {
     schemaVersion: "forge.invocation/1",
     requestId: "view-1",
-    op: "artifact.view",
-    caller: "human",
-    input: { id },
+    op,
+    caller,
+    input: op === "artifact.view" ? { id } : {},
     context: {
-      actor: { kind: "human", id: "reader" },
+      actor: { kind: caller, id: "reader" },
       project: { id: "one", root: process.cwd() },
     },
   };
   const scopes: ServiceScope[] = [];
+  let f: ReturnType<typeof fixture> | undefined;
   const runtime = new Runtime(catalog, trust, {
     isolation: nodeRunIsolation,
     attendance: proveAttendance(request),
     services: (_instance, _context, scope) => {
-      if (scope) scopes.push(scope);
-      return unexpected();
+      if (!scope) return unexpected();
+      scopes.push(scope);
+      f = fixture(source, scope);
+      return Promise.resolve({
+        ownership: "borrowed" as const,
+        value:
+          op === "artifact.view" ? f.services() : { state: { list: () => [] } },
+      });
     },
   });
-  const result = await runtime.invoke(request);
-  expect({
-    scopes: scopes.map((scope) => scope.attended),
-    result,
-  }).toMatchObject({ scopes: [true] });
+  try {
+    return { result: await runtime.invoke(request), scopes };
+  } finally {
+    f?.restore();
+  }
+}
+
+test("ordinary human and agent operations have no attended flag", async () => {
+  for (const caller of ["human", "agent"]) {
+    const { scopes, result } = await invoke("", "artifact.list", caller);
+    expect(result).toMatchObject({ ok: true });
+    expect(scopes).toHaveLength(1);
+    expect(scopes[0]).not.toHaveProperty("attended");
+  }
+}, 10000);
+
+test("a foreground operation allowing agents still gives them no attended flag", async () => {
+  const { scopes, result } = await invoke("", "artifact.list", "agent", true);
+  expect(result).toMatchObject({ ok: true });
+  expect(scopes).toHaveLength(1);
+  expect(scopes[0]).not.toHaveProperty("attended");
 }, 10000);
 
 test("decoded custom element text is scanned", async () => {
@@ -538,15 +609,64 @@ test("replacement markers distinguish missing content from an empty cell", () =>
     ).text,
   ).toBe(Array(6).fill("[left out]").join(" "));
 }, 5000);
-test("the limit applies before notices, prefixes and terminal escaping", async () => {
+test("terminal escaping preserves supplementary characters and checks decoded secrets first", async () => {
   const controls = "\x1b".repeat(60_000);
-  const result = await fixture(controls + "😀\u{E0041}").run();
-  expect(result).toContain("\\u001b".repeat(60_000) + "😀\\udb40\\udc41");
+  const result = await fixture("\x1bðŸ˜€\u{E0041}").run();
+  expect(result).toContain("\\u001bðŸ˜€\\udb40\\udc41");
   await expect(
     fixture(controls + "<p>gh&#112;" + token.slice(3) + "</p>").run(),
   ).rejects.toMatchObject({ error: { code: "SECRET_FOUND" } });
-  const full = await fixture("<pre>" + "\t".repeat(65_536) + "</pre>").run({
-    personalData: true,
-  });
-  expect(full).toContain("| " + " ".repeat(262_144) + "\nElements left out: 0");
 }, 30_000);
+
+const get = "Use forge artifact get " + id + " <output>.";
+test("oversized metadata refuses before storage", async () => {
+  const f = fixture("small");
+  await expect(f.run({ size: 262145 })).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message: "HTML is 262145 bytes. The limit is 262144 bytes. " + get,
+    },
+  });
+  expect(f.reads()).toBe(0);
+}, 5000);
+
+test("markers and table cells separate adjacent words", () => {
+  expect(htmlText("a<img>b").text).toBe("a [left out] b");
+  expect(htmlText("a<td>b</td>c").text).toBe("a b c");
+  expect(htmlText("a<dialog>b</dialog>c<xmp>d</xmp>e").text).toBe(
+    "a\nb\nc\nd\ne",
+  );
+}, 5000);
+
+const header = "Simplified HTML view\n| ";
+const footer = "\nElements left out: 0";
+const room = 262144 - header.length - footer.length;
+test("an attended runtime returns the complete view one character below the limit", async () => {
+  const body = "x".repeat(room - 1);
+  const { result, scopes } = await invoke(body);
+  expect(scopes.map((scope) => scope.attended)).toEqual([true]);
+  expect(result).toMatchObject({ ok: true, result: header + body + footer });
+}, 30000);
+
+for (const [reason, body] of [
+  ["line prefixes", "x\n".repeat(100) + "y".repeat(room + 1 - 400)],
+  ["terminal escapes", "\x1b".repeat(40000) + "y".repeat(room + 1 - 240000)],
+  ["tabs", "\t".repeat(65000) + "y".repeat(room + 1 - 260000)],
+] as const) {
+  test(
+    "runtime refuses a view one character over the limit after " + reason,
+    async () => {
+      const { result } = await invoke("<pre>" + body + "</pre>");
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "LIMIT_EXCEEDED",
+          message:
+            "Page text is 262145 characters. The limit is 262144 characters. " +
+            get,
+        },
+      });
+    },
+    30000,
+  );
+}

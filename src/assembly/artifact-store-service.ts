@@ -338,12 +338,15 @@ export function createArtifactStoreService(
         const { text, omitted, stylesIgnored, merged } = htmlText(html);
         const expanded = text.replaceAll("\t", "    ");
         const limit = DEFAULT_PARSE_LIMITS.maxStringLength;
-        if (expanded.length > limit)
-          refuse(
-            "LIMIT_EXCEEDED",
-            `Page text is ${expanded.length} characters. The limit is ${limit} characters. ${get}`,
-          );
-        const shown = await scanText(expanded, checkActive, action);
+        const bounded = (value: string) => {
+          if (value.length > limit)
+            refuse(
+              "LIMIT_EXCEEDED",
+              `Page text is ${value.length} characters. The limit is ${limit} characters. ${get}`,
+            );
+          return value;
+        };
+        const shown = await scanText(bounded(expanded), checkActive, action);
         personalData ||= raw.personalData || shown.personalData;
         const lines = ["Simplified HTML view"];
         if (personalData)
@@ -363,7 +366,7 @@ export function createArtifactStoreService(
         checkActive();
         lines[position] =
           "| " + escapeDisplayText(expanded).replaceAll("\n", "\n| ");
-        return lines.join("\n");
+        return bounded(lines.join("\n"));
       } catch (error) {
         if (error instanceof RangeError)
           refuse("LIMIT_EXCEEDED", "HTML exceeds the node or depth limit");
