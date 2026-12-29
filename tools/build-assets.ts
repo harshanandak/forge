@@ -69,7 +69,13 @@ if (import.meta.main) {
       typeof value === "object" && value !== null
         ? (value as { default?: unknown }).default
         : value;
-    if (typeof fallback === "string" && fallback.startsWith("./dist/"))
+    if (alias === "#guard-rules" && typeof fallback === "string") {
+      writeGenerated(
+        join(root, "dist", fallback),
+        readFileSync(join(root, fallback), "utf8"),
+      );
+      distImports[alias] = { default: fallback };
+    } else if (typeof fallback === "string" && fallback.startsWith("./dist/"))
       distImports[alias] = {
         default: `./${fallback.slice("./dist/".length)}`,
       };

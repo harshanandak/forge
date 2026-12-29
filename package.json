@@ -26,6 +26,7 @@
     "forge": "dist/bin/forge.js"
   },
   "imports": {
+    "#guard-rules": "./templates/delivery/harness/guard-rules.mjs",
     "#serve-bridge": {
       "types": "./src/serve/serve-bridge.d.ts",
       "default": "./dist/cloud/src/serve-bridge.js"
