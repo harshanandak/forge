@@ -23,6 +23,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Runs the CLI in a separate process while the device trust store is locked.",
   "test/assembly/up.integration.test.ts":
     "Runs the built setup CLI with Node for skills and block admission.",
+  "test/assembly/mesh-join.integration.test.ts":
+    "Runs the join protocol over loopback TLS in Node.",
   "test/assembly/mesh-session.integration.test.ts":
     "Checks TLS exporter proofs and stream cleanup in a Node process.",
   "test/assembly/mesh-identity.integration.test.ts":
@@ -347,6 +349,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to start built Serve commands at the same time.",
   "test/serve/device-approval-commands.integration.test.ts":
     "Launches the built CLI on Node to print device requests as text.",
+  "test/serve/home-proof.integration.test.ts":
+    "Launches the Node Serve CLI and interrupts a committed write before acknowledgement.",
   "test/serve/reader.integration.test.ts":
     "Launches Node to check SQLite reader versions containing an embedded NUL.",
   "test/spawn-budget.test.ts":

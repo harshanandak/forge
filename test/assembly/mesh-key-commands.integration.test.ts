@@ -1,3 +1,4 @@
+import { lockDirectory } from "../../src/adapters/fs/clone-files.ts";
 import {
   afterEach,
   beforeEach,
@@ -6,7 +7,19 @@ import {
   test,
 } from "bun:test";
 import { once } from "node:events";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { powerShellArgs } from "../powershell.ts";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
+import {
+  readMeshTools,
+  writeMeshTools,
+} from "../../src/assembly/mesh-config.ts";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { withMeshLock } from "../../src/assembly/mesh-identity.ts";
@@ -66,6 +79,7 @@ test("mesh key makes one key, keeps it and turns nothing on", async () => {
     publicKey,
     mintCommand: `forge serve device mint --data-dir /srv/forge-serve --project my-project --device desk --session main --ttl-ms 604800000 --public-key ${publicKey}`,
     files: false,
+    tools: { enabled: false },
     name: "desk",
     role: "hub",
     key: expect.stringMatching(
@@ -174,5 +188,201 @@ test.if(posix)(
     await child.exited;
     await refusesConnections(port);
     gone(child.pid);
+  },
+);
+
+const tools = ["mesh", "tools"];
+test("invalid server names point to the nested command", async () => {
+  expect(
+    await desk.run(...tools, "add", "bad!", "--program", node),
+  ).toMatchObject({
+    error: { message: "Invalid arguments. See forge mesh tools add --help." },
+  });
+});
+test("off warns when a live lock holder prevents disabling saved tools", async () => {
+  await key(desk, "desk", "hub");
+  writeMeshTools(desk.root, { name: "desk", program: node, args: [] }, true);
+  const file = join(desk.root, "mesh-tools.json");
+  const before = readFileSync(file);
+  const held = lockDirectory(join(desk.root, "mesh", "lock"));
+  try {
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      ok: false,
+      error: {
+        message: expect.stringMatching(
+          /access may still be on.*retry forge mesh tools off.*lock is held/i,
+        ) as string,
+      },
+    });
+    expect(readFileSync(file)).toEqual(before);
+  } finally {
+    held.release();
+  }
+});
+test("off distinguishes missing, damaged and irremovable settings", async () => {
+  const file = join(desk.root, "mesh-tools.json");
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: true,
+    result: { enabled: false },
+    warnings: [],
+  });
+  expect(existsSync(file)).toBe(false);
+  await Bun.write(file, "{");
+  for (const args of [add, [...tools, "on"]])
+    expect(await desk.run(...args)).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("mesh-tools.json") as string,
+      },
+    });
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: true,
+    result: { enabled: false },
+    warnings: [{ message: expect.stringMatching(/removed.*add/i) as string }],
+  });
+  expect(existsSync(file)).toBe(false);
+  mkdirSync(file);
+  expect(await desk.run(...tools, "off")).toMatchObject({
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      message: expect.stringMatching(/access may still be on/i) as string,
+    },
+  });
+});
+test.if(process.platform === "linux" || process.platform === "win32")(
+  "off handles an inaccessible enabled file",
+  async () => {
+    const file = join(desk.root, "mesh-tools.json");
+    writeMeshTools(desk.root, { name: "desk", program: node, args: [] }, true);
+    if (posix) {
+      chmodSync(file, 0);
+      expect(readMeshTools(desk.root)).toBeUndefined();
+      expect(await desk.run(...tools, "off")).toMatchObject({
+        ok: true,
+        result: { enabled: false },
+      });
+      expect(existsSync(file)).toBe(false);
+      return;
+    }
+    const child = spawn(
+      "powershell.exe",
+      powerShellArgs(
+        "$f=[IO.File]::Open($env:SETTINGS,'Open','Read','None'); try { if ($f) { [Console]::WriteLine('ready'); [Console]::ReadLine() } } finally { $f.Dispose() }",
+      ),
+      { windowsHide: true, env: { ...process.env, SETTINGS: file } },
+    );
+    const exited = once(child, "exit");
+    let disabled: boolean;
+    try {
+      await Promise.race([once(child.stdout, "data"), exited]);
+      expect(child.exitCode).toBeNull();
+      const outcome = await desk.run(...tools, "off");
+      disabled = outcome.ok === true;
+      if (disabled) expect(outcome.result).toMatchObject({ enabled: false });
+      else
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringMatching(/access may still be on/i) as string,
+          },
+        });
+    } finally {
+      child.stdin.end("\n");
+      await exited;
+    }
+    if (disabled) {
+      if (existsSync(file))
+        expect(readMeshTools(desk.root)?.enabled).toBe(false);
+      return;
+    }
+    expect(readMeshTools(desk.root)?.enabled).toBe(true);
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      ok: true,
+      result: { enabled: false },
+    });
+    expect(readMeshTools(desk.root)?.enabled).toBe(false);
+  },
+);
+const add = [
+  ...tools,
+  "add",
+  "desk",
+  "--program",
+  node,
+  "--arg=--json",
+  "--arg",
+  "a\u001bb",
+];
+test("mesh tools rejects missing servers, bad programs and secret arguments", async () => {
+  for (const args of [
+    ["on"],
+    ["add", "desk", "--program", "relative"],
+    ["add", "desk", "--program", join(fleet.folder, "missing")],
+    ["add", "desk", "--program", fleet.folder],
+  ])
+    expect(await desk.run(...tools, ...args)).toMatchObject({
+      error: { code: "INPUT_INVALID" },
+    });
+  expect(
+    await desk.run(...add, "--arg", 'password="examplepassword123"'),
+  ).toMatchObject({
+    error: { message: expect.stringMatching(/secrets/i) as string },
+  });
+});
+test.if(posix)(
+  "mesh tools requires attended approval, keeps literal arguments and lets agents revoke",
+  async () => {
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.typed(add)).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    let prompt = "";
+    expect(
+      await desk.typed(add, "confirm", (text) => (prompt = text)),
+    ).toMatchObject({ result: { enabled: false } });
+    expect(prompt).toContain("desktop-commander");
+    expect(await desk.run(...add)).toMatchObject({
+      error: { message: expect.stringContaining("--replace") as string },
+    });
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.typed([...tools, "on"])).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    const enable = () =>
+      desk.typed([...tools, "on"], "confirm", (text) => (prompt = text));
+    expect(await enable()).toMatchObject({ result: { enabled: true } });
+    expect(prompt).toContain("a\\u001bb");
+    expect(prompt).toContain("Forge is not a sandbox");
+    const file = join(desk.root, "mesh-tools.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      args: ["--json", "a\u001bb"],
+    });
+    expect(
+      (await desk.run("mesh", "key", "--name", "desk")).result,
+    ).toMatchObject({
+      tools: {
+        enabled: true,
+        name: "desk",
+        since: expect.any(String) as string,
+      },
+    });
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      result: { enabled: false },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    expect((await enable()).ok).toBe(true);
+    expect(await desk.typed([...add, "--replace"])).toMatchObject({
+      result: { enabled: false },
+    });
+    await Bun.write(file, "{");
+    expect((await desk.run("mesh", "key")).result).toMatchObject({
+      tools: { enabled: false },
+    });
   },
 );

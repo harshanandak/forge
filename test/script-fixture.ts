@@ -1,10 +1,17 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Script } from "node:vm";
 
 // Run the unchanged script body with isolated stdio and exit, without a child per case.
 export function scriptFixture(path: string) {
-  const source = readFileSync(path, "utf8");
+  const source = readFileSync(path, "utf8").replace(
+    'import { commandRule } from "./guard-rules.mjs";',
+    () =>
+      readFileSync(resolve(dirname(path), "guard-rules.mjs"), "utf8").replace(
+        /^export function /gm,
+        "function ",
+      ),
+  );
   const program = new Script(
     source.replace(/^import \{[^}]+\} from "node:fs";\r?\n/m, ""),
     { filename: path },

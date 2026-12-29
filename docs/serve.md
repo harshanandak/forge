@@ -277,6 +277,12 @@ conformance job (`cloud/conformance/serve.ts`) starts the published
 socket and restart journeys over HTTP and WebSocket with real device
 tokens.
 
+## Issue trees and lint on a home
+
+Run `forge issue tree` or `forge issue lint` from a connected project. The client reads issues in id order and applies the local rules, including the project's required label groups. Edits made during the scan can appear on later pages. Earlier pages are not read again.
+
+The client reads up to 50 pages of 100 issues. If more remain or the home skips a row, the command reports an incomplete scan with `UNAVAILABLE`. A complete scan can still produce a tree with `truncated: true` at the usual depth or output limit.
+
 ## Device renewal
 
 Add `--public-key <key>` to `forge serve device mint` to bind a raw base64url Ed25519 public key. Only a device with both the current bearer and the matching signing key can renew. Use HTTPS or the same private host allowed by connect. Existing devices must release claims, get a new keyed mint and reconnect once. Use `forge serve device list --data-dir <dir> --project <project>` to see access dates. Unknown creation dates are null.

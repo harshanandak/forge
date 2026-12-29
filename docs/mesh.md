@@ -12,6 +12,23 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 
 For renewable access, run the returned `mintCommand` on the home after adjusting the data directory, project, device and session. It passes the public coordinate (`publicKey`) to `forge serve device mint --public-key`. Connect with the issued token and `--expires-at` set to its ISO expiry. Once renewal is due, any writing command renews access. Reads, checks and dry runs only warn.
 
+## Choose a local tool server
+
+Run `forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`
+on the server device. Use an absolute path to an ordinary stdio MCP program.
+Repeat `--arg` in order, using `--arg=--json` for flags. Keep secrets out of
+arguments. Built-in guard rules know only desktop-commander tools.
+
+Each device saves one server. Adding or replacing it with `--replace` leaves
+tools off. Add and `forge mesh tools on` require personal confirmation in a
+terminal outside an agent session. Check status with `forge mesh key`.
+Any agent can run `forge mesh tools off`. If settings are unreadable, off
+removes them. Add the server again before enabling it.
+
+**These commands only save settings for now.** Forge starts no program and
+sends no tool requests. Once remote use is available, enabling tools gives
+every paired device the full power of your OS account here. Forge is not a sandbox.
+
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press

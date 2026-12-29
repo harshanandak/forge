@@ -4,7 +4,12 @@
 // ADMIN_TOKEN secret, before the project's object is touched; the others are checked by the object.
 export { Project } from "./project.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
-import { ADMIN_ROUTES, STATUS, validateUpgrade } from "./project.ts";
+import {
+  ADMIN_ROUTES,
+  ORG_BIND_ROUTE,
+  STATUS,
+  validateUpgrade,
+} from "./project.ts";
 import { storageResponse } from "./storage-failure.ts";
 import {
   carriesPublisher,
@@ -463,6 +468,7 @@ const legacyWorker = {
         );
       }
       if (
+        routeName !== ORG_BIND_ROUTE &&
         wellFormed(presented) &&
         (await isForeignToken(env, presented, project))
       )

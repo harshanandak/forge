@@ -39,7 +39,14 @@ export interface MeshAnswer extends Identity {
   ): Uint8Array | Promise<Uint8Array>;
 }
 
-function checkedLimits(limits: MeshLimits, timeoutMs: number) {
+type FrameLimits = Required<Omit<MeshLimits, "extendedRequest">> & {
+  callerMs: number;
+  closeMs: number;
+};
+export function checkedLimits(
+  limits: MeshLimits,
+  timeoutMs: number,
+): FrameLimits {
   const messageBytes = limits.messageBytes ?? 1024 * 1024;
   const requestBytes = limits.requestBytes ?? messageBytes;
   if ([messageBytes, requestBytes].some((bytes) => bytes !== bytes >>> 0))
@@ -55,12 +62,22 @@ function checkedLimits(limits: MeshLimits, timeoutMs: number) {
   };
 }
 
-function openLink(
+interface FrameLink {
+  done: Promise<void>;
+  over: AbortSignal;
+  arm(rest: boolean, ms?: number): void;
+  close(): Promise<void>;
+  fail(this: void): void;
+  read(limit: number): Promise<Buffer>;
+  reply(bytes: Uint8Array, limit: number): Promise<void>;
+  send(bytes: Uint8Array, limit: number): Promise<void>;
+}
+export function openLink(
   socket: TLSSocket,
   raw: Duplex,
   signal: AbortSignal,
   limits: ReturnType<typeof checkedLimits>,
-) {
+): FrameLink {
   const done = Promise.withResolvers<void>();
   void done.promise.catch(() => undefined);
   const over = new AbortController();
