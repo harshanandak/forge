@@ -252,7 +252,7 @@ function readerFiles(cmd, args, inputs) {
 }
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
-function nestedWindows(cmd, text, device, depth) {
+function nestedWindows(cmd, text, device, depth, visit) {
   const args = text.trim();
   const prefix =
     cmd === "cmd"
@@ -261,18 +261,17 @@ function nestedWindows(cmd, text, device, depth) {
   const match = prefix.exec(args);
   if (!match) return;
   const rest = args.slice(match[0].length);
-  if (depth >= 3) return "unreadable";
-  if (
+  if (depth >= 3) return visit ? undefined : "unreadable";
+  const inner =
     /^"[\s\S]*"$/.test(rest) &&
     !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
-  )
-    return windowsRule(
-      rest.slice(1, -1).replaceAll('\\"', '"'),
-      device,
-      depth + 1,
-    );
-  const quoted = /^'[^']*'$/.test(rest);
-  return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
+      ? rest.slice(1, -1).replaceAll('\\"', '"')
+      : /^'[^']*'$/.test(rest)
+        ? rest.slice(1, -1)
+        : rest;
+  return visit
+    ? inspect(inner, device, depth + 1, visit)
+    : windowsRule(inner, device, depth + 1);
 }
 function windowsPaths(args, search) {
   const paths = [];
@@ -357,7 +356,7 @@ function windowsRule(text, device, depth = 0) {
   }
   return windowsCommand(words, text, device, depth);
 }
-function check(tokens, depth, text, device) {
+function check(tokens, depth, text, device, visit) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -397,7 +396,7 @@ function check(tokens, depth, text, device) {
       i++;
       flags(["-u", "--unset"]);
       while (assignment(words[i])) i++;
-      if (i === words.length) return "env-dump";
+      if (i === words.length) return visit ? undefined : "env-dump";
       continue;
     }
     if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? "")) return;
@@ -426,13 +425,14 @@ function check(tokens, depth, text, device) {
   const shell = windowsShell.test(cmd) ? cmd : rawName;
   if (windowsShell.test(shell)) {
     const rest = text.slice(token.end, tokens.at(-1).end);
-    return nestedWindows(shell, rest, device, depth);
+    return nestedWindows(shell, rest, device, depth, visit);
   }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
     if (option >= 0 && args[option + 1] !== undefined)
-      return inspect(args[option + 1], device, depth + 1);
+      return inspect(args[option + 1], device, depth + 1, visit);
   }
+  if (visit) return;
   const operands = args.filter((arg) => !arg.startsWith("-"));
   if (
     (cmd === "printenv" && operands.length === 0) ||
@@ -486,11 +486,18 @@ function check(tokens, depth, text, device) {
       return "rm-root";
   }
 }
-function inspect(text, device, depth = 0) {
+function inspect(text, device, depth = 0, visit) {
   for (const words of segments(text)) {
-    const rule = check(words, depth, text, device);
+    if (visit) visit(words);
+    const rule = check(words, depth, text, device, visit);
     if (rule) return rule;
   }
+}
+
+export function commandSegments(text) {
+  const out = [];
+  inspect(text, { platform: "", homes: [] }, 0, (tokens) => out.push(tokens));
+  return out;
 }
 
 export function commandRule(command, location) {

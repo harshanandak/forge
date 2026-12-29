@@ -99,6 +99,9 @@ export function validateRules(value: unknown): UserRule[] {
   return value as UserRule[];
 }
 type Rules = readonly UserRule[];
+const matchesWord = (text: string, word: string) =>
+  text === word ||
+  (/^--?[^-=][^=]*$/.test(word) && text.startsWith(word + "="));
 export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
   try {
     return judge(c, rules);
@@ -156,10 +159,10 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     const match = words
       ? inputs.some((x) =>
           guard
-            .segments(x)
+            .commandSegments(x)
             .some((tokens) =>
               words.every((word) =>
-                tokens.some((token) => token.text === word),
+                tokens.some((token) => matchesWord(token.text, word)),
               ),
             ),
         )

@@ -278,22 +278,31 @@ test("tool settings record the supplied clock and fail closed on damage", () => 
 
 test("the Git starter requests approval only when loaded", () => {
   const rules = validateRules(starter);
+  const callFor = (command: string) => ({
+    server: "desktop-commander",
+    tool: "start_process",
+    arguments: { shell: "bash", command },
+    homeDir: "/home/owner",
+    forgeDir: "/home/owner/.forge",
+    platform: "linux",
+  });
   for (const command of [
     "git push --force",
     "git push -f",
     "git push --force-with-lease",
+    "git push --force-with-lease=refs/heads/main",
+    "git push --force-with-lease=refs/heads/main:0123",
+    'bash -c "git push --force-with-lease=refs/heads/main"',
     "git commit --no-verify",
     "git push --no-verify",
   ]) {
-    const call = {
-      server: "desktop-commander",
-      tool: "start_process",
-      arguments: { shell: "bash", command },
-      homeDir: "/home/owner",
-      forgeDir: "/home/owner/.forge",
-      platform: "linux",
-    };
+    const call = callFor(command);
     expect(checkCall(call).result).toBe("run");
     expect(checkCall(call, rules).result).toBe("require_approval");
   }
+  for (const command of [
+    "git push --force-if-includes",
+    "git push origin +HEAD:main",
+  ])
+    expect(checkCall(callFor(command), rules).result).toBe("run");
 }, 5000);

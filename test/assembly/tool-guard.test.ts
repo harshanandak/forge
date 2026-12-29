@@ -121,6 +121,75 @@ test("owner words respect quotes and segment boundaries", () => {
   for (const text of ['echo "npm publish"', "npm test && echo publish"])
     expect(checkCall(start(text), rules).result).toBe("run");
 });
+test("option words match attached values without matching longer options", () => {
+  const lease = validateRules([
+    { ...ask, words: ["git", "push", "--force-with-lease"] },
+  ]);
+  for (const text of [
+    "git push --force-with-lease",
+    "git push --force-with-lease=refs/heads/main",
+    'git push --force-with-lease="refs/heads/main:abc123"',
+  ])
+    expect(checkCall(start(text), lease).result).toBe("require_approval");
+  expect(
+    checkCall(start("git push --force-with-lease-other"), lease).result,
+  ).toBe("run");
+  const force = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  expect(checkCall(start("git push --force=true"), force).result).toBe(
+    "require_approval",
+  );
+  for (const text of [
+    "git push --force-with-lease",
+    "git push --force-if-includes",
+    "git push --forced",
+    "git=1 push --force",
+  ])
+    expect(checkCall(start(text), force).result).toBe("run");
+  for (const [words, text] of [
+    [["git", "--"], "git --=x"],
+    [["git", "-"], "git -=x"],
+    [["git", "--opt=a"], "git --opt=a=b"],
+  ] as [string[], string][])
+    expect(
+      checkCall(start(text), validateRules([{ ...ask, words }])).result,
+    ).toBe("run");
+});
+test("owner rules inspect nested shells unwrapped by the built-in guard", () => {
+  const rules = validateRules([
+    { ...ask, words: ["git", "push", "--force-with-lease"] },
+    { ...ask, words: ["git", "push", "--force"] },
+    { ...ask, words: ["cat"] },
+  ]);
+  for (const text of [
+    'bash -c "git push --force"',
+    'sh -lc "git push --force-with-lease=refs/heads/main"',
+    'sudo bash -c "git push --force"',
+    `bash -c "sh -c 'git push --force'"`,
+    'powershell -c "git push --force"',
+    'cmd /c "echo ok && git push --force-with-lease=refs/heads/main"',
+  ])
+    expect(checkCall(start(text), rules).result).toBe("require_approval");
+  for (const text of [
+    `echo "bash -c 'git push --force'"`,
+    `bash -c "echo 'git push --force'"`,
+    'command -v bash -c "git push --force"',
+    `bash -c "bash -c \\"bash -c 'bash -c git\\\\ push\\\\ --force'\\""`,
+  ])
+    expect(checkCall(start(text), rules).result).toBe("run");
+  expect(checkCall(start('bash -c "cat .env"'), rules)).toMatchObject({
+    result: "block",
+    rule: "secret-file",
+  });
+  expect(
+    checkCall(start('cmd /k pwsh -c "cmd /c pwsh -c git push --force"'), rules),
+  ).toMatchObject({ result: "block", rule: "unreadable" });
+  expect(
+    checkCall(
+      { ...start('env && bash -c "git push --force"'), server: "other" },
+      rules,
+    ).result,
+  ).toBe("require_approval");
+});
 test("owner rules can only tighten decisions", () => {
   expect(() => validateRules([{ ...ask, result: "run" }])).toThrow(
     "invalid result",
