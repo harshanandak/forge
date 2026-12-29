@@ -44,6 +44,21 @@
       "title": "List a folder on a trusted device",
       "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
       "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.tools-add": {
+      "title": "Choose a local tool server",
+      "summary": "Save one local stdio server with tools off. Use --replace to change it.",
+      "examples": [{ "input": { "name": "desk", "program": "/opt/server" } }]
+    },
+    "mesh.tools-off": {
+      "title": "Disable local tools",
+      "summary": "Turn off local tools without a prompt.",
+      "examples": [{ "input": {} }]
+    },
+    "mesh.tools-on": {
+      "title": "Enable local tools",
+      "summary": "Confirm the saved program and arguments in a terminal to enable tools.",
+      "examples": [{ "input": {} }]
     }
   }
 }

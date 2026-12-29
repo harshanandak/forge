@@ -61,6 +61,7 @@ test("mesh key makes one key, keeps it and turns nothing on", async () => {
   const { key } = first.result as { key: string };
   expect(first.result).toEqual({
     files: false,
+    tools: { enabled: false },
     name: "desk",
     role: "hub",
     key: expect.stringMatching(
@@ -169,5 +170,87 @@ test.if(posix)(
     await child.exited;
     await refusesConnections(port);
     gone(child.pid);
+  },
+);
+
+const tools = ["mesh", "tools"];
+const add = [
+  ...tools,
+  "add",
+  "desk",
+  "--program",
+  node,
+  "--arg=--json",
+  "--arg",
+  "a\u001bb",
+];
+test("mesh tools rejects missing servers, bad programs and secret arguments", async () => {
+  for (const args of [
+    ["on"],
+    ["add", "desk", "--program", "relative"],
+    ["add", "desk", "--program", join(fleet.folder, "missing")],
+    ["add", "desk", "--program", fleet.folder],
+  ])
+    expect(await desk.run(...tools, ...args)).toMatchObject({
+      error: { code: "INPUT_INVALID" },
+    });
+  expect(
+    await desk.run(...add, "--arg", 'password="examplepassword123"'),
+  ).toMatchObject({
+    error: { message: expect.stringMatching(/secrets/i) as string },
+  });
+});
+test.if(posix)(
+  "mesh tools requires attended approval, keeps literal arguments and lets agents revoke",
+  async () => {
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.typed(add)).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    let prompt = "";
+    expect(
+      await desk.typed(add, "confirm", (text) => (prompt = text)),
+    ).toMatchObject({ result: { enabled: false } });
+    expect(prompt).toContain("desktop-commander");
+    expect(await desk.run(...add)).toMatchObject({
+      error: { message: expect.stringContaining("--replace") as string },
+    });
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.typed([...tools, "on"])).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    const enable = () =>
+      desk.typed([...tools, "on"], "confirm", (text) => (prompt = text));
+    expect(await enable()).toMatchObject({ result: { enabled: true } });
+    expect(prompt).toContain("a\\u001bb");
+    expect(prompt).toContain("Forge is not a sandbox");
+    const file = join(desk.root, "mesh-tools.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      args: ["--json", "a\u001bb"],
+    });
+    expect(
+      (await desk.run("mesh", "key", "--name", "desk")).result,
+    ).toMatchObject({
+      tools: {
+        enabled: true,
+        name: "desk",
+        since: expect.any(String) as string,
+      },
+    });
+    desk.env.CODEX_THREAD_ID = "agent";
+    expect(await desk.run(...tools, "off")).toMatchObject({
+      result: { enabled: false },
+    });
+    delete desk.env.CODEX_THREAD_ID;
+    expect((await enable()).ok).toBe(true);
+    expect(await desk.typed([...add, "--replace"])).toMatchObject({
+      result: { enabled: false },
+    });
+    await Bun.write(file, "{");
+    expect((await desk.run("mesh", "key")).result).toMatchObject({
+      tools: { enabled: false },
+    });
   },
 );

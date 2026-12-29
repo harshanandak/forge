@@ -10,6 +10,26 @@ directly, with no cloud. The commands work in any folder.
 the name, role, public key and a `trustCommand` for your other devices. Later,
 `forge mesh key` shows them again. The role is `worker` unless you give one.
 
+## Choose a local tool server
+
+On the device where you installed a stdio MCP server, run
+`forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`.
+Use an absolute path to an ordinary file. Repeat `--arg` for each literal
+argument, in order. Use `--arg=--json` for an option Forge would otherwise
+read as its own. Keep secrets out of arguments. Built-in guard rules know
+only desktop-commander tools.
+
+One device can save one server. Add `--replace` to change it. Both adding
+and replacing leave tools off. Run `forge mesh tools on` to confirm the
+program and arguments. Adding and enabling require a person in a terminal
+outside an agent session. Any agent can run `forge mesh tools off` without
+confirmation. Check `forge mesh key` for the server name, whether tools
+are on and when that setting took effect.
+
+**These commands only save settings for now.** Forge starts no program and
+sends no tool requests. Once remote use is available, enabling tools gives
+every paired device the full power of your OS account here. Forge is not a sandbox.
+
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press

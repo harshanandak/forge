@@ -7,7 +7,11 @@ import {
   folderEntryKind,
   folderPage,
 } from "../../src/adapters/fs/durable-io.ts";
-import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
+import {
+  readMeshTools,
+  writeMeshTools,
+  writeMeshNodeConfig,
+} from "../../src/assembly/mesh-config.ts";
 import {
   answerList,
   gatherList,
@@ -17,7 +21,7 @@ import { devices } from "./mesh-devices.ts";
 import { renderSkills } from "../../src/surface/skills.ts";
 import { candidate } from "../surface/fixtures/catalog.ts";
 import manifest from "../../src/blocks/mesh/forge.block.json" with { type: "json" };
-import type { McpCandidate } from "../../src/contract/mcp.ts";
+import { selectMcpTools, type McpCandidate } from "../../src/contract/mcp.ts";
 
 test("a permission error survives the listing exchange", async () => {
   const fleet = devices();
@@ -62,6 +66,13 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
     builtin: true,
     blockId: manifest.id,
   }));
+  const previous = entries.filter(
+    (entry) => !entry.op.startsWith("mesh.tools-"),
+  );
+  expect(entries.length - previous.length).toBe(3);
+  expect(JSON.stringify(selectMcpTools(entries))).toBe(
+    JSON.stringify(selectMcpTools(previous)),
+  );
   const text = renderSkills(entries)[0]!.text;
   const long = renderSkills(
     entries.filter((c) => c.op === "mesh.list"),
@@ -155,3 +166,24 @@ test.if(process.platform === "linux")(
   },
   5000,
 );
+
+test("tool settings record the supplied clock and fail closed on damage", () => {
+  const fleet = devices();
+  try {
+    const { root } = fleet.device("desk");
+    const server = { name: "desk", program: process.execPath, args: [] };
+    writeMeshTools(root, server, true, () => 0);
+    expect(readMeshTools(root)).toEqual({
+      ...server,
+      enabled: true,
+      since: "1970-01-01T00:00:00.000Z",
+    });
+    writeFileSync(
+      join(root, "mesh-tools.json"),
+      JSON.stringify({ ...server, enabled: true, since: "invalid" }),
+    );
+    expect(readMeshTools(root)).toBeUndefined();
+  } finally {
+    fleet.remove();
+  }
+}, 5000);

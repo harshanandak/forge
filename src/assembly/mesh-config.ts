@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
@@ -9,6 +9,8 @@ import {
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
+import { secretShape } from "../blocks/agent-config/secrets.ts";
+import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
 import {
@@ -169,7 +171,10 @@ function replaceOpenFile(path: string, text: string): void {
     }
 }
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
-  const text = JSON.stringify(validateMeshNodeConfig(raw));
+  writeSettings(deviceRoot, file, validateMeshNodeConfig(raw));
+}
+function writeSettings(deviceRoot: string, file: string, value: object) {
+  const text = JSON.stringify(value);
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
   try {
     const existing = pathInfo(deviceRoot);
@@ -186,4 +191,82 @@ export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
     if (error instanceof ForgeFailure) throw error;
     invalidMeshConfig();
   }
+}
+
+const toolsFile = "mesh-tools.json";
+type Server = { name: string; program: string; args: string[] };
+type Tools = Server & { enabled: boolean; since: string };
+function validServer(server: Server) {
+  return (
+    typeof server.name === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(server.name) &&
+    typeof server.program === "string" &&
+    isAbsolute(server.program) &&
+    server.program.length <= 4096 &&
+    !server.program.includes("\0") &&
+    Array.isArray(server.args) &&
+    server.args.length <= 64 &&
+    server.args.every(
+      (arg) =>
+        typeof arg === "string" && arg.length <= 4096 && !arg.includes("\0"),
+    ) &&
+    Buffer.byteLength(JSON.stringify(server)) <= 32768
+  );
+}
+export function checkToolServer(server: Server): void {
+  if (!validServer(server))
+    refuse(
+      "INPUT_INVALID",
+      "Use an absolute program path and at most 32 KiB of server settings.",
+    );
+  if (server.args.some((arg) => secretShape(arg)))
+    refuse("INPUT_INVALID", "Secrets do not belong in tool arguments.");
+  try {
+    if (pathInfo(server.program)?.isFile()) return;
+  } catch {
+    refuse("INPUT_INVALID", "Cannot inspect the program file.");
+  }
+  refuse("INPUT_INVALID", "Choose an existing ordinary file as the program.");
+}
+export function readMeshTools(deviceRoot: string): Tools | undefined {
+  try {
+    const path = join(deviceRoot, toolsFile);
+    const held = inspect(path);
+    if (!held) return;
+    checkDeviceDirectory(deviceRoot);
+    if (process.platform === "win32") windowsGuard(true).file(path);
+    const value = parseJsonWithUniqueNames(
+      readPrivateText(deviceRoot, path, limit, held, undefined, true, false),
+    ) as Tools;
+    const { name, program, args, enabled, since } = value;
+    if (
+      Object.keys(value).length === 5 &&
+      validServer({ name, program, args }) &&
+      !args.some((arg) => secretShape(arg)) &&
+      typeof enabled === "boolean" &&
+      typeof since === "string" &&
+      new Date(since).toISOString() === since
+    )
+      return value;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+export function writeMeshTools(
+  deviceRoot: string,
+  server: Server,
+  enabled: boolean,
+  now: () => number = Date.now,
+): Tools {
+  const { name, program, args } = server;
+  const value = {
+    name,
+    program,
+    args,
+    enabled,
+    since: new Date(now()).toISOString(),
+  };
+  writeSettings(deviceRoot, toolsFile, value);
+  return value;
 }

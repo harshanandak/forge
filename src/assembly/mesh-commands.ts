@@ -22,6 +22,9 @@ import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
+  checkToolServer,
+  readMeshTools,
+  writeMeshTools,
   readLiveMeshNodeConfig,
   readMeshNodeConfig,
   writeMeshNodeConfig,
@@ -109,6 +112,60 @@ function settingsFor(deviceRoot: string, name: unknown, role: unknown) {
   return config;
 }
 
+function toolsStatus(server: ReturnType<typeof readMeshTools>) {
+  if (!server) return { enabled: false };
+  const { enabled, name, since } = server;
+  return { enabled, name, since };
+}
+const changeTools: Run = async (args, { request, paths }) => {
+  const { deviceRoot } = paths;
+  if (request.op === "mesh.tools-off")
+    return withMeshLock(deviceRoot, () => {
+      const current = readMeshTools(deviceRoot);
+      return toolsStatus(
+        current?.enabled ? writeMeshTools(deviceRoot, current, false) : current,
+      );
+    });
+  const before = readMeshTools(deviceRoot);
+  const add = request.op === "mesh.tools-add";
+  if (add && before && args.replace !== true)
+    refuse(
+      "INPUT_CONFLICT",
+      "A server is already saved. Use --replace to replace it.",
+    );
+  const server = add
+    ? {
+        name: String(args.name),
+        program: String(args.program),
+        args: [...((args.arg ?? []) as string[])],
+      }
+    : before;
+  if (!server)
+    refuse("INPUT_INVALID", "Choose a server first with forge mesh tools add.");
+  checkToolServer(server);
+  const command = [server.program, ...server.args]
+    .map(quoteDisplayText)
+    .join(" ");
+  const ask = add
+    ? `${before ? "Replace the server with" : "Save"} ${server.name}: ${command}. Tools will be off. Built-in guard rules know the tools of desktop-commander only.`
+    : `Enable ${server.name}: ${command}. Every paired device then has the full power of this OS user on this device. Forge is not a sandbox.`;
+  const approval = await paths.attendedApproval?.(ask, ask);
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person in a terminal can add or enable a tool server.",
+    );
+  return withMeshLock(deviceRoot, () => {
+    if (!isDeepStrictEqual(before, readMeshTools(deviceRoot)))
+      refuse(
+        "INPUT_CONFLICT",
+        "Tool settings changed while you were confirming. Run it again.",
+      );
+    checkToolServer(server);
+    return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+  });
+};
+
 const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
   settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
@@ -128,6 +185,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     role: config.role,
     key: text,
     files: config.files === true,
+    tools: toolsStatus(readMeshTools(deviceRoot)),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };
@@ -447,6 +505,9 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["mesh.tools-add", handler(changeTools)],
+  ["mesh.tools-on", handler(changeTools)],
+  ["mesh.tools-off", handler(changeTools)],
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
   ["mesh.untrust", handler(untrust)],

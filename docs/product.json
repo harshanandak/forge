@@ -1441,6 +1441,24 @@
         },
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.tools-add",
+          "cli": "forge mesh tools add",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.tools-off",
+          "cli": "forge mesh tools off",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.tools-on",
+          "cli": "forge mesh tools on",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.trust",
           "cli": "forge mesh trust",
           "mcp": { "exposure": "human-only" }
