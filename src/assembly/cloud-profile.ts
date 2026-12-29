@@ -129,6 +129,7 @@ export interface CredentialStore {
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
+    expectedToken?: string,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -1455,6 +1456,7 @@ export function credentialStore(
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
+    expectedToken?: string,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
@@ -1465,12 +1467,23 @@ export function credentialStore(
     replacing = false,
     onPinCheck?: (result: PinCheckResult) => void,
     attended = false,
+    expectedToken?: string,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
       const { entries: saved, aside: credentialsAside } = splitAside(
         previous === undefined ? {} : parseFile(previous),
       );
+      const current = saved[keyOf(entry)];
+      if (
+        expectedToken !== undefined &&
+        current?.id === entry.id &&
+        current.token !== expectedToken
+      )
+        throw conflict(
+          "The device token was renewed meanwhile. The connection still works.",
+          "No action is needed.",
+        );
       const previousPinsText = files.read(HOST_PIN_FILE);
       const pins: HostPinFile =
         previousPinsText === undefined

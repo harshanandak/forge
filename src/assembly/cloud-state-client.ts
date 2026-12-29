@@ -153,6 +153,10 @@ function cloudExchange(
   },
 ) {
   const { key, credentials, now, http, signal } = options;
+  type StoredCredential = DeviceCredential & {
+    readonly expired?: ForgeFailure;
+  };
+  const expiredFailures = new WeakSet<ForgeFailure>();
 
   async function pendingFor(entry: DeviceCredential) {
     const ref = entry.renewal?.pending ?? credentials.pending?.(key);
@@ -165,7 +169,7 @@ function cloudExchange(
   }
 
   /** The stored credential for the exact key, and only when the transport is bound to that key. */
-  async function stored(forRead = false) {
+  async function stored(forRead = false): Promise<StoredCredential> {
     if (http.origin !== key.origin || http.project !== key.project)
       throw failure(
         "INPUT_INVALID",
@@ -181,7 +185,10 @@ function cloudExchange(
       ) {
         const saved = credentials.lookup(key, -Infinity);
         const next = saved && (await pendingFor(saved));
-        if (next) return next;
+        if (next) {
+          expiredFailures.add(error);
+          return { ...next, expired: error };
+        }
       }
       throw error;
     }
@@ -210,6 +217,8 @@ function cloudExchange(
         error.error.code === "INVOCATION_CANCELLED";
       if (signal?.aborted === true || stopped)
         throw failure("INVOCATION_CANCELLED", "The request was cancelled.");
+      if (error instanceof ForgeFailure && expiredFailures.has(error))
+        throw error;
       if (
         error instanceof ForgeFailure &&
         error.error.code === "UNAVAILABLE" &&
@@ -291,18 +300,27 @@ function cloudExchange(
   }
 
   async function retryRead<T extends { kind: string; code?: string }>(
-    credential: Awaited<ReturnType<typeof stored>>,
+    credential: StoredCredential,
     send: (token: string) => Promise<T>,
   ) {
     const answer = await send(credential.token);
     if (answer.code !== "AUTH_INVALID") return answer;
-    const current = await stored(true);
+    let current: StoredCredential;
+    try {
+      current = await stored(true);
+    } catch (error) {
+      if (credential.expired) throw credential.expired;
+      throw error;
+    }
     if (current.id !== credential.id || current.device !== credential.device)
       return answer;
     let next = current.token;
     if (next === credential.token) {
       const resolved = await pendingFor(current);
-      if (!resolved || resolved.token === credential.token) return answer;
+      if (!resolved || resolved.token === credential.token) {
+        if (credential.expired) throw credential.expired;
+        return answer;
+      }
       next = resolved.token;
     }
     Object.assign(credential, { token: next });

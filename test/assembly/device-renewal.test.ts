@@ -1550,7 +1550,11 @@ for (const mode of ["file", "handles"]) {
             expect(hash(sent[0]!)).toBe(f.state.live);
           } else {
             await expect(call).rejects.toMatchObject({
-              error: { code: "AUTH_INVALID" },
+              error: {
+                code: "AUTH_EXPIRED",
+                message:
+                  "Device access expired. Release claims first, mint a new keyed token and reconnect with forge remote connect.",
+              },
             });
           }
           expect(sent).toHaveLength(1);

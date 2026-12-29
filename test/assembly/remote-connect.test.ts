@@ -2088,3 +2088,139 @@ test("a token in a wrong-typed connect field is never quoted and the block schem
     r.sb.close();
   }
 }, 10_000);
+
+for (const mode of ["file", "handles"] as const)
+  test(`reconnect refuses to overwrite a token renewed during proof in ${mode}`, async () => {
+    const renewed = tokenFor("0123456789abcdef", "R".repeat(43));
+    const storeValues = new Map<string, string>();
+    const handles: ForgeHandleStore | undefined =
+      mode === "handles"
+        ? {
+            backend: "memory",
+            get: (name) => Promise.resolve(storeValues.get(name)),
+            set: (name, value) => {
+              storeValues.set(name, value);
+              return Promise.resolve(true);
+            },
+            delete: (name) => {
+              storeValues.delete(name);
+              return Promise.resolve(true);
+            },
+          }
+        : undefined;
+    const noHandles = {
+      kind: "unavailable" as const,
+      reason: "none",
+      remedy: "none",
+    };
+    let renewOnProof = false;
+    const sizeAfterRenew = { count: 0 };
+    const { rig: r, service } = rig({
+      handles: handles ?? noHandles,
+      fetch: async (url, init) => {
+        if (renewOnProof) {
+          renewOnProof = false;
+          const store = credentialStore(openCloudFiles(r.sb.home), {
+            handles: handles ?? noHandles,
+          });
+          await store.save({
+            origin: LAN_ORIGIN,
+            identity: PROJECT_ID,
+            project: PROJECT,
+            localDevice: "dev-1",
+            device: "dev-1",
+            id: "0123456789abcdef",
+            token: renewed,
+          });
+          sizeAfterRenew.count = storeValues.size;
+        }
+        return readEmptyProject(url, init);
+      },
+    });
+    try {
+      await service.remoteConnect({
+        url: LAN_ORIGIN,
+        project: PROJECT,
+        tokenStdin: true,
+      });
+      renewOnProof = true;
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: LAN_ORIGIN,
+          project: PROJECT,
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe("INPUT_CONFLICT");
+      expect(refused.error.message).toContain("renewed meanwhile");
+      expect(refused.error.message).toContain("still works");
+      expectNoToken(JSON.stringify(refused.error));
+      expect(JSON.stringify(refused.error)).not.toContain(renewed);
+      const store = credentialStore(openCloudFiles(r.sb.home), {
+        handles: handles ?? noHandles,
+      });
+      const saved = await resolveCredential(
+        store,
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      );
+      expect(saved.token).toBe(renewed);
+      if (handles) expect(storeValues.size).toBe(sizeAfterRenew.count);
+    } finally {
+      r.sb.close();
+    }
+  }, 10_000);
+
+test("connecting with a different token id still replaces an entry renewed during proof", async () => {
+  const renewedOld = tokenFor("0123456789abcdef", "R".repeat(43));
+  const replacement = tokenFor("fedcba9876543210", "N".repeat(43));
+  let incoming = TOKEN;
+  let renewOnProof = false;
+  const { rig: r, service } = rig({
+    readStdin: () => Promise.resolve(`${incoming}\n`),
+    fetch: async (url, init) => {
+      if (renewOnProof) {
+        renewOnProof = false;
+        const store = credentialStore(openCloudFiles(r.sb.home), {
+          handles: r.handles,
+        });
+        await store.save({
+          origin: LAN_ORIGIN,
+          identity: PROJECT_ID,
+          project: PROJECT,
+          localDevice: "dev-1",
+          device: "dev-1",
+          id: "0123456789abcdef",
+          token: renewedOld,
+        });
+      }
+      return readEmptyProject(url, init);
+    },
+  });
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    incoming = replacement;
+    renewOnProof = true;
+    const connected = await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    expect(connected.tokenId).toBe("fedcba9876543210");
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const saved = await resolveCredential(
+      store,
+      { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      r.clk.now(),
+    );
+    expect(saved.token).toBe(replacement);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
