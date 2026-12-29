@@ -373,7 +373,10 @@ const ownerHandler = (
   };
 };
 
-export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
+export async function waitForServeStop(
+  signal?: AbortSignal,
+  ready?: string,
+): Promise<void> {
   if (signal?.aborted) return;
   let stop: (() => void) | undefined;
   try {
@@ -382,6 +385,7 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
       signal?.addEventListener("abort", stop, { once: true });
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
+      if (ready) process.stderr.write(ready);
     });
   } finally {
     if (stop !== undefined) {
@@ -597,8 +601,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failure: unknown;
       let failed = false;
       try {
-        await verify?.(address);
-        await waitForServeStop(signal);
+        const ready = await verify?.(address);
+        await waitForServeStop(signal, ready);
       } catch (error) {
         failed = true;
         failure = error;
@@ -674,7 +678,7 @@ type Start = (
   meta: OpenMeta,
   args: Record<string, unknown>,
   signal?: AbortSignal,
-  verify?: (address: Address) => Promise<void>,
+  verify?: (address: Address) => Promise<string>,
 ) => Promise<Address>;
 
 function serverOperations({
@@ -765,11 +769,9 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         reason = "Authenticated project check failed.";
         const result = await probe("/p/" + project + "/members", token);
         if (!Array.isArray(result?.members)) throw new Error();
-        process.stderr.write(
-          `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`,
-        );
         step = "stop";
         reason = "Could not close the server cleanly.";
+        return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
       },
     );
   });
@@ -783,15 +785,18 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
       reason = "Port already in use. Stop the other listener.";
     const flags = Object.entries(args)
-      .map(
-        ([key, value]) =>
+      .map(([key, value]) => {
+        if (key === "dataDir") return "--data-dir <same folder>";
+        const arg = String(
+          key === "project" ? (resumeProject ?? value) : value,
+        );
+        return (
           "--" +
-          (key === "dataDir" ? "data-dir" : key) +
+          key +
           " " +
-          quoteArgument(
-            String(key === "project" ? (resumeProject ?? value) : value),
-          ),
-      )
+          (/[\\/]/.test(arg) ? "<same value>" : quoteArgument(arg))
+        );
+      })
       .join(" ");
     refuse(
       "UNAVAILABLE",

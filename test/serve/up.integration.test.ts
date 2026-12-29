@@ -43,6 +43,7 @@ function fixture() {
       const original = Registry.prototype[step];
       Registry.prototype[step] = function (...args) {
         original.apply(this, args);
+        process.stdout.write("Interrupted after " + step);
         process.exit(73);
       };
     }
@@ -79,7 +80,7 @@ function fixture() {
         "serve",
         "up",
         "--data-dir",
-        "data",
+        data,
         "--project",
         project,
         "--port",
@@ -106,6 +107,7 @@ function fixture() {
       if (existsSync(file))
         expect(output).not.toContain(readFileSync(file, "utf8").trim());
       expect(output).not.toContain("forge_admin_");
+      if (child.exitCode === 1) expect(output).not.toContain(data);
       return { code: child.exitCode, output };
     });
     return {
@@ -194,6 +196,8 @@ test("port occupied by another program receives no credential and setup resumes"
     const result = await f.run(port).closed;
     expect(result.code).toBe(1);
     expect(result.output).toContain("Port already in use");
+    expect(result.output).not.toContain(f.data);
+    expect(result.output).toContain("--data-dir <same folder>");
     expect(result.output).toContain("project registered");
     expect(result.output).toContain("forge serve up");
     expect(result.output).not.toContain("Forge ready");
