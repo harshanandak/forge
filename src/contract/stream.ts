@@ -1,0 +1,63 @@
+import { validateBlockId } from "../generated/validators.ts";
+export const BODY_BYTES: number = 32 * 1024;
+export const BATCH_SIZE = 64;
+const segment = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+export type StreamItem = {
+  scope: "project" | "user";
+  block: string;
+  name: string;
+  device: string;
+  sequence: number;
+  author: string;
+  body: string;
+} & (
+  | { kind: "log" }
+  | { kind: "record"; key: string; base: number; deleted?: boolean }
+);
+
+const label = (s: string) =>
+  typeof s === "string" && s.length > 0 && s.length <= 256;
+
+export class StreamInputError extends Error {}
+export class StreamBehind extends Error {}
+
+export function validateStreamItem(item: StreamItem): void {
+  if (
+    !["user", "project"].includes(item.scope) ||
+    !validateBlockId(item.block).ok ||
+    !label(item.name) ||
+    !segment.test(item.name) ||
+    !label(item.device) ||
+    !label(item.author) ||
+    !Number.isSafeInteger(item.sequence) ||
+    item.sequence < 1 ||
+    (item.kind !== "log" &&
+      (item.kind !== "record" ||
+        !label(item.key) ||
+        !Number.isSafeInteger(item.base) ||
+        item.base < 0 ||
+        (item.deleted !== undefined && typeof item.deleted !== "boolean")))
+  )
+    throw new StreamInputError("Invalid stream item");
+  if (
+    typeof item.body !== "string" ||
+    Buffer.byteLength(item.body) > BODY_BYTES
+  )
+    throw new StreamInputError("Stream body byte limit");
+  try {
+    JSON.parse(item.body);
+  } catch {
+    throw new StreamInputError("Invalid stream JSON");
+  }
+}
+
+export class RevisionConflict extends Error {
+  constructor(revision: number, body: string | null) {
+    super("Stream revision conflict");
+    this.revision = revision;
+    this.body = body;
+  }
+  readonly revision: number;
+  readonly body: string | null;
+}
