@@ -3,14 +3,11 @@ import {
   createProcessPort,
   ProcessSpawnError,
 } from "../adapters/process/index.ts";
-import { escapeDisplayText } from "../contract/display-text.ts";
-import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   DEFAULT_PARSE_LIMITS,
   parseUntrustedJson,
 } from "../contract/untrusted.ts";
-import { classify } from "../core/classify/index.ts";
 import { hello, MCP_VERSIONS } from "../core/runtime/mcp-hello.ts";
 import type { ProcessInput, ProcessPort } from "../ports/process.ts";
 
@@ -71,7 +68,6 @@ export async function open(
   let id = 0;
   let requests: number[] = [];
   let discoveryBytes = 0;
-  let tail = "";
   let reason: ForgeFailure | undefined;
   const send = (message: Fields) =>
     stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -168,13 +164,7 @@ export async function open(
   const line = Buffer.alloc(maxBytes);
   let size = 0;
   function push(stream: "stdout" | "stderr", chunk: Uint8Array) {
-    if (lifetime.aborted) return;
-    if (stream === "stderr") {
-      tail = redactDiagnosticPaths(
-        classify(tail + Buffer.from(chunk).toString()).rendered,
-      ).slice(-1024);
-      return;
-    }
+    if (stream === "stderr" || lifetime.aborted) return;
     try {
       for (let start = 0; start < chunk.length;) {
         const newline = chunk.indexOf(10, start);
@@ -224,7 +214,8 @@ export async function open(
     )
     .then(() => {
       const error =
-        reason ?? failure("ended. " + escapeDisplayText(tail, "fragment"));
+        reason ??
+        failure("tool server ended. Run the program in a terminal to see why.");
       end(error);
       started.reject(error);
     });

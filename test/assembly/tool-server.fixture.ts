@@ -85,8 +85,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "overflow":
         reply(id, { data: "x".repeat(2 ** 21) });
         break;
+      case "stderr":
+        process.stderr.write("x".repeat(8 * 1024 * 1024), () =>
+          reply(id, { done: true }),
+        );
+        break;
       case "crash":
-        process.stderr.write("fixture stopped", () => process.exit(9));
+        process.stderr.write("Authorization: Bearer fixture-only", () =>
+          process.exit(9),
+        );
         break;
     }
   }
