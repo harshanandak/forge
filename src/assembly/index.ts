@@ -5001,6 +5001,14 @@ async function assemble(
                 : providers.process(scope),
           ],
           [
+            "forge.routing-source@1.0.0",
+            (scope) => {
+              if (!providers.routingSource)
+                refuse("PROVIDER_MISSING", "Routing input unavailable");
+              return providers.routingSource(scope);
+            },
+          ],
+          [
             "forge.device-files@1.0.0",
             (scope) => {
               if (!providers.deviceFiles)

@@ -1,3 +1,4 @@
+import { createAssemblyProviders } from "../../../src/assembly/providers.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -1905,3 +1906,125 @@ test("setup route verifies the whole bundle before choosing independent project 
       error: { code: "INPUT_CONFLICT" },
     });
 }, 60_000);
+
+function recordingBlock(f: ReturnType<typeof fixture>) {
+  const service = createAssemblyProviders(f.root, { deviceRoot: f.deviceRoot })
+    .routingSource!({
+    op: "stub.record",
+    effects: ["files:read"],
+    deadline: Date.now() + 60_000,
+    signal: new AbortController().signal,
+    processContainment: "strict",
+  });
+  const recorded: unknown[] = [];
+  return {
+    recorded,
+    async read(project?: string) {
+      const previous = {
+        HOME: process.env.HOME,
+        USERPROFILE: process.env.USERPROFILE,
+      };
+      try {
+        process.env.HOME = process.env.USERPROFILE = f.home;
+        const raw = await service.read(project);
+        recorded.push(raw);
+        return raw;
+      } finally {
+        for (const [key, value] of Object.entries(previous))
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+      }
+    },
+  };
+}
+
+test("the recording block receives no policy before apply or after trust, file, manifest or journal changes", async () => {
+  using f = fixture();
+  const { apply, policy } = await appliedRoute(f);
+  const block = recordingBlock(f);
+  expect(await block.read()).toBe("untrusted");
+  expect(apply().exitCode).toBe(0);
+  expect(await block.read()).toHaveProperty("policy");
+  block.recorded.length = 0;
+  const trust = join(f.deviceRoot, "agent-config-trust.json");
+  renameSync(trust, trust + ".saved");
+  expect(await block.read()).toBe("untrusted");
+  renameSync(trust + ".saved", trust);
+  const installed = join(f.home, ownPolicy);
+  writeFileSync(installed, policy + " ");
+  expect(await block.read()).toBe("untrusted");
+  writeFileSync(installed, policy);
+  const manifestPath = join(f.root, "agent-config.yaml");
+  const original = readFileSync(manifestPath, "utf8");
+  writeFileSync(manifestPath, original.replace('"demo"', '"other"'));
+  expect(await block.read("unknown")).toBe("untrusted");
+  writeFileSync(manifestPath, original);
+  const journal = join(f.deviceRoot, "agent-config-journal.json");
+  const record = JSON.parse(readFileSync(journal, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  writeFileSync(journal, JSON.stringify({ ...record, status: "pending" }));
+  expect(await block.read()).toBe("untrusted");
+  expect(block.recorded).toEqual(Array(4).fill("untrusted"));
+}, 60_000);
+
+for (const legacy of [true, false]) {
+  test(
+    legacy
+      ? "a recording block sees neither denied nor foreign legacy placements"
+      : "a recording block sees only the requested project's placements",
+    async () => {
+      using f = fixture();
+      const { manifest } = configureRoute(f);
+      const { user, zoneOrOrg, project, placements } =
+        manifest.profile.routingScope;
+      const allowed = { first: placements.first };
+      const routingScope = legacy
+        ? {
+            user,
+            zoneOrOrg,
+            project,
+            placements: {
+              ...allowed,
+              foreign: placements.foreign,
+              denied: { provider: "opencode", model: "hidden", zoneOrOrg },
+            },
+          }
+        : {
+            user,
+            zoneOrOrg,
+            projects: {
+              demo: { placements: allowed },
+              other: { placements: { second: placements.second } },
+            },
+          };
+      f.config(
+        "agent-config.yaml",
+        JSON.stringify({
+          ...manifest,
+          profile: { ...manifest.profile, routingScope },
+        }),
+      );
+      expect((await f.approveOp("setup.init")).ok).toBe(true);
+      expect((await f.approveOp("setup.trust")).ok).toBe(true);
+      expect(
+        f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+      ).toBe(0);
+      const block = recordingBlock(f);
+      expect(await block.read("absent")).toBe("invalid-project");
+      const raw = await block.read(project);
+      if (typeof raw === "string") throw new Error(raw);
+      expect<unknown>(raw.scope).toEqual({
+        user,
+        zoneOrOrg,
+        project,
+        placements: allowed,
+        restrictions: { user: {}, zoneOrOrg: {}, project: {} },
+      });
+      expect(Object.keys(raw.policy.roles).sort()).toEqual(["build", "other"]);
+      expect(block.recorded).toEqual(["invalid-project", raw]);
+    },
+    60_000,
+  );
+}

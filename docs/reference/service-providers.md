@@ -243,3 +243,14 @@ Compared against the finalized consumer brief (2026-10-19 15:41):
 | Deadline, AbortSignal, strict preflight, partial-open rollback, descendant drain            | Covered                               | Runtime invocation scope plus owned cleanup for internal Git reads and metadata locks.                                                                                                   |
 | Optional account/author/committer selection                                                 | Deliberately outside generic assembly | The accounts block owns selection and transient credential handling. Its non-secret clone binding key is `forge.githubAccount`; it does not publish credentials through catalog outputs. |
 | Worktree membership, dirty/head checks, provider login verification and uncertain mutations | Deliberately in consumer blocks       | Domain policy uses these generic capabilities; assembly has no GitHub/worktree-specific methods or blind-retry policy.                                                                   |
+
+## Routing input
+
+A block requiring `forge.routing-source@1` calls `await services.routing.read(project)`
+when its slot is named `routing`. The operation must declare `files:read`. This grants
+access to the trusted, applied policy, including all roles and targets, matching
+temporary overrides, the quota snapshot and its warning. Only the selected project's
+placements in its zone with allowed providers appear in `scope`. Restrictions are empty.
+The result is `{ policy, scope, quota, warning }`, `"untrusted"` or `"invalid-project"`.
+Omit the project only for a single-project profile. Verification errors can raise
+`INPUT_CONFLICT`. Forge does not check a replacement router's answer.

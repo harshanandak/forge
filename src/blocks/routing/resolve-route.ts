@@ -54,7 +54,10 @@ export type RouteResult =
       options: Readonly<Record<string, string>>;
     };
 
-function matches(scope: VerifiedScope, filter: Partial<Identity> = {}) {
+export function matches(
+  scope: VerifiedScope,
+  filter: Partial<Identity> = {},
+): boolean {
   return (
     (filter.user === undefined || filter.user === scope.user) &&
     (filter.zoneOrOrg === undefined || filter.zoneOrOrg === scope.zoneOrOrg) &&

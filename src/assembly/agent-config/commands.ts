@@ -53,12 +53,16 @@ import {
 } from "../../blocks/agent-config/plan.ts";
 import {
   parseQuotaSnapshot,
-  type PaceSize,
   type SnapshotParse,
 } from "../../blocks/routing/quota-pace.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
 import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
-import { resolveRouteChain } from "../../blocks/routing/resolve-route.ts";
+import type { RoutingPolicy } from "../../blocks/routing/routing-policy.ts";
+import {
+  matches,
+  resolveRouteChain,
+  type VerifiedScope,
+} from "../../blocks/routing/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,
@@ -274,16 +278,30 @@ function quotaSnapshot(home: string): SnapshotParse {
   }
 }
 
-function trustedRoute(
+type CheckedRouting = {
+  policy: Extract<RoutingPolicy, { available: true }>;
+  scope: VerifiedScope;
+};
+
+export function routingSource(
   root: string,
   deviceRoot: string,
-  role: string,
-  request: {
-    readonly project: unknown;
-    readonly size?: PaceSize;
-    readonly explicit?: readonly string[];
-  },
-) {
+  project: unknown,
+):
+  | "untrusted"
+  | "invalid-project"
+  | (CheckedRouting & {
+      quota: SnapshotParse["snapshot"];
+      warning: SnapshotParse["warning"];
+    }) {
+  try {
+    return trustedSource(root, deviceRoot, project) ?? "untrusted";
+  } catch {
+    refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
+  }
+}
+
+function trustedSource(root: string, deviceRoot: string, project: unknown) {
   const applied = readAppliedState(deviceRoot);
   const path = applied?.files[ROUTING_POLICY_PATH]
     ? ROUTING_POLICY_PATH
@@ -332,32 +350,44 @@ function trustedRoute(
   );
   const policy = bundle.routingPolicy;
   if (!policy.available) return;
-  const selected = selectRoutingScope(scope, request.project);
-  if (!selected) return "invalid-project";
-  const deniedTargets = Object.keys(policy.targets).filter((id) =>
-    denied.has(policy.targets[id]!.provider.toLowerCase()),
-  );
-  const snapshot = quotaSnapshot(home);
-  return {
-    warning: snapshot.warning,
-    result: resolveRouteChain(
-      policy,
-      {
-        ...selected,
-        restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
-      },
-      role,
-      Date.now(),
-      {
-        ...(snapshot.snapshot === undefined
-          ? {}
-          : { quota: snapshot.snapshot }),
-        ...(request.size === undefined ? {} : { size: request.size }),
-        ...(request.explicit === undefined
-          ? {}
-          : { explicit: request.explicit }),
-      },
+  const selected = selectRoutingScope(scope, project);
+  if (!selected) return "invalid-project" as const;
+  const source = restrictRouting(policy, selected, denied);
+  if (!source) return;
+  const { snapshot: quota, warning } = quotaSnapshot(home);
+  return { ...source, quota, warning };
+}
+
+export function restrictRouting(
+  policy: Extract<RoutingPolicy, { available: true }>,
+  selected: NonNullable<ReturnType<typeof selectRoutingScope>>,
+  denied: ReadonlySet<string>,
+): CheckedRouting | undefined {
+  if (
+    Object.values(policy.targets).some((target) =>
+      denied.has(target.provider.toLowerCase()),
+    )
+  )
+    return;
+  const scope = {
+    ...selected,
+    placements: Object.fromEntries(
+      Object.entries(selected.placements).filter(
+        ([, placement]) =>
+          placement.zoneOrOrg === selected.zoneOrOrg &&
+          !denied.has(placement.provider.toLowerCase()),
+      ),
     ),
+    restrictions: { user: {}, zoneOrOrg: {}, project: {} },
+  };
+  return {
+    policy: {
+      ...policy,
+      temporary: policy.temporary.filter((entry) =>
+        matches(scope, entry.scope),
+      ),
+    },
+    scope,
   };
 }
 
@@ -373,23 +403,32 @@ function route(
   const explicit = Array.isArray(args.explicit)
     ? args.explicit.filter((id): id is string => typeof id === "string")
     : undefined;
-  let found: ReturnType<typeof trustedRoute>;
-  try {
-    found = trustedRoute(root, deviceRoot, String(args.role), {
-      project: Object.hasOwn(args, "project") ? args.project : undefined,
-      ...(size === undefined ? {} : { size }),
-      ...(explicit === undefined ? {} : { explicit }),
-    });
-  } catch {
-    refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
-  }
+  const found = routingSource(
+    root,
+    deviceRoot,
+    Object.hasOwn(args, "project") ? args.project : undefined,
+  );
   if (found === "invalid-project")
     refuse(
       "INPUT_INVALID",
       "Pass --project with the exact name of a project in the trusted routing scope.",
     );
-  if (found?.result.ok) {
-    const { result, warning } = found;
+  const result =
+    found === "untrusted"
+      ? undefined
+      : resolveRouteChain(
+          found.policy,
+          found.scope,
+          String(args.role),
+          Date.now(),
+          {
+            ...(found.quota === undefined ? {} : { quota: found.quota }),
+            ...(size === undefined ? {} : { size }),
+            ...(explicit === undefined ? {} : { explicit }),
+          },
+        );
+  if (result?.ok) {
+    const warning = found === "untrusted" ? undefined : found.warning;
     return {
       primary: result.primary,
       fallbacks: result.fallbacks,
@@ -399,7 +438,6 @@ function route(
       },
     };
   }
-  const result = found?.result;
   if (result?.ok === false && result.code === "UNKNOWN_ROLE")
     refuse("INPUT_INVALID", "Unknown routing role.");
   if (result?.ok === false && result.code === "QUOTA_EXHAUSTED")
