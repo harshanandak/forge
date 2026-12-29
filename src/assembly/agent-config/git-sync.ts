@@ -1,4 +1,6 @@
-import { entryKind } from "../../adapters/fs/index.ts";
+import { createHash } from "node:crypto";
+import { upstreamRecord } from "./trust-store.ts";
+import { entryKind, realpath } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
 import { secretShape } from "../../blocks/agent-config/secrets.ts";
@@ -278,7 +280,7 @@ export async function runMutation(
 
 export async function commitSha(
   git: GitRunner,
-  ref: "HEAD" | "@{upstream}" = "HEAD",
+  ref: "HEAD" | "@{upstream}" | "FETCH_HEAD" = "HEAD",
 ): Promise<string> {
   const step = `rev-parse ${ref}`;
   const result = await git.run(step, ["rev-parse", ref]);
@@ -457,4 +459,110 @@ export async function stagePaths(
     (candidate) =>
       tracked.has(candidate) || entryKind(root, candidate) !== "missing",
   );
+}
+
+function upstreamRoot(root: string): string {
+  try {
+    return realpath(root);
+  } catch {
+    refuse(
+      "UNAVAILABLE",
+      "Cannot resolve the configuration root to check the accepted upstream commit.",
+    );
+  }
+}
+
+async function branchSetting(git: GitRunner, args: string[]) {
+  const step = args[0]!;
+  const result = await git.run(step, args);
+  mustSucceed(step, result);
+  const value = result.stdout.replace(/\r?\n$/, "");
+  if (result.truncated || !value || /[\r\n\uFFFD]/.test(value))
+    stepFailure(step, result);
+  return value;
+}
+
+export async function fetchUpstream(
+  git: GitRunner,
+  root: string,
+  deviceRoot: string,
+  pushing = false,
+): Promise<{
+  target: string | null;
+  remote: string;
+  branch: string;
+  accept: (commit: string) => Promise<void>;
+}> {
+  const step = "for-each-ref";
+  const refs = await git.run(step, [
+    step,
+    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)",
+    "refs/heads",
+  ]);
+  mustSucceed(step, refs);
+  if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
+  let [, remote, branch] =
+    refs.stdout
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("*\0"))
+      ?.split("\0") ?? [];
+  if (pushing && !remote && (await provenUnborn(git))) {
+    const ref = await branchSetting(git, ["symbolic-ref", "HEAD"]);
+    if (!ref.startsWith("refs/heads/"))
+      refuse("INPUT_CONFLICT", "Expected a local branch for the first push.");
+    const prefix = "branch." + ref.slice("refs/heads/".length);
+    remote = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".remote",
+    ]);
+    branch = await branchSetting(git, [
+      "config",
+      "--get-all",
+      prefix + ".merge",
+    ]);
+  }
+  if (!remote || !branch?.startsWith("refs/heads/"))
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository has no upstream branch configured.",
+      { repair: "Set one with git branch --set-upstream-to <branch>." },
+    );
+  const key = createHash("sha256")
+    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
+    .digest("hex");
+  const { previous, accept } = upstreamRecord(deviceRoot, key);
+  if (pushing && !previous) {
+    const listing = await git.run("ls-remote", [
+      "ls-remote",
+      "--refs",
+      "--",
+      remote,
+      branch,
+    ]);
+    mustSucceed("ls-remote", listing);
+    if (listing.truncated) stepFailure("ls-remote", listing);
+    if (listing.stdout === "") return { target: null, accept, remote, branch };
+  }
+  const fetched = await git.run("fetch", ["fetch", "--", remote, branch]);
+  if (fetched.timedOut || fetched.exitCode !== 0)
+    refuse(
+      "UNAVAILABLE",
+      "Cannot fetch the upstream branch. Check connectivity and verify that the branch still exists before retrying.",
+    );
+  const target = await commitSha(git, "FETCH_HEAD");
+  if (previous) {
+    const result = await git.run("merge-base", [
+      "merge-base",
+      "--is-ancestor",
+      previous,
+      target,
+    ]);
+    if (result.timedOut || result.exitCode !== 0)
+      refuse(
+        "INPUT_CONFLICT",
+        `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
+      );
+  }
+  return { target, accept, remote, branch };
 }

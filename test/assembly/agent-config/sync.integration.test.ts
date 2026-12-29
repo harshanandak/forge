@@ -1,3 +1,4 @@
+import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   cpSync,
@@ -129,11 +130,11 @@ function world(subdirectory = "") {
   git(seed, gitHome, ["push", "-u", "origin", "main"]);
   const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
 
-  const laptop = (name: string) => {
+  const laptop = (name: string, device = name) => {
     const checkout = join(work, name, "config");
     const root = join(checkout, subdirectory);
     const home = join(work, name, "home");
-    const deviceRoot = join(work, name, "device");
+    const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
     git(work, gitHome, ["clone", bare, checkout]);
     git(root, gitHome, ["config", "user.name", name]);
@@ -145,6 +146,7 @@ function world(subdirectory = "") {
       input: Record<string, unknown> = {},
       approval?: () => Promise<OwnerApproval | undefined>,
       signal?: AbortSignal,
+      configRoot = root,
     ): Promise<ResultEnvelope> => {
       const request: InvocationRequest = {
         schemaVersion: "forge.invocation/1",
@@ -162,9 +164,9 @@ function world(subdirectory = "") {
           request,
           targetFor(op),
           {
-            root,
-            stateRoot: root,
-            manifestRoot: root,
+            root: configRoot,
+            stateRoot: configRoot,
+            manifestRoot: configRoot,
             deviceRoot,
             ...(approval ? { attendedApproval: approval } : {}),
           },
@@ -826,6 +828,7 @@ test("setup push reports the local commit when the push step fails and a retry u
   git(a.root, w.gitHome, [
     "remote",
     "set-url",
+    "--push",
     "origin",
     join(w.work, "missing.git"),
   ]);
@@ -840,7 +843,7 @@ test("setup push reports the local commit when the push step fails and a retry u
   });
   expect(w.headOfBare()).toBe(bareHead);
 
-  git(a.root, w.gitHome, ["remote", "set-url", "origin", origin]);
+  git(a.root, w.gitHome, ["remote", "set-url", "--push", "origin", origin]);
   expect(
     await a.run("setup.push", { message: "online" }, approve),
   ).toMatchObject({
@@ -1214,3 +1217,141 @@ test("setup push refuses when the block list is renamed while approval is pendin
   ).toMatchObject({ ok: false, error: { code: "INPUT_CONFLICT" } });
   expect(w.headOfBare()).toBe(w.seedSha);
 });
+
+for (const committed of [false, true]) {
+  test(`setup push creates a missing upstream branch with a local commit: ${committed}`, async () => {
+    using w = world();
+    git(join(w.work, "remote.git"), w.gitHome, [
+      "update-ref",
+      "-d",
+      "refs/heads/main",
+    ]);
+    const a = w.laptop("a");
+    a.writeConfig("agent-config.yaml", MANIFEST);
+    a.writeConfig("instructions/shared/behavior.md", "Be direct.\n");
+    if (committed) {
+      git(a.root, w.gitHome, ["add", "-A"]);
+      git(a.root, w.gitHome, ["commit", "-m", "local"]);
+    }
+    expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+    const before = committed ? a.head() : undefined;
+    expect((await a.run("setup.push", { message: "first" }, approve)).ok).toBe(
+      true,
+    );
+    expect(w.headOfBare()).toBe(before ?? a.head());
+  }, 60000);
+}
+
+test("setup push refuses to recreate a deleted accepted branch", async () => {
+  using w = world();
+  const a = w.laptop("a");
+  expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await a.run("setup.pull")).ok).toBe(true);
+  const bare = join(w.work, "remote.git");
+  git(bare, w.gitHome, ["update-ref", "-d", "refs/heads/main"]);
+  a.writeConfig("instructions/shared/behavior.md", "Changed.\n");
+  expect(
+    await a.run("setup.push", { message: "retry" }, approve),
+  ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(a.head()).toBe(w.seedSha);
+  expect(git(bare, w.gitHome, ["branch", "--list"])).toBe("");
+}, 60000);
+
+test("setup rejects a rewound upstream after push and pull and accepts a reviewed new clone", async () => {
+  using w = world();
+  const a = w.laptop("a"),
+    b = w.laptop("b");
+  for (const laptop of [a, b])
+    expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+  a.writeConfig("instructions/shared/behavior.md", "New.\n");
+  expect((await a.run("setup.push", { message: "advance" }, approve)).ok).toBe(
+    true,
+  );
+  expect((await b.run("setup.pull")).ok).toBe(true);
+  git(a.root, w.gitHome, ["push", "--force", "origin", w.seedSha + ":main"]);
+  expect(await b.run("setup.pull")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("git clone") as string },
+  });
+  expect(
+    await a.run("setup.push", { message: "retry" }, approve),
+  ).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("git clone") as string },
+  });
+  expect(w.headOfBare()).toBe(w.seedSha);
+  const fresh = w.laptop("fresh", "b");
+
+  expect((await fresh.run("setup.pull")).ok).toBe(true);
+}, 60000);
+
+for (const operation of ["push", "pull"] as const) {
+  test(`setup ${operation} preserves success when recording fails and records on retry`, async () => {
+    using w = world();
+    const a = w.laptop("a");
+    const b = w.laptop("b");
+    for (const laptop of [a, b])
+      expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig("instructions/shared/behavior.md", "New.\n");
+    const push = () => a.run("setup.push", { message: "advance" }, approve);
+    if (operation === "pull") expect((await push()).ok).toBe(true);
+    const device = operation === "push" ? a : b;
+    const run = operation === "push" ? push : () => b.run("setup.pull");
+    const completed = await withAgentConfigLock(device.deviceRoot, run);
+    const commit = a.head();
+    expect(commit).not.toBe(w.seedSha);
+    expect(w.headOfBare()).toBe(commit);
+    expect(device.head()).toBe(commit);
+    expect(completed).toMatchObject({
+      ok: true,
+      result:
+        operation === "push"
+          ? { commit, committed: true, pushed: true }
+          : { before: w.seedSha, after: commit, changed: true },
+      warnings: [
+        {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining(
+            operation === "push"
+              ? "Run forge setup push --message retry again"
+              : "Run forge setup pull again",
+          ) as string,
+        },
+      ],
+    });
+    const records = () =>
+      readdirSync(device.deviceRoot).filter((name) =>
+        name.startsWith("agent-config-upstream-"),
+      );
+    expect(records()).toHaveLength(0);
+    expect(await run()).toMatchObject({ ok: true, warnings: [] });
+    expect(records()).toHaveLength(1);
+    expect(
+      JSON.parse(readFileSync(join(device.deviceRoot, records()[0]!), "utf8")),
+    ).toEqual({ commit });
+  }, 60_000);
+}
+
+test.skipIf(process.platform !== "win32")(
+  "setup pull detects rewinds across Windows path casing",
+  async () => {
+    using w = world();
+    const a = w.laptop("a");
+    const b = w.laptop("b");
+    for (const laptop of [a, b])
+      expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig("instructions/shared/behavior.md", "New.\n");
+    expect(
+      (await a.run("setup.push", { message: "advance" }, approve)).ok,
+    ).toBe(true);
+    expect((await b.run("setup.pull")).ok).toBe(true);
+    git(a.root, w.gitHome, ["push", "--force", "origin", w.seedSha + ":main"]);
+    expect(
+      await b.run("setup.pull", {}, undefined, undefined, b.root.toUpperCase()),
+    ).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("git clone") as string },
+    });
+  },
+  60_000,
+);
