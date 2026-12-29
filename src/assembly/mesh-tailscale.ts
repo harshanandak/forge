@@ -5,7 +5,7 @@ import { literal, tcpRoute } from "./mesh-lan.ts";
 import type { OpenChannel } from "./mesh-tcp.ts";
 import { helperRuns, type MeshRoute, type StopOptions } from "./node-mesh.ts";
 
-function tailAddress(value: unknown) {
+export function tailAddress(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const ip = literal(value);
   return ip

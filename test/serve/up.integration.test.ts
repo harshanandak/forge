@@ -1,0 +1,402 @@
+import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
+import { freePort } from "./support.ts";
+
+const cli = resolve(import.meta.dirname, "../../dist/bin/forge.js");
+const registry = new URL("../../dist/src/serve/registry.js", import.meta.url)
+  .href;
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "forge-serve-up-"));
+  const home = join(root, "home");
+  const data = join(root, "data");
+  const file = join(data, "admin.token");
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge/config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: { serve: { source: { builtin: "forge/serve" } } },
+    }),
+  );
+  const preload = join(root, "interrupt.mjs");
+  writeFileSync(
+    preload,
+    `
+    const registry = "${registry}";
+    const { Registry } = await import(registry);
+    const step = process.env.INTERRUPT;
+    if (step) {
+      const original = Registry.prototype[step];
+      Registry.prototype[step] = function (...args) {
+        original.apply(this, args);
+        process.stdout.write("Interrupted after " + step);
+        process.exit(73);
+      };
+    }
+    if (process.platform === "win32") {
+      process.stdin.once("data", () => process.emit("SIGINT"));
+      process.stdin.unref();
+    }
+  `,
+  );
+  const children = new Set<ReturnType<typeof spawn>>();
+  const run = (
+    port: number,
+    project = "proj",
+    interrupt = "",
+    agent = false,
+    host?: string,
+  ) => {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      FORGE_HOME: home,
+      FORGE_DEVICE_ROOT: join(root, "device"),
+      FORGE_DAEMON: "0",
+      INTERRUPT: interrupt,
+    };
+    for (const key of [...AGENT_MARKERS, "FORGE_HARNESS"]) delete env[key];
+    if (agent) env.FORGE_HARNESS = "codex";
+    const child = spawn(
+      "node",
+      [
+        "--import",
+        "./interrupt.mjs",
+        cli,
+        "serve",
+        "up",
+        "--data-dir",
+        data,
+        "--project",
+        project,
+        "--port",
+        String(port),
+        ...(host === undefined ? [] : ["--host", host]),
+      ],
+      {
+        cwd: root,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        timeout: 15000,
+      },
+    );
+    children.add(child);
+    let output = "";
+    const ready = Promise.withResolvers<void>();
+    const capture = (chunk: Buffer) => {
+      output += chunk.toString();
+      if (output.includes("Forge ready at")) ready.resolve();
+    };
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    const closed = once(child, "close").then(() => {
+      children.delete(child);
+      if (existsSync(file))
+        expect(output).not.toContain(readFileSync(file, "utf8").trim());
+      expect(output).not.toContain("forge_admin_");
+      if (child.exitCode === 1) expect(output).not.toContain(data);
+      return { code: child.exitCode, output };
+    });
+    return {
+      closed,
+      async wait() {
+        await Promise.race([
+          ready.promise,
+          closed.then(({ output }) => {
+            throw new Error(output || "Stopped before readiness");
+          }),
+        ]);
+        expect(output).toContain("admin.token");
+      },
+      async stop() {
+        if (process.platform === "win32") child.stdin.end("stop");
+        else child.kill("SIGINT");
+        expect((await closed).code).toBe(0);
+      },
+    };
+  };
+  return {
+    run,
+    root,
+    data,
+    file,
+    async cleanup() {
+      await Promise.all(
+        [...children].map(async (child) => {
+          const closed = once(child, "close");
+          child.kill("SIGKILL");
+          await closed;
+        }),
+      );
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("serve up explains how to restore a missing admin token", async () => {
+  const f = fixture();
+  try {
+    const port = await freePort();
+    const first = f.run(port);
+    await first.wait();
+    await first.stop();
+    rmSync(f.file);
+    const result = await f.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("Restore your private copy of admin.token");
+    expect(result.output).toContain("forge serve up");
+    expect(existsSync(f.file)).toBe(false);
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+for (const step of ["", "init", "register"]) {
+  test(
+    "serve up keeps its credential and registration after " +
+      (step || "clean shutdown"),
+    async () => {
+      const f = fixture();
+      try {
+        const port = await freePort();
+        const first = f.run(port, "proj", step);
+        if (step) expect((await first.closed).code).toBe(73);
+        else {
+          await first.wait();
+          await first.stop();
+        }
+        const token = readFileSync(f.file, "utf8").trim();
+        expect(token).toStartWith("forge_admin_");
+        const second = f.run(port);
+        await second.wait();
+        const response = await fetch(
+          "http://127.0.0.1:" + port + "/p/proj/members",
+          { headers: { authorization: "Bearer " + token } },
+        );
+        expect(response.status).toBe(200);
+        await response.text();
+        expect(readFileSync(f.file, "utf8").trim()).toBe(token);
+        await second.stop();
+        const wrong = await f.run(port, "other").closed;
+        expect(wrong.code).toBe(1);
+        expect(wrong.output).toContain("Different project");
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+}
+
+test("port occupied by another program receives no credential and setup resumes", async () => {
+  const f = fixture();
+  const port = await freePort();
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.end('{"ok":true}');
+  });
+  try {
+    server.listen(port, "127.0.0.1");
+    await once(server, "listening");
+    const result = await f.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("Port already in use");
+    expect(result.output).not.toContain(f.data);
+    expect(result.output).toContain("--data-dir <same folder>");
+    expect(result.output).toContain("project registered");
+    expect(result.output).toContain("forge serve up");
+    expect(result.output).not.toContain("Forge ready");
+    expect(requests).toBe(0);
+  } finally {
+    server.close();
+    await f.cleanup();
+  }
+}, 30000);
+
+test("a server for a different project cannot satisfy readiness", async () => {
+  const a = fixture(),
+    b = fixture();
+  try {
+    const port = await freePort();
+    const running = a.run(port, "other");
+    await running.wait();
+    const result = await b.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("Forge ready");
+    await running.stop();
+  } finally {
+    await a.cleanup();
+    await b.cleanup();
+  }
+}, 30000);
+
+test("agent refusal precedes home creation", async () => {
+  const f = fixture();
+  try {
+    const result = await f.run(0, "proj", "", true).closed;
+    expect(result.code).toBe(1);
+    expect(existsSync(f.data)).toBeFalse();
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "read-only home reports the failed step and continuation",
+  async () => {
+    const f = fixture();
+    try {
+      mkdirSync(f.data, { mode: 0o500 });
+      const result = await f.run(0).closed;
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("open home");
+      expect(result.output).toContain("forge serve up");
+    } finally {
+      chmodSync(f.data, 0o700);
+      await f.cleanup();
+    }
+  },
+  30000,
+);
+
+for (const host of ["0.0.0.0", "::", "::ffff:0.0.0.0", "0"]) {
+  test(
+    "wildcard " + host + " cannot probe another listener",
+    async () => {
+      const f = fixture();
+      let requests = 0;
+      const server = createServer((_request, response) => {
+        requests++;
+        response.end('{"ok":true,"value":{"members":[]}}');
+      });
+      try {
+        server.listen(0, host === "::" ? "::1" : "127.0.0.1");
+        try {
+          await once(server, "listening");
+        } catch (error) {
+          if (
+            host === "::" &&
+            ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(
+              (error as NodeJS.ErrnoException).code ?? "",
+            )
+          )
+            return;
+          throw error;
+        }
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error();
+        const result = await f.run(address.port, "proj", "", false, host)
+          .closed;
+        expect(result.code).toBe(6);
+        expect(result.output).toContain("one address");
+        expect(requests).toBe(0);
+        expect(existsSync(f.data)).toBeFalse();
+      } finally {
+        server.close();
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+}
+
+for (const host of [
+  "user@127.0.0.1",
+  "127.0.0.1/x",
+  "127.0.0.1:90",
+  "127.0.0.1?q",
+])
+  test(
+    "refuses host syntax " + host,
+    async () => {
+      const f = fixture();
+      try {
+        expect((await f.run(0, "proj", "", false, host).closed).code).toBe(6);
+        expect(existsSync(f.data)).toBeFalse();
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
+test("invalid project leaves no home", async () => {
+  const f = fixture();
+  try {
+    expect((await f.run(0, "../bad").closed).code).toBe(6);
+    expect(existsSync(f.data)).toBeFalse();
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+test.skipIf(process.platform === "win32")(
+  "a shared Unix folder never receives a token",
+  async () => {
+    const f = fixture();
+    try {
+      mkdirSync(f.data);
+      chmodSync(f.data, 0o755);
+      expect((await f.run(0).closed).code).toBe(1);
+      expect(existsSync(f.file)).toBeFalse();
+    } finally {
+      await f.cleanup();
+    }
+  },
+  30000,
+);
+
+test("only the owner can read the token and wider access prevents restart", async () => {
+  const f = fixture();
+  try {
+    const native =
+      process.platform === "win32" ? windowsPrivateFiles() : undefined;
+    native?.protect(
+      f.root,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`,
+    );
+    const port = await freePort();
+    const first = f.run(port, "proj", "", false, "localhost");
+    await first.wait();
+    await first.stop();
+    if (native) {
+      const guard = privateFileGuard(native, {
+        requireOwner: true,
+        verifyOnly: true,
+      });
+      guard.directory(f.data);
+      guard.file(f.file);
+      guard.file(join(f.data, "serve-meta.sqlite"));
+      guard.file(join(f.data, "serve.lock.sqlite"));
+      const second = f.run(port);
+      await second.wait();
+      await second.stop();
+      guard.file(f.file);
+      native.protect(f.file, `D:P(A;;FA;;;${native.sid})(A;;FR;;;BU)`);
+    } else chmodSync(f.file, 0o644);
+    const result = await f.run(port).closed;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("permissions");
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);

@@ -466,7 +466,7 @@ function isDeadProcess(pid: number): boolean {
   }
 }
 
-function onlyOwnerCanReplaceEntries(root: string, uid: bigint): boolean {
+export function onlyOwnerCanReplaceEntries(root: string, uid: bigint): boolean {
   for (let path = root; ; path = dirname(path)) {
     const info = lstatSync(path, { bigint: true });
     if (!info.isDirectory() || (info.uid !== uid && info.uid !== 0n))

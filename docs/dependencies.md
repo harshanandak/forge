@@ -81,6 +81,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** Vercel's scoped npm package, pinned by exact version and registry integrity.
 - **Swap proof:** the conformance inventory and report comparator use its pinned report contract. Changing the kit only affects tests.
 
+### board-claims
+
+- **Saves:** exercises real local SQLite claims without reproducing Board's lease protocol.
+- **Maintenance:** Vercel maintains @vercel/board. This test alias pins 0.87.1 independently of the conformance kit.
+- **Transitive packages:** @vercel/oidc, jose and zod, with the full graph in bun.lock.
+- **Fit:** Node >=22.18 runs each agent under Bun's test runner.
+- **Licence:** Apache-2.0.
+- **Trust:** exact npm alias with registry integrity in bun.lock, used only in tests.
+- **Swap proof:** remove the claim test and alias together without changing the 0.64.0 conformance suite.
+
 ### typescript
 
 - **Saves:** the emit of the published `dist/**/*.js` and `.d.ts` files, which Bun cannot produce; type checking itself is `bun check`.

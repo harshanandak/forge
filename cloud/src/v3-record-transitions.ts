@@ -550,6 +550,65 @@ export function applyEffect(
   };
 }
 
+export function closeHistory(
+  current: Record<string, unknown>,
+  closedBy?: LeaseRecord["holder"],
+) {
+  const { receipt, withoutReceipt, closeReason } = current;
+  return {
+    ...(closedBy && { closedBy }),
+    ...(receipt !== undefined && { receipt }),
+    ...(withoutReceipt !== undefined && { withoutReceipt }),
+    ...(closeReason !== undefined && { closeReason }),
+  };
+}
+
+export function reopenEffect(
+  event: {
+    key: string;
+    prefix: string;
+    expectRevision: number;
+    actor: Actor;
+    reason: string;
+    lastChangedAt: string;
+  } & ReturnType<typeof closeHistory>,
+  current: Record<string, unknown>,
+  time: number,
+  load: V3Image["load"],
+) {
+  const { key, prefix, expectRevision, actor, reason, ...historyFields } =
+    event;
+  const number = key.slice(1),
+    id = "work-" + number;
+  const {
+    receipt: _receipt,
+    withoutReceipt: _without,
+    closeReason: _reason,
+    ...previous
+  } = current;
+  const value = { ...previous, status: "open" };
+  const updatedAt = new Date(time).toJSON();
+  const stored = load("comment", "c" + number) as { floor: number } | undefined;
+  const comment = { id, prefix, time, actor, floor: stored?.floor ?? 0 };
+  const history = commentEffect({
+    ...comment,
+    body: canonicalJson({ reopenedAt: updatedAt, ...historyFields }),
+  });
+  const explanation = commentEffect({
+    ...comment,
+    floor: comment.floor + 1,
+    body: reason,
+  });
+  return {
+    events: [event],
+    changes: [
+      { key, value: { revision: expectRevision + 1, value, updatedAt } },
+    ],
+    comments: [history.writes[0]!, ...explanation.writes],
+    result: history.result,
+  };
+}
+
 export function verifyRecordFrame(
   frame: Frame,
   floor: number,
@@ -569,6 +628,62 @@ export function verifyRecordFrame(
 } {
   const changes: { key: string; value: RecordValue }[] = [];
   const comments: CommentWrite[] = [];
+  if (frame.operation === "issue.reopen") {
+    const event = frame.events[0];
+    if (!isObject(event) || frame.outcome?.status !== "ok") throw refuse();
+    const { key, prefix, expectRevision, reason, lastChangedAt } = event;
+    const actor = validateActor(event.actor);
+    if (
+      typeof key !== "string" ||
+      !recordNumber(key) ||
+      typeof prefix !== "string" ||
+      !isNat(expectRevision) ||
+      !actor.ok ||
+      typeof reason !== "string" ||
+      !reason.trim() ||
+      reason !== reason.trim() ||
+      [...reason].length > 65536 ||
+      typeof lastChangedAt !== "string"
+    )
+      throw refuse();
+    const prior = read(key),
+      current = load("record", key);
+    if (
+      !prior ||
+      prior.revision !== expectRevision ||
+      !("updatedAt" in prior) ||
+      prior.updatedAt !== lastChangedAt ||
+      !isObject(current) ||
+      current.status !== "closed"
+    )
+      throw refuse();
+    const closer =
+      event.closedBy === undefined
+        ? undefined
+        : validators.validateLeaseHolder(event.closedBy);
+    if (closer && !closer.ok) throw refuse();
+    const effect = reopenEffect(
+      {
+        key,
+        prefix,
+        expectRevision,
+        reason,
+        lastChangedAt,
+        actor: actor.value,
+        ...closeHistory(current, closer?.value),
+      },
+      current,
+      frame.time,
+      load,
+    );
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      canonicalJson(frame.changes) !== canonicalJson(effect.changes) ||
+      !resultMatches(frame.outcome, effect.result)
+    )
+      throw refuse();
+    return { floor, ...effect };
+  }
   if (frame.operation === "issue.apply") {
     if (!frame.outcome) throw refuse();
     if (frame.outcome.status !== "ok") {

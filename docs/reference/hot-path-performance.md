@@ -124,11 +124,12 @@ only when the device root and key file pass the device privacy check. Another lo
 the pipe name first gets no request, and cannot run reads.
 
 - **What it serves:** reads only. An operation runs in the daemon when it declares no effects, is
-  not leased and is not foreground-only. Every other operation, `--mcp`, `--hook` and any daemon
-  error is declined before the operation runs, and the CLI runs it in-process.
+  not leased and is not foreground-only. The CLI handles other operations, `--mcp` and `--hook` locally.
 - **Fresh results:** the daemon keeps one assembly per project folder, device root, checkout layout
-  and once-captured environment (report suppressors, HOME), at most 4. Each call reads config and state again, runs under the caller's environment and working folder,
-  and calls run one at a time.
+  and environment, up to 12. Calls run in order within each workspace and concurrently across
+  workspaces. Each call rereads config and state. A new workspace replaces the least recently
+  used idle one. The CLI handles the read locally if every slot is busy, the queue wait reaches
+  one second, or a database lock blocks the read for 250 ms. Disconnecting cancels only that caller's read.
 - **Lifecycle:** the first call with no daemon runs in-process and starts one in the background. It
   exits after 10 idle minutes. A rebuilt or upgraded package uses a new address, so it never talks
   to an old daemon.

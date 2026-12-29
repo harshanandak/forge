@@ -1,8 +1,8 @@
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
-import { isIPv4 } from "node:net";
+import { listenAddresses } from "./mesh-listen-addresses.ts";
 import { tailSelf } from "./mesh-tailscale.ts";
-import { homedir, networkInterfaces } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createProcessPort } from "../adapters/process/index.ts";
@@ -432,68 +432,6 @@ export const connectTrusted =
   };
 
 const meshPort = 4820;
-export function listenAddresses(
-  on: string[],
-  address: string | undefined,
-  tail: () => Promise<string | undefined>,
-  interfaces: () => Record<
-    string,
-    { address: string; internal: boolean }[] | undefined
-  > = networkInterfaces,
-): () => Promise<string[]> {
-  let selected: string | undefined;
-  let first = true;
-  return async () => {
-    const result: string[] = [];
-    if (on.includes("lan")) {
-      const candidates = Object.entries(interfaces()).flatMap(
-        ([name, entries]) =>
-          (entries ?? [])
-            .filter(
-              (e) =>
-                !e.internal &&
-                isIPv4(e.address) &&
-                /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(e.address),
-            )
-            .map((e) => ({ name, ip: e.address })),
-      );
-      if (first) {
-        if (!address && candidates.length > 1)
-          refuse(
-            "INPUT_INVALID",
-            `Choose --address <ip>: ${candidates.map((c) => quoteDisplayText(c.name) + " " + c.ip).join(", ")}`,
-          );
-        selected = candidates.find(
-          (c) => address === undefined || address === c.ip,
-        )?.ip;
-        if (!selected)
-          refuse(
-            "INPUT_INVALID",
-            "Choose a private IPv4 address on this device with --address.",
-          );
-      }
-      if (selected && candidates.some((c) => c.ip === selected))
-        result.push(selected);
-    }
-    if (on.includes("tailscale")) {
-      const ip = await tail().catch(() => undefined);
-      if (first && !ip)
-        refuse(
-          "UNAVAILABLE",
-          "Tailscale is not running or has no IPv4 address. Start Tailscale, sign in and try again.",
-        );
-      if (ip && (address === undefined || on.includes("lan") || address === ip))
-        result.push(ip);
-    }
-    if (first && address !== undefined && !result.includes(address))
-      refuse(
-        "INPUT_INVALID",
-        "Choose an address on the requested network of this device.",
-      );
-    first = false;
-    return result;
-  };
-}
 export async function answerDevices(
   deviceRoot: string,
   port: number,

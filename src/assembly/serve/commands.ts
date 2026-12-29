@@ -1,4 +1,13 @@
+import {
+  inspect,
+  readPrivateText,
+  writePrivateTextAtomic,
+} from "../../adapters/fs/durable-io.ts";
+import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
+import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { dirname, join, resolve } from "node:path";
+import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
 import {
   ensurePrivateDirectory,
@@ -17,7 +26,11 @@ import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { agentSession } from "../identity.ts";
 import { ProjectStore, type ProjectHandle } from "../../serve/project-store.ts";
-import { Registry, requireCompatibleReader } from "../../serve/registry.ts";
+import {
+  randomToken,
+  Registry,
+  requireCompatibleReader,
+} from "../../serve/registry.ts";
 import { isServeProjectName } from "../../serve/project-name.ts";
 import { isBusy, switchToWal } from "../../serve/wal.ts";
 import type { V3Host } from "#serve-bridge";
@@ -165,6 +178,7 @@ function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
 }
 
 interface OpenMeta {
+  readonly transaction: SqlDatabase["transaction"];
   readonly registry: Registry;
   readonly dataDir: string;
   close(): void;
@@ -197,7 +211,12 @@ async function openMeta(dataDir: string, readOnly: boolean): Promise<OpenMeta> {
       if (!db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_seals'"))
         refuseUninitialized();
     }
-    return { registry: new Registry(db), dataDir, close: () => db.close() };
+    return {
+      registry: new Registry(db),
+      dataDir,
+      transaction: (body) => db.transaction(body),
+      close: () => db.close(),
+    };
   } catch (error) {
     db.close();
     throw error;
@@ -357,7 +376,10 @@ const ownerHandler = (
   };
 };
 
-export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
+export async function waitForServeStop(
+  signal?: AbortSignal,
+  ready?: string,
+): Promise<void> {
   if (signal?.aborted) return;
   let stop: (() => void) | undefined;
   try {
@@ -366,6 +388,7 @@ export async function waitForServeStop(signal?: AbortSignal): Promise<void> {
       signal?.addEventListener("abort", stop, { once: true });
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
+      if (ready) process.stderr.write(ready);
     });
   } finally {
     if (stop !== undefined) {
@@ -397,6 +420,16 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
+    if (
+      op === "serve.up" &&
+      process.platform === "win32" &&
+      !pathExists(dataDir)
+    ) {
+      ensurePrivateDirectory(dataDir);
+      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
+        dataDir,
+      );
+    }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
@@ -459,23 +492,8 @@ const offlineHandler =
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
-  [
-    "serve.init",
-    handler((meta) => {
-      const adminToken = meta.registry.init();
-      return { dataDir: meta.dataDir, adminToken };
-    }),
-  ],
-  [
-    "serve.register",
-    handler((meta, args) => {
-      requireInitialized(meta);
-      const project = requireProjectName(stringArg(args, "project"));
-      const path = join(meta.dataDir, `${project}.sqlite`);
-      const record = meta.registry.register(project, path, Date.now());
-      return { project: record.projectId, path: record.path };
-    }),
-  ],
+  ["serve.init", handler((meta) => initialize(meta))],
+  ["serve.register", handler(register)],
   [
     "serve.device-mint",
     projectHandler(async ({ db, seal }, args) => {
@@ -566,9 +584,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       return denyDevice(db, seal, stringArg(args, "id"), Date.now());
     }),
   ],
-  [
-    "serve.start",
-    handler(async (meta, args, signal) => {
+  ...serverOperations({
+    async start(meta, args, signal, verify) {
       requireInitialized(meta);
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
@@ -620,7 +637,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failure: unknown;
       let failed = false;
       try {
-        await waitForServeStop(signal);
+        const ready = await verify?.(address);
+        await waitForServeStop(signal, ready);
       } catch (error) {
         failed = true;
         failure = error;
@@ -643,8 +661,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       }
       if (failed) throw failure;
       return { host: address.host, port: address.port };
-    }),
-  ],
+    },
+  }),
   [
     "serve.backup",
     offlineHandler((args) =>
@@ -677,3 +695,186 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     }),
   ],
 ]);
+
+function initialize(meta: OpenMeta, token?: string) {
+  return { dataDir: meta.dataDir, adminToken: meta.registry.init(token) };
+}
+
+function register(meta: OpenMeta, args: Record<string, unknown>) {
+  requireInitialized(meta);
+  const project = requireProjectName(stringArg(args, "project"));
+  const path = join(meta.dataDir, `${project}.sqlite`);
+  const record = meta.registry.register(project, path, Date.now());
+  return { project: record.projectId, path: record.path };
+}
+
+type Address = { host: string; port: number };
+
+type Start = (
+  meta: OpenMeta,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  verify?: (address: Address) => Promise<string>,
+) => Promise<Address>;
+
+function serverOperations({
+  start,
+}: {
+  start: Start;
+}): [string, ForegroundHandler][] {
+  return [
+    ["serve.start", handler((meta, args, signal) => start(meta, args, signal))],
+    ["serve.up", (...call) => up(start, ...call)],
+  ];
+}
+
+const addressHelp =
+  "Give one address of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
+
+function exactAddress(host: string) {
+  const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
+  return (
+    !/[@/?#\\\s]/.test(host) &&
+    URL.canParse(url) &&
+    !["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(new URL(url).hostname)
+  );
+}
+
+async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
+  if (agentSession(process.env))
+    refuse(
+      "HUMAN_REQUIRED",
+      "Run forge serve up yourself outside an agent session.",
+    );
+  const args = call[0].input as Record<string, unknown>;
+  if (typeof args.host === "string" && !exactAddress(args.host))
+    refuse("INPUT_INVALID", addressHelp);
+  const project = requireProjectName(stringArg(args, "project"));
+  let step = "open home";
+  let resumeProject: string | undefined;
+  let done = "nothing";
+  let reason = "Check that the data directory is writable.";
+  const run = handler(async (meta, input, signal) => {
+    const { registry, dataDir } = meta;
+    step = "init";
+    reason = "Check the private admin.token file and directory permissions.";
+    const file = join(dataDir, "admin.token");
+    const security =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), {
+            requireOwner: true,
+            verifyOnly: pathExists(file),
+          })
+        : undefined;
+    if (security) security.directory(dataDir);
+    else {
+      const folder = inspect(dataDir);
+      if (
+        !folder?.isDirectory() ||
+        folder.uid !== BigInt(process.geteuid!()) ||
+        (folder.mode & 0o7777n) !== 0o700n
+      )
+        throw new Error();
+    }
+    if (!registry.initialized)
+      meta.transaction(() => {
+        if (registry.initialized || pathExists(file)) return;
+        const secret = randomToken("forge_admin_");
+        writePrivateTextAtomic(file, secret);
+      });
+    const identity = inspect(file);
+    if (!identity) {
+      reason =
+        "Restore your private copy of admin.token to that folder with the same private permissions, or save the original token from forge serve init there as admin.token.";
+      throw new Error();
+    }
+    security?.file(file);
+    const token = readPrivateText(dataDir, file, 128, identity).trim();
+    if (!/^forge_admin_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
+    if (!registry.initialized) initialize(meta, token);
+    if (!registry.isAdmin(token)) throw new Error();
+    done = "home initialized";
+    step = "register";
+    reason = "Check the project name and registry.";
+    if (!registry.project(project)) {
+      const existing = registry.projects()[0];
+      if (existing) {
+        resumeProject = existing.projectId;
+        reason =
+          "Different project in this home. Use its registered name or register another project explicitly.";
+        throw new Error();
+      }
+      register(meta, input);
+    }
+    done += ", project registered";
+    step = "start";
+    reason = "Check the host and port.";
+    return start(
+      meta,
+      { bind: input.host, port: input.port ?? 8787 },
+      signal,
+      async ({ host, port }) => {
+        done += ", listening";
+        if (!exactAddress(host)) {
+          reason = addressHelp;
+          throw new Error();
+        }
+        const origin = `http://${host.includes(":") ? "[" + host + "]" : host}:${port}`;
+        step = "health";
+        reason = "The listener failed its health check.";
+        const probe = async (path: string, credential?: string) => {
+          const response = await defaultCloudFetch(origin + path, {
+            method: "GET",
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+            headers: credential
+              ? { authorization: "Bearer " + credential }
+              : {},
+          });
+          const body = (await response.json()) as {
+            ok?: boolean;
+            value?: { members?: unknown };
+          };
+          if (!response.ok || body.ok !== true) throw new Error();
+          return body.value;
+        };
+        await probe("/healthz");
+        step = "verify project";
+        reason = "Authenticated project check failed.";
+        const result = await probe("/p/" + project + "/members", token);
+        if (!Array.isArray(result?.members)) throw new Error();
+        step = "stop";
+        reason = "Could not close the server cleanly.";
+        return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
+      },
+    );
+  });
+  try {
+    return await run(...call);
+  } catch (error) {
+    if (step === "open home" && error instanceof ForgeFailure) {
+      if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
+      reason = error.error.message;
+    }
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
+      reason = "Port already in use. Stop the other listener.";
+    const flags = Object.entries(args)
+      .map(([key, value]) => {
+        if (key === "dataDir") return "--data-dir <same folder>";
+        const arg = String(
+          key === "project" ? (resumeProject ?? value) : value,
+        );
+        return (
+          "--" +
+          key +
+          " " +
+          (/[\\/]/.test(arg) ? "<same value>" : quoteArgument(arg))
+        );
+      })
+      .join(" ");
+    refuse(
+      "UNAVAILABLE",
+      `Failed at ${step}. Completed: ${done}. ${reason} Retry: forge serve up ${flags}`,
+    );
+  }
+}

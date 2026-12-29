@@ -1,3 +1,4 @@
+import { strongKey } from "../../src/contract/strong-key.ts";
 import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
@@ -94,7 +95,6 @@ import {
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
 import {
-  strongKey,
   verifyDevice,
   requestDevice,
   redeemDevice,
@@ -1567,7 +1567,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           expiresAt: token.expiresAt,
           now,
           readOnly,
-          approvalConfig: {},
+          approvalConfig: { FORGE_HOME_REOPEN: env.FORGE_HOME_REOPEN },
           evidence: {
             ...composeGithub(options.env ?? {}, undefined, call.project),
             signal: new AbortController().signal,

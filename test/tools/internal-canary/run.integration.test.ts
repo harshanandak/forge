@@ -187,8 +187,9 @@ test(
     mkdirSync(join(desk, "artifact-store-1"), { recursive: true });
     copyFileSync(fake, join(root, "fake-forge.mjs"));
     const row = { id: "large", digest: "offered", name: "large.bin" };
-    for (const file of ["rows.json", "offers.json"])
-      writeFileSync(join(desk, file), JSON.stringify([row]));
+    writeFileSync(join(desk, "rows.json"), JSON.stringify([row]));
+    mkdirSync(join(desk, "offers"));
+    writeFileSync(join(desk, "offers", row.id), "");
     writeFileSync(
       join(desk, "artifact-store-1", row.id),
       Buffer.alloc(16 << 20),
@@ -677,7 +678,7 @@ test(
     });
     expect(await offer.ended, offer.seen.text).toBe(0);
     expect(offer.left()).toEqual([]);
-    expect(readFileSync(join(offer.root, "offers.json"), "utf8")).toBe("[]");
+    expect(readdirSync(join(offer.root, "offers"))).toEqual([]);
     expect(offer.seen.text).not.toMatch(
       /private launcher 493|nested install|fake-forge/,
     );

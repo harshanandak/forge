@@ -34,6 +34,7 @@ import requestsInput from "../../src/blocks/serve/schemas/device-requests-input.
 import approveInput from "../../src/blocks/serve/schemas/device-approve-input.json" with { type: "json" };
 import denyInput from "../../src/blocks/serve/schemas/device-deny-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
+import upInput from "../../src/blocks/serve/schemas/up-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
 import { withoutAgentEnv } from "../support/agent-env.ts";
 import { freePort } from "./support.ts";
@@ -61,6 +62,7 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.device-deny": denyInput,
   "serve.backup": backupInput,
   "serve.restore": restoreInput,
+  "serve.up": upInput,
   "serve.start": startInput,
 };
 
@@ -93,7 +95,9 @@ const invoke = async (
   };
   const paths = { root: "", stateRoot: "", manifestRoot: "", deviceRoot: "" };
   const run = () => handler(request, targetFor(op), paths, options?.signal);
-  return op === "serve.device-approve" || op === "serve.device-deny"
+  return op === "serve.up" ||
+    op === "serve.device-approve" ||
+    op === "serve.device-deny"
     ? withoutAgentEnv(run)
     : run();
 };
@@ -671,6 +675,7 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
     const cases = {
       "serve.init": { dataDir },
       "serve.register": { dataDir, project },
+      "serve.up": { dataDir, project, port: 0 },
       "serve.start": { dataDir, port: 0 },
       "serve.device-mint": {
         dataDir,

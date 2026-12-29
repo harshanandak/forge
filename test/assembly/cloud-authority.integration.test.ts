@@ -4925,7 +4925,39 @@ test("a cloud CLAIM_BLOCKED with an invented state is refused as UNAVAILABLE, an
     },
   ));
 
-for (const extra of [{ reopen: "why" }, { reason: "why" }])
+test(
+  "a bound claim forwards reopen and prints the home switch refusal",
+  () =>
+    using(
+      {
+        steps: [
+          () =>
+            refusing("INPUT_INVALID", {
+              reasonId: "claim.reopen_disabled",
+              retry: "never",
+            }),
+        ],
+      },
+      async (r) => {
+        const input = { ...ITEM, reopen: "wrong issue" };
+        const result = await act(r, "issue.claim", input, holding(r));
+        expect(result).toMatchObject({
+          error: {
+            code: "INPUT_INVALID",
+            message:
+              "Reopening issues is switched off on this home (FORGE_HOME_REOPEN).",
+          },
+        });
+        expect(r.net.calls[0]?.body).toMatchObject({
+          op: "issue.claim",
+          input,
+        });
+      },
+    ),
+  30000,
+);
+
+for (const extra of [{ reason: "why" }])
   test(`issue.claim with ${Object.keys(extra)[0]} on a bound project is INPUT_INVALID with no request`, () =>
     using({}, async (r) => {
       const result = await act(

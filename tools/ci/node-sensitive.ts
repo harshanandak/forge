@@ -136,6 +136,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for the built agent configuration apply command and real git for sync coverage.",
   "test/assembly/attended-block.integration.test.ts":
     "Launches selected Node to type a terminal-only block command.",
+  "test/assembly/board/board-claims.integration.test.ts":
+    "Launches separate Node agents to race SQLite claims and verify lease fencing after process death.",
   "test/assembly/board/board-http.integration.test.ts":
     "Launches selected Node to verify Board HTTP ingress and pipelined cancellation.",
   "test/assembly/board/board-serve.integration.test.ts":
@@ -354,6 +356,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the Node Serve CLI and interrupts a committed write before acknowledgement.",
   "test/serve/reader.integration.test.ts":
     "Launches Node to check SQLite reader versions containing an embedded NUL.",
+  "test/serve/up.integration.test.ts":
+    "Launches the built Node CLI to create and restart a home.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/ci-tiers.integration.test.ts":
