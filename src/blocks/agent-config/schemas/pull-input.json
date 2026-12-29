@@ -7,6 +7,12 @@
       "x-cli-switch": true,
       "description": "Preview and apply this commit after typed owner confirmation."
     },
-    "preview": { "type": "boolean" }
+    "preview": { "type": "boolean" },
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Preview or pull from a paired device by saved name."
+    }
   }
 }

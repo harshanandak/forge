@@ -1,23 +1,51 @@
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
+import * as ops from "../../adapters/store-sqlite/file-ops.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
-import { digest } from "../../core/trust/index.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
+import { digest, refuse } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
 import type { MeshAnswer } from "../mesh-exchange.ts";
-import { COMMIT_SHA, gitRunner } from "./git-sync.ts";
+import {
+  COMMIT_SHA,
+  currentBranchUpstream,
+  gitRunner,
+  upstreamKey,
+  type GitRunner,
+} from "./git-sync.ts";
+import { upstreamRecord } from "./trust-store.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
-const HARDENED = [
+export const SETTINGS_PULL_DIR = "agent-config-pull";
+export const SETTINGS_PULL_REF_PREFIX = "refs/forge-settings-pull/";
+const PULL_ENTRY = /^pull-([1-9]\d*)-[0-9a-f]{16}$/;
+const PULL_REF = /^refs\/forge-settings-pull\/([1-9]\d*)-[0-9a-f]{16}$/;
+const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+const BRANCH_RE = /^refs\/heads\/[^\0\r\n ]+$/;
+export const SETTINGS_ERRORS: Record<string, string> = {
+  off: "Settings sharing is turned off on that device.",
+  invalid: "Invalid settings request.",
+  "not-full": "The settings folder on that device is not a full Git clone.",
+  detached: "The settings folder on that device is not on a committed branch.",
+  "too-large": "The settings bundle exceeds 8 MiB.",
+  secret: "Secret found in the settings history to be sent.",
+  changed: "The settings branch changed during the transfer.",
+  failed: "Could not prepare the settings bundle on that device.",
+};
+const HARDENED_BASE = [
   "--no-optional-locks",
   "--no-replace-objects",
-  ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat protocol.allow=never submodule.recurse=false gc.auto=0 maintenance.auto=false"
+  ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat submodule.recurse=false gc.auto=0 maintenance.auto=false"
     .split(" ")
     .flatMap((v) => ["-c", v]),
 ];
+const HARDENED = [...HARDENED_BASE, "-c", "protocol.allow=never"];
 export const encodeSettingsRequest = (
   h?: string,
   o = 0,
@@ -43,7 +71,7 @@ function decodeRequest(raw: Uint8Array) {
     off < SETTINGS_BUNDLE_BYTES &&
     (!have || COMMIT_SHA.test(have)) &&
     (!commit || COMMIT_SHA.test(commit)) &&
-    (!sum || /^sha256:[0-9a-f]{64}$/.test(sum)) &&
+    (!sum || SHA256_RE.test(sum)) &&
     (!off || (commit && sum));
   return ok ? { have, off, commit, sum } : undefined;
 }
@@ -121,7 +149,7 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const run = (a: string[]) => base.run(a[0]!, [...opts, ...a]);
     const headOf = async () => {
       const branch = (await run(["symbolic-ref", "-q", "HEAD"])).stdout.trim();
-      const commit = /^refs\/heads\/[^\0\r\n ]+$/.test(branch)
+      const commit = BRANCH_RE.test(branch)
         ? (await run(["rev-parse", "--verify", branch])).stdout.trim()
         : "";
       return COMMIT_SHA.test(commit) ? { branch, commit } : undefined;
@@ -290,4 +318,280 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     cached.set(k, entry);
     return piece(entry, 0);
   };
+}
+
+export interface DeviceUpstream {
+  target: string | null;
+  remote: string | null;
+  branch: string;
+  accept: (c: string) => Promise<void>;
+  acceptLocked: (c: string) => void;
+  ref?: string;
+  same?: true;
+  cleanup?: () => Promise<void>;
+}
+type R = {
+  error?: string;
+  files?: string[];
+  commit?: string;
+  branch?: string;
+  same?: true;
+  digest?: string;
+  size?: number;
+  piece?: Uint8Array;
+};
+type Got =
+  | { kind: "same"; commit: string; branch: string }
+  | {
+      kind: "bundle";
+      commit: string;
+      branch: string;
+      digest: string;
+      body: Buffer;
+    };
+const ok = (r: {
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated?: boolean;
+}) => r.exitCode === 0 && !r.timedOut && !r.truncated;
+const bad = (m: string): never => refuse("VERIFY_FAILED", m);
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const dead = (n: string, re: RegExp) => {
+  const pid = Number(re.exec(n)?.[1]);
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return io.errorCode(e) === "ESRCH";
+  }
+};
+const rmEmpty = (p: string) => {
+  try {
+    ops.removeEmptyDirectory(p);
+  } catch {
+    return;
+  }
+};
+
+export function decodeSettingsReply(bytes: Uint8Array): R | undefined {
+  if (bytes.length > MESSAGE_BYTES) return;
+  const end = Buffer.from(bytes.subarray(0, 1024)).indexOf(10);
+  const ln = end < 0 ? "" : Buffer.from(bytes.subarray(0, end)).toString();
+  if (!ln.startsWith(settingsPrefix)) return;
+  try {
+    const o = parseJsonWithUniqueNames(
+      ln.slice(settingsPrefix.length),
+    ) as Record<string, unknown>;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return;
+    const [e, c, b, d] = [
+      str(o.error),
+      str(o.commit),
+      str(o.branch),
+      str(o.digest),
+    ];
+    if (e && Object.hasOwn(SETTINGS_ERRORS, e)) {
+      const fs = o.files;
+      const files =
+        Array.isArray(fs) && fs.every((f) => typeof f === "string")
+          ? fs
+          : undefined;
+      return { error: e, ...(files ? { files } : {}) };
+    }
+    if (!COMMIT_SHA.test(c) || !BRANCH_RE.test(b)) return;
+    if (o.same === true) return { commit: c, branch: b, same: true };
+    const sz = o.size;
+    if (
+      !SHA256_RE.test(d) ||
+      typeof sz !== "number" ||
+      !Number.isSafeInteger(sz) ||
+      sz <= 0
+    )
+      return;
+    return {
+      commit: c,
+      branch: b,
+      digest: d,
+      size: sz,
+      piece: bytes.subarray(end + 1),
+    };
+  } catch {
+    return;
+  }
+}
+
+export async function fetchSettingsBundle(
+  ex: (req: Uint8Array, sig: AbortSignal) => Promise<Uint8Array>,
+  have: string | undefined,
+  sig: AbortSignal,
+): Promise<Got> {
+  const ps: Uint8Array[] = [];
+  let [off, sz, c, b, d] = [0, 0, "", "", ""];
+  for (;;) {
+    const req = encodeSettingsRequest(
+      have,
+      off,
+      c || undefined,
+      d || undefined,
+    );
+    const raw = await ex(req, sig).catch((e: unknown) => {
+      if (e instanceof ForgeFailure) throw e;
+      refuse("UNAVAILABLE", "Connection lost.");
+    });
+    const r = decodeSettingsReply(raw) ?? bad("Invalid reply.");
+    if (r.error) {
+      const tail = r.files?.length ? `: ${r.files.join(", ")}` : "";
+      refuse(
+        r.error === "too-large" ? "LIMIT_EXCEEDED" : "UNAVAILABLE",
+        `${SETTINGS_ERRORS[r.error]}${tail}`,
+      );
+    }
+    if (r.same) return { kind: "same", commit: r.commit!, branch: r.branch! };
+    if (r.size! > SETTINGS_BUNDLE_BYTES)
+      refuse("LIMIT_EXCEEDED", SETTINGS_ERRORS["too-large"]!);
+    if (!off) [c, b, d, sz] = [r.commit!, r.branch!, r.digest!, r.size!];
+    else if (
+      r.commit !== c ||
+      r.branch !== b ||
+      r.digest !== d ||
+      r.size !== sz
+    )
+      bad("Changed during transfer.");
+    const p = r.piece!;
+    if (!p.length || off + p.length > sz) bad("Invalid bundle piece size.");
+    ps.push(p);
+    if ((off += p.length) < sz) continue;
+    const body = Buffer.concat(ps);
+    if (body.length !== sz || digest(body) !== d)
+      bad("Bundle digest does not match.");
+    return { kind: "bundle", commit: c, branch: b, digest: d, body };
+  }
+}
+
+export async function fetchFromDevice(
+  git: GitRunner,
+  root: string,
+  deviceRoot: string,
+  before: string,
+  localBranch: string,
+  from: string,
+  signal?: AbortSignal,
+): Promise<DeviceUpstream> {
+  const run = (s: string, a: string[], o: string[] = []) =>
+    git.run(s, [...o, ...a]);
+  const parent = join(deviceRoot, SETTINGS_PULL_DIR);
+  if (ops.pathIsDirectory(parent)) {
+    for (const n of ops.directoryEntries(parent)) {
+      const t = join(parent, n);
+      if (dead(n, PULL_ENTRY) && ops.pathIsDirectory(t))
+        io.removePrivateTreeNow(t);
+    }
+    rmEmpty(parent);
+  }
+  const refs = await run("for-each-ref", [
+    "for-each-ref",
+    "--format=%(refname)",
+    SETTINGS_PULL_REF_PREFIX,
+  ]);
+  if (ok(refs))
+    for (const ref of refs.stdout.split(/\r?\n/))
+      if (dead(ref, PULL_REF))
+        await run("update-ref", ["update-ref", "-d", ref]);
+  const up = await currentBranchUpstream(git);
+  const remote =
+    up.remote && up.branch?.startsWith("refs/heads/") ? up.remote : null;
+  const branch = remote ? up.branch! : `refs/heads/${localBranch}`;
+  const { previous, accept, acceptLocked } = upstreamRecord(
+    deviceRoot,
+    upstreamKey(root, remote, branch),
+  );
+  const checkAnc = async (t: string) => {
+    if (
+      previous &&
+      !ok(await run("merge-base", ["merge-base", "--is-ancestor", previous, t]))
+    )
+      refuse(
+        "INPUT_CONFLICT",
+        `Device history no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner.`,
+      );
+  };
+  const cancel = signal ?? new AbortController().signal;
+  const { connectTrusted } = await import("../mesh-commands.ts");
+  const got = await connectTrusted(deviceRoot)(from, cancel, (ch) =>
+    fetchSettingsBundle((q, s) => ch.exchange(q, s), before, cancel),
+  );
+  if (got.branch !== branch)
+    bad(`Expected branch ${branch} from ${from}, got ${got.branch}.`);
+  if (got.kind === "same") {
+    if (got.commit !== before)
+      bad("Device reported a different commit as unchanged.");
+    await checkAnc(before);
+    return { target: before, remote, branch, accept, acceptLocked, same: true };
+  }
+  const id = `${process.pid}-${randomBytes(8).toString("hex")}`;
+  const [runDir, tempRef] = [
+    join(parent, `pull-${id}`),
+    `${SETTINGS_PULL_REF_PREFIX}${id}`,
+  ];
+  const file = join(runDir, "b");
+  let added = false;
+  const cleanup = async () => {
+    if (added) {
+      added = false;
+      await gitRunner(root, 10_000, undefined, true)
+        .run("update-ref", [...HARDENED, "update-ref", "-d", tempRef])
+        .catch(() => undefined);
+    }
+    io.removePrivateTreeNow(runDir);
+    rmEmpty(parent);
+  };
+  try {
+    ops.ensurePrivateDirectory(parent);
+    io.createPrivateDirectory(runDir);
+    nodeConfigFiles(runDir, { strict: true }).write("b", got.body, undefined);
+    const hd = await run(
+      "bundle list-heads",
+      ["bundle", "list-heads", file],
+      HARDENED,
+    );
+    if (
+      !ok(hd) ||
+      hd.stdout.trim() !== `${got.commit} ${branch}` ||
+      !ok(await run("bundle verify", ["bundle", "verify", file], HARDENED))
+    )
+      bad(`Bundle verification failed for ${from}.`);
+    added = true;
+    const fOpts = [
+      ...HARDENED_BASE,
+      "-c",
+      "fetch.fsckObjects=true",
+      "-c",
+      "transfer.fsckObjects=true",
+    ];
+    const fArgs = [
+      ..."fetch --no-write-fetch-head --no-tags --no-prune --no-recurse-submodules --no-auto-maintenance --refmap= --".split(
+        " ",
+      ),
+      file,
+      `${branch}:${tempRef}`,
+    ];
+    if (!ok(await run("fetch", fArgs, fOpts)))
+      bad(`Could not import bundle from ${from}.`);
+    const rev = await run("rev-parse", ["rev-parse", "--verify", tempRef]);
+    if (!ok(rev) || rev.stdout.trim() !== got.commit)
+      bad("Imported commit did not match bundle header.");
+    await checkAnc(got.commit);
+    return {
+      target: got.commit,
+      remote,
+      branch,
+      accept,
+      acceptLocked,
+      ref: tempRef,
+      cleanup,
+    };
+  } catch (e) {
+    await cleanup();
+    throw e;
+  }
 }

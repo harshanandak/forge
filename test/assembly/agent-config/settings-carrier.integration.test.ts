@@ -31,103 +31,12 @@ import { openMesh } from "../../../src/assembly/node-mesh.ts";
 import { validateMeshNodeConfig } from "../../../src/contract/mesh-config.ts";
 import {
   answerSettingsBundle,
+  decodeSettingsReply,
   encodeSettingsRequest,
+  fetchSettingsBundle,
   SETTINGS_BUNDLE_BYTES,
   settingsPrefix,
 } from "../../../src/assembly/agent-config/settings-carrier.ts";
-import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
-import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
-import { digest, refuse } from "../../../src/core/trust/index.ts";
-
-const SETTINGS_ERRORS: Record<string, string> = {
-  off: "Settings sharing is turned off on that device.",
-  invalid: "Invalid settings request.",
-  "not-full": "The settings folder on that device is not a full Git clone.",
-  detached: "The settings folder on that device is not on a committed branch.",
-  "too-large": "The settings bundle exceeds 8 MiB.",
-  secret: "Secret found in the settings history to be sent.",
-  changed: "The settings branch changed during the transfer.",
-  failed: "Could not prepare the settings bundle on that device.",
-};
-
-function decodeSettingsReply(bytes: Uint8Array) {
-  if (bytes.length > MESSAGE_BYTES) return;
-  const end = Buffer.from(bytes.subarray(0, 1024)).indexOf(10);
-  if (end < 0) return;
-  const line = Buffer.from(bytes.subarray(0, end)).toString("utf8");
-  if (!line.startsWith(settingsPrefix)) return;
-  const value = parseJsonWithUniqueNames(
-    line.slice(settingsPrefix.length),
-  ) as Record<string, unknown>;
-  if (typeof value.error === "string")
-    return value as { error: keyof typeof SETTINGS_ERRORS; files?: string[] };
-  if (value.same === true)
-    return value as { commit: string; branch: string; same: true };
-  return {
-    commit: value.commit as string,
-    branch: value.branch as string,
-    digest: value.digest as string,
-    size: value.size as number,
-    piece: bytes.subarray(end + 1),
-  };
-}
-
-async function fetchSettingsBundle(
-  exchange: (req: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>,
-  have: string | undefined,
-  signal: AbortSignal,
-) {
-  let offset = 0;
-  let commit: string | undefined;
-  let branch: string | undefined;
-  let bundleDigest: string | undefined;
-  let size = 0;
-  const pieces: Uint8Array[] = [];
-  for (;;) {
-    const raw = await exchange(
-      encodeSettingsRequest(have, offset, commit, bundleDigest),
-      signal,
-    ).catch(() => refuse("UNAVAILABLE", "Connection lost."));
-    const reply =
-      decodeSettingsReply(raw) ?? refuse("VERIFY_FAILED", "Invalid reply.");
-    if ("error" in reply) {
-      const files = reply.files?.length ? `: ${reply.files.join(", ")}` : "";
-      refuse(
-        reply.error === "too-large" ? "LIMIT_EXCEEDED" : "UNAVAILABLE",
-        `${SETTINGS_ERRORS[reply.error]}${files}`,
-      );
-    }
-    if ("same" in reply)
-      return {
-        kind: "same" as const,
-        commit: reply.commit,
-        branch: reply.branch,
-      };
-    if (reply.size > SETTINGS_BUNDLE_BYTES)
-      refuse("LIMIT_EXCEEDED", SETTINGS_ERRORS["too-large"]!);
-    if (offset === 0) ({ commit, branch, digest: bundleDigest, size } = reply);
-    else if (
-      reply.commit !== commit ||
-      reply.branch !== branch ||
-      reply.digest !== bundleDigest ||
-      reply.size !== size
-    )
-      refuse("VERIFY_FAILED", "Changed during transfer.");
-    pieces.push(reply.piece);
-    offset += reply.piece.length;
-    if (offset < size) continue;
-    const body = Buffer.concat(pieces);
-    if (body.length !== size || digest(body) !== bundleDigest)
-      refuse("VERIFY_FAILED", "Bundle digest does not match.");
-    return {
-      kind: "bundle" as const,
-      commit,
-      branch,
-      digest: bundleDigest,
-      body,
-    };
-  }
-}
 import { answerByStart } from "../../../src/assembly/mesh-answer.ts";
 
 setDefaultTimeout(60_000);
