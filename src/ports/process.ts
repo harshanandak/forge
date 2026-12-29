@@ -31,7 +31,7 @@ export interface SpawnOptions {
 }
 
 export interface ProcessInput {
-  write(text: string): void;
+  write(text: string, done?: (error?: Error | null) => void): void;
   end(): void;
 }
 
