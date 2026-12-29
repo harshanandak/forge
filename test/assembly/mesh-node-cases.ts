@@ -7,7 +7,7 @@ import {
 } from "node:crypto";
 import { once } from "node:events";
 import { connect as dial, createServer, type Socket } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   MESSAGE_BYTES,
@@ -27,7 +27,11 @@ import {
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
 import { listPrefix } from "../../src/assembly/mesh-list.ts";
-import { listenLimits } from "../../src/assembly/mesh-commands.ts";
+import {
+  answerDevices,
+  listenAddresses,
+  listenLimits,
+} from "../../src/assembly/mesh-commands.ts";
 import { answerByStart } from "../../src/assembly/mesh-answer.ts";
 import {
   answerMeshStatus,
@@ -294,22 +298,26 @@ check("an unreachable first route falls back to the next", async () => {
   );
   await listener.close();
 });
-check("a wrong key on the first route stops every route", async () => {
-  const listener = await listening();
-  const wrong = await listening(deskSettings(), { key: stranger.privateKey });
-  const { deps } = standIns(listener.port);
-  const config = laptopSettings({
-    lan: wrong.port,
-    tailscale: listener.port,
-    ssh: listener.port,
-  });
-  await rejectsWith(
-    withPeer(config, "desk", self, deps, signal, unused),
-    "PEER_IDENTITY_MISMATCH",
-  );
-  assert.deepEqual([...wrong.seen, ...listener.seen], []);
-  await Promise.all([listener.close(), wrong.close()]);
-});
+check(
+  "a wrong key on LAN releases nothing and the next route proves its key",
+  async () => {
+    const listener = await listening();
+    const wrong = await listening(deskSettings(), { key: stranger.privateKey });
+    const { deps } = standIns(listener.port);
+    const config = laptopSettings({
+      lan: wrong.port,
+      tailscale: listener.port,
+      ssh: listener.port,
+    });
+    assert.equal(
+      await withPeer(config, "desk", self, deps, signal, echo),
+      "used",
+    );
+    assert.deepEqual(wrong.seen, []);
+    assert(listener.seen.length);
+    await Promise.all([listener.close(), wrong.close()]);
+  },
+);
 check(
   "the channel closes after use succeeds, throws or is cancelled",
   async () => {
@@ -442,13 +450,127 @@ check(
     await noListener(port);
   },
 );
+check(
+  "a stranger at its limit leaves room for verified SSH clients",
+  async () => {
+    const listener = await listenMesh(
+      deskSettings(),
+      { privateKey: desk.privateKey, handle: (request) => request },
+      { port: 0, addresses: () => Promise.resolve(["127.0.0.3"]) },
+      signal,
+    );
+    const hold = async () => {
+      const socket = dial({
+        port: listener.port,
+        host: "127.0.0.3",
+        localAddress: "127.0.0.2",
+      });
+      socket.on("error", () => undefined);
+      await once(socket, "connect");
+      return socket;
+    };
+    const held = await Promise.all(Array.from({ length: 4 }, hold));
+    await gone(await hold());
+    assert(held.every((socket) => !socket.closed));
+    await Promise.all(
+      Array.from({ length: 3 }, () =>
+        withPeer(
+          laptopSettings({ ssh: listener.port }),
+          "desk",
+          self,
+          standIns(listener.port).deps,
+          signal,
+          echo,
+        ),
+      ),
+    );
+    await listener.close();
+    await Promise.all(held.map(gone));
+  },
+);
+check(
+  "only a selected private LAN address and this device's Tailscale IP qualify",
+  async () => {
+    const entry = (address: string) => ({ address, internal: false });
+    const interfaces = () => ({
+      Ethernet: [entry("10.1.2.3")],
+      WSL: [entry("172.16.1.1")],
+      Public: [entry("8.8.8.8")],
+    });
+    const missing = () => Promise.resolve(undefined);
+    await assert.rejects(
+      listenAddresses(["lan"], undefined, missing, interfaces)(),
+      /Ethernet.*10.1.2.3.*WSL.*172.16.1.1/,
+    );
+    for (const ip of ["8.8.8.8", "192.168.1.55", "0.0.0.0", "::"])
+      await assert.rejects(
+        listenAddresses(["lan"], ip, missing, interfaces)(),
+        /private IPv4/,
+      );
+    await assert.rejects(
+      listenAddresses(["tailscale"], undefined, missing, interfaces)(),
+      /Start Tailscale/,
+    );
+    const read = listenAddresses(
+      ["lan", "tailscale"],
+      "10.1.2.3",
+      () => Promise.resolve("100.64.1.2"),
+      interfaces,
+    );
+    assert.deepEqual(await read(), ["10.1.2.3", "100.64.1.2"]);
+  },
+);
+check(
+  "one port follows a returning address without closing loopback",
+  async () => {
+    let refresh = async () => {};
+    let up = true;
+    const ip = "127.0.0.2";
+    const listener = await listenMesh(
+      deskSettings(),
+      { privateKey: desk.privateKey, handle: unused },
+      {
+        port: 0,
+        addresses: () => Promise.resolve(up ? [ip] : []),
+        schedule(tick) {
+          refresh = tick;
+          return () => {};
+        },
+      },
+      signal,
+    );
+    const verify = async () => {
+      const socket = dial(listener.port, ip);
+      await once(socket, "connect");
+      socket.destroy();
+    };
+    try {
+      assert.deepEqual(listener.hosts, ["127.0.0.1", ip]);
+      await verify();
+      up = false;
+      await refresh();
+      await noListener(listener.port, ip);
+      (await silent(listener.port)).destroy();
+      up = true;
+      await refresh();
+      await verify();
+    } finally {
+      await listener.close();
+    }
+  },
+);
+check(
+  "no trusted device refuses listening before network selection",
+  async () => {
+    await assert.rejects(
+      answerDevices(tmpdir() + "/" + randomUUID(), 0, signal, unused),
+      /trusts no other device/,
+    );
+  },
+);
 check("the listener answers on loopback only", async () => {
-  const outside = Object.values(networkInterfaces())
-    .flatMap((entries) => entries ?? [])
-    .filter((entry) => !entry.internal && entry.family === "IPv4")
-    .map((entry) => entry.address);
   const listener = await listening();
-  await Promise.all(outside.map((ip) => noListener(listener.port, ip)));
+  await noListener(listener.port, "127.0.0.2");
   await listener.close();
 });
 check("a taken port is reported and leaves nothing behind", async () => {
@@ -601,18 +723,15 @@ check("an untrusted caller is told it was not accepted", async () => {
   assert.deepEqual(listener.seen, []);
   await listener.close();
 });
-check("a wrong key is its own error and tries no other route", async () => {
+check("status skips the wrong key and verifies SSH", async () => {
   const right = await listening(deskSettings(), { handle: answerStatus() });
   const wrong = await listening(deskSettings(), { key: stranger.privateKey });
   const { deps, running } = standIns(right.port);
   const config = laptopSettings({ lan: wrong.port, ssh: right.port });
   const work = askMeshStatus(config, "desk", self, deps, signal);
-  await refusedStatus(
-    work,
-    "PEER_IDENTITY_MISMATCH",
-    /did not prove it is desk/,
-  );
-  assert.deepEqual([...wrong.seen, ...right.seen], []);
+  await work;
+  assert.deepEqual(wrong.seen, []);
+  assert(right.seen.length);
   assert.equal(running(), 0);
   await Promise.all([right.close(), wrong.close()]);
 });

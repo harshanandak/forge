@@ -101,7 +101,7 @@ test("meshLan falls back cleanly when discovery returns empty or port is refused
   control.abort();
   expect(await pending).toBe(false);
 });
-test("openMesh tries lan-mdns before tailscale and stops fallback on PEER_IDENTITY_MISMATCH", async () => {
+test("openMesh tries lan-mdns before tailscale and preserves PEER_IDENTITY_MISMATCH", async () => {
   let opened = false;
   const route = lan({ endpoint });
   await expect(
@@ -124,7 +124,7 @@ test("openMesh tries lan-mdns before tailscale and stops fallback on PEER_IDENTI
       },
     ),
   ).rejects.toMatchObject({ error: { code: "PEER_IDENTITY_MISMATCH" } });
-  expect(opened).toBe(false);
+  expect(opened).toBe(true);
 });
 test("late discovery after cancellation never starts lookup", async () => {
   const control = new AbortController();

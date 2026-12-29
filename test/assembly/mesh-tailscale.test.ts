@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll, setDefaultTimeout } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:net";
 import { acceptMeshSession } from "../../src/assembly/mesh-session.ts";
-import { meshTailscale } from "../../src/assembly/mesh-tailscale.ts";
+import { meshTailscale, tailSelf } from "../../src/assembly/mesh-tailscale.ts";
 import { meshContract } from "./node-mesh.contract.ts";
 import type { ProcessPort } from "../../src/ports/process.ts";
 setDefaultTimeout(5000);
@@ -69,6 +69,20 @@ function options(process = fake(), machine = "peer") {
     dialAddressOverride: "127.0.0.1" as const,
   };
 }
+test("only a running Tailscale self address is used for listening", async () => {
+  const self = (BackendState: string) =>
+    options(
+      fake(
+        JSON.stringify({
+          BackendState,
+          Self: { TailscaleIPs: ["8.8.8.8", "100.64.2.1"] },
+        }),
+      ),
+    );
+  expect(await tailSelf(self("Running"), signal)).toBe("100.64.2.1");
+  expect(await tailSelf(self("Stopped"), signal)).toBeUndefined();
+  expect(await tailSelf(options(fake("", 1)), signal)).toBeUndefined();
+});
 function route(process = fake(), machine = "peer") {
   const adapter = meshTailscale({
     ...options(process, machine),

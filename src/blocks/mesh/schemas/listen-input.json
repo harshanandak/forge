@@ -3,6 +3,12 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "on": {
+      "type": "array",
+      "x-cli-repeat": true,
+      "items": { "type": "string", "enum": ["lan", "tailscale"] }
+    },
+    "address": { "type": "string" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
   }
 }
