@@ -91,8 +91,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
   const line = makeJoinLine({ ...d, inviter: d.own });
   const invite = readJoinLine(line);
   let until = d.clock() + ttl;
-  let first:
-    { peer: JoinPeer; t: Buffer; known: JoinPeer | undefined } | undefined;
+  let first: { peer: JoinPeer; t: Buffer } | undefined;
   let final: JoinReply | undefined;
   const result = Promise.withResolvers<JoinResult>();
   void result.promise.catch(() => undefined);
@@ -101,16 +100,16 @@ export function openInvite(d: InviteOptions): LiveInvite {
   const waiting = new Set<(reply: JoinReply) => void>();
   let active = 0;
   let timer = setTimeout(expire, ttl);
-  function finish(reply: JoinReply) {
+  function finish(reply: JoinReply, known?: JoinPeer) {
     if (final) return;
     final = reply;
     clearTimeout(timer);
     if (reply.status === "done" && first)
       result.resolve({
-        peer: first.known ?? { ...first.peer, role: reply.grant.role },
+        peer: known ?? { ...first.peer, role: reply.grant.role },
         grant: { ...reply.grant },
         requestedRole: first.peer.role,
-        repair: !!first.known,
+        repair: !!known,
       });
     else
       result.reject(
@@ -144,22 +143,30 @@ export function openInvite(d: InviteOptions): LiveInvite {
       finish(refused("wrong-code"));
       return "wrong code";
     }
+    const known = existing(d, first.peer);
+    if (known === "conflict") {
+      finish(refused("trusted"));
+      return "over";
+    }
     const { nodeId, publicKeyPem } = first.peer;
     const body: GrantBody = {
       transcript: base64(hash(first.t)),
       nodeId,
-      role: first.known?.role ?? d.acceptedRole,
+      role: known?.role ?? d.acceptedRole,
       publicKeyPem,
       time: d.clock(),
     };
     const signature = base64(
       crypto.sign(null, grantBytes(body), d.identity.privateKey),
     );
-    finish({
-      status: "done",
-      peer: invite.inviter,
-      grant: { ...body, signature },
-    });
+    finish(
+      {
+        status: "done",
+        peer: invite.inviter,
+        grant: { ...body, signature },
+      },
+      known,
+    );
     return "done";
   };
   function check(raw: Buffer, b: string, n: Buffer): JoinReply {
@@ -197,7 +204,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
       const known = existing(d, body);
       if (known === "conflict") finish(refused("trusted"));
       else {
-        first = { peer: body, t, known };
+        first = { peer: body, t };
         until = d.clock() + ttl;
         expire();
       }
