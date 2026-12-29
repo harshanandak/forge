@@ -2,6 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "subject": { "$ref": "defs.json#/$defs/FactName" },
+    "predicate": { "$ref": "defs.json#/$defs/FactName" },
     "text": {
       "type": "string",
       "minLength": 1,
@@ -81,6 +83,17 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [{ "required": ["subject"] }, { "required": ["predicate"] }]
+      },
+      "then": {
+        "required": ["subject", "predicate"],
+        "not": { "required": ["id"] }
+      }
+    }
+  ],
   "if": {
     "required": ["id"]
   },

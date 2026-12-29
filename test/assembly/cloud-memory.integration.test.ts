@@ -495,6 +495,7 @@ test.each([
     { ...note, coexistsWith: [`${PREFIX}/note-1`], reason: "r" },
     "coexistsWith",
   ],
+  ["memory.add", { ...note, subject: "CI", predicate: "duration" }, "subject"],
   ["memory.add", { ...note, reason: "r" }, "reason"],
   [
     "memory.add",

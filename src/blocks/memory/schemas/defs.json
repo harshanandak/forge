@@ -167,9 +167,17 @@
       "required": ["text", "tags", "links", "at"],
       "description": "A revision of an accepted note that waits for the owner. The note's own text and tags stay served until the owner accepts it."
     },
+    "FactName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"
+    },
     "Note": {
       "type": "object",
       "properties": {
+        "subject": { "$ref": "defs.json#/$defs/FactName" },
+        "predicate": { "$ref": "defs.json#/$defs/FactName" },
         "id": {
           "$ref": "defs.json#/$defs/NoteId"
         },
