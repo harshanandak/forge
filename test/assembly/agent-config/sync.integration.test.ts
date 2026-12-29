@@ -20,7 +20,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1537,7 +1536,6 @@ for (const field of ["args", "url", "env", "headers", "provider"]) {
     const next = settings(true);
     w.a.writeConfig("notes/todo.md", "later");
     w.publish();
-    w.b.writeConfig("instructions/shared/behavior.md", "Be direct.\r\n");
     const result = w.preview();
     expect(result).toMatchObject({
       ok: true,
@@ -1690,8 +1688,6 @@ test("pull apply binds one prompt to preview, repairs an interrupted apply and r
   });
   const digest = readAppliedState(a.deviceRoot)!.bundleDigest;
   home.mockReturnValue(b.home);
-  git(b.root, w.gitHome, ["config", "core.autocrlf", "true"]);
-  b.writeConfig("agent-config.yaml", MANIFEST.replaceAll("\n", "\r\n"));
   expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
   const listed = await b.run("setup.pull", { preview: true });
   expect(listed).toMatchObject({ ok: true });
@@ -1946,45 +1942,6 @@ test("pull apply refuses a different compiled digest after fast-forward before t
   expect(readdirSync(b.home)).toEqual([]);
 });
 
-for (const [mode, folder] of [
-  ["auto", ""],
-  ["attributes", ""],
-  ["auto", "settings"],
-] as const)
-  test(
-    "pull apply refreshes CRLF checkout " + mode + " " + folder,
-    async () => {
-      using w = previewWorld(folder, true, mode);
-      const { a, b } = w;
-      using _home = spyOn(os, "homedir").mockReturnValue(b.home);
-      const path = folder ? "../outside.md" : behavior;
-      expect(readFileSync(join(b.root, path), "utf8")).toContain("\r\n");
-      expect(await b.run("setup.init", {}, approve)).toMatchObject({
-        ok: true,
-      });
-      await Bun.sleep(1100);
-      for (const change of ["second", "third", "fourth"]) {
-        a.writeConfig(path, change + "\n");
-        w.publish();
-        expect(
-          await b.run(
-            "setup.pull",
-            change === "fourth" ? {} : receive,
-            approve,
-          ),
-        ).toMatchObject({ ok: true, result: { after: a.head() } });
-        expect(readFileSync(join(b.root, path), "utf8").trim()).toBe(change);
-      }
-      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
-      b.writeConfig(path, "my edit\r\n");
-      a.writeConfig(path, "upstream\n");
-      w.publish();
-      expect((await b.run("setup.pull", receive, approve)).ok).toBe(false);
-      expect(readFileSync(join(b.root, path), "utf8")).toBe("my edit\r\n");
-      expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
-    },
-    60000,
-  );
 for (const dirty of [false, true]) {
   test(`pull apply with a ${dirty ? "locally edited" : "clean"} binary outside settings`, async () => {
     using w = previewWorld("settings", true);
@@ -2015,73 +1972,111 @@ for (const dirty of [false, true]) {
   });
 }
 
-test("pull apply repairs CRLF executable scripts and preserves mode", async () => {
-  using w = previewWorld("", true, "auto");
-  const { a, b } = w;
-  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
-  const changed = "scripts/changed.sh";
-  const kept = "scripts/kept.sh";
-  a.writeConfig(changed, "#!/bin/sh\necho one\n");
-  a.writeConfig(kept, "#!/bin/sh\necho stay\n");
-  w.runGit("add", "--", changed, kept);
-  w.runGit("update-index", "--chmod=+x", changed, kept);
-  w.runGit("commit", "-m", "scripts");
-  w.runGit("push");
-  git(b.root, w.gitHome, ["pull", "--ff-only"]);
-  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
-  await Bun.sleep(1100);
-  b.writeConfig(changed, "#!/bin/sh\r\necho one\r\n");
-  b.writeConfig(kept, "#!/bin/sh\r\necho stay\r\n");
-  a.writeConfig(changed, "#!/bin/sh\necho two\n");
-  w.publish();
-  const result = await b.run("setup.pull", receive, approve);
-  expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
-  expect(readFileSync(join(b.root, changed), "utf8")).toBe(
-    "#!/bin/sh\necho two\n",
-  );
-  expect(readFileSync(join(b.root, kept), "utf8")).toBe(
-    "#!/bin/sh\necho stay\n",
-  );
-  for (const script of [changed, kept]) {
-    expect(git(b.root, w.gitHome, ["ls-files", "-s", script])).toStartWith(
-      "100755 ",
+for (const folder of ["", "settings"] as const) {
+  test(`pull apply refuses a CRLF clone${folder ? " with settings in a subdirectory" : ""} and its printed commands fix it`, async () => {
+    using w = previewWorld(folder, true, "auto");
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    const path = folder ? "../outside.md" : behavior;
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    await Bun.sleep(1100);
+    const crlf = readFileSync(join(b.root, path), "utf8")
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\n", "\r\n");
+    b.writeConfig(path, crlf);
+    a.writeConfig(behavior, "Second version.\n");
+    if (folder) a.writeConfig(path, "second\n");
+    w.publish();
+    const beforeHead = b.head();
+    const beforeTree = git(b.root, w.gitHome, ["write-tree"]);
+    const top = git(b.root, w.gitHome, ["rev-parse", "--show-toplevel"]).trim();
+    let asked = false;
+    const refused = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    expect(asked).toBe(false);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    if (refused.ok) return;
+    const message = refused.error.message;
+    expect(message).toContain("line endings");
+    expect(message).toContain("git status");
+    const commands = message
+      .split("\n")
+      .filter((line) => line.startsWith("git -C "));
+    expect(commands).toHaveLength(3);
+    expect(b.head()).toBe(beforeHead);
+    expect(git(b.root, w.gitHome, ["write-tree"])).toBe(beforeTree);
+    expect(readFileSync(join(b.root, path), "utf8")).toBe(crlf);
+    for (const command of commands) {
+      const match = /^git -C (".+") (.+)$/.exec(command);
+      expect(match).not.toBeNull();
+      const target = JSON.parse(match![1]!) as string;
+      expect(target).toBe(top);
+      git(w.work, w.gitHome, ["-C", target, ...match![2]!.split(" ")]);
+    }
+    const applied = await b.run("setup.pull", receive, approve);
+    expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+    expect(readFileSync(join(b.root, behavior), "utf8")).toBe(
+      "Second version.\n",
     );
-    if (process.platform !== "win32")
-      expect(statSync(join(b.root, script)).mode & 0o111).toBe(0o111);
-  }
-  expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
-  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
-}, 60000);
+    expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+  }, 60000);
+}
 
-test("pull preview refuses an oversized CRLF file changed upstream before approval", async () => {
-  using w = previewWorld("settings", true, "auto");
+for (const staged of [false, true] as const) {
+  test(`pull apply keeps a real ${staged ? "staged" : "unstaged"} CRLF edit with the ordinary refusal`, async () => {
+    using w = previewWorld("", true, "auto");
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    await Bun.sleep(1100);
+    b.writeConfig(behavior, "My local edit.\r\n");
+    if (staged) git(b.root, w.gitHome, ["add", "--", behavior]);
+    a.writeConfig(behavior, "Upstream edit.\n");
+    w.publish();
+    const beforeHead = b.head();
+    let asked = false;
+    const refused = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    expect(asked).toBe(false);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        message: "Commit or stash local changes before preview.",
+      },
+    });
+    expect(JSON.stringify(refused)).not.toContain("reset");
+    expect(JSON.stringify(refused)).not.toContain("autocrlf");
+    expect(b.head()).toBe(beforeHead);
+    expect(readFileSync(join(b.root, behavior), "utf8")).toBe(
+      "My local edit.\r\n",
+    );
+  }, 60000);
+}
+
+test("pull apply handles a mode-only change upstream on a clean LF clone", async () => {
+  using w = previewWorld("", true);
   const { a, b } = w;
   using _home = spyOn(os, "homedir").mockReturnValue(b.home);
-  const large = "../big.txt";
-  const line = "line content\n";
-  a.writeConfig(large, line.repeat(6000));
+  const script = "scripts/run.sh";
+  a.writeConfig(script, "#!/bin/sh\necho ok\n");
   w.publish();
   git(b.root, w.gitHome, ["pull", "--ff-only"]);
-  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
-  await Bun.sleep(1100);
-  b.writeConfig(large, "line content\r\n".repeat(6000));
-  a.writeConfig(behavior, "Second version.\n");
-  w.publish();
-  expect((await b.run("setup.pull", { preview: true })).ok).toBe(true);
-  const before = b.head();
-  a.writeConfig(large, line.repeat(6001));
-  w.publish();
-  let asked = false;
-  const result = await b.run("setup.pull", receive, () => {
-    asked = true;
-    return approve();
-  });
-  expect(asked).toBe(false);
-  expect(result).toMatchObject({
-    ok: false,
-    error: { code: "LIMIT_EXCEEDED" },
-  });
-  expect(JSON.stringify(result)).toContain("big.txt");
-  expect(b.head()).toBe(before);
-  expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  w.runGit("update-index", "--chmod=+x", script);
+  w.runGit("commit", "-m", "make executable");
+  w.runGit("push");
+  const applied = await b.run("setup.pull", receive, approve);
+  expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+  expect(git(b.root, w.gitHome, ["ls-files", "-s", script])).toStartWith(
+    "100755 ",
+  );
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
 }, 60000);

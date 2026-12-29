@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import {
   sessionStart,
   preToolUse,
@@ -1257,13 +1256,25 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     return r.exitCode === 0 && !r.timedOut;
   };
   const exact = ["--no-ext-diff", "--no-textconv"];
-  const diff = [...exact, "--ignore-cr-at-eol"];
-  if (
-    !(await clean("diff", "--quiet", ...diff)) ||
-    !(await clean("diff", "--quiet", ...diff, "--cached")) ||
-    (await read("ls-files", "--others", "--exclude-standard", "-z"))
-  )
+  const untracked = await read(
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+  );
+  const staged = !(await clean("diff", "--quiet", ...exact, "--cached"));
+  const unstaged = !(await clean("diff", "--quiet", ...exact));
+  if (staged || unstaged || untracked) {
+    if (
+      !staged &&
+      !untracked &&
+      (await clean("diff", "--quiet", ...exact, "--ignore-cr-at-eol"))
+    )
+      conflict(
+        `Checkout differs only in line endings. Make sure git status shows no changes, then run:\ngit -C ${visible(top)} config core.autocrlf false\ngit -C ${visible(top)} rm -r -q --cached .\ngit -C ${visible(top)} reset -q --hard`,
+      );
     conflict("Commit or stash local changes before preview.");
+  }
   const upstream = await fetchUpstream(git, root, device, "preview");
   const { target } = upstream;
   if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
@@ -1272,15 +1283,6 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       "Split or rewound history. Inspect git log --all and reconcile with the owner.",
     );
   const incoming = await tree(target);
-  for (const [path, { id, size, mode }] of local) {
-    const next = incoming.get(path);
-    if (size <= 65536 || (next?.id === id && next.mode === mode)) continue;
-    if (!(await clean("diff", "--quiet", ...exact, "--", path)))
-      refuse(
-        "LIMIT_EXCEEDED",
-        `Oversized ${visible(path)}. Inspect git diff ${before} ${target}.`,
-      );
-  }
   const paths = [...new Set([...local.keys(), ...incoming.keys()])];
   await refuseFilteredPaths(git, paths, "pulling", target);
   await refuseFilteredPaths(git, paths, "pulling");
@@ -1540,25 +1542,6 @@ async function pullApply(
         "Settings or upstream changed during approval. Retry.",
       );
     signal?.throwIfAborted();
-    const checkout = nodeConfigFiles(tree.top, { strict: true });
-    const rewritten: string[] = [];
-    for (const [path, { size, id, mode }] of tree.local) {
-      if (size > 65536 || (mode !== "100644" && mode !== "100755")) continue;
-      if (!path.startsWith(tree.prefix) && tree.incoming.get(path)?.id === id)
-        continue;
-      const bytes = checkout.read(path, 131072);
-      if (!bytes?.includes(13) || !isUtf8(bytes)) continue;
-      const original = Buffer.from(await tree.read("cat-file", "blob", id));
-      const lf = Buffer.from(bytes).toString().replaceAll("\r\n", "\n");
-      if (original.equals(bytes) || !original.equals(Buffer.from(lf))) continue;
-      checkout.write(path, original, bytes);
-      rewritten.push(path);
-    }
-    if (rewritten.length)
-      mustSucceed(
-        "add",
-        await tree.git.run("add", ["add", "--", ...rewritten]),
-      );
     if (
       (await commitSha(tree.git)) !== before ||
       (await commitSha(tree.git, "@{upstream}")) !== commit

@@ -7,7 +7,6 @@
 // reads or writes, and writes replace the target atomically (exclusive temp file in the same
 // directory, then rename).
 import {
-  chmodSync,
   closeSync,
   createReadStream,
   existsSync,
@@ -437,7 +436,7 @@ function assertExpected(
   path: string,
   linkMode: FinalLink,
   expected: Uint8Array,
-): { target: string; mode: number } {
+): string {
   const target = resolveIn(root, path, linkMode);
   let matched: BigIntStats | undefined;
   try {
@@ -447,7 +446,7 @@ function assertExpected(
     throw error;
   }
   if (matched === undefined) throw targetChanged(path);
-  return { target, mode: Number(matched.mode & 0o777n) };
+  return target;
 }
 
 function assertParentUnchanged(
@@ -480,7 +479,7 @@ export function writeDurableIfExpected(
   const target =
     expectedBefore === undefined
       ? ensureDurableParents(root, path, linkMode)
-      : assertExpected(root, path, linkMode, expectedBefore).target;
+      : assertExpected(root, path, linkMode, expectedBefore);
   const parentBefore = lstatSync(dirname(target), { bigint: true });
   const temporary = join(dirname(target), `.${randomUUID()}.tmp`);
   let renamed = false;
@@ -559,10 +558,7 @@ export function nodeConfigFiles(
             throw error;
           }
         } else {
-          if (expected[0]) {
-            const { mode } = assertExpected(root, path, "refuse", expected[0]);
-            if (process.platform !== "win32") chmodSync(temporary, mode);
-          }
+          if (expected[0]) assertExpected(root, path, "refuse", expected[0]);
           renameSync(temporary, target);
         }
       } finally {
