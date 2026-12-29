@@ -6716,7 +6716,31 @@ test.each(acceptance)(
                 ["trust.sqlite"],
               );
               break;
-            case "Bound cross-level moves":
+            case "Bound cross-level moves": {
+              const legacy = new LocalState(
+                join(r.s.deviceRoot, "records.sqlite"),
+              );
+              try {
+                (await legacy.open(true))!.put(
+                  "forge/memory",
+                  "note/000000099",
+                  {
+                    text: ["gh", "p_", "A".repeat(36)].join(""),
+                    tags: [],
+                    links: [],
+                    previous: [],
+                  },
+                  human,
+                  { expectRevision: 0 },
+                );
+              } finally {
+                await legacy.close();
+              }
+              await check(
+                "memory.move",
+                { id: "device/note-99", expectRevision: 1, to: "project" },
+                "INPUT_INVALID",
+              );
               for (const [id, to] of [
                 [device.id, "project"],
                 [project.id, "device"],
@@ -6724,6 +6748,7 @@ test.each(acceptance)(
                 await check("memory.move", { id, expectRevision: 1, to });
               await check("memory.move", { scope: "project", to: "project" });
               break;
+            }
             case "Explicit device memory":
               await check(
                 "memory.add",

@@ -3463,6 +3463,10 @@ module.exports = {
       return { status: "not_found" as const, id: qualified(input.id) };
     }
     const old = existing.value as NoteValue;
+    if (input.undo && old.deleted && old.forgotten) {
+      const problem = services.levels.memoryProblem?.(old.forgotten);
+      if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
+    }
     const approval = approved(
       input.approval,
       "memory.forget",
@@ -3546,7 +3550,8 @@ module.exports = {
         deadline === undefined
           ? 1_000
           : Math.max(1_000, (deadline - Date.now()) / 10);
-      const target = await writeTarget(services, "project");
+      let destination: Source | undefined;
+      const refused: string[] = [];
       const source = deviceSource(services.state);
       const scope = input.scope;
       let complete = false;
@@ -3595,6 +3600,18 @@ module.exports = {
             index += 1;
             continue;
           }
+          if (
+            note &&
+            services.levels.memoryProblem?.({
+              ...note.value,
+              links: qualifiedLinks(note.value.links),
+            })
+          ) {
+            refused.push(note.id);
+            skipped++;
+            index++;
+            continue;
+          }
           if (note?.value.tags.includes("rule")) {
             skipped++;
             index++;
@@ -3623,12 +3640,13 @@ module.exports = {
             end = records.length < LIST_LIMIT;
             slowestPageMs = Math.max(slowestPageMs, Date.now() - collected);
           } else if (note) {
+            destination ??= await writeTarget(services, "project");
             const current = source.state.get(note.record.key);
             const regular =
               current &&
               current.revision === note.record.revision &&
               (current.value as NoteValue).deleted !== true &&
-              !target.state.get(`${TRANSFER_PREFIX}${note.id}`);
+              !destination.state.get(`${TRANSFER_PREFIX}${note.id}`);
             const replaced = regular && activeReplacer(source, note, config);
             slowestReadMs = Math.max(slowestReadMs, Date.now() - collected);
             if (replaced) {
@@ -3659,6 +3677,7 @@ module.exports = {
         };
         trim(affordable());
         if (group.length === 0) break;
+        const target = destination!;
         const started = Date.now();
         let failedNote = group[0]!;
         try {
@@ -3844,6 +3863,7 @@ module.exports = {
         moved,
         complete,
         ...(skipped > 0 ? { skipped } : {}),
+        ...(refused.length ? { refused } : {}),
         ...(stopped ? { stopped } : {}),
         ...(!complete
           ? {
@@ -3880,6 +3900,9 @@ module.exports = {
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
+    const copy = moveCopy(source, existing, value, input.id);
+    const problem = services.levels.memoryProblem?.(copy);
+    if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
     if (value.tags.includes("rule"))
       await confirmRule(
         services,
@@ -3901,7 +3924,6 @@ module.exports = {
     // the same transaction, so a retry after a failure between the two stores finds the copy it
     // already made instead of making another.
     const marker = `${TRANSFER_PREFIX}${qualified(input.id)}`;
-    const copy = moveCopy(source, existing, value, input.id);
     // The transfer record names the copy and the revisions it was made at: the copy's own revision
     // and the source revision it was taken from. The copy and its record commit together, so a
     // destination at another revision was changed after the transfer, never left half-made.
@@ -4054,6 +4076,12 @@ module.exports = {
           stopped = true;
           break;
         }
+        const problem = services.levels.memoryProblem?.({
+          ...note.value,
+          previous: [],
+          links: qualifiedLinks(note.value.links),
+        });
+        if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
         chosen.push(note);
         chars += weight;
       }

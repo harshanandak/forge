@@ -24,6 +24,8 @@ const fields = [
   "docTargets",
   "withdrawn",
   "approval",
+  "versionApproval",
+  "ruleStamp",
 ];
 
 const rows = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
@@ -61,7 +63,11 @@ export function memoryProblem(note: unknown): string | undefined {
     if (classify(joined).hasNonPiiFinding)
       return `Possible secret across memory ${names.join(", ")}. Save the variable name instead of its value.`;
   }
-  for (const child of [note.proposal, ...rows(note.rejectedProposals)]) {
+  for (const child of [
+    note.proposal,
+    ...rows(note.rejectedProposals),
+    ...rows(note.previous),
+  ]) {
     if (!child) continue;
     const problem = memoryProblem(child);
     if (problem) return problem;
@@ -73,6 +79,8 @@ export function checkMemoryInput(op: string, input: unknown): void {
   if (
     ![
       "memory.add",
+      "memory.move",
+      "memory.forget",
       "memory.accept",
       "memory.reject",
       "memory.withdraw",
@@ -98,14 +106,13 @@ export function checkedRestore(
 ): { input: unknown; message: string } | undefined {
   const bundle = input as { notes: { id: string }[] };
   const refused: string[] = [];
-  const problems = new Set<string>();
   const notes = bundle.notes.filter((note) => {
     const issue = memoryProblem(note);
     if (issue) refused.push(`${note.id} — ${issue}`);
     return !issue;
   });
   if (!refused.length) return;
-  const message = `Refused ${refused.length} memory note${refused.length === 1 ? "" : "s"} (${refused.join(", ")}). ${[...problems].join(" ")}`;
+  const message = `Refused ${refused.length} memory note${refused.length === 1 ? "" : "s"} (${refused.join(", ")}).`;
   if (!notes.length)
     throw new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
   return { input: { ...bundle, notes }, message };

@@ -24,6 +24,8 @@ test("all memory operations are accounted for when adding a new writer", () => {
   ) as { operations: Record<string, unknown> };
   const writers = [
     "memory.add",
+    "memory.move",
+    "memory.forget",
     "memory.accept",
     "memory.reject",
     "memory.withdraw",
@@ -42,8 +44,6 @@ test("all memory operations are accounted for when adding a new writer", () => {
     "memory.diff",
     "memory.blame",
     "memory.propose-forget",
-    "memory.forget",
-    "memory.move",
     "memory.export",
     "memory.proposals",
     "decision.doc-sync",
@@ -167,4 +167,145 @@ test("legacy text can expire or be removed but cannot survive a content edit", a
     text: "GITHUB_TOKEN",
     validTo,
   });
+}, 5000);
+
+function legacyMoves(values: object[]) {
+  const project = memoryState();
+  const identity = { id: "fedcba9876543210", name: "alpha" };
+  let opens = 0;
+  const state = memoryState(undefined, {
+    inProject: true,
+    project: () => {
+      opens++;
+      return Promise.resolve({
+        identity,
+        projectId: identity.id,
+        state: project,
+      });
+    },
+  });
+  Object.assign(state, { memoryProblem });
+  const entry = loadEntry("memory");
+  const key = (n: number) => "note/" + String(n).padStart(9, "0");
+  for (const [i, value] of values.entries())
+    state.put(
+      key(i + 1),
+      {
+        text: "clean " + i,
+        scope: "alpha",
+        tags: [],
+        links: [],
+        previous: [],
+        ...value,
+      },
+      { expectRevision: 0 },
+    );
+  const call = async (input: object, op = "memory.move") =>
+    await entry[op]!({ services: { state, levels: state }, input });
+  return {
+    call,
+    project,
+    opens: () => opens,
+    read: (n: number) => state.get(key(n)),
+  };
+}
+
+const single = { id: "device/note-1", to: "project", expectRevision: 1 };
+const scopeMove = { scope: "alpha", to: "project" };
+
+test("single moves refuse legacy fields, history and proposals before opening the destination", async () => {
+  for (const value of [
+    { text: token, tags: ["rule"] },
+    { previous: [{ text: token, revision: 1 }] },
+    { proposal: { text: token } },
+    { rejectedProposals: [{ reason: token }] },
+    { rawTrail: [token] },
+    { tags: [token] },
+    { links: [token] },
+    { scope: token },
+  ]) {
+    const f = legacyMoves([value]);
+    await expect(f.call(single)).rejects.toThrow(
+      /device\/note-1.*variable name/,
+    );
+    expect(f.opens()).toBe(0);
+    expect(f.read(1)?.revision).toBe(1);
+  }
+}, 10000);
+
+test("scope move skips the flagged note and retires both clean sources", async () => {
+  const f = legacyMoves([{}, { text: token }, {}]);
+  expect(await f.call(scopeMove)).toMatchObject({
+    skipped: 1,
+    refused: ["device/note-2"],
+    moved: [{ id: "device/note-1" }, { id: "device/note-3" }],
+  });
+  expect(f.read(2)?.revision).toBe(1);
+  expect(f.project.count("note/")).toBe(2);
+  expect(await f.call(scopeMove)).toMatchObject({
+    complete: true,
+    moved: [],
+    refused: ["device/note-2"],
+  });
+}, 10000);
+
+test("a full refused page advances to the clean tail and terminates", async () => {
+  const f = legacyMoves([
+    ...Array.from({ length: 200 }, () => ({ text: token })),
+    {},
+  ]);
+  expect(await f.call(scopeMove)).toMatchObject({
+    skipped: 200,
+    moved: [{ id: "device/note-201" }],
+  });
+  expect(await f.call(scopeMove)).toMatchObject({
+    complete: true,
+    skipped: 200,
+    moved: [],
+  });
+  expect(f.project.count("note/")).toBe(1);
+}, 30000);
+
+test("resuming a limited move still checks the remaining batch", async () => {
+  const f = legacyMoves([
+    {},
+    {},
+    { previous: [{ revision: 1, text: token }] },
+    {},
+    {},
+  ]);
+  expect(await f.call({ ...scopeMove, limit: 1 })).toMatchObject({
+    complete: false,
+    moved: [{ id: "device/note-1" }],
+  });
+  expect(await f.call(scopeMove)).toMatchObject({
+    refused: ["device/note-3"],
+    moved: [
+      { id: "device/note-2" },
+      { id: "device/note-4" },
+      { id: "device/note-5" },
+    ],
+  });
+  expect(f.read(3)?.revision).toBe(1);
+  expect(f.project.count("note/")).toBe(4);
+}, 10000);
+
+test("export and undo refuse stored secrets without changing the note", async () => {
+  const f = legacyMoves([{ text: token }]);
+  await expect(f.call({ level: "device" }, "memory.export")).rejects.toThrow(
+    "variable name",
+  );
+  const forgotten = legacyMoves([
+    {
+      deleted: true,
+      forgotten: { text: token, tags: [], links: [], previous: [] },
+    },
+  ]);
+  await expect(
+    forgotten.call(
+      { id: single.id, undo: true, approval: ownerApproval },
+      "memory.forget",
+    ),
+  ).rejects.toThrow("variable name");
+  expect(forgotten.read(1)?.revision).toBe(1);
 }, 5000);
