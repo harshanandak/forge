@@ -257,12 +257,21 @@ function nestedWindows(cmd, text, device, depth) {
   const prefix =
     cmd === "cmd"
       ? /^(?:\/\S+\s+)*?\/[ck]\s+/i
-      : /^(?:-(?!(?:c|command)\s)\S+\s+)*(?:-(?:c|command)\s+)?/i;
+      : /^(?:-(?!(?:c|command)\s)(?:(?:executionpolicy|ep|ex|windowstyle|w|version|v|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|settingsfile)\s+(?:"[^"]*"|'[^']*'|\S+)|\S+)\s+)*(?:-(?:c|command)\s+)?/i;
   const match = prefix.exec(args);
   if (!match) return;
   const rest = args.slice(match[0].length);
   if (depth >= 3) return "unreadable";
-  const quoted = /^(?:"[^"]*"|'[^']*')$/.test(rest);
+  if (
+    /^"[\s\S]*"$/.test(rest) &&
+    !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
+  )
+    return windowsRule(
+      rest.slice(1, -1).replaceAll('\\"', '"'),
+      device,
+      depth + 1,
+    );
+  const quoted = /^'[^']*'$/.test(rest);
   return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
 }
 function windowsPaths(args, search) {
@@ -309,7 +318,7 @@ function windowsCommand(words, text, device, depth) {
   const paths = windowsPaths(args, search);
   if (
     /^(gci|get-childitem|dir|ls)$/.test(cmd) &&
-    paths.some((p) => /^env:$/i.test(p))
+    paths.some((p) => /^env:[\\*]?$/i.test(p))
   )
     return "env-dump";
   if (
@@ -319,10 +328,12 @@ function windowsCommand(words, text, device, depth) {
     return "secret-file";
   if (
     /^(remove-item|ri|rm|rmdir|rd|del|erase)$/.test(cmd) &&
-    args.some((a) =>
-      /^(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?|(?:\/[a-z])*\/s(?:\/[a-z])*)$/i.test(
-        a,
-      ),
+    args.some(
+      (a) =>
+        (cmd === "rm" && /^-f*rf*$/i.test(a)) ||
+        /^(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?|(?:\/[a-z])*\/s(?:\/[a-z])*)$/i.test(
+          a,
+        ),
     ) &&
     paths.some((p) => windowsRoot(p, device))
   )
@@ -331,7 +342,7 @@ function windowsCommand(words, text, device, depth) {
 function windowsRule(text, device, depth = 0) {
   let words = [];
   const parts =
-    /\$\w+(?==)|=|[;|&\n(){}]|(?:[^\s;|&(){}"']+|"[^"]*"|'[^']*')+/g;
+    /\$\w+(?==)|=|[;|&\n(){}]|(?:[^\s;|&(){}"']+|"[^"]*(?:(?<=\\)"[^"]*\\"[^"]*)*"|'[^']*')+/g;
   for (const match of text.matchAll(parts)) {
     const raw = match[0];
     if (/^[;|&\n(){}]$/.test(raw)) {

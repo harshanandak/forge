@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { powerShellArgs } from "../../powershell.ts";
+import { powerShellArgs, powerShellGuardCases } from "../../powershell.ts";
 import { commandRule, pathRule } from "#guard-rules";
 
 test("command and path guards agree on credential files", () => {
@@ -11,6 +11,10 @@ test("command and path guards agree on credential files", () => {
 
 for (const [rule, commands] of Object.entries({
   "secret-file": [
+    powerShellGuardCases.read,
+    powerShellGuardCases.pipeline,
+    'cmd /c "type "C:\\my files\\.env""',
+    'cmd /c "echo \\"hello\\" && type .env"',
     "Select-String -Pattern x -Path .env",
     "Select-String x .env",
     "Select-String -LiteralPath .env x",
@@ -27,6 +31,16 @@ for (const [rule, commands] of Object.entries({
     "cmd /k more .env",
   ],
   "rm-root": [
+    powerShellGuardCases.remove,
+    powerShellGuardCases.quotedRemove,
+    'cmd /c "rd /s /q "C:\\Users\\me""',
+    "rm -rf C:\\Users\\owner",
+    "rm -rf C:\\*",
+    "rm -rf $env:USERPROFILE",
+    "rm -rf %USERPROFILE%",
+    "rm -rf C:\\ && echo done",
+    "rm -fr C:\\Users\\me",
+    "rm -Rf C:\\Users\\me",
     "Remove-Item -Recurse C:\\",
     'Remove-Item -LiteralPath "C:\\" -Recurse',
     "ri -r ~",
@@ -41,8 +55,18 @@ for (const [rule, commands] of Object.entries({
     'cmd /c rd /s /q "D:\\"',
     "cmd /k pwsh -c cmd /c rd /s C:/",
   ],
+  "env-dump": ["dir Env:\\", "gci env:*"],
   unreadable: ["cmd /k pwsh -c cmd /c pwsh -c type .env"],
   allow: [
+    powerShellGuardCases.file,
+    'cmd /c echo "a & type .env"',
+    'powershell -c "Write-Host \\"a; type .env\\""',
+    'cmd /c "git commit -m \\"fix: a; type .env; b\\""',
+    "rm -rf C:\\work\\app\\dist",
+    "rm -Force C:\\work\\a.txt",
+    "rm -Filter *.txt C:\\Users\\me",
+    "rm -Force C:\\Users\\me",
+    'cmd /c "echo" "a & type .env"',
     "Select-String -Pattern '.env' -Path README.md",
     "Select-String -Context 2 -Include .env '.env' README.md",
     "Select-String -LiteralPath README.md -pAtTeRn .env",
