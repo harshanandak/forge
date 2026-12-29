@@ -1,4 +1,7 @@
-import { deniedPlacements, type RoutingScope } from "./routing-scope.ts";
+import {
+  deniedPlacements,
+  type RoutingScope,
+} from "../routing/routing-scope.ts";
 import type { JsonSchema } from "../../contract/schema.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
@@ -11,7 +14,10 @@ import {
   skillSchema,
 } from "./schemas.ts";
 import { FORGE_MANDATE } from "./mandate.ts";
-import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
+import {
+  validateRoutingPolicy,
+  type RoutingPolicy,
+} from "../routing/routing-policy.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 

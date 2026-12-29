@@ -1,9 +1,6 @@
-export interface ConfigProblem {
-  readonly code: string;
-  readonly path: string;
-  readonly at: string;
-  readonly message: string;
-}
+import type { ConfigProblem } from "../../contract/config-schema.ts";
+
+export type { ConfigProblem };
 
 const SHAPES: readonly (readonly [name: string, shape: RegExp])[] = [
   ["private key", /-----BEGIN [A-Z ]{0,40}PRIVATE KEY/],

@@ -7,7 +7,7 @@ import {
   QUOTA_SNAPSHOT_SCHEMA_VERSION,
   type QuotaPool,
   type QuotaSnapshot,
-} from "../../../src/blocks/agent-config/quota-pace.ts";
+} from "../../../src/blocks/routing/quota-pace.ts";
 
 setDefaultTimeout(5000);
 

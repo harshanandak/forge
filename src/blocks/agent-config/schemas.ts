@@ -1,8 +1,11 @@
 import common from "../../../schemas/common.json" with { type: "json" };
 import config from "../../../schemas/config.json" with { type: "json" };
+import { closed, list } from "../../contract/config-schema.ts";
 import { PACKAGE_NAME } from "../../contract/naming.ts";
 import type { SchemaObject } from "../../contract/schema.ts";
 import { SECRET_PROVIDERS } from "./mcp.ts";
+
+export { closed, list };
 
 const EXPERIMENTAL = Object.entries(SECRET_PROVIDERS)
   .filter(([, provider]) => provider.experimental)
@@ -22,17 +25,6 @@ const FLAGS = {
   enableCodeMode: { type: "boolean" },
   enableToolSearch: { type: "boolean" },
 };
-
-export function list(items: SchemaObject, minItems = 0): SchemaObject {
-  return { type: "array", items, minItems, uniqueItems: true };
-}
-
-export function closed(
-  properties: SchemaObject,
-  required: readonly string[] = [],
-): SchemaObject {
-  return { type: "object", additionalProperties: false, required, properties };
-}
 
 const placements = {
   type: "object",

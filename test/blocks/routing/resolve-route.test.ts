@@ -4,13 +4,13 @@ import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
 import {
   parseQuotaSnapshot,
   type QuotaSnapshot,
-} from "../../../src/blocks/agent-config/quota-pace.ts";
+} from "../../../src/blocks/routing/quota-pace.ts";
 import {
   resolveRoute,
   resolveRouteChain,
   type VerifiedScope,
-} from "../../../src/blocks/agent-config/resolve-route.ts";
-import { validateRoutingPolicy } from "../../../src/blocks/agent-config/routing-policy.ts";
+} from "../../../src/blocks/routing/resolve-route.ts";
+import { validateRoutingPolicy } from "../../../src/blocks/routing/routing-policy.ts";
 
 setDefaultTimeout(5000);
 
