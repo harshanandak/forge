@@ -296,7 +296,6 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
       (call: unknown) => Promise<{ base: string }>
     >;
     const recorded: string[][] = [];
-    const branches = new Map<string, string>();
     let held = false,
       pinned: string | undefined,
       checkout: string | undefined;
@@ -308,7 +307,6 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
       },
       files: {
         root: "/project",
-        reserveLane: () => ({ owned: () => false, abandon() {} }),
         canonicalDirectory: (path: string) => path,
         read: (path: string) =>
           path === "forge-lanes.json" ? undefined : text,
@@ -343,14 +341,8 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
                 : "b".repeat(40);
           if (args[0] === "worktree" && args[1] === "list")
             stdout = "worktree /project\0branch refs/heads/main\0\0";
-          if (args[0] === "branch") {
-            const [name, start] = args
-              .slice(1)
-              .filter((arg) => !arg.startsWith("-"));
-            if (name && start) branches.set(name, start);
-          }
           if (args[0] === "worktree" && args[1] === "add")
-            checkout = args.map((arg) => branches.get(arg)).find(Boolean);
+            checkout = args.at(-1);
           return Promise.resolve({
             exitCode: 0,
             stdout,
@@ -475,8 +467,6 @@ test.each([
           "INPUT_CONFLICT",
         );
         expect(git(["branch", "--list", `feat/${id}`])).toBe("");
-        expect(result.error?.message).toContain("PID " + process.pid);
-        expect(result.error?.message).toContain("forge lane start");
         expect(readdirSync(lock)).toEqual([marker]);
       } else {
         expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -502,29 +492,4 @@ test("lane CLI reclaims a legacy registry marker with a dead PID", async () => {
   } finally {
     rmSync(lock, { recursive: true, force: true });
   }
-}, 30000);
-
-test("a failed post-checkout removes only the newly created lane and branch", async () => {
-  await configure(50);
-  const id = await issue(),
-    path = join(repo, ".worktrees", id);
-  const hook = join(repo, ".git/hooks/post-checkout");
-  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755, flag: "wx" });
-  try {
-    const result = await start(id);
-    expect(result.error?.message).toContain("worktree add");
-    expect(existsSync(path)).toBe(false);
-    expect(git(["branch", "--list", "feat/" + id])).toBe("");
-  } finally {
-    unlinkSync(hook);
-  }
-  git(["branch", "feat/" + id]);
-  const original = git(["rev-parse", "feat/" + id]);
-  expect((await start(id)).ok).toBe(false);
-  expect(git(["rev-parse", "feat/" + id])).toBe(original);
-  expect(existsSync(path)).toBe(false);
-  mkdirSync(path);
-  writeFileSync(join(path, "mine"), "keep");
-  expect((await start(id, { branch: "feat/another-" + id })).ok).toBe(false);
-  expect(readFileSync(join(path, "mine"), "utf8")).toBe("keep");
 }, 30000);

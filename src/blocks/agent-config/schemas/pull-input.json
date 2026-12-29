@@ -1,5 +1,12 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "properties": { "preview": { "type": "boolean" } }
+  "properties": {
+    "apply": {
+      "type": "boolean",
+      "x-cli-switch": true,
+      "description": "Preview and apply this commit after typed owner confirmation."
+    },
+    "preview": { "type": "boolean" }
+  }
 }

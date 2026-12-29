@@ -1,3 +1,4 @@
+import { trustedPeer } from "../../src/assembly/mesh-pair.ts";
 import { mock } from "node:test";
 import timers from "node:timers/promises";
 import { TLSSocket, createServer as createTlsServer } from "node:tls";
@@ -65,7 +66,14 @@ async function setup(lookup = options.lookup) {
   assert(address && typeof address !== "string");
   const { port } = address;
   const config = { ...options, ...i, clock, addresses: [host], port, lookup };
-  const invite = openInvite({ ...config, acceptedRole: "worker" });
+  const roles: JoinPeer["role"][] = [];
+  const invite = openInvite({
+    ...config,
+    acceptedRole: "worker",
+    pending(_peer, role) {
+      roles.push(role);
+    },
+  });
   handler = invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
@@ -149,6 +157,7 @@ async function setup(lookup = options.lookup) {
   }
   return {
     invite,
+    roles,
     client,
     codes,
     wire,
@@ -216,6 +225,40 @@ await check(
   },
   () => (broken ? { ...j.own, publicKeyPem: "broken" } : undefined),
 );
+await check(
+  "broken stored device at claim",
+  async ({ wire, invite, client }) => {
+    const a = await wire();
+    assert.deepEqual(
+      await a.send(
+        encode({
+          ...a.claim,
+          signature: Buffer.alloc(64).toString("base64url"),
+        }),
+      ),
+      invalid,
+    );
+    assert.equal(invite.confirm("00000000"), "none waiting");
+    await assert.rejects(join(client), { message: "invalid" });
+    assert.equal(invite.confirm("00000000"), "over");
+    await assert.rejects(invite.result, { message: "invalid" });
+  },
+  () => ({ ...j.own, publicKeyPem: "broken" }),
+);
+await check("broken stored device after done", async ({ invite, client }) => {
+  let broken = false;
+  await assert.rejects(
+    join({
+      ...client,
+      lookup: () => (broken ? { ...i.own, publicKeyPem: "broken" } : undefined),
+      showCode: (value) => {
+        broken = true;
+        invite.confirm(value);
+      },
+    }),
+    { message: "invalid" },
+  );
+});
 await check("good join", async ({ invite, client, codes }) => {
   assert.deepEqual((await join(client)).peer, i.own);
   assert.deepEqual((await invite.result).peer, j.own);
@@ -760,23 +803,43 @@ for (const change of [
     () => stored,
   );
 }
-for (const repairInviter of [true, false]) {
+for (const [inviter, joiner] of [
+  [true, false],
+  [false, true],
+  [true, true],
+] as const) {
+  const stored = { ...j.own, role: "hub" as const };
   await check(
-    "same device repair " + String(repairInviter),
-    async ({ invite, client, codes }) => {
+    `repair inviter=${inviter} joiner=${joiner}`,
+    async ({ invite, client, codes, roles }) => {
       assert.equal(invite.confirm("00000000"), "none waiting");
       const result = await join({
         ...client,
-        lookup: () => (repairInviter ? undefined : i.own),
+        lookup: (peer) =>
+          trustedPeer(j.own, joiner ? [i.own] : [], peer, joiner),
       });
-      assert.equal(result.repair, !repairInviter);
-      assert.equal((await invite.result).repair, repairInviter);
+      assert.equal(result.repair, joiner);
+      assert.deepEqual(roles, [result.grant.role]);
+      assert.equal((await invite.result).repair, inviter);
+      assert.deepEqual((await invite.result).peer, inviter ? stored : j.own);
       assert.deepEqual(result.grant, (await invite.result).grant);
       assert.equal(codes.length, 1);
     },
-    () => (repairInviter ? j.own : undefined),
+    (peer) => trustedPeer(i.own, inviter ? [stored] : [], peer, inviter),
   );
 }
+for (const peer of [
+  { ...j.own, publicKeyPem: other.own.publicKeyPem },
+  { ...j.own, nodeId: other.own.nodeId },
+  { ...other.own, publicKeyPem: i.own.publicKeyPem },
+  { ...other.own, nodeId: i.own.nodeId },
+])
+  assert.throws(() => trustedPeer(i.own, [j.own], peer), /INPUT_CONFLICT/);
+assert.throws(() => trustedPeer(i.own, [], j.own, true), /INPUT_CONFLICT/);
+assert.throws(
+  () => trustedPeer(i.own, [j.own, j.own], j.own),
+  /INPUT_CONFLICT/,
+);
 await check(
   "inviter assigns worker despite hub request",
   async ({ client, invite }) => {

@@ -13,7 +13,7 @@
     },
     "lane.close": {
       "title": "Close lane",
-      "summary": "Land merged PRs with PASS receipts or drop CLOSED unmerged PRs. Keep attempt branches. After selection only selected attempts land, others drop. Refuse run locks. Dirty work needs setAside, protected ignored files need discardIgnored.",
+      "summary": "Close a merged lane with a PASS receipt or drop a CLOSED unmerged PR. With attempt, keep its branch: only selected attempts land and only unselected attempts drop after selection. Refuse run locks and dirty work; discardIgnored permits protected ignored files.",
       "examples": [
         {
           "input": {

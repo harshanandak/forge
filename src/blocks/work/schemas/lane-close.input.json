@@ -10,7 +10,6 @@
     "hostedEvidence": { "type": "boolean", "const": true },
     "dropped": { "type": "string", "minLength": 1, "maxLength": 4000 },
     "keepOpen": { "type": "boolean" },
-    "setAside": { "type": "boolean" },
     "discardIgnored": { "type": "boolean" }
   },
   "oneOf": [

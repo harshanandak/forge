@@ -590,6 +590,7 @@ export async function fetchUpstream(
   remote: string;
   branch: string;
   accept: (commit: string) => Promise<void>;
+  acceptLocked: (commit: string) => void;
 }> {
   const pushing = mode === "push";
   const preview = mode === "preview";
@@ -633,7 +634,7 @@ export async function fetchUpstream(
   const key = createHash("sha256")
     .update(JSON.stringify([upstreamRoot(root), remote, branch]))
     .digest("hex");
-  const { previous, accept } = upstreamRecord(deviceRoot, key);
+  const { previous, accept, acceptLocked } = upstreamRecord(deviceRoot, key);
   if (pushing && !previous) {
     const listing = await git.run("ls-remote", [
       "ls-remote",
@@ -644,7 +645,8 @@ export async function fetchUpstream(
     ]);
     mustSucceed("ls-remote", listing);
     if (listing.truncated) stepFailure("ls-remote", listing);
-    if (listing.stdout === "") return { target: null, accept, remote, branch };
+    if (listing.stdout === "")
+      return { target: null, accept, acceptLocked, remote, branch };
   }
   if (preview && !tracking?.startsWith("refs/remotes/"))
     refuse(
@@ -687,5 +689,5 @@ export async function fetchUpstream(
         `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
       );
   }
-  return { target, accept, remote, branch };
+  return { target, accept, acceptLocked, remote, branch };
 }

@@ -107,7 +107,6 @@ async function fixture(lanes: readonly number[]) {
   const services = {
     state: { ...state, now: () => now },
     files: {
-      reserveLane: () => ({ owned: () => false, abandon() {} }),
       canonicalDirectory: (path: string) => path,
       root: "/project",
       roots: { common: "/project/.git" },
