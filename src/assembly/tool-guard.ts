@@ -48,8 +48,9 @@ const executable = (word: string) => {
   return base.toLowerCase().replace(/\.exe$/, "");
 };
 const removes = /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
+const pieces = (flat: string) => flat.split(/["';|&(){}<>,\r\n]/);
 const known =
-  /^(powershell|pwsh|dir|ls|gci|get-childitem|gi|get-item|env|printenv|set|export|declare|typeset|echo|printf|convex|heroku|netlify|railway|doppler|rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
+  /^(powershell|pwsh|dir|ls|gci|get-childitem|gi|get-item|env|printenv|set|export|declare|typeset|echo|printf|convex|heroku|netlify|railway|doppler)$/;
 function gitRule(words: string[], i: number) {
   const pair =
     /^(-[Cc]|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)$/;
@@ -189,7 +190,7 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
     }
     for (const match of flat.matchAll(/\b\w+\s*=\s*["']?[^\s"';|&(){}<>,]+/gi))
       if (disablesHooks(match[0].replace(/[\s"']/g, ""))) return "hooks";
-    for (const piece of flat.split(/["';|&(){}<>,\r\n]/)) {
+    for (const piece of pieces(flat)) {
       const words = piece.match(/\S+/g) ?? [];
       for (const [i, w] of words.entries()) {
         if (guard.pathRule(norm(w))) return "secret-file";
@@ -199,13 +200,14 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
           (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
         )
           return "hooks";
-        if ((cmd === "git" || known.test(cmd)) && (budget -= piece.length) < 0)
+        const recognized = known.test(cmd) || removes.test(cmd);
+        if ((cmd === "git" || recognized) && (budget -= piece.length) < 0)
           return "too-complex";
         if (cmd === "git") {
           const hit = gitRule(words, i);
           if (hit) return hit;
         }
-        if (!known.test(cmd)) continue;
+        if (!recognized) continue;
         const args = words.slice(i + 1);
         if (/^(powershell|pwsh)$/.test(cmd)) {
           for (const flag of args) {
@@ -281,31 +283,17 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
     const inputs = { command: commands, path: files, any }[field];
     const match = words
       ? inputs.some((x) => {
-          const segments = guard.segments(x);
-          for (const tokens of segments.slice()) {
-            const values = tokens.map((t) => t.text);
-            const at = values.findIndex((v) =>
-              /^(-[a-z]*c|-command|\/[ck])$/i.test(v),
+          const matches = (tokens: string[]) =>
+            words.every(
+              (w) =>
+                tokens.includes(w) || tokens.some((v) => executable(v) === w),
             );
-            if (at < 0) continue;
-            const body = values.slice(at + 1);
-            if (body[1] === "--") body.length = 1;
-            for (const segment of guard.segments(body.join(" ")))
-              segments.push(segment);
-          }
-          for (const tokens of segments) {
-            const bare = tokens
-              .filter((t) => t.text === t.expanded)
-              .map((t) => t.text);
-            if (
-              words.every(
-                (w) =>
-                  bare.includes(w) || bare.some((v) => executable(v) === w),
-              )
-            )
-              return true;
-          }
-          return false;
+          return (
+            guard
+              .segments(x)
+              .some((tokens) => matches(tokens.map((t) => t.text))) ||
+            pieces(x).some((piece) => matches(piece.match(/\S+/g) ?? []))
+          );
         })
       : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));
     if (match) {

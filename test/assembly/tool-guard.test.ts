@@ -6,7 +6,7 @@ import {
   encodedCommand,
   executionPolicy,
 } from "../powershell.ts";
-import { hookBypass } from "./fixtures/hook-bypass.ts";
+import { hookBypass, hookAssignments } from "./fixtures/hook-bypass.ts";
 import {
   checkCall,
   validateRules,
@@ -296,14 +296,14 @@ const deny = {
   result: "block" as const,
   message: "Restricted",
 };
-test("nested shells distinguish command text from positional data", () => {
+test("owner rules match mentions in shell arguments", () => {
   const rules = validateRules([ask]);
   const run = (command: string) =>
     checkCall(call("start_process", { command }), rules);
   for (const shell of ["sh", "bash", "dash", "zsh"]) {
     expect(
       run(shell + " -c 'printf \"%s\\n\" \"$@\"' -- 'deploy prod'").result,
-    ).toBe("run");
+    ).toBe("require_approval");
     expect(run(shell + " -c 'deploy prod' -- data").result).toBe(
       "require_approval",
     );
@@ -318,12 +318,14 @@ test("nested shells distinguish command text from positional data", () => {
     rule: "force-push",
   });
 }, 3000);
-test("whole unquoted tokens must belong to one command", () => {
+test("owner rules match whole words within a segment or quoted piece", () => {
   const rules = validateRules([ask]);
+  for (const command of ["deploy production", "predeploy prod", "deploy; prod"])
+    expect(
+      checkCall(call("start_process", { command }), rules).result,
+      command,
+    ).toBe("run");
   for (const command of [
-    "deploy production",
-    "predeploy prod",
-    "deploy; prod",
     "deploy 'prod'",
     'echo "deploy prod"',
     "echo 'x deploy prod y'",
@@ -331,7 +333,7 @@ test("whole unquoted tokens must belong to one command", () => {
     expect(
       checkCall(call("start_process", { command }), rules).result,
       command,
-    ).toBe("run");
+    ).toBe("require_approval");
   expect(
     checkCall(call("interact_with_process", { input: "prod deploy" }), rules),
   ).toMatchObject({ result: "require_approval", message: "Askfirst" });
@@ -469,7 +471,7 @@ test("built-in remedies differ and omit caller text", () => {
   }
   expect(messages.size).toBe(decisions.length);
 });
-test("user rules follow one shell invocation and ignore quoted prose", () => {
+test("user rules include quoted prose and nested shell mentions", () => {
   const rules = validateRules([{ ...ask, words: ["git", "push"] }]);
   for (const command of [
     'bash -c "git push"',
@@ -489,7 +491,7 @@ test("user rules follow one shell invocation and ignore quoted prose", () => {
     expect(
       checkCall(call("start_process", { command }), rules).result,
       command,
-    ).toBe("run");
+    ).toBe("require_approval");
 });
 test("custom servers inspect lists and objects through depth eight", () => {
   const custom = (value: unknown) => ({
@@ -520,16 +522,14 @@ for (const platform of ["linux", "win32"]) {
     ["if git diff --quiet; then git push --force origin main; fi", "block"],
     ["time git push --force origin main", "block"],
     ["sudo bash -c 'git push --force'", "block"],
-    ["# git push --force", "run"],
-    ['echo "git push --force"', "run"],
+    ["# git push --force", "block"],
+    ['echo "git push --force"', "block"],
     ["time git status", "run"],
     ["for f in *; do git add $f; done", "run"],
   ] as const)
     test(platform + " parses " + command, () => {
       const c = call("start_process", { command }, platform);
-      expect(checkCall(c).result).toBe(
-        command.includes("--force") ? "block" : expected,
-      );
+      expect(checkCall(c).result).toBe(expected);
       const rules = validateRules([
         { ...ask, words: ["git", "push"], result: "block" },
       ]);
@@ -594,21 +594,21 @@ const refused = {
     "sls KEY .env",
     "Get-Content a.txt,.env",
     "foreach ($b in $bs) { git push -f origin $b }",
-    ...["0", "false"].map((v) => "$env:LEFTHOOK = '" + v + "'; git commit"),
+    ...hookAssignments.powershell,
   ],
   cmd: [
     "findstr KEY .env",
     "if exist x git push --force",
     "call git push -f",
     "type < .env",
-    ...["0", "false"].map((v) => "set LEFTHOOK=" + v + " && git commit"),
+    ...hookAssignments.cmd,
   ],
   bash: [
     "timeout 60 git push --force origin main",
     "timeout 30s rm -rf ~",
     "nice git push -f",
     "cd / && rm -rf *",
-    ...["0", "false"].map((v) => "LEFTHOOK=" + v + " git commit"),
+    ...hookAssignments.bash,
   ],
 };
 const allowed = [
