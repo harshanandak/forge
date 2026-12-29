@@ -24,6 +24,10 @@ const UNIX_PATH_LIMIT: usize = 100;
 const REPLY_DEADLINE: Duration = Duration::from_secs(30);
 type HmacSha256 = Hmac<Sha256>;
 type Prepared = (String, Vec<u8>, Request);
+pub enum Reply {
+    Done(Done),
+    Decline,
+}
 pub struct Done {
     pub exit_code: i32,
     pub stdout: String,
@@ -33,7 +37,7 @@ struct Request {
     cwd: String,
     env: BTreeMap<String, String>,
 }
-pub fn call(package: &Path, arguments: &[OsString]) -> Option<Done> {
+pub fn call(package: &Path, arguments: &[OsString]) -> Option<Reply> {
     exchange_with_deadline(prepare(package, arguments)?, REPLY_DEADLINE)
 }
 fn prepare(package: &Path, arguments: &[OsString]) -> Option<Prepared> {
@@ -273,7 +277,7 @@ fn connect(address: &str) -> Option<File> {
         .open(address)
         .ok()
 }
-fn round_trip(address: &str, key: &[u8], request: Request) -> Option<Done> {
+fn round_trip(address: &str, key: &[u8], request: Request) -> Option<Reply> {
     let client_nonce = random_nonce()?;
     let mut stream = connect(address)?;
     write_frame(
@@ -298,15 +302,18 @@ fn round_trip(address: &str, key: &[u8], request: Request) -> Option<Done> {
         }),
     )?;
     let reply = read_frame(&mut stream)?;
+    if valid_message(&reply, "decline") && reply.get("reason")?.is_string() {
+        return Some(Reply::Decline);
+    }
     valid_message(&reply, "done").then_some(())?;
     let code = reply.get("exitCode")?.as_f64()?;
     (code.fract() == 0.0).then_some(())?;
-    Some(Done {
+    Some(Reply::Done(Done {
         exit_code: (code % 4_294_967_296.0).rem_euclid(4_294_967_296.0) as u32 as i32,
         stdout: reply.get("stdout")?.as_str()?.to_owned(),
-    })
+    }))
 }
-fn exchange_with_deadline(prepared: Prepared, deadline: Duration) -> Option<Done> {
+fn exchange_with_deadline(prepared: Prepared, deadline: Duration) -> Option<Reply> {
     let (address, key, request) = prepared;
     let (done, receiver) = mpsc::channel();
     thread::spawn(move || {

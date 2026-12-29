@@ -366,6 +366,10 @@ fn decline_falls_back_with_the_original_arguments() {
     let (fixture, daemon) = served_fixture(Behavior::Decline);
     let output = fixture.run(&["issue", "list"]);
     assert_fallback(&fixture, &output, &["issue", "list"]);
+    assert_eq!(
+        fs::read(fixture.arguments_file.with_extension("mode")).unwrap(),
+        b"0"
+    );
     assert_eq!(daemon.join(), vec!["hello", "cli"]);
 }
 
@@ -374,6 +378,11 @@ fn no_socket_falls_back_with_the_original_arguments() {
     let fixture = Fixture::new();
     fixture.publish_key();
     let output = fixture.run(&["issue", "list"]);
+    assert!(
+        fs::read(fixture.arguments_file.with_extension("mode"))
+            .unwrap()
+            .is_empty()
+    );
     assert_fallback(&fixture, &output, &["issue", "list"]);
 }
 

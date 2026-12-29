@@ -148,3 +148,33 @@ test("only known replies with exact fields are accepted", () => {
   ])
     expect(() => readJoinReply(encode(bad))).toThrow();
 });
+test("duplicate keys are refused even when both values agree", () => {
+  const duplicate = (value: unknown, field: string) =>
+    Buffer.from(JSON.stringify(value).replace(field, field + "," + field));
+  expect(() =>
+    readJoinLine(
+      "forge-join/1." + duplicate(raw, '"port":443').toString("base64url"),
+    ),
+  ).toThrow();
+  expect(() => readJoinClaim(duplicate(claim, '"nodeId":"laptop"'))).toThrow();
+  expect(() =>
+    readJoinReply(duplicate({ status: "pending" }, '"status":"pending"')),
+  ).toThrow();
+});
+test("X25519 and RSA cannot stand in for Ed25519", () => {
+  for (const { publicKey } of [
+    generateKeyPairSync("x25519"),
+    generateKeyPairSync("rsa", { modulusLength: 2048 }),
+  ]) {
+    const publicKeyPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString()
+      .trim();
+    expect(() =>
+      readJoinLine(pack({ ...raw, inviter: { ...inviter, publicKeyPem } })),
+    ).toThrow();
+    expect(() =>
+      readJoinClaim(encode({ ...claim, body: { ...body, publicKeyPem } })),
+    ).toThrow();
+  }
+});

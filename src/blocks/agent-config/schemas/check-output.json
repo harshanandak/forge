@@ -13,6 +13,21 @@
     "trust"
   ],
   "properties": {
+    "sync": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "unavailable",
+          "no upstream",
+          "ahead",
+          "behind",
+          "split",
+          "uncommitted",
+          "pulled, not applied",
+          "up to date"
+        ]
+      }
+    },
     "profile": {
       "type": "string"
     },

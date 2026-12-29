@@ -25,7 +25,7 @@ profile:
 
 Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `routing/`, `workflows/`, `hooks/` and `secrets/`.
 
-`forge setup check` checks the folder, verifies its trust status against this device, and compares instruction files with your home folder. It writes nothing.
+`forge setup check` checks the folder, verifies its trust status against this device, and compares instruction files with your home folder. It writes nothing. The `sync` lines use local Git status and the last fetched upstream, without fetching. They report ahead, behind, split or uncommitted changes. On a clean checkout at or behind upstream, “pulled, not applied” means the folder digest differs from the device’s applied record or no record exists. Git status excludes submodules and disables external clean filters. An unavailable status does not change the check verdict.
 
 - `files` lists each instruction file. Your copy is `missing`, `same`, `different` or `unreadable`. A linked file counts as unreadable.
 - `servers` lists the MCP servers each agent would get. They are not compared with your settings yet.

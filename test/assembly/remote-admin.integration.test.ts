@@ -320,13 +320,13 @@ async function remoteAdminJourney(journey: "restore" | "dump" | "device") {
     mkdirSync(config, { recursive: true });
     const cutOffAfterAsking = async (
       path: string,
-      start: () => ReturnType<typeof run>,
+      start: (deadlineMs: number) => ReturnType<typeof run>,
     ) => {
-      const deadlineMs = 300;
       const asked = calls.length;
-      writeFileSync(
-        join(config, "config.yaml"),
-        `schemaVersion: forge.config/1
+      for (let deadlineMs = 300; deadlineMs <= 4800; deadlineMs *= 2) {
+        writeFileSync(
+          join(config, "config.yaml"),
+          `schemaVersion: forge.config/1
 blocks:
   cloud:
     source: { builtin: forge/cloud }
@@ -335,16 +335,20 @@ blocks:
       cloud.remote-dump: ${deadlineMs}
       cloud.remote-restore: ${deadlineMs}
 `,
-      );
-      const result = await start();
-      expect(result.code).not.toBe(0);
-      expect(calls.slice(asked)).toEqual([path]);
-      return result;
+        );
+        const result = await start(deadlineMs);
+        expect(result.code).not.toBe(0);
+        if (calls.length === asked) continue;
+        expect(calls.slice(asked)).toEqual([path]);
+        return result;
+      }
+      throw new Error(`Server never received ${path}`);
     };
-    const partial = "partial";
-    const interrupted = await cutOffAfterAsking("/p/a/dump", () =>
-      dump(partial),
-    );
+    let partial = "";
+    const interrupted = await cutOffAfterAsking("/p/a/dump", (deadlineMs) => {
+      partial = `partial-${deadlineMs}`;
+      return dump(partial);
+    });
     expect(readdirSync(join(cwd, partial))).toContain(".incomplete");
     expect(interrupted.error.message).toContain("new folder");
     expect(interrupted.error.message).toContain("only read");
