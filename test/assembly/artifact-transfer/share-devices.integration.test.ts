@@ -91,10 +91,10 @@ async function put(bytes: Uint8Array) {
   const { digest } = await desk.ok("share.put", stored);
   return { key: stored.key, digest: String(digest), device: "laptop" };
 }
-async function refused(digest: string, message: string) {
+async function refused(digest: string, message: string, code = "UNAVAILABLE") {
   expect(await laptop.ask("share.fetch", { digest })).toMatchObject({
     ok: false,
-    error: { message: expect.stringContaining(message) as string },
+    error: { code, message: expect.stringContaining(message) as string },
   });
   expect(laptop.stored()).toEqual([]);
 }
@@ -145,14 +145,22 @@ test("an offered file arrives with the same bytes, and every other request is re
       ok: true,
     });
   else save(desk, asPeer("phone", "worker", desk.publicKey));
-  await refused(file.digest, "desk did not accept this device");
+  await refused(
+    file.digest,
+    "desk did not accept this device",
+    "AUTH_FORBIDDEN",
+  );
 
   save(desk, asPeer("laptop", "worker", laptop.publicKey));
   const stopped = await listener.stop();
   if (posix) expect(stopped).toMatchObject({ code: 0, reply: { ok: true } });
   expect(() => process.kill(listener.pid, 0)).toThrow();
   await refusesConnections(port);
-  await refused(file.digest, "desk could not be reached");
+  await refused(
+    file.digest,
+    "desk could not be reached",
+    "TRANSPORT_UNREACHABLE",
+  );
 });
 
 test("a device that was never trusted gets nothing", async () => {
@@ -161,7 +169,11 @@ test("a device that was never trusted gets nothing", async () => {
   const stranger = await key(fleet.device("stranger"), "stranger", "worker");
   save(desk, asPeer("stranger", "worker", stranger));
   const listener = await desk.listen("--port", String(port));
-  await refused(file.digest, "desk did not accept this device");
+  await refused(
+    file.digest,
+    "desk did not accept this device",
+    "AUTH_FORBIDDEN",
+  );
   await listener.stop();
 });
 
