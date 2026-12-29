@@ -1,9 +1,35 @@
 import { pathToFileURL } from "node:url";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describeHandles } from "./workerd-handles.fixture.ts";
+
+function busyFixtureError(dir: string, trace: string) {
+  const tool = process.env.FORGE_HANDLE_EXE;
+  const unavailable = process.env.FORGE_HANDLE_UNAVAILABLE;
+  const handles =
+    tool && !unavailable
+      ? spawnSync(tool, ["-accepteula", "-nobanner", "-a", dir], {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 3000,
+        })
+      : undefined;
+  const summary = handles?.stdout
+    ? describeHandles(dir, handles.stdout)
+    : "Handle unavailable";
+  return new Error(
+    "EBUSY removing workerd fixture\n" + trace + "\nOpen handles: " + summary,
+  );
+}
 
 function removeFixture(dir: string, trace: string) {
   try {
@@ -11,24 +37,14 @@ function removeFixture(dir: string, trace: string) {
   } catch (cause) {
     const error = cause as NodeJS.ErrnoException;
     if (process.platform === "win32" && error.code === "EBUSY") {
-      const tool = process.env.FORGE_HANDLE_EXE;
-      const unavailable = process.env.FORGE_HANDLE_UNAVAILABLE;
-      const handles =
-        tool && !unavailable
-          ? spawnSync(tool, ["-accepteula", "-nobanner", "-a", "-v", dir], {
-              encoding: "utf8",
-              windowsHide: true,
-              timeout: 3000,
-            })
-          : undefined;
-      error.message += `\n${trace}\nOpen handles: ${handles ? handles.stdout || handles.stderr || String(handles.error ?? handles.status) : unavailable || "Handle unavailable"}`;
+      throw busyFixtureError(dir, trace);
     }
     throw cause;
   }
 }
 
 test("a workerd crash records the signal or exit code, excluding intentional stops", () => {
-  const dir = mkdtempSync(join(tmpdir(), "workerd-exit-"));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "workerd-exit-"));
   let trace = "";
   try {
     const status = join(dir, "exit");
@@ -76,8 +92,23 @@ test("a workerd crash records the signal or exit code, excluding intentional sto
         timeout: 5000,
       },
     );
-    trace = `fixture status ${result.status}, signal ${result.signal}, error ${String(result.error)}\n${result.stderr}`;
-    expect(result.status, result.stderr).toBe(0);
+    const events = result.stderr
+      ?.split(/\r?\n/)
+      .filter((line) =>
+        /^(fixture pid \d+|workerd(?:\.exe)? \d+ (started|closed (?:null|\d+) (?:null|SIG[A-Z]+)))$/.test(
+          line,
+        ),
+      );
+    trace = [
+      "fixture status " +
+        result.status +
+        ", signal " +
+        result.signal +
+        ", spawn error " +
+        Boolean(result.error),
+      ...(events ?? []),
+    ].join("\n");
+    expect(result.status, trace).toBe(0);
     const lines = readFileSync(status, "utf8").trim().split("\n");
     expect(lines).toHaveLength(2);
     expect(lines[0]).toBe("workerd exited with code 23");
