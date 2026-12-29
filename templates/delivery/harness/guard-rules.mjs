@@ -1,22 +1,16 @@
-const windowsReader = /^(type|get-content|gc|select-string|more)$/;
-const windowsRemove = /^(remove-item|ri|rd|rmdir|del|erase)$/;
-const windowsShell = /^(powershell|pwsh|cmd)$/;
-function windowsCommand(cmd) {
-  return (
-    windowsReader.test(cmd) || windowsRemove.test(cmd) || windowsShell.test(cmd)
-  );
-}
-export function segments(text, body = false, windows = false) {
+export function segments(text, body = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
     expanded = "",
     started = false,
     quote = body ? '"' : "";
+  let start = 0,
+    i = 0;
   const frames = [];
   const heredocs = [];
   const flushWord = () => {
-    if (started) words.push({ text: word, expanded });
+    if (started) words.push({ text: word, expanded, start, end: i });
     word = expanded = "";
     started = false;
   };
@@ -26,7 +20,7 @@ export function segments(text, body = false, windows = false) {
     words = [];
   };
   const enter = (close) => {
-    frames.push({ close, quote, words, word, expanded, started, body });
+    frames.push({ close, quote, words, word, expanded, started, start, body });
     words = [];
     word = expanded = quote = "";
     started = false;
@@ -34,17 +28,17 @@ export function segments(text, body = false, windows = false) {
   };
   const leave = () => {
     flush();
-    ({ quote, words, word, expanded, started, body } = frames.pop());
+    ({ quote, words, word, expanded, started, start, body } = frames.pop());
     word += "$()";
     expanded += " ";
     started = true;
   };
-  for (let i = 0; i < text.length; i++) {
+  for (; i < text.length; i++) {
+    if (!started) start = i;
     const c = text[i],
       next = text[i + 1];
     if (
       c === "\\" &&
-      !(windows && windowsCommand(name(words[0]?.text))) &&
       quote !== "'" &&
       (!quote || (body ? /[\\$`\n]/ : /["\\$`\n]/).test(next ?? ""))
     ) {
@@ -185,44 +179,25 @@ function secretPath(word) {
     /\/proc\/[^/]+\/environ$/i.test(path)
   );
 }
-function normalized(path) {
+function normalized(path, platform) {
   path = path.replaceAll("\\", "/").replace(/^\/([a-z])(?=\/|$)/i, "$1:");
   while (/\/(?:\*|\.)?$/.test(path)) path = path.replace(/\/(?:\*|\.)?$/, "");
-  return process.platform === "win32" ? path.toLowerCase() : path;
+  return platform === "win32" ? path.toLowerCase() : path;
 }
-function rootOrHome(path) {
-  const value = normalized(path);
+function rootOrHome(path, device) {
+  const value = normalized(path, device.platform);
   return (
     value === "" ||
     /^[a-z]:$/i.test(value) ||
     /^~[^/]*$/.test(value) ||
     /^\$(?:HOME|\{HOME\})$/i.test(value) ||
-    [process.env.HOME, process.env.USERPROFILE].some(
-      (home) => home && value === normalized(home),
+    device.homes.some(
+      (home) => home && value === normalized(home, device.platform),
     )
   );
 }
 function readerFiles(cmd, args, inputs) {
   const files = [...inputs];
-  if (/^(select-string|get-content|gc)$/.test(cmd)) {
-    const search = cmd === "select-string";
-    const values = search
-      ? /^-(pattern|encoding|context|include|exclude|culture|inputobject)$/i
-      : /^-(totalcount|tail|encoding|delimiter|include|exclude|filter|readcount|stream|credential)$/i;
-    let pattern = !search || args.some((arg) => /^-pattern(?::|$)/i.test(arg));
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i];
-      const path = arg.match(/^-(?:literal)?path:(.+)$/i);
-      if (path) files.push(path[1]);
-      else if (/^-(?:literal)?path:?$/i.test(arg)) files.push(args[++i] ?? "");
-      else if (values.test(arg.replace(/:$/, ""))) i++;
-      else if (!arg.startsWith("-")) {
-        if (pattern) files.push(arg);
-        pattern = true;
-      }
-    }
-    return files;
-  }
   const values = {
     grep: /^(?:-[efmABCdD]|--(?:regexp|file|max-count|after-context|before-context|context|group-separator|include|exclude|exclude-from|exclude-dir|label|binary-files|devices|directories))$/,
     rg: /^(?:-[efgtTmABCMjErd]|--(?:regexp|file|glob|iglob|type|type-not|type-add|type-clear|max-count|after-context|before-context|context|context-separator|max-columns|threads|encoding|max-depth|maxdepth|max-filesize|ignore-file|replace|sort|sortr|color|colors|engine|pre|pre-glob|path-separator|dfa-size-limit|regex-size-limit|field-context-separator|field-match-separator|generate|hostname-bin|hyperlink-format))$/,
@@ -275,7 +250,103 @@ function readerFiles(cmd, args, inputs) {
   }
   return files.filter((file) => file !== undefined);
 }
-function check(tokens, depth) {
+
+const windowsShell = /^(cmd|pwsh|powershell)$/;
+function nestedWindows(cmd, text, device, depth) {
+  const args = text.trim();
+  const prefix =
+    cmd === "cmd"
+      ? /^(?:\/\S+\s+)*?\/[ck]\s+/i
+      : /^(?:-(?!(?:c|command)\s)\S+\s+)*(?:-(?:c|command)\s+)?/i;
+  const match = prefix.exec(args);
+  if (!match) return;
+  const rest = args.slice(match[0].length);
+  if (depth >= 3) return "unreadable";
+  const quoted = /^(?:"[^"]*"|'[^']*')$/.test(rest);
+  return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
+}
+function windowsPaths(args, search) {
+  const paths = [];
+  let pattern = !search || args.some((a) => /^(-pattern(?::|$)|\/c:)/i.test(a));
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const path = /^-(?:literal)?path(?::(.*))?$/i.exec(arg);
+    if (path) paths.push(path[1] || args[++i]);
+    else if (
+      /^-(pattern|encoding|context|include|exclude|culture|inputobject|totalcount|tail|delimiter|filter|readcount|stream|credential|erroraction|warningaction|errorvariable|outvariable|informationaction):?$/i.test(
+        arg,
+      )
+    )
+      i++;
+    else if (/^(?:-|\/(?:c:|[a-z?](?:\/[a-z])*$))/i.test(arg)) continue;
+    else if (pattern) paths.push(arg);
+    else pattern = true;
+  }
+  return paths.filter(Boolean);
+}
+function windowsRoot(path, device) {
+  const value = path.replaceAll("\\", "/").replace(/\/\*\.\*$/, "/*");
+  return (
+    rootOrHome(value, device) ||
+    /^(?:%(?:userprofile|homepath)%|\$env:(?:userprofile|home)|[a-z]:\/users\/[^/]+)$/i.test(
+      normalized(value, device.platform),
+    )
+  );
+}
+function windowsCommand(words, text, device, depth) {
+  let i = 0;
+  if (/^\$\w+$/.test(words[0]?.value) && words[1]?.value === "=") i = 2;
+  while (/^(if|else|not|exist)$/i.test(words[i]?.value))
+    i += /^exist$/i.test(words[i].value) ? 2 : 1;
+  const token = words[i];
+  if (!token) return;
+  const cmd = name(token.value);
+  if (windowsShell.test(cmd))
+    return nestedWindows(cmd, text.slice(token.end), device, depth);
+  const args = words.slice(i + 1).map((w) => w.value);
+  if (cmd === "set" && !args.length) return "env-dump";
+  const search = /^(select-string|sls|findstr)$/.test(cmd);
+  const paths = windowsPaths(args, search);
+  if (
+    /^(gci|get-childitem|dir|ls)$/.test(cmd) &&
+    paths.some((p) => /^env:$/i.test(p))
+  )
+    return "env-dump";
+  if (
+    (search || /^(type|more|get-content|gc|cat|head)$/.test(cmd)) &&
+    paths.some(secretPath)
+  )
+    return "secret-file";
+  if (
+    /^(remove-item|ri|rm|rmdir|rd|del|erase)$/.test(cmd) &&
+    args.some((a) =>
+      /^(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?|(?:\/[a-z])*\/s(?:\/[a-z])*)$/i.test(
+        a,
+      ),
+    ) &&
+    paths.some((p) => windowsRoot(p, device))
+  )
+    return "rm-root";
+}
+function windowsRule(text, device, depth = 0) {
+  let words = [];
+  const parts =
+    /\$\w+(?==)|=|[;|&\n(){}]|(?:[^\s;|&(){}"']+|"[^"]*"|'[^']*')+/g;
+  for (const match of text.matchAll(parts)) {
+    const raw = match[0];
+    if (/^[;|&\n(){}]$/.test(raw)) {
+      const body = text.slice(0, match.index);
+      const rule = windowsCommand(words, body, device, depth);
+      if (rule) return rule;
+      words = [];
+    } else {
+      const value = raw.replace(/"([^"]*)"|'([^']*)'/g, "$1$2");
+      words.push({ value, end: match.index + raw.length });
+    }
+  }
+  return windowsCommand(words, text, device, depth);
+}
+function check(tokens, depth, text, device) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -336,16 +407,20 @@ function check(tokens, depth) {
   }
   const cmd = name(words[i++]),
     args = words.slice(i);
+  const token = tokens[i - 1];
+  if (!token) return;
+  const rawName = name(
+    text.slice(token.start, token.end).replaceAll(/["']/g, ""),
+  );
+  const shell = windowsShell.test(cmd) ? cmd : rawName;
+  if (windowsShell.test(shell)) {
+    const rest = text.slice(token.end, tokens.at(-1).end);
+    return nestedWindows(shell, rest, device, depth);
+  }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
     if (option >= 0 && args[option + 1] !== undefined)
-      return inspect(args[option + 1], depth + 1);
-  }
-  if (windowsShell.test(cmd) && depth < 3) {
-    const flag = cmd === "cmd" ? /^\/[ck]$/i : /^-(command|c)$/i;
-    const option = args.findIndex((arg) => flag.test(arg));
-    if (option >= 0)
-      return inspect(args.slice(option + 1).join(" "), depth + 1);
+      return inspect(args[option + 1], device, depth + 1);
   }
   const operands = args.filter((arg) => !arg.startsWith("-"));
   if (
@@ -371,32 +446,6 @@ function check(tokens, depth) {
     readerFiles(cmd, args, inputs).some(secretPath)
   )
     return "secret-file";
-  if (windowsReader.test(cmd) || windowsRemove.test(cmd)) {
-    const paths = args.map((arg) => arg.replace(/^-(?:literal)?path:/i, ""));
-    if (
-      windowsReader.test(cmd) &&
-      readerFiles(cmd, /^(type|more)$/.test(cmd) ? paths : args, inputs).some(
-        secretPath,
-      )
-    )
-      return "secret-file";
-    if (
-      windowsRemove.test(cmd) &&
-      args.some(
-        (arg) =>
-          /^\/s$/i.test(arg) ||
-          (arg.length >= 2 && "-recurse".startsWith(arg.toLowerCase())),
-      ) &&
-      paths.some(
-        (path) =>
-          !/^\/[a-z]$/i.test(path) &&
-          !/^~[^\\/]/.test(path) &&
-          (rootOrHome(path) ||
-            /^(?:\$env:userprofile|%userprofile%)$/i.test(normalized(path))),
-      )
-    )
-      return "rm-root";
-  }
   const provider = operands.join(" ");
   if (
     (cmd === "convex" && /^env (list|get)( |$)/.test(provider)) ||
@@ -421,22 +470,29 @@ function check(tokens, depth) {
       (options.some(
         (arg) => arg === "--recursive" || /^-[^-]*[rR]/.test(arg),
       ) &&
-        targets.some(rootOrHome))
+        targets.some((path) => rootOrHome(path, device)))
     )
       return "rm-root";
   }
 }
-function inspect(text, depth = 0) {
-  for (const windows of text.includes("\\") ? [false, true] : [false]) {
-    for (const words of segments(text, false, windows)) {
-      const rule = check(words, depth);
-      if (rule) return rule;
-    }
+function inspect(text, device, depth = 0) {
+  for (const words of segments(text)) {
+    const rule = check(words, depth, text, device);
+    if (rule) return rule;
   }
 }
 
-export function commandRule(command) {
-  return inspect(command);
+export function commandRule(command, location) {
+  const device = location
+    ? { platform: location.platform, homes: [location.homeDir] }
+    : {
+        platform: process.platform,
+        homes: [process.env.HOME, process.env.USERPROFILE],
+      };
+  return (
+    inspect(command, device) ??
+    (location?.platform === "win32" ? windowsRule(command, device) : undefined)
+  );
 }
 
 export function pathRule(path) {

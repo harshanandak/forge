@@ -130,7 +130,7 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
   else if (tool === "start_process" || tool === "interact_with_process") {
     const text = a[tool === "start_process" ? "command" : "input"];
     if (typeof text !== "string") return block("invalid-command");
-    const hit = guard.commandRule(text);
+    const hit = guard.commandRule(text, c);
     commands.push(text);
     if (hit) return block(hit);
   } else if (!other.has(tool)) {

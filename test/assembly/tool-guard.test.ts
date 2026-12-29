@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { powerShellArgs } from "../powershell.ts";
 import { commandRule } from "#guard-rules";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
 
@@ -146,3 +147,74 @@ test("other servers cannot bury arguments beyond the owner rule depth limit", ()
     rule: "too-deep",
   });
 });
+
+for (const [result, commands] of Object.entries({
+  block: [
+    "cat .\\.env",
+    "cat C:\\proj\\.env",
+    "head .\\.env",
+    "gc C:\\proj\\.env",
+    "type .env",
+    "if exist .env type .env",
+    "if (Test-Path .env) { Get-Content .env }",
+    "$x = Get-Content .env",
+    "findstr KEY .env",
+    "Select-String KEY .env",
+    "rd /s /q C:\\",
+    "rd /s/q C:\\",
+    "rmdir /s/q C:\\",
+    "del /f/s/q C:\\*",
+    "del /s /q C:\\*.*",
+    "del /s %USERPROFILE%\\*.*",
+    "rm -Recurse -Force C:\\Users\\me",
+    'rm -Recurse "C:\\"',
+    "rm -Recurse C:\\*",
+    "rm -Recurse $env:USERPROFILE",
+    "Remove-Item -Recurse C:\\*.*",
+    "Remove-Item -Recurse:$true C:\\",
+    "gci env:",
+    "C:\\Windows\\System32\\cmd.exe /c type .env",
+    [
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      ...powerShellArgs('"Get-Content .env"').slice(-2),
+    ].join(" "),
+    'powershell "Get-Content .env"',
+    "rm -r D:/owner",
+    "sls x .env",
+    "dir env:",
+    "ls env:",
+    "get-childitem env:",
+    "findstr /c:KEY .env",
+    "rd /s %HOMEPATH%",
+    "ri -r $env:HOME",
+  ],
+  run: [
+    'cmd /c git commit -m "fix: a; set"',
+    'powershell -c git commit -m "fix: a; set"',
+    'cmd /c echo "a; type .env"',
+    'cmd /c echo "a & type .env"',
+    'powershell -c Write-Output "step 1; env"',
+    'cmd /c type "C:\\my .env notes\\readme.txt"',
+    "Remove-Item -Recurse -Path: ./dist",
+    'Remove-Item -Recurse -Filter "" ./dist',
+    "Remove-Item -Recurse .\\node_modules",
+    "rd /s /q dist",
+    "type README.md",
+    "findstr .env README.md",
+    "Select-String -Pattern .env -Path README.md",
+    "npm run export",
+    "rm -rf my\\ dir",
+    "grep \\.env .gitignore",
+  ],
+})) {
+  for (const command of commands)
+    test(command, () => {
+      expect(
+        checkCall({
+          ...start(command),
+          platform: "win32",
+          homeDir: "D:/owner",
+        }),
+      ).toMatchObject({ result });
+    });
+}

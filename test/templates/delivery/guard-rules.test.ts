@@ -41,6 +41,7 @@ for (const [rule, commands] of Object.entries({
     'cmd /c rd /s /q "D:\\"',
     "cmd /k pwsh -c cmd /c rd /s C:/",
   ],
+  unreadable: ["cmd /k pwsh -c cmd /c pwsh -c type .env"],
   allow: [
     "Select-String -Pattern '.env' -Path README.md",
     "Select-String -Context 2 -Include .env '.env' README.md",
@@ -56,16 +57,31 @@ for (const [rule, commands] of Object.entries({
     "Remove-Item C:\\",
     "ri -r $env:USERPROFILE\\build",
     "cmd /c echo type .env",
-    "cmd /k pwsh -c cmd /c pwsh -c type .env",
   ],
 })) {
   for (const command of commands) {
     test(
       command,
       () => {
-        expect(rule === "allow" ? undefined : rule).toBe(commandRule(command));
+        expect(rule === "allow" ? undefined : rule).toBe(
+          commandRule(command, { platform: "win32", homeDir: "D:/owner" }),
+        );
       },
       5000,
     );
   }
 }
+
+test("local Bash hands only shell invocations to the Windows reader", () => {
+  for (const command of [
+    "more foo\\.env",
+    "type .env",
+    'cmd /c echo "a; type .env"',
+  ])
+    expect(commandRule(command)).toBeUndefined();
+  for (const command of [
+    "C:\\Windows\\System32\\cmd.exe /c type .env",
+    'powershell "Get-Content .env"',
+  ])
+    expect(commandRule(command)).toBe("secret-file");
+}, 5000);
