@@ -40,7 +40,12 @@
     "skipped": {
       "type": "integer",
       "minimum": 1,
-      "description": "Number of device notes skipped on this scope move because an active note replaces them."
+      "description": "Number of device notes skipped on this scope move because they are rules, replaced or refused."
+    },
+    "refused": {
+      "type": "array",
+      "items": { "$ref": "defs.json#/$defs/NoteId" },
+      "description": "Skipped device notes that failed the secret check."
     },
     "next": { "type": "string", "maxLength": 1000 },
     "stopped": {

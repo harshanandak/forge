@@ -68,6 +68,12 @@ for (const change of ["marker", "links", "text", "tags", "scope"] as const)
     const { state, call, line, setDay } = setup();
     const original = {
       text: "legacy owner rule",
+      ruleStamp: JSON.stringify([
+        "legacy owner rule",
+        ["rule"],
+        "general",
+        null,
+      ]),
       scope: "general",
       tags: ["rule"],
       links: [] as string[],
@@ -80,6 +86,12 @@ for (const change of ["marker", "links", "text", "tags", "scope"] as const)
         key,
         {
           ...original,
+          ruleStamp: JSON.stringify([
+            change === "text" ? "revised owner rule" : original.text,
+            change === "tags" ? ["rule", "reviewed"] : original.tags,
+            change === "scope" ? "resolved" : "general",
+            null,
+          ]),
           previous: [{ revision: 1, text: original.text }],
           ...(change === "links" ? { links: ["device/note-2"] } : {}),
           ...(change === "text" ? { text: "revised owner rule" } : {}),

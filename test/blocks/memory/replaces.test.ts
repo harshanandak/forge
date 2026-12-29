@@ -55,9 +55,7 @@ test(
     expect(
       await packet("memory.attach", { ids: [old.id, current.id] }),
     ).toEqual([current.id]);
-    expect(await packet("memory.attach", { labels: ["falcon"] })).toEqual([
-      current.id,
-    ]);
+    expect(await packet("memory.attach", { labels: ["falcon"] })).toEqual([]);
     expect(await search("falcon", { tag: "obsolete" })).toEqual([]);
     expect(await call("memory.show", { id: old.id })).toMatchObject({
       note: {

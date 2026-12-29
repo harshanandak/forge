@@ -34,6 +34,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Checks verified data exchange and stream cleanup in a Node process.",
   "test/assembly/mesh-key-commands.integration.test.ts":
     "Launches the built CLI on Node to name a device and listen until stopped.",
+  "test/assembly/mesh-pair.integration.test.ts":
+    "Launches two Node CLIs to pair temporary devices.",
   "test/assembly/mesh-list.test.ts":
     "Loads the mesh commands that launch Node.",
   "test/assembly/mesh-status-commands.integration.test.ts":
@@ -284,6 +286,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Uses the built CLI and real Git to verify local merge file learning.",
   "test/blocks/l7-work/work-map-process.integration.test.ts":
     "Launches the built CLI with the selected Node to observe advisory processes.",
+  "test/blocks/memory/convert-restore.integration.test.ts":
+    "Runs the returned Node SQLite restore command through the platform shell.",
   "test/blocks/memory/move-scope.integration.test.ts":
     "Launches selected Node for move scope coverage.",
   "test/blocks/memory/moved.integration.test.ts":

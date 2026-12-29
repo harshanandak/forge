@@ -1,3 +1,4 @@
+import { requireStreamFreeBackup } from "./stream-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
@@ -867,6 +868,7 @@ export async function checkpointV3(
   checkpointBucketsMax = MINIMUM_SNAPSHOT_BUCKETS,
   minimumBuckets?: number,
 ) {
+  requireStreamFreeBackup(db);
   requireCheckpoint(!activeStages.has(storage));
   activeStages.add(storage);
   try {
@@ -1174,6 +1176,7 @@ async function checkpoint(
       return previous.get(id);
     });
     const next = db.transaction(() => {
+      requireStreamFreeBackup(db);
       const pinned = db.get(
         `SELECT 1 FROM ${ROOT} WHERE id=1 AND seal=? AND body=?`,
         [envelope, source],

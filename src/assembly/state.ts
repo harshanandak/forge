@@ -228,6 +228,9 @@ export class LocalState {
     this.#upgrade = upgrade;
     this.#keepOutOfGit = keepOutOfGit;
   }
+  get storeDirectory(): string | undefined {
+    return this.#path === ":memory:" ? undefined : dirname(this.#path);
+  }
   static deviceRecords(
     root: string,
     strictRead = false,
@@ -627,6 +630,33 @@ export class LocalState {
       if (error === upgradeDeferred) return undefined;
       throw error;
     }
+  }
+  memorySnapshot(capture: (owner: StateOwner) => void): Record<string, string> {
+    const {
+      handle: { value: db },
+      owner,
+    } = this.#entries.get(true)!;
+    const root = this.#projectRoot;
+    const copy = backUpStore(db, "memory", root ? "project" : "device", root);
+    capture(owner);
+    const path = join(
+      root ? join(root, PROJECT_BACKUPS) : dirname(this.#path),
+      copy.name,
+    );
+    const store = this.#path;
+    const code = [
+      "const{DatabaseSync:D,backup}=require('node:sqlite')",
+      "const check=path=>{const db=new D(path,{readOnly:true});db.prepare('SELECT 1 FROM state_records LIMIT 1').get();",
+      "if(db.prepare('PRAGMA integrity_check').get().integrity_check==='ok')return db;throw Error('SQLite integrity check failed')}",
+      "backup(check(process.argv[1]),process.argv[2]).then(()=>{check(process.argv[2]).close();console.log('Restored')})",
+    ].join(";");
+    const unsafe =
+      process.platform === "win32" ? /[$`"%!\r\n]/ : /[$`"%\\!\r\n]/;
+    const restore =
+      unsafe.test(path) || unsafe.test(store)
+        ? "Stop Forge. Use Node's SQLite backup API to restore snapshot.path to snapshot.store. Check integrity before and after restoring."
+        : `node -e "${code}" "${path}" "${store}"`;
+    return { path, store, restore };
   }
   #initialize(
     owner: StateOwner,

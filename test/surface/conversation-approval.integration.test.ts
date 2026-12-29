@@ -181,7 +181,7 @@ for (const route of ["cli", "mcp"] as const) {
           level: "device",
           text: "secret alpha",
           scope: "general",
-          tags: ["rule"],
+          tags: ["preference"],
           links: ["device/note-2"],
         }),
       ) as { id: string; note: { revision: number } };
@@ -222,9 +222,7 @@ for (const route of ["cli", "mcp"] as const) {
       const before = done(await h.call("memory.show", { id: first.id })) as {
         note: Record<string, unknown>;
       };
-      expect(
-        JSON.stringify(done(await h.call("memory.rules", { notes: true }))),
-      ).toContain("secret beta");
+      expect(JSON.stringify(before)).toContain("secret beta");
       expect(
         await h.call("memory.forget", { id: first.id, approval: owner }),
       ).toMatchObject({ ok: true, result: { status: "forgotten" } });
@@ -351,7 +349,7 @@ for (const route of ["cli", "mcp"] as const) {
         );
       expect(
         await h.call("memory.forget", { id: "device/note-1", approval: agent }),
-      ).toMatchObject({ ok: true });
+      ).toMatchObject({ ok: false, error: { code: "HUMAN_REQUIRED" } });
       const files = snapshot(h.root);
       expect(
         await h.call("memory.forget", { id: "device/note-2", approval: agent }),

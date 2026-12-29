@@ -1,8 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import {
+  appendStreams,
+  readStreams,
+  type StreamItem,
+} from "../../cloud/src/stream-store.ts";
 import {
   createV3Host,
   recordPush,
@@ -778,6 +783,163 @@ test("a malformed sync epoch salt is never reported as the original epoch", asyn
         head: rotated?.head ?? 0,
       }),
     ).toEqual({ kind: "restored" });
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 30_000);
+
+const streamEntry = (
+  device: string,
+  sequence: number,
+  body: string,
+): StreamItem => ({
+  scope: "user",
+  block: "io.example/test",
+  name: "events",
+  device,
+  sequence,
+  author: "owner",
+  body,
+  kind: "log",
+});
+
+test("restoring a home rotates the stream epoch and forces a full reread", async () => {
+  for (const withV3Root of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), "forge-stream-restore-"));
+    const livePath = join(dir, "live.sqlite");
+    const backupPath = join(dir, "backup.sqlite");
+    const restoredPath = join(dir, "restored.sqlite");
+    const host = createV3Host();
+    const seal = "F".repeat(43);
+    const live = makeDatabase(livePath);
+    try {
+      if (withV3Root)
+        await host.tokens.issue(
+          live,
+          seal,
+          { device: "laptop", session: "s1", ttlMs: 60_000 },
+          1_000,
+        );
+      const syncBefore = withV3Root ? host.sync.info(live, seal) : undefined;
+      const first = streamEntry("a", 1, '"first"');
+      const second = streamEntry("a", 2, '"second"');
+      const afterBackup = streamEntry("b", 1, '"after-backup"');
+      const afterRestore = streamEntry("c", 1, '"after-restore"');
+      appendStreams(live, { FORGE_HOME_STREAMS: "1" }, [first, second]);
+      const streamEpochBefore = String(
+        live.get("SELECT epoch FROM stream_home")?.epoch,
+      );
+      live.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      copyFileSync(livePath, backupPath);
+      appendStreams(live, { FORGE_HOME_STREAMS: "1" }, [afterBackup]);
+      const caughtUp = readStreams(live);
+      expect(caughtUp.restart).toBe(false);
+      if (caughtUp.restart) throw new Error("Unexpected restart");
+      const cursor = caughtUp.next;
+      expect(cursor.txSeq).toBe(3);
+
+      copyFileSync(backupPath, restoredPath);
+      const restored = makeDatabase(restoredPath);
+      try {
+        host.sync.rotateEpoch(restored);
+        const streamEpochAfter = String(
+          restored.get("SELECT epoch FROM stream_home")?.epoch,
+        );
+        expect(streamEpochAfter).not.toBe(streamEpochBefore);
+        if (withV3Root) {
+          expect(host.sync.info(restored, seal)?.epoch).not.toBe(
+            syncBefore?.epoch,
+          );
+        } else {
+          expect(
+            restored.all(
+              "SELECT name FROM sqlite_schema WHERE name='forge_serve_kv'",
+            ),
+          ).toEqual([]);
+        }
+        appendStreams(restored, { FORGE_HOME_STREAMS: "1" }, [afterRestore]);
+        expect(readStreams(restored, cursor)).toEqual({
+          restart: true,
+          tombstoneWatermarkSeq: 0,
+        });
+        const reread = readStreams(restored);
+        expect(reread.restart).toBe(false);
+        if (reread.restart) throw new Error("Unexpected restart");
+        expect(reread.changes.map((c) => c.txSeq)).toEqual([1, 2, 3]);
+        expect(reread.changes.map((c) => c.item)).toEqual([
+          first,
+          second,
+          afterRestore,
+        ]);
+        expect(reread.more).toBe(false);
+      } finally {
+        restored.close();
+      }
+    } finally {
+      live.close();
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}, 30_000);
+
+test("restoring a home without stream tables creates none", async () => {
+  for (const withV3Root of [true, false]) {
+    const host = createV3Host();
+    const db = makeDatabase();
+    const seal = "G".repeat(43);
+    try {
+      if (withV3Root)
+        await host.tokens.issue(
+          db,
+          seal,
+          { device: "laptop", session: "s1", ttlMs: 60_000 },
+          1_000,
+        );
+      host.sync.rotateEpoch(db);
+      expect(
+        db.all(
+          "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'stream_%'",
+        ),
+      ).toEqual([]);
+      if (!withV3Root)
+        expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+    } finally {
+      await host.close();
+      db.close();
+    }
+  }
+}, 30_000);
+
+test("rotateEpoch rolls back the stream epoch if updating the sync salt fails", async () => {
+  const host = createV3Host();
+  const db = makeDatabase();
+  const seal = "H".repeat(43);
+  try {
+    await host.tokens.issue(
+      db,
+      seal,
+      { device: "laptop", session: "s1", ttlMs: 60_000 },
+      1_000,
+    );
+    appendStreams(db, { FORGE_HOME_STREAMS: "1" }, [
+      streamEntry("a", 1, '"one"'),
+    ]);
+    const before = String(db.get("SELECT epoch FROM stream_home")?.epoch);
+    const failing = {
+      ...db,
+      run(
+        sql: string,
+        params?: readonly import("../../src/ports/store.ts").SqlValue[],
+      ) {
+        if (sql.includes("forge_serve_kv"))
+          throw new Error("salt write failed");
+        return db.run(sql, params);
+      },
+    };
+    expect(() => host.sync.rotateEpoch(failing)).toThrow("salt write failed");
+    expect(String(db.get("SELECT epoch FROM stream_home")?.epoch)).toBe(before);
   } finally {
     await host.close();
     db.close();

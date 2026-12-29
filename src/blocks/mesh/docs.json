@@ -27,7 +27,7 @@
     },
     "mesh.listen": {
       "title": "Answer your trusted devices",
-      "summary": "Answer trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",
+      "summary": "Answer trusted devices on 127.0.0.1 and optional LAN or Tailscale addresses until Ctrl-C. Prints the port.",
       "examples": [{ "input": { "port": 4820 } }]
     },
     "mesh.status": {
@@ -69,6 +69,16 @@
       "title": "Check a shell command",
       "summary": "Show the Desktop Commander decision and rule without executing or echoing the command.",
       "examples": [{ "input": { "shell": "bash", "command": "git status" } }]
+    },
+    "mesh.invite": {
+      "title": "Invite another device",
+      "summary": "Create a single-use invitation in a terminal.",
+      "examples": [{ "input": {} }]
+    },
+    "mesh.join": {
+      "title": "Join a trusted device",
+      "summary": "Paste an invitation in a terminal. Use --port for a local SSH forward.",
+      "examples": [{ "input": {} }]
     }
   }
 }

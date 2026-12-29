@@ -95,6 +95,7 @@ memory.accept
 memory.add
 memory.attach
 memory.blame
+memory.convert
 memory.diff
 memory.export
 memory.forget
@@ -142,6 +143,7 @@ memory_accept
 memory_add
 memory_attach
 memory_blame
+memory_convert
 memory_diff
 memory_export
 memory_forget
@@ -175,6 +177,7 @@ memory_accept
 memory_add
 memory_attach
 memory_blame
+memory_convert
 memory_diff
 memory_export
 memory_forget

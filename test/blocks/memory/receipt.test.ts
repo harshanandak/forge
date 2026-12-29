@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { blockSchema, loadEntry, memoryState } from "./lib.ts";
+import {
+  blockSchema,
+  fixtureRuleStamp,
+  loadEntry,
+  memoryState,
+} from "./lib.ts";
 
 interface Identity {
   id: string;
@@ -30,15 +35,12 @@ function put(
   extra = {},
   revision = 0,
 ) {
+  const note = { text, tags: ["rule"], links: [], previous: [], ...extra };
   state.put(
     `note/${String(n).padStart(9, "0")}`,
-    {
-      text,
-      tags: ["rule"],
-      links: [],
-      previous: [],
-      ...extra,
-    },
+    note.tags.includes("rule")
+      ? { ...note, ruleStamp: fixtureRuleStamp(note) }
+      : note,
     { expectRevision: revision },
   );
 }
@@ -51,6 +53,26 @@ async function read(
     services: { state, levels: state },
   })) as Rules;
 }
+test("an unconfirmed rule is absent from the packet and both receipt lists", async () => {
+  const state = memoryState();
+  state.put(
+    "note/000000001",
+    {
+      text: "unmarked instruction",
+      tags: ["rule"],
+      links: [],
+      previous: [],
+    },
+    { expectRevision: 0 },
+  );
+  const result = await read(state);
+  expect(result.text.text).toContain("1 rules await owner confirmation");
+  expect(result.text.text).not.toContain("unmarked instruction");
+  expect(result.receipt.selected).toEqual([]);
+  expect(result.receipt.omitted).toEqual([]);
+  expect(result.receipt.omittedCount).toBe(0);
+}, 30000);
+
 function packet(result: Rules) {
   expect(result.receipt.packet).toEqual({
     utf8Bytes: Buffer.byteLength(result.text.text, "utf8"),
@@ -81,6 +103,10 @@ test("receipt names every selected device and project rule with its current revi
   put(state, 1, "edited", {}, 1);
   put(state, 2, "scoped", { scope: "resolved" });
   put(project, 1, "project");
+  state.remember(
+    "note/000000001",
+    fixtureRuleStamp({ text: "project", tags: ["rule"] }),
+  );
   put(state, 3, "foreign", { scope: "other" });
   put(state, 4, "ordinary", { tags: [] });
   put(state, 5, "deleted", { deleted: true });

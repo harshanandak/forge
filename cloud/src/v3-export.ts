@@ -1,3 +1,4 @@
+import { requireStreamFreeBackup } from "./stream-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -112,6 +113,7 @@ export function exportV3Stream(
   backing?: PortableBackingPages,
   projectIdentity?: string,
 ) {
+  requireStreamFreeBackup(db);
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
     conflict("the root is an activated restore");

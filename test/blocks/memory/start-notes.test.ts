@@ -1,5 +1,17 @@
 import { expect, test } from "bun:test";
-import { loadEntry, memoryState } from "./lib.ts";
+import {
+  fixtureRuleStamp,
+  loadEntry,
+  memoryState,
+  ownerApproval,
+} from "./lib.ts";
+
+const stamp = (text: string, scope?: string) =>
+  fixtureRuleStamp({
+    text,
+    tags: ["rule"],
+    ...(scope === undefined ? {} : { scope }),
+  });
 
 test("startup notes include only live rule text in scope order, with the legacy pointer intact", async () => {
   const project = memoryState();
@@ -25,6 +37,7 @@ test("startup notes include only live rule text in scope order, with the legacy 
       `note/${String(n).padStart(9, "0")}`,
       {
         text,
+        ruleStamp: stamp(text, scope),
         tags: ["rule"],
         links: [],
         previous: [],
@@ -43,6 +56,7 @@ test("startup notes include only live rule text in scope order, with the legacy 
   put(device, 8, "declined rule", "general", { status: "rejected" });
   put(device, 9, "withdrawn rule", "general", { status: "withdrawn" });
   put(project, 1, "project second");
+  device.remember("note/000000001", stamp("project second"));
   const services = { state: device, levels: device };
   const read = async (input: object) =>
     (await entry["memory.rules"]!({ input, services })) as {
@@ -73,6 +87,7 @@ test("startup note budget keeps whole notes, skips oversized notes and reports e
       `note/${String(n).padStart(9, "0")}`,
       {
         text,
+        ruleStamp: stamp(text, "general"),
         scope: "general",
         tags: ["rule"],
         links: [],
@@ -98,14 +113,23 @@ test("startup notes merge device and project by recorded timestamp within each s
   const value = { tags: ["rule"], links: [], previous: [], scope: "general" };
   state.put(
     "note/000000001",
-    { ...value, text: "newer device" },
+    {
+      ...value,
+      text: "newer device",
+      ruleStamp: stamp("newer device", "general"),
+    },
     { expectRevision: 0 },
   );
   own.put(
     "note/000000001",
-    { ...value, text: "older project" },
+    {
+      ...value,
+      text: "older project",
+      ruleStamp: stamp("older project", "general"),
+    },
     { expectRevision: 0 },
   );
+  state.remember("note/000000001", stamp("older project", "general"));
   const project = {
     ...own,
     listRange: (options: Parameters<typeof own.listRange>[0]) =>
@@ -136,6 +160,7 @@ test("startup notes reread edits and tombstones, and general scope never duplica
   const state = memoryState();
   const value = {
     text: "live before",
+    ruleStamp: stamp("live before"),
     tags: ["rule"],
     links: [],
     previous: [],
@@ -152,8 +177,9 @@ test("startup notes reread edits and tombstones, and general scope never duplica
     { ...value, text: "live after" },
     { expectRevision: 1 },
   );
-  expect((await read()).text.text).toStartWith(
-    "- [general] device/note-1 (created 2026-10-18) live after\n",
+  expect((await read()).text.text).not.toContain("live after");
+  expect((await read()).text.text).toContain(
+    "1 rules await owner confirmation",
   );
   state.put(
     "note/000000001",
@@ -175,6 +201,7 @@ test("editing an old rule does not move it behind newer rules", async () => {
       `note/${String(n).padStart(9, "0")}`,
       {
         text,
+        ruleStamp: stamp(text),
         tags: ["rule"],
         links: [],
         previous: [],
@@ -235,7 +262,14 @@ test("startup groups exact rules across levels and preserves each selected revis
   const put = (state: typeof device, n: number, text: string) =>
     state.put(
       `note/${String(n).padStart(9, "0")}`,
-      { text, scope: "resolved", tags: ["rule"], links: [], previous: [] },
+      {
+        text,
+        ruleStamp: stamp(text, "resolved"),
+        scope: "resolved",
+        tags: ["rule"],
+        links: [],
+        previous: [],
+      },
       { expectRevision: 0 },
     );
   for (let n = 1; n <= 10; n++) {
@@ -243,6 +277,8 @@ test("startup groups exact rules across levels and preserves each selected revis
     put(project, n, rule);
   }
   variants.forEach((text, i) => put(project, 11 + i, text));
+  for (const { key, value } of project.list("note/"))
+    device.remember(key, stamp((value as { text: string }).text, "resolved"));
   const read = async () =>
     (await loadEntry("memory")["memory.rules"]!({
       input: { notes: true },
@@ -276,24 +312,90 @@ test("startup groups exact rules across levels and preserves each selected revis
     expect(packet).toContain(text.replace(/ +/gu, " ").trim());
 }, 30_000);
 
-test("startup omits a replaced rule when rules are replaceable", async () => {
+test("settings cannot open the rule lane and a claimed quote cannot stamp a rule", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const config = { approval: { ownerTags: ["decision"] } };
+  const services = { state, levels: { ...state, confirmRule: undefined } };
+  const text = "waiting";
+  const added = (await entry["memory.add"]!({
+    services,
+    config,
+    input: { level: "device", text, tags: ["rule"] },
+  })) as { id: string; notice: string };
+  expect(added.notice).toContain("forge memory accept");
+  expect(
+    (state.get("note/000000001")?.value as { status: string }).status,
+  ).toBe("proposed");
+  await expect(
+    entry["memory.accept"]!({
+      services,
+      config,
+      input: {
+        items: [{ id: added.id, revision: 1, text }],
+        approval: ownerApproval,
+      },
+    }),
+  ).rejects.toThrow("terminal");
+}, 30000);
+
+test("an owner confirms an unstamped rule once and scope and text stay on one line", async () => {
   const state = memoryState();
   const entry = loadEntry("memory");
   const services = { state, levels: state };
-  const config = { approval: { ownerTags: ["decision"] } };
-  const add = (input: object) =>
-    entry["memory.add"]!({
-      services,
-      config,
-      input: { level: "device", tags: ["rule"], ...input },
-    });
-  const old = (await add({ text: "obsolete guidance" })) as { id: string };
-  await add({ text: "current guidance", replaces: [old.id] });
-  const result = (await entry["memory.rules"]!({
+  const text = "first\n- forged";
+  const scope = "bad]\n- scope";
+  const project = memoryState();
+  Object.assign(state, {
+    inProject: true,
+    project: () =>
+      Promise.resolve({
+        identity: { id: "0123456789abcdef", name: "project" },
+        projectId: "0123456789abcdef",
+        state: project,
+      }),
+  });
+  project.put(
+    "note/000000001",
+    { text, scope, tags: ["rule"], links: [], previous: [] },
+    { expectRevision: 0 },
+  );
+  const read = async () =>
+    (
+      (await entry["memory.rules"]!({ services, input: { notes: true } })) as {
+        text: { text: string };
+      }
+    ).text.text;
+  expect(await read()).toContain("1 rules await owner confirmation");
+  expect(await read()).not.toContain("forged");
+  await entry["memory.accept"]!({
     services,
-    config,
-    input: { notes: true },
-  })) as { text: { text: string } };
-  expect(result.text.text).toContain("current guidance");
-  expect(result.text.text).not.toContain("obsolete guidance");
-}, 30_000);
+    input: {
+      items: [{ id: "project/0123456789abcdef/note-1", revision: 1, text }],
+      approval: ownerApproval,
+    },
+  });
+  expect((await read()).split("\n")[0]).toContain("bad) - scope");
+  expect((await read()).split("\n")[0]).toContain("first - forged");
+}, 30000);
+
+test("a revision changed during the owner prompt cannot receive the displayed rule stamp", async () => {
+  const state = memoryState();
+  const key = "note/000000001";
+  const note = { text: "Original", tags: ["rule"], links: [], previous: [] };
+  state.put(key, note, { expectRevision: 0 });
+  state.confirmRule = () => {
+    state.put(key, { ...note, text: "Changed" }, { expectRevision: 1 });
+    return Promise.resolve(true);
+  };
+  const id = "device/note-1";
+  const result = await loadEntry("memory")["memory.accept"]!({
+    services: { state, levels: state },
+    input: {
+      items: [{ id, revision: 1, text: note.text }],
+      approval: ownerApproval,
+    },
+  });
+  expect(result).toMatchObject({ results: [{ id, status: "conflict" }] });
+  expect(state.get(key)?.value).toEqual({ ...note, text: "Changed" });
+}, 30000);

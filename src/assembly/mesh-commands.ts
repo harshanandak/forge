@@ -17,7 +17,11 @@ import { meshStatusBytes, meshStatusRequest } from "../contract/mesh-status.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import { refuse } from "../core/trust/index.ts";
 import type { Warning } from "../generated/types.ts";
-import { agentSession, consumeOwnerApproval } from "./approval.ts";
+import {
+  attendedSession,
+  agentSession,
+  consumeOwnerApproval,
+} from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
@@ -586,12 +590,23 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
   return { name, up: true, ...answer };
 };
 
+const pairing: Run = async ({ port }, { request, paths, signal }) => {
+  if (!process.stdout.isTTY || !attendedSession({ env: process.env }))
+    refuse("HUMAN_REQUIRED", "Run this command yourself in a terminal.");
+  const { pair } = await import("./mesh-pair.ts");
+  return untilStopped(signal, (s) =>
+    pair(paths.deviceRoot, request.op === "mesh.invite", port, s),
+  );
+};
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.guard-set", handler(setGuard)],
   ["mesh.guard-check", handler(checkGuard)],
   ["mesh.tools-add", handler(changeTools)],
   ["mesh.tools-on", handler(changeTools)],
   ["mesh.tools-off", handler(changeTools)],
+  ["mesh.invite", handler(pairing)],
+  ["mesh.join", handler(pairing)],
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
   ["mesh.untrust", handler(untrust)],

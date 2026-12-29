@@ -297,6 +297,7 @@ export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
 export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
 const priorV3Tables = [
+  "stream_home",
   "cloud_v3_publisher",
   ...tables,
   V3_TOKENS,
