@@ -9,7 +9,7 @@ Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun
 
 - `no-comments` refuses new source/test comments; put reasons in a named test, constant or issue.
 - `bun lint` and `bun fmt` run at the canary in `tools/bun-lint-version.json` (hint: `bunx bun@<package> fmt`). `bun check` needs Bun 1.4.3+.
-- CI is the test gate. Before a push, `pr-preflight` runs typecheck, lint, format check, affected tests and source scans only (owner, 2026-12-22; scans added 2026-12-29). Prove red then green in CI. No local git hooks; never bypass failing checks.
+- Before pushing, `pr-preflight` runs typecheck, lint, format check and source scans. Prove red then green in CI. Use `--affected` only after CI queues for over 10 minutes (owner, 2026-12-29). No local git hooks; never bypass failing checks.
 - Work in a git worktree under `.worktrees/`, based on fetched `origin/main`.
 - RFCs, plans, ideation, E2E logs: private `harshanandak/forge-kb`, not `docs/work/`.
 - Commit with conventional titles (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, `ci:`). The pull request title is checked and becomes the squash-merge title and the changelog line.

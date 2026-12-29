@@ -17,25 +17,41 @@ setDefaultTimeout(30_000);
 const head = "a".repeat(40);
 const old = "b".repeat(40);
 
-test("preflight stops at the first failing step", () => {
-  const ran: string[] = [];
-  const lines: string[] = [];
-  const code = runSteps(
-    preflightSteps([], undefined),
-    (step) => (ran.push(step.name), step.name === "lint" ? 1 : 0),
-    (line) => lines.push(line),
-  );
-  expect(code).toBe(1);
-  expect(ran).toEqual(["typecheck", "lint"]);
-  expect(lines.slice(-3)).toEqual([
-    "preflight INCOMPLETE: format did not run",
-    "preflight INCOMPLETE: affected tests did not run",
-    "preflight INCOMPLETE: source scans did not run",
-  ]);
+test("preflight runs every quick check and failures take precedence", () => {
+  for (const statuses of [
+    [2, 1, 0, 2],
+    [1, 2, 0, 0],
+  ]) {
+    const ran: string[] = [];
+    const lines: string[] = [];
+    const code = runSteps(
+      preflightSteps([], undefined),
+      (step) => statuses[ran.push(step.name) - 1]!,
+      (line) => lines.push(line),
+    );
+    expect(code).toBe(1);
+    expect(ran).toEqual(["typecheck", "lint", "format", "source scans"]);
+    const failed = ran[statuses.indexOf(1)];
+    expect(lines).toContain(`preflight FAIL: ${failed}; do not push`);
+    expect(lines).not.toContain("preflight PASS");
+  }
 });
 
-test("preflight runs the error code and structure scans once, after the affected tests", () => {
-  const [affected, scans] = preflightSteps([], undefined).slice(-2);
+test("preflight skips filtered tests after a failed build", () => {
+  const ran: string[] = [];
+  const code = runSteps(
+    preflightSteps(["--filter", "x"], undefined),
+    (step) => (ran.push(step.name), step.name === "build" ? 1 : 0),
+    () => {},
+  );
+  expect(code).toBe(1);
+  expect(ran).toEqual(["typecheck", "lint", "format", "build"]);
+});
+
+test("preflight excludes source scans from affected tests", () => {
+  const [scans, affected] = preflightSteps(["--affected"], undefined).slice(-2);
+  expect(scans).toEqual(preflightSteps([], undefined).at(-1));
+  expect(affected?.args.slice(0, 2)).toEqual(["run", "test:changed"]);
   expect(affected?.name).toBe("affected tests");
   for (const path of [
     "test/contract/error-retry.test.ts",
@@ -72,6 +88,8 @@ test("preflight reports a step that never ran as incomplete", () => {
 
 test("preflight refuses ambiguous test selection", () => {
   expect(() => preflightSteps(["--all", "--filter", "x"], "r")).toThrow();
+  expect(() => preflightSteps(["--affected", "--all"], "r")).toThrow();
+  expect(() => preflightSteps(["--affected", "--filter", "x"], "r")).toThrow();
   expect(() => preflightSteps(["--filter="], "r")).toThrow();
 });
 

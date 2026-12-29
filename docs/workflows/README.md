@@ -6,17 +6,20 @@ One-command routines. Add one when friction recurs or a change makes work more t
 
 ```sh
 bun tools/workflows/pr-preflight.ts
+bun tools/workflows/pr-preflight.ts --affected
 bun tools/workflows/pr-preflight.ts --filter <pattern>
 bun tools/workflows/pr-preflight.ts --all
 ```
 
-Runs typecheck, lint, format check, then tests, and stops at the first failure, listing each skipped step as INCOMPLETE. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
+By default, typecheck, lint, format check and source scans all run, even if one fails. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
 
-- Default: `test:changed`, the tests that import files changed since your local `origin/main`, then the tests that read the source tree as text, listed in `tools/workflows/source-scans.ts`. Fetch first.
-- `--filter`: build, then only the test files matching the pattern.
-- `--all`: the whole `test` script. It is slow; CI remains the full gate.
+Leave tests to GitHub CI unless jobs have queued for over 10 minutes. Then choose one flag. Test and build steps require all preceding steps to pass.
 
-It checks the working tree, so commit before you push. Exit 0 is PASS, 1 is FAIL, 2 is INCOMPLETE.
+- `--affected` adds `test:changed` for files changed since your local `origin/main`. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
+- `--filter` replaces source scans with a build, then only the test files matching the pattern.
+- `--all`: replace source scans with the whole `test` script. It is slow; CI remains the full gate.
+
+It checks the working tree, so commit before you push. Exit 1 means any step failed, 2 means a step was incomplete and none failed, and 0 means all passed.
 
 ## CI state: `ci-drain`
 
