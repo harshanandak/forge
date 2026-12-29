@@ -132,8 +132,15 @@ for (const [name, limit] of [
 ] as const)
   test(name + " answer reports the parse limit", () =>
     usingServer(async (call) => {
+      const pending = call("hold");
       const result = call(name);
-      await Promise.allSettled([result]);
+      await Promise.allSettled([pending, result]);
+      await expect(pending).rejects.toThrow(
+        "outcome unknown, do not retry blindly",
+      );
+      await expect(result).rejects.toThrow(
+        "tool did run but its answer exceeds",
+      );
       await expect(result).rejects.toMatchObject({
         error: { code: "LIMIT_EXCEEDED" },
       });

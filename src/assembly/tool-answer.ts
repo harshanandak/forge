@@ -4,7 +4,7 @@ import {
   canonicalPath,
   onlyOwnerCanReplaceEntries,
 } from "../adapters/store-sqlite/file-ops.ts";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   createPrivateDirectory,
   inspect,
@@ -34,15 +34,17 @@ function cleanStage(path: string, cutoff: bigint, guard: Guard) {
   const stage = inspect(path);
   if (!stage?.isDirectory() || stage.mtimeMs >= cutoff || !guard.holdDirectory)
     return;
+  const unchanged = () => {
+    const current = inspect(path);
+    return (
+      current?.isDirectory() &&
+      current.ino === stage.ino &&
+      current.dev === stage.dev
+    );
+  };
   const release = guard.holdDirectory(path);
   try {
-    const current = inspect(path);
-    if (
-      !current?.isDirectory() ||
-      current.ino !== stage.ino ||
-      current.dev !== stage.dev
-    )
-      return;
+    if (!unchanged()) return;
     const names = privateNames(path);
     if (names.length) {
       if (names.length !== 1 || names[0] !== "entry") return;
@@ -58,42 +60,66 @@ function cleanStage(path: string, cutoff: bigint, guard: Guard) {
   } finally {
     release();
   }
-  const current = inspect(path);
-  if (
-    current?.isDirectory() &&
-    current.ino === stage.ino &&
-    current.dev === stage.dev
-  )
-    removePrivateDirectory(path);
+  if (unchanged()) removePrivateDirectory(path);
 }
+function attempt<T>(run: () => T) {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
+}
+class NoRoom extends Error {}
 function makeRoom(folder: string, bytes: number, guard?: Guard) {
   const cutoff = BigInt(Date.now() - 86400000);
-  const files = privateNames(folder)
-    .flatMap((name) => {
-      const path = join(folder, name);
-      if (guard && /^\.private-[a-zA-Z0-9]{6}$/.test(name))
-        cleanStage(path, cutoff, guard);
-      if (!guard && temporary.test(name)) {
-        const info = inspect(path);
-        if (info?.isFile() && info.mtimeMs < cutoff)
-          removeSameEntry(path, info);
-      }
-      if (!pattern.test(name)) return [];
-      const info = inspect(path);
-      return info?.isFile() && info.nlink === 1n ? [{ path, info }] : [];
-    })
+  const files = (attempt(() => privateNames(folder)) ?? [])
+    .flatMap(
+      (name) =>
+        attempt(() => {
+          const path = join(folder, name);
+          if (guard && /^\.private-[a-zA-Z0-9]{6}$/.test(name))
+            cleanStage(path, cutoff, guard);
+          if (!guard && temporary.test(name)) {
+            const info = inspect(path);
+            if (info?.isFile() && info.mtimeMs < cutoff)
+              removeSameEntry(path, info);
+          }
+          if (!pattern.test(name)) return [];
+          const info = inspect(path);
+          return info?.isFile() && info.nlink === 1n ? [{ path, info }] : [];
+        }) ?? [],
+    )
     .sort((a, b) => Number(a.info.mtimeNs - b.info.mtimeNs));
   let total = files.reduce((sum, file) => sum + file.info.size, BigInt(bytes));
   for (const { path, info } of files) {
     if (info.mtimeMs >= cutoff && total <= 67108864n) break;
-    if (!removeSameEntry(path, info)) throw new Error("Answer changed");
-    total -= info.size;
+    if (
+      attempt(() => removeSameEntry(path, info)) ||
+      attempt(() => !inspect(path))
+    )
+      total -= info.size;
   }
+  if (total > 67108864n) throw new NoRoom();
 }
 
 class UnsafeParent extends Error {}
 
-function save(root: string, json: string, bytes: number) {
+function ensure(path: string) {
+  try {
+    createPrivateDirectory(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+function save(input: string, json: string, bytes: number) {
+  const missing: string[] = [];
+  let path = resolve(input);
+  while (!inspect(path) && dirname(path) !== path) {
+    missing.unshift(basename(path));
+    path = dirname(path);
+  }
+  const base = canonicalPath(path);
+  const root = join(base, ...missing);
   const folder = join(root, "tool-answers");
   const guard =
     process.platform === "win32"
@@ -106,16 +132,25 @@ function save(root: string, json: string, bytes: number) {
     const directory = held?.root ?? folder;
     if (guard) guard.directory(directory);
     else {
-      if (!inspect(root)) createPrivateDirectory(root);
+      const uid = BigInt(process.geteuid!());
+      if (
+        !onlyOwnerCanReplaceEntries(missing.length ? base : dirname(root), uid)
+      )
+        throw new UnsafeParent();
+      let current = base;
+      for (const part of missing) {
+        current = join(current, part);
+        ensure(current);
+        if (!privateEntry(current, true)) throw new UnsafeParent();
+      }
       const parent = inspect(root);
       if (
         !parent?.isDirectory() ||
-        parent.uid !== BigInt(process.geteuid!()) ||
-        (parent.mode & 0o022n) !== 0n ||
-        !onlyOwnerCanReplaceEntries(dirname(canonicalPath(root)), parent.uid)
+        parent.uid !== uid ||
+        (parent.mode & 0o022n) !== 0n
       )
         throw new UnsafeParent();
-      if (!privateEntry(directory, true)) createPrivateDirectory(directory);
+      if (!privateEntry(directory, true)) ensure(directory);
       if (!privateEntry(directory, true)) throw new Error("Missing folder");
     }
     makeRoom(directory, bytes, guard);
@@ -135,17 +170,11 @@ function preview(result: Fields, json: string) {
   let used = 0;
   if (Array.isArray(result.content)) {
     for (const item of result.content as unknown[]) {
-      if (
-        !item ||
-        typeof item !== "object" ||
-        !("text" in item) ||
-        typeof item.text !== "string"
-      )
-        continue;
-      const written = prefix.write(item.text, used);
+      const text = (item as Fields | null)?.text;
+      if (typeof text !== "string") continue;
+      const written = prefix.write(text, used);
       used += written;
-      if (written < Buffer.byteLength(item.text) || used === prefix.length)
-        break;
+      if (written < Buffer.byteLength(text) || used === prefix.length) break;
     }
   }
   if (!used) used = prefix.write(json);
@@ -162,6 +191,8 @@ export function toolAnswer(result: Fields, root: string): Fields {
   try {
     path = save(root, json, bytes);
   } catch (error) {
+    if (error instanceof NoRoom)
+      reason = " Not enough room in the 64 MiB answer folder.";
     if (error instanceof UnsafeDeviceAncestor)
       reason = " " + error.description();
     if (error instanceof UnsafeParent)
@@ -170,25 +201,18 @@ export function toolAnswer(result: Fields, root: string): Fields {
   const message =
     "The tool did run. " +
     (path
-      ? "On this device, open " +
-        path +
-        " under FORGE_DEVICE_ROOT for the full result."
+      ? `On this device, open ${path} under FORGE_DEVICE_ROOT (default ~/.forge) for the full result.`
       : "The rest was not kept." + reason);
-  const text = preview(result, json);
+  const sample = preview(result, json);
+  const text = `${message}\n${bytes} bytes, SHA-256 ${sha256}\n${sample}`;
   return {
-    content: [
-      {
-        type: "text",
-        text:
-          message + "\n" + bytes + " bytes, SHA-256 " + sha256 + "\n" + text,
-      },
-    ],
+    content: [{ type: "text", text }],
     structuredContent: {
       message,
       bytes,
       sha256,
       ...(path ? { path } : {}),
-      preview: text,
+      preview: sample,
     },
     ...(result.isError === true ? { isError: true } : {}),
   };

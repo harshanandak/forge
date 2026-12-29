@@ -2,6 +2,8 @@ import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  openSync,
+  closeSync,
   mkdtempSync,
   mkdirSync,
   realpathSync,
@@ -194,4 +196,35 @@ test("only expired private save remnants in the answer folder are removed", () =
   expect(readFileSync(windows ? join(outside, "entry") : outside, "utf8")).toBe(
     "mine",
   );
+});
+test.skipIf(process.platform === "win32")(
+  "a link in a writable folder resolves before missing folders are created",
+  () => {
+    const parent = device();
+    const target = device();
+    const link = join(parent, "link");
+    symlinkSync(target, link);
+    chmodSync(parent, 0o777);
+    const info = saved(join(link, "missing", "root"));
+    expect(
+      realpathSync(info.path).startsWith(
+        join(target, "missing", "root", "tool-answers") + "/",
+      ),
+    ).toBe(true);
+    const unsafe = join(parent, "missing");
+    expect(saved(unsafe).path).toBeUndefined();
+    expect(existsSync(unsafe)).toBe(false);
+  },
+);
+test("an expired answer held open does not prevent saving", () => {
+  const root = device();
+  const old = saved(root).path;
+  utimesSync(old, 1, 1);
+  const fd = openSync(old, "r");
+  try {
+    expect(existsSync(saved(root).path)).toBe(true);
+    expect(readFileSync(fd, "utf8")).toBe(JSON.stringify(large));
+  } finally {
+    closeSync(fd);
+  }
 });
