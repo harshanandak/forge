@@ -2226,3 +2226,62 @@ test.skipIf(process.platform !== "win32" && process.platform !== "darwin")(
   },
   60000,
 );
+
+for (const withIgnored of [false, true] as const) {
+  test(`pull apply ${withIgnored ? "refuses" : "allows"} replacing a tracked folder with a file${withIgnored ? " when an ignored file is inside" : ""}`, async () => {
+    using w = previewWorld("", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    a.writeConfig(".gitignore", "*.ign\n");
+    a.writeConfig("docs/readme.md", "doc\n");
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    if (withIgnored) b.writeConfig("docs/keep.ign", "mine\n");
+    rmSync(join(a.root, "docs"), { recursive: true });
+    a.writeConfig("docs", "now a file\n");
+    w.publish();
+    const beforeHead = b.head();
+    let asked = false;
+    const result = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    if (withIgnored) {
+      expect(asked).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (!result.ok) expect(result.error.message).toContain("docs/keep.ign");
+      expect(b.head()).toBe(beforeHead);
+      expect(readFileSync(join(b.root, "docs/keep.ign"), "utf8")).toBe(
+        "mine\n",
+      );
+    } else {
+      expect(asked).toBe(true);
+      expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+      expect(readFileSync(join(b.root, "docs"), "utf8")).toBe("now a file\n");
+      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+    }
+  }, 60000);
+}
+
+test("pull apply allows replacing a tracked file with a folder", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  a.writeConfig("item", "file\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  rmSync(join(a.root, "item"));
+  a.writeConfig("item/child.md", "now a folder\n");
+  w.publish();
+  const result = await b.run("setup.pull", receive, approve);
+  expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+  expect(readFileSync(join(b.root, "item/child.md"), "utf8")).toBe(
+    "now a folder\n",
+  );
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60000);

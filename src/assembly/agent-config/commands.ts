@@ -17,6 +17,7 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import {
   entryKind,
+  listBoundedEntries,
   nodeConfigFiles,
   pointsToSamePath,
   resolveIn,
@@ -1295,6 +1296,24 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     (removed.get(path.toLowerCase()) ?? []).some((old) =>
       pointsToSamePath(join(top, path), join(top, old)),
     );
+  const ownEntry = (start: string): string | undefined => {
+    const stack = [start];
+    let seen = 0;
+    while (stack.length) {
+      const current = stack.pop()!;
+      const kind = entryKind(top, current);
+      if (kind === "missing") continue;
+      if (kind !== "directory") {
+        if (local.has(current) || sameRemoved(current)) continue;
+        return current;
+      }
+      const listed = listBoundedEntries(top, current, 1024 - seen);
+      seen += listed.names.length;
+      if (listed.truncated || listed.error) return current;
+      for (const name of listed.names) stack.push(`${current}/${name}`);
+    }
+    return undefined;
+  };
   for (const path of incoming.keys()) {
     if (local.has(path)) continue;
     const parts = path.split("/");
@@ -1310,9 +1329,10 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       blocked = true;
       break;
     }
-    if (!blocked && entryKind(top, path) !== "missing" && !sameRemoved(path))
+    const own = blocked ? undefined : ownEntry(path);
+    if (own)
       conflict(
-        `Move or remove local ${visible(posix.relative(prefix, path))} before preview.`,
+        `Move or remove local ${visible(posix.relative(prefix, own))} before preview.`,
       );
   }
   const paths = [...new Set([...local.keys(), ...incoming.keys()])];
