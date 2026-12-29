@@ -1,9 +1,11 @@
+import { validateRules } from "./tool-guard.ts";
 import { isAbsolute, join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   errorCode,
   inspect as pathInfo,
   readPrivateText,
+  readSameBytes,
   removeDurable,
   sameFile,
   writePrivateTextAtomic,
@@ -243,16 +245,61 @@ export function checkToolServer(server: Server): void {
   }
   refuse("INPUT_INVALID", "Choose an existing ordinary file as the program.");
 }
+function readSettings(root: string, file: string) {
+  const path = join(root, file);
+  const held = inspect(path);
+  if (!held) return;
+  checkDeviceDirectory(root);
+  if (process.platform === "win32") windowsGuard(true).file(path);
+  return parseJsonWithUniqueNames(
+    readPrivateText(root, path, limit, held, undefined, true),
+  );
+}
+const guardFile = "mesh-guard.json";
+export function readGuard(root: string): ReturnType<typeof validateRules> {
+  try {
+    const value = readSettings(root, guardFile);
+    return validateRules(value === undefined ? [] : value);
+  } catch {
+    refuse(
+      "UNAVAILABLE",
+      "Cannot read or validate mesh-guard.json. All tool calls are refused.",
+    );
+  }
+}
+export function importGuard(path: string): ReturnType<typeof validateRules> {
+  try {
+    const info = pathInfo(path);
+    if (!info?.isFile())
+      refuse("INPUT_INVALID", "Choose an ordinary rule file.");
+    if (info.size > BigInt(limit))
+      refuse("INPUT_INVALID", "Rule file exceeds 65536 bytes.");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(
+      readSameBytes(path, info),
+    );
+    return validateRules(parseJsonWithUniqueNames(text));
+  } catch (error) {
+    if (error instanceof ForgeFailure) throw error;
+    refuse(
+      "INPUT_INVALID",
+      error instanceof SyntaxError
+        ? "Invalid JSON: " + error.message
+        : error instanceof Error && !("code" in error)
+          ? error.message
+          : "Cannot read rule file as UTF-8.",
+    );
+  }
+}
+export function writeGuard(
+  root: string,
+  rules: ReturnType<typeof validateRules>,
+): void {
+  writeSettings(root, guardFile, rules);
+}
 export function readMeshTools(root: string, strict = false): Tools | undefined {
   try {
-    const path = join(root, toolsFile);
-    const held = inspect(path);
-    if (!held) return;
-    checkDeviceDirectory(root);
-    if (process.platform === "win32") windowsGuard(true).file(path);
-    const value = parseJsonWithUniqueNames(
-      readPrivateText(root, path, limit, held, undefined, true, false),
-    ) as Tools;
+    const value = readSettings(root, toolsFile) as Tools | undefined;
+    if (value === undefined) return;
     const { name, program, args, enabled, since } = value;
     if (
       Object.keys(value).length === 5 &&

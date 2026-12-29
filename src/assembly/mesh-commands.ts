@@ -22,8 +22,12 @@ import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
+import { checkCall } from "./tool-guard.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
+  importGuard,
+  readGuard,
+  writeGuard,
   hasMeshNodeConfig,
   checkToolServer,
   disableMeshTools,
@@ -77,7 +81,7 @@ type Run = (
     signal: AbortSignal | undefined;
     warnings: Warning[];
   },
-) => Promise<object>;
+) => object | Promise<object>;
 const handler =
   (run: Run): ForegroundHandler =>
   async (request, target, paths, signal) => {
@@ -115,6 +119,52 @@ function settingsFor(deviceRoot: string, name: unknown, role: unknown) {
     );
   return config;
 }
+
+const checkGuard: Run = (args, { paths }) => {
+  const decision = checkCall(
+    {
+      server: "desktop-commander",
+      tool: "start_process",
+      arguments: args,
+      homeDir: homedir(),
+      forgeDir: paths.deviceRoot,
+      platform: process.platform,
+    },
+    readGuard(paths.deviceRoot),
+  );
+  if (decision.result === "run") return { decision: "allowed", rule: null };
+  return {
+    decision: decision.result === "block" ? "refused" : "needs approval",
+    rule: decision.rule,
+  };
+};
+const setGuard: Run = async ({ file }, { paths, request }) => {
+  const root = paths.deviceRoot;
+  const next = importGuard(String(file));
+  const before = readGuard(root);
+  const changes = (rules: typeof next, other: typeof next) =>
+    rules.flatMap((rule, i) =>
+      isDeepStrictEqual(rule, other[i])
+        ? []
+        : [`user-${i + 1} ${JSON.stringify(rule)}`],
+    );
+  const ask = `Replace extra rules? Removed: ${changes(before, next).join(", ") || "none"}. Added: ${changes(next, before).join(", ") || "none"}.`;
+  const approval = await paths.attendedApproval?.(ask, ask);
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person in a terminal can replace guard rules.",
+    );
+  return withMeshLock(root, () => {
+    if (!isDeepStrictEqual(before, readGuard(root)))
+      refuse(
+        "INPUT_CONFLICT",
+        "Guard rules changed while you were confirming. Run it again.",
+      );
+    writeGuard(root, next);
+    return { rules: next.length };
+  });
+};
 
 function toolsStatus(server: ReturnType<typeof readMeshTools>) {
   if (!server) return { enabled: false };
@@ -599,6 +649,8 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
 };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
+  ["mesh.guard-set", handler(setGuard)],
+  ["mesh.guard-check", handler(checkGuard)],
   ["mesh.tools-add", handler(changeTools)],
   ["mesh.tools-on", handler(changeTools)],
   ["mesh.tools-off", handler(changeTools)],
