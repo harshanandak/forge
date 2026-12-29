@@ -130,6 +130,7 @@
     "@types/node": "26.6.10",
     "@types/ws": "8.18.2",
     "@vercel/board": "0.64.0",
+    "board-claims": "npm:@vercel/board@0.87.1",
     "typescript": "7.0.2"
   }
 }
