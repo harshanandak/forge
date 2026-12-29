@@ -75,7 +75,11 @@ interface Services {
       key: string,
       stamp: string,
     ) => boolean | "damaged" | "baseline";
-    seal?: (local: boolean, kept: Record<string, string>) => void;
+    seal?: (
+      local: boolean,
+      kept: Record<string, string>,
+      check?: () => void,
+    ) => void;
     remember?: (key: string, stamp: string) => void;
     memoryProblem?: (note: unknown) => string | undefined;
     confirmRule?: (ask: string) => Promise<boolean>;
@@ -2042,6 +2046,7 @@ async function convert({
     value: { ...fields, textRevision: value.textRevision ?? record.revision },
   });
   const entries: BatchEntry[] = [];
+  let checkUnchanged: (() => void) | undefined;
   if (confirmRules) {
     const keep = ["Will keep loading"],
       skip = ["Rules that will stop loading"];
@@ -2067,26 +2072,29 @@ async function convert({
     const ask = [...keep, ...skip, question].join("\n");
     if (!levels.seal || !(await levels.confirmRule?.(ask)))
       fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
-    const after = state.list("note/").filter((record) => {
-      const v = record.value as NoteValue;
-      return (
-        !v.deleted &&
-        !v.status &&
-        v.tags.includes("rule") &&
-        !isExpired(v, Date.now())
-      );
-    });
-    if (
-      after.length !== liveRules.size ||
-      after.some((record) => liveRules.get(record.key) !== record.revision)
-    )
-      fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
+    checkUnchanged = () => {
+      const after = state.list("note/").filter((record) => {
+        const v = record.value as NoteValue;
+        return (
+          !v.deleted &&
+          !v.status &&
+          v.tags.includes("rule") &&
+          !isExpired(v, Date.now())
+        );
+      });
+      if (
+        after.length !== liveRules.size ||
+        after.some((record) => liveRules.get(record.key) !== record.revision)
+      )
+        fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
+    };
+    checkUnchanged();
   }
   const snapshot = levels.snapshot?.(local);
   if (!snapshot) fail("HUMAN_REQUIRED", "Run forge memory convert locally.");
   if (confirmRules) {
     if (entries.length) state.putMany(entries);
-    levels.seal!(local, kept);
+    levels.seal!(local, kept, local ? checkUnchanged : undefined);
   } else
     for (const note of edits) {
       const { proposal, ...original } = note.value;

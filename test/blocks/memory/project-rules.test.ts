@@ -204,3 +204,47 @@ test("a lock held past the wait reports that the rule waits for confirmation and
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("memorySnapshot returns manual restore instructions for a backslash path on POSIX", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-snap-"));
+  const desc = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    Object.defineProperty(process, "platform", {
+      value: "linux",
+      configurable: true,
+    });
+    const state = new LocalState(join(dir, "a\\b", "state.sqlite"));
+    try {
+      await state.open(true);
+      const snap = state.memorySnapshot(() => {});
+      expect(snap.restore).toBe(
+        "Stop Forge. Use Node's SQLite backup API to restore snapshot.path to snapshot.store. Check integrity before and after restoring.",
+      );
+    } finally {
+      await state.close();
+    }
+  } finally {
+    Object.defineProperty(process, "platform", desc);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("a damaged project rule list refuses writes instead of replacing the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-damaged-"));
+  const id = "0123456789abcdef";
+  const file = join(dir, "memory-rules-" + id);
+  const stamp = JSON.stringify(["rule", ["rule"], "general", undefined]);
+  try {
+    writeFileSync(file, "{");
+    const upgrade = memoryUpgrade(dir, { known: true });
+    upgrade.capture(true, undefined, false, id);
+    expect(() => upgrade.remember("note/000000001", stamp)).toThrow(/damaged/i);
+    expect(() => upgrade.seal(true, { "note/000000001": stamp })).toThrow(
+      /damaged/i,
+    );
+    expect(readFileSync(file, "utf8")).toBe("{");
+    expect(existsSync(file + ".strict")).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);

@@ -118,3 +118,35 @@ test("a confirmation written while convert seals survives and left-out baseline 
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("seal runs its check callback inside the lock and refuses without sealing when it throws", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-seal-check-"));
+  const id = "0123456789abcdef";
+  const file = join(dir, "memory-rules-" + id);
+  const ready = join(dir, "ready");
+  const kept = stampOf("kept");
+  const after = stampOf("after-seal");
+  try {
+    writeFileSync(file, "{}");
+    const lock = lockDirectory(file + ".lock");
+    const child = runUpgradeChild(
+      dir,
+      id,
+      ready,
+      `try { u.seal(true, { "note/000000001": ${JSON.stringify(kept)} }, () => { throw new Error("Rules changed"); }); } catch (e) { console.error(e.message); process.exit(42); }`,
+    );
+    await waitForFile(ready);
+    await Bun.sleep(100);
+    lock.release();
+    expect(await child.exited).toBe(42);
+    expect(existsSync(file + ".strict")).toBe(false);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+    const ok = openUpgrade(dir, id);
+    ok.seal(true, { "note/000000001": kept }, () => {});
+    ok.remember("note/000000001", after);
+    expect(ok.legacy(true, "note/000000001", after)).toBe(true);
+    expect(ok.legacy(true, "note/000000001", kept)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);

@@ -374,3 +374,43 @@ test("a rule confirmed or changed during the convert question refuses without se
   expect(rules.text.text).toContain("confirmed-edited");
   expect(rules.text.text).toContain("confirmed-new");
 }, 5000);
+
+test("convert re-checks live rule revisions inside seal before sealing", async () => {
+  const state = memoryState();
+  const id = "0123456789abcdef";
+  const project = { identity: { id, name: "p" }, projectId: id, state };
+  state.put(
+    key(1),
+    { ...base, text: "rule-one", tags: ["rule"] },
+    { expectRevision: 0 },
+  );
+  const events: string[] = [];
+  const levels = {
+    ...state,
+    inProject: true,
+    project: () => Promise.resolve(project),
+    confirmRule: () => Promise.resolve(true),
+    snapshot: () => ({ path: "fixture" }),
+    seal: (
+      _local: boolean,
+      _kept: Record<string, string>,
+      check?: () => void,
+    ) => {
+      events.push("lock");
+      state.put(
+        key(1),
+        { ...base, text: "rule-edited-before-lock", tags: ["rule"] },
+        { expectRevision: 1 },
+      );
+      check?.();
+      events.push("sealed");
+    },
+  };
+  await expect(
+    loadEntry("memory")["memory.convert"]!({
+      input: { level: "project", confirmRules: true },
+      services: { state, levels },
+    }),
+  ).rejects.toThrow("Rules changed");
+  expect(events).toEqual(["lock"]);
+}, 5000);

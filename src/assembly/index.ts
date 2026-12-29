@@ -183,6 +183,7 @@ import {
   canProveAdvisoryGit,
   proveAdvisoryGit,
   hostRuntimeVersions,
+  processStartTime,
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
@@ -403,7 +404,11 @@ export function memoryUpgrade(
     key: string,
     stamp: string,
   ) => boolean | "baseline" | "damaged";
-  seal: (local: boolean, kept: Record<string, string>) => void;
+  seal: (
+    local: boolean,
+    kept: Record<string, string>,
+    check?: () => void,
+  ) => void;
   remember: (key: string, stamp: string) => void;
 } {
   const confirmed = (stamp: string) => digest("owner-confirmed:" + stamp);
@@ -472,12 +477,13 @@ export function memoryUpgrade(
     file: string,
     entries: Record<string, string>,
     held = "",
+    check?: () => void,
   ) {
     const stop = Date.now() + 2000;
     let lock: ReturnType<typeof lockDirectory> | undefined;
     while (!lock)
       try {
-        lock = lockDirectory(file + ".lock");
+        lock = lockDirectory(file + ".lock", processStartTime);
       } catch (e) {
         if (!(e instanceof ForgeFailure) || e.error.code !== "INPUT_CONFLICT")
           throw e;
@@ -488,8 +494,15 @@ export function memoryUpgrade(
         else throw e;
       }
     try {
+      check?.();
       cached.delete(file);
-      const rules = { ...readRules(file), ...entries };
+      const current = existsSync(file) ? readRules(file) : {};
+      if (!current)
+        refuse(
+          "INPUT_INVALID",
+          "The note was saved, but the project rule list is damaged; the rule waits for confirmation.",
+        );
+      const rules = { ...current, ...entries };
       writePrivateTextAtomic(file, JSON.stringify(rules));
       cached.set(file, rules);
     } finally {
@@ -502,7 +515,11 @@ export function memoryUpgrade(
       { [key]: confirmed(stamp) },
       "The note was saved, but the rule list is locked; the rule waits for confirmation. Retry.",
     );
-  function seal(local: boolean, kept: Record<string, string>) {
+  function seal(
+    local: boolean,
+    kept: Record<string, string>,
+    check?: () => void,
+  ) {
     const file = paths[Number(local)]!;
     if (local)
       writeRules(
@@ -510,7 +527,10 @@ export function memoryUpgrade(
         Object.fromEntries(
           Object.entries(kept).map(([k, s]) => [k, confirmed(s)]),
         ),
+        "",
+        check,
       );
+    else check?.();
     if (!existsSync(file + ".strict"))
       writePrivateTextIfAbsent(file + ".strict", "");
   }

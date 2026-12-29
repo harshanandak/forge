@@ -650,7 +650,8 @@ export class LocalState {
       "if(db.prepare('PRAGMA integrity_check').get().integrity_check==='ok')return db;throw Error('SQLite integrity check failed')}",
       "backup(check(process.argv[1]),process.argv[2]).then(()=>{check(process.argv[2]).close();console.log('Restored')})",
     ].join(";");
-    const unsafe = /[$`"%!\r\n]/;
+    const unsafe =
+      process.platform === "win32" ? /[$`"%!\r\n]/ : /[$`"%\\!\r\n]/;
     const restore =
       unsafe.test(path) || unsafe.test(store)
         ? "Stop Forge. Use Node's SQLite backup API to restore snapshot.path to snapshot.store. Check integrity before and after restoring."

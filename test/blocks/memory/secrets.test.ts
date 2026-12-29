@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   memoryProblem,
   checkMemoryInput,
+  checkedRestore,
 } from "../../../src/assembly/memory-secrets.ts";
 import {
   approvalRows,
@@ -592,4 +593,34 @@ test("forgetting a legacy rule holding a secret masks the prompt and still forge
   expect(asks).toHaveLength(1);
   expect(asks[0]).toContain("(possible secret)");
   expect(asks[0]).not.toContain(token);
+}, 5000);
+
+test("refuses non-ISO proposal.at so a secret cannot hide in a timestamp", () => {
+  for (const at of [token, "2026-02-30T00:00:00Z", "not-a-date"]) {
+    const problem = memoryProblem({
+      proposal: { text: "clean", tags: [], links: [], at },
+    });
+    expect(problem).toContain("ISO");
+    expect(problem).not.toContain(token);
+  }
+  expect(
+    memoryProblem({
+      proposal: {
+        text: "clean",
+        tags: [],
+        links: [],
+        at: "2026-10-18T00:00:00.123Z",
+      },
+    }),
+  ).toBeUndefined();
+  expect(() =>
+    checkedRestore({
+      notes: [
+        {
+          id: "device/note-1",
+          proposal: { text: "clean", tags: [], links: [], at: token },
+        },
+      ],
+    }),
+  ).toThrow(/ISO/);
 }, 5000);

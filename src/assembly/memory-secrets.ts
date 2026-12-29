@@ -1,3 +1,4 @@
+import { validUtcIso } from "../blocks/memory/validity.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   classify,
@@ -39,6 +40,11 @@ function strings(value: unknown): string[] {
 
 export function memoryProblem(note: unknown): string | undefined {
   if (!isObject(note)) return;
+  if (
+    note.at !== undefined &&
+    (typeof note.at !== "string" || !validUtcIso(note.at))
+  )
+    return "Memory timestamp must be a valid UTC ISO-8601 timestamp.";
   const parts: string[] = [];
   const names: string[] = [];
   for (const name of fields) {
