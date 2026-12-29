@@ -1,5 +1,8 @@
-import { validateListItemsOutput } from "../generated/validators.ts";
-import type { ListItemsOutput } from "../generated/types.ts";
+import {
+  validateListItemsOutput,
+  validateTrackerItem,
+} from "../generated/validators.ts";
+import type { ListItemsOutput, TrackerItem } from "../generated/types.ts";
 import {
   type PrivateLocation,
   homeOrDeviceRoot,
@@ -685,6 +688,16 @@ export async function selectCloud(
                 },
                 (value) => validateListItemsOutput(value).ok,
               )) as unknown as ListItemsOutput,
+            async (id) =>
+              (await client.command(
+                {
+                  requestId: request.requestId,
+                  op: "issue.show",
+                  input: { id },
+                  context: { ...request.context, device: { id: device } },
+                },
+                (value) => validateTrackerItem(value).ok,
+              )) as unknown as TrackerItem,
           ),
           expired,
         ]);

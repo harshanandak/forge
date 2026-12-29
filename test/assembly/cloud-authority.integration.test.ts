@@ -7834,3 +7834,90 @@ test("lint reports its page limit instead of a clean partial result", () =>
       expect(r.net.calls).toHaveLength(50);
     },
   ));
+
+test("tree resolves a prefix used before the project was renamed", () =>
+  using(
+    {
+      bind: false,
+      creds: false,
+      sentinel: false,
+      config: yaml({ config: { idPrefix: "old" } }),
+    },
+    async (local) => {
+      const invoke = (op: string, input: object, requestId: string) =>
+        local.assembly.catalog.invoke(local.request(op, input, { requestId }));
+      expect(
+        await invoke("issue.create", { title: "Root", kind: "epic" }, "create"),
+      ).toMatchObject({ ok: true, result: { id: "old-1" } });
+      writeFileSync(
+        join(local.s.root, ".forge", "config.yaml"),
+        yaml({ config: { idPrefix: "forge" } }),
+      );
+      const shown = await invoke("issue.show", { id: "old-1" }, "show");
+      expect(shown).toMatchObject({ ok: true, result: { id: "forge-1" } });
+      const item = (shown as { result: object }).result;
+      const tree = await invoke("issue.tree", { id: "old-1" }, "tree");
+      expect(tree.ok).toBe(true);
+      for (const id of ["old-1", "forge-1"]) {
+        await using(
+          {
+            steps: [
+              () => answer({ items: [item], truncated: false }, "issue.list"),
+              () => answer(item),
+            ],
+          },
+          async (home) => {
+            expect(
+              await home.assembly.catalog.invoke(
+                home.request("issue.tree", { id }),
+              ),
+            ).toMatchObject({
+              ok: true,
+              result: (tree as { result: object }).result,
+            });
+            expect(home.net.calls).toHaveLength(id === "old-1" ? 2 : 1);
+            if (id === "old-1")
+              expect(home.net.calls[1]?.body).toMatchObject({
+                op: "issue.show",
+                input: { id },
+              });
+          },
+        );
+      }
+    },
+  ));
+
+for (const [id, empty, code] of [
+  ["unknown-1", false, "INPUT_INVALID"],
+  ["old-99", false, "NOT_FOUND"],
+  ["unknown-1", true, "INPUT_INVALID"],
+  ["forge-1", true, "NOT_FOUND"],
+  ["old-1", false, "UNAVAILABLE"],
+] as const) {
+  test(`tree forwards ${code} resolving ${id} on a ${empty ? "empty" : "populated"} home`, () =>
+    using(
+      {
+        steps: [
+          () =>
+            answer(
+              empty ? { items: [], truncated: false } : PAGE,
+              "issue.list",
+            ),
+          () => {
+            if (code === "UNAVAILABLE") throw new Error("offline");
+            return refusing(code);
+          },
+        ],
+      },
+      async (home) => {
+        const reply = await home.assembly.catalog.invoke(
+          home.request("issue.tree", { id }),
+        );
+        expect(reply).toMatchObject({ ok: false, error: { code } });
+        expect(home.net.calls[1]?.body).toMatchObject({
+          op: "issue.show",
+          input: { id },
+        });
+      },
+    ));
+}

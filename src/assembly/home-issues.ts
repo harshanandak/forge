@@ -14,6 +14,7 @@ export async function homeIssues(
   input: unknown,
   config: unknown,
   read: (input: Record<string, unknown>) => Promise<ListItemsOutput>,
+  show: (id: string) => Promise<TrackerItem>,
 ): Promise<Record<string, unknown>> {
   const rows: TrackerItem[] = [];
   let after: string | undefined;
@@ -37,7 +38,19 @@ export async function homeIssues(
       previous = number;
       rows.push(row);
     }
-    if (!result.truncated) return analyze(op, input, config, rows);
+    if (!result.truncated) {
+      const prefix = rows[0]?.id.replace(/-\d+$/, "");
+      const root = (input as { id?: string }).id;
+      if (
+        op === "issue.tree" &&
+        root !== undefined &&
+        root.toLowerCase().replace(/-\d+$/, "") !== prefix
+      ) {
+        const { id } = await show(root);
+        input = { ...(input as object), id };
+      }
+      return analyze(op, input, config, rows, prefix);
+    }
     if (!result.next || result.next === after || !result.items.length)
       refuse("The home truncated the issue scan without a usable cursor.");
     after = result.next;
@@ -52,8 +65,8 @@ function analyze(
   input: unknown,
   config: unknown,
   rows: TrackerItem[],
+  prefix: string | undefined,
 ) {
-  const prefix = rows[0]?.id.replace(/-\d+$/, "");
   const stored = (id: string) => id.replace(/^.*-/, "work-");
   const records = rows.map((row) => ({
     key: "issue:" + stored(row.id),
@@ -71,8 +84,6 @@ function analyze(
   if (root !== undefined) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*-\d+$/i.test(root))
       refuse("Invalid issue id.", "INPUT_INVALID");
-    if (prefix && root.toLowerCase().replace(/-\d+$/, "") !== prefix)
-      refuse("Unknown issue prefix.", "INPUT_INVALID");
     if (!byKey.has("issue:" + stored(root)))
       refuse(`Issue ${root} was not found`, "NOT_FOUND");
   }
