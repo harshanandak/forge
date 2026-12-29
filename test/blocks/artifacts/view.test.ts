@@ -4,7 +4,6 @@ import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
 import type { SchemaObject } from "../../../src/contract/schema.ts";
 import { expect, spyOn, test, setDefaultTimeout } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { htmlText } from "../../../src/adapters/html-text/index.ts";
 import * as folder from "../../../src/assembly/artifact-folder.ts";
@@ -23,11 +22,10 @@ import type { HtmlTextPort } from "../../../src/ports/html-text.ts";
 
 setDefaultTimeout(5000);
 const file = (name: string) =>
-  readFileSync(
+  Bun.file(
     new URL("../../../blocks/artifacts/" + name, import.meta.url),
-    "utf8",
-  );
-const manifest = JSON.parse(file("forge.block.json")) as {
+  ).text();
+const manifest = JSON.parse(await file("forge.block.json")) as {
   id: string;
   operations: { "artifact.view": OperationDeclaration };
 };
@@ -35,7 +33,10 @@ const declaration: OperationDeclaration = manifest.operations["artifact.view"];
 const moduleRecord = {
   exports: {} as Record<string, (call: unknown) => Promise<string>>,
 };
-runInNewContext(file("index.cjs"), { module: moduleRecord, fail: refuse });
+runInNewContext(await file("index.cjs"), {
+  module: moduleRecord,
+  fail: refuse,
+});
 const view = moduleRecord.exports["artifact.view"]!;
 const id = "art-0123456789ab";
 const key = "internal";
@@ -115,12 +116,12 @@ test("HTML fragments preserve text around inline elements", () => {
   });
 });
 
-test("the block needs explicit installation and the operation needs a foreground human outside MCP", () => {
+test("the block needs explicit installation and the operation needs a foreground human outside MCP", async () => {
   expect(firstPartyBlocks[manifest.id]).toBeUndefined();
   expect(declaration.callers).toEqual(["human"]);
   expect(declaration.foregroundOnly).toBe(true);
   expect(isAgentCallable(declaration)).toBe(false);
-  const schema = JSON.parse(file(declaration.input)) as {
+  const schema = JSON.parse(await file(declaration.input)) as {
     additionalProperties: boolean;
     properties: { id: { pattern: string } };
   };
@@ -193,8 +194,9 @@ test("only the roots of discarded subtrees count as omitted", () => {
       "<body>Visible<script>x</script><style>x</style><div hidden><div><span>x</span></div></div><table><tr><td>x</td></tr></table></body>",
     ),
   ).toEqual({
-    text: "Visible",
-    omitted: 4,
+    text: "Visible\nx",
+    omitted: 3,
+    stylesIgnored: true,
   });
 });
 
@@ -207,7 +209,7 @@ test("view removes hidden and active content, counts discarded elements, escapes
   );
   try {
     expect(await f.run({ personalData: true })).toBe(
-      "Simplified HTML view\nNotice: this artifact contains personal data.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7",
+      "Simplified HTML view\nNotice: this artifact contains personal data.\nStylesheets are ignored. Hidden text may be shown.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
     );
     expect(f.reads()).toBe(1);
     expect(network).not.toHaveBeenCalled();
@@ -258,8 +260,8 @@ test("CLI prints the complete foreground result while agents and background call
   const op = "artifact.view";
   const entry = {
     ...candidate(op, declaration),
-    inputSchema: JSON.parse(file(declaration.input)) as SchemaObject,
-    outputSchema: JSON.parse(file(declaration.output)) as SchemaObject,
+    inputSchema: JSON.parse(await file(declaration.input)) as SchemaObject,
+    outputSchema: JSON.parse(await file(declaration.output)) as SchemaObject,
   };
   const args = ["artifact", "view", id];
   const human = { caller: "human" } as const;
@@ -285,3 +287,44 @@ test("CLI prints the complete foreground result while agents and background call
   );
   expect(f.reads()).toBe(1);
 });
+
+test("decoded and rejoined secrets refuse the entire report", async () => {
+  for (const middle of ["&#112;", "<span>p</span>", "<!--gap-->p"]) {
+    const source = ["<p>safe</p>gh", middle, "_", "a1B2".repeat(9)].join("");
+    await expect(fixture(source).run()).rejects.toMatchObject({
+      error: { code: "SECRET_FOUND" },
+    });
+  }
+}, 10_000);
+
+test("decoded personal data adds a notice", async () => {
+  expect(await fixture("someone&#64;example.com").run()).toContain(
+    "Notice: this artifact contains personal data.",
+  );
+}, 10_000);
+
+test("styled reports retain readable rows and skip hidden cells", () => {
+  expect(
+    htmlText(
+      '<body style="font-family:sans-serif"><header><h1>Report</h1></header><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>42</td><td style="color:red; visibility: Hidden !important">gone</td><td>43</td></tr></tbody></table><footer><blockquote>End<br>Notes</blockquote></footer></body>',
+    ),
+  ).toEqual({ text: "Report\nA B\n42 43\nEnd\nNotes", omitted: 1 });
+}, 10_000);
+
+test("embedded and linked stylesheets warn once even in the document head", async () => {
+  const link = '<link rel="alternate StyleSheet" href="/ignored">';
+  for (const css of [link, "<style>p{display:none}</style>" + link]) {
+    const result = await fixture(
+      "<head>" + css + "</head><p>visible</p>",
+    ).run();
+    expect(
+      result.split("Stylesheets are ignored. Hidden text may be shown."),
+    ).toHaveLength(2);
+  }
+}, 10_000);
+
+test("attributes exhaust the event budget even on one tag", async () => {
+  await expect(
+    fixture("<p" + " a".repeat(20000) + ">safe</p>").run(),
+  ).rejects.toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
+}, 10_000);

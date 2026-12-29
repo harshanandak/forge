@@ -20,7 +20,7 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Maintenance:** Felix Böhm and contributors maintain the htmlparser2 ecosystem.
 - **Transitive packages:** domelementtype, domhandler, domutils, dom-serializer and entities (4 and 6).
 - **Fit:** JavaScript ESM for Node 24/26 and Bun. Parser callbacks can abort before building a DOM.
-- **Licence:** MIT.
+- **Licence:** htmlparser2 and dom-serializer use MIT. domelementtype, domhandler, domutils and entities use BSD-2-Clause.
 - **Trust:** 10.0.0 pinned with integrity in the lockfile, 488,506 bytes unpacked. No scripts or network access needed for parsing.
 - **Swap proof:** the HTML text contract checks plain text, omissions and bounded parsing independently of parser events.
 - **Adapter:** `src/adapters/html-text/` (`HtmlTextPort`).

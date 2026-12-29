@@ -321,11 +321,22 @@ export function createArtifactStoreService(
       const { htmlText } = await import("../adapters/html-text/index.ts");
       checkActive();
       try {
-        const { text, omitted } = htmlText(html);
+        const { text, omitted, stylesIgnored } = htmlText(html);
+        const shown = await refuseSecrets(
+          new TextEncoder().encode(text),
+          checkActive,
+          "shown",
+        );
         const lines = ["Simplified HTML view"];
-        if (personalData || checked.personalData)
+        if (personalData || checked.personalData || shown.personalData)
           lines.push("Notice: this artifact contains personal data.");
+        if (stylesIgnored)
+          lines.push("Stylesheets are ignored. Hidden text may be shown.");
         lines.push(escapeDisplayText(text), "Elements left out: " + omitted);
+        if (omitted)
+          lines.push(
+            "Hidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
+          );
         checkActive();
         return lines.join("\n");
       } catch (error) {
