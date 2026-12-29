@@ -49,19 +49,27 @@ function decodeRequest(raw: Uint8Array) {
 }
 
 export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
-  let cached: {
+  type Entry = {
     dir: string;
-    have?: string;
     commit: string;
     branch: string;
     digest: string;
     body: Buffer;
     at: number;
+    readers: number;
+  };
+  const cached = new Map<string, Entry>();
+  const keyOf = (d: string, h = "", c = "", s = "") => [d, h, c, s].join("\0");
+  const sweep = (dir: string) => {
+    for (const [k, v] of cached)
+      if (v.dir !== dir || (Date.now() - v.at > 60_000 && !v.readers))
+        cached.delete(k);
   };
   return async (request, _peer, signal) => {
     const live = () => readLiveMeshNodeConfig(deviceRoot).settings;
     const dir = live();
-    if (!dir) return err("off");
+    if (!dir) return (cached.clear(), err("off"));
+    sweep(dir);
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const base = gitRunner(dir, 30_000, signal, true);
@@ -114,32 +122,28 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         .catch(() => ({ exitCode: null }));
       return { body: Buffer.concat(chunks), over, exitCode: r.exitCode };
     };
-    const piece = (off: number) =>
+    const piece = (c: Entry, off: number) =>
       frame(
         {
-          commit: cached.commit,
-          branch: cached.branch,
-          digest: cached.digest,
-          size: cached.body.length,
+          commit: c.commit,
+          branch: c.branch,
+          digest: c.digest,
+          size: c.body.length,
         },
-        cached.body.subarray(off, off + MESSAGE_BYTES - 1024),
+        c.body.subarray(off, off + MESSAGE_BYTES - 1024),
       );
     if (req.off > 0) {
-      const c = cached;
-      const stale =
-        !c ||
-        Date.now() - c.at > 60_000 ||
-        c.dir !== dir ||
-        c.have !== req.have ||
-        c.commit !== req.commit ||
-        c.digest !== req.sum ||
-        req.off >= c.body.length;
-      const now = stale ? undefined : await headOf();
+      const c = cached.get(keyOf(dir, req.have, req.commit, req.sum));
+      if (!c || Date.now() - c.at > 60_000 || req.off >= c.body.length)
+        return err("changed");
+      c.readers++;
+      const now = await headOf().finally(() => c.readers--);
+      if (live() !== dir) return (cached.clear(), err("changed"));
       return now &&
-        live() === dir &&
         now.branch === c.branch &&
-        now.commit === c.commit
-        ? piece(req.off)
+        now.commit === c.commit &&
+        Date.now() - c.at <= 60_000
+        ? piece(c, req.off)
         : err("changed");
     }
     const pRe =
@@ -154,6 +158,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     if (!full) return err("not-full");
     const head = await headOf();
     if (!head) return err("detached");
+    if (sec.secretShape(head.branch))
+      return err("secret", [head.commit.slice(0, 7)]);
     if (req.have === head.commit) return frame({ ...head, same: true });
     const known =
       req.have &&
@@ -169,8 +175,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const seen = new Map<string, string>();
     for (const l of list.body.toString("utf8").split("\n")) {
       const sp = l.indexOf(" ");
-      if (sp > 0 && COMMIT_SHA.test(l.slice(0, sp)))
-        seen.set(l.slice(0, sp), l.slice(sp + 1));
+      const oid = sp > 0 ? l.slice(0, sp) : l;
+      if (COMMIT_SHA.test(oid)) seen.set(oid, sp > 0 ? l.slice(sp + 1) : "");
     }
     if (seen.size) {
       const chk = await bytes(
@@ -182,26 +188,36 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       const hits = new Set<string>();
       for (const l of chk.body.toString("utf8").split("\n")) {
         const [oid, type, sz] = l.split(" ");
-        if (type !== "blob" || !oid) continue;
+        if (!oid) continue;
+        if (type !== "blob" && type !== "commit" && type !== "tree")
+          return err("failed");
         const p = seen.get(oid) ?? "";
+        const tree = type === "tree";
         const b = sec.secretShape(p)
           ? undefined
           : Number(sz) > SETTINGS_BUNDLE_BYTES
             ? "too-large"
-            : await bytes(["cat-file", "blob", oid], SETTINGS_BUNDLE_BYTES);
+            : await bytes(
+                tree
+                  ? ["ls-tree", "-z", "--name-only", oid]
+                  : ["cat-file", type, oid],
+                SETTINGS_BUNDLE_BYTES,
+              );
         if (b === "too-large" || (b && b.over)) return err("too-large");
         if (b && b.exitCode !== 0) return err("failed");
-        const rand = b && !p.endsWith("bundle.pin.json") && !b.body.includes(0);
+        const rand =
+          tree || (b && !p.endsWith("bundle.pin.json") && !b.body.includes(0));
         const bad =
           !b ||
           b.body
             .toString("latin1")
-            .split("\n")
+            .split(tree ? "\0" : "\n")
             .some((t) => sec.secretShape(t, !!rand));
-        if (bad && hits.size < 10)
-          hits.add(
-            sec.secretShape(p) ? "[redacted]" : sec.redactPathSecrets(p),
-          );
+        const id = oid.slice(0, 7);
+        const name = sec.secretShape(p)
+          ? "[redacted]"
+          : sec.redactPathSecrets(p) || id;
+        if (bad && hits.size < 10) hits.add(type === "commit" ? id : name);
       }
       if (hits.size) return err("secret", [...hits]);
     }
@@ -229,15 +245,23 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     } finally {
       io.removePrivateTreeNow(files);
     }
-    if (live() !== dir) return err("off");
-    cached = {
+    if (live() !== dir) return (cached.clear(), err("off"));
+    sweep(dir);
+    const entry: Entry = {
       dir,
       ...head,
-      ...(req.have ? { have: req.have } : {}),
       digest: digest(bundle.body),
       body: bundle.body,
       at: Date.now(),
+      readers: 0,
     };
-    return piece(0);
+    const k = keyOf(dir, req.have, entry.commit, entry.digest);
+    if (!cached.has(k) && cached.size >= 4) {
+      const old = [...cached].find(([, v]) => !v.readers)?.[0];
+      if (!old) return piece(entry, 0);
+      cached.delete(old);
+    }
+    cached.set(k, entry);
+    return piece(entry, 0);
   };
 }

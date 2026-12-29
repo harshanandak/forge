@@ -142,8 +142,18 @@ profile:
 
 const FAKE_TOKEN = ["ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"].join("");
 
-function git(cwd: string, home: string, args: readonly string[]): string {
-  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+function git(
+  cwd: string,
+  home: string,
+  args: readonly string[],
+  extraEnv?: Record<string, string>,
+): string {
+  const env = {
+    ...process.env,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: "1",
+    ...extraEnv,
+  };
   for (const key of Object.keys(env))
     if (GIT_LOCATION_VARIABLES.has(key.toUpperCase()))
       Reflect.deleteProperty(env, key);
@@ -575,6 +585,220 @@ test("sender refuses invalid request, detached HEAD, partial clone, and mid-tran
     await expect(
       w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, undefined, sig)),
     ).rejects.toThrow(/full Git clone/i);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses secrets in commit messages, author, committer, and branch names", async () => {
+  const w = makeWorld();
+  const refusalFor = async (have: string | undefined) => {
+    try {
+      await w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, have, sig));
+      return "";
+    } catch (error) {
+      return String(error);
+    }
+  };
+  try {
+    w.enableSettings();
+    git(w.deskRepo, w.gitHome, ["commit", "--allow-empty", "-m", FAKE_TOKEN]);
+    const leakedSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    const newestMsg = await refusalFor(w.seedSha);
+    expect(newestMsg).toContain(leakedSha.slice(0, 7));
+    expect(newestMsg).not.toContain(FAKE_TOKEN);
+
+    git(w.deskRepo, w.gitHome, ["commit", "--allow-empty", "-m", "clean"]);
+    const olderMsg = await refusalFor(w.seedSha);
+    expect(olderMsg).toContain(leakedSha.slice(0, 7));
+    expect(olderMsg).not.toContain(FAKE_TOKEN);
+
+    git(w.deskRepo, w.gitHome, ["checkout", "-B", "author-leak", w.seedSha]);
+    git(w.deskRepo, w.gitHome, ["commit", "--allow-empty", "-m", "clean"], {
+      GIT_AUTHOR_NAME: FAKE_TOKEN,
+    });
+    const authorSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const authorMsg = await refusalFor(w.seedSha);
+    expect(authorMsg).toContain(authorSha.slice(0, 7));
+    expect(authorMsg).not.toContain(FAKE_TOKEN);
+
+    git(w.deskRepo, w.gitHome, ["checkout", "-B", "committer-leak", w.seedSha]);
+    git(w.deskRepo, w.gitHome, ["commit", "--allow-empty", "-m", "clean"], {
+      GIT_COMMITTER_NAME: FAKE_TOKEN,
+    });
+    const committerSha = git(w.deskRepo, w.gitHome, [
+      "rev-parse",
+      "HEAD",
+    ]).trim();
+    const committerMsg = await refusalFor(w.seedSha);
+    expect(committerMsg).toContain(committerSha.slice(0, 7));
+    expect(committerMsg).not.toContain(FAKE_TOKEN);
+
+    git(w.deskRepo, w.gitHome, ["checkout", "-B", FAKE_TOKEN, w.seedSha]);
+    const branchMsg = await refusalFor(w.seedSha);
+    expect(branchMsg).toMatch(/Secret found/i);
+    expect(branchMsg).not.toContain(FAKE_TOKEN);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender keeps concurrent transfers apart, drops oldest on fifth, and clears all when off or expired", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const sig = new AbortController().signal;
+  const ask = async (
+    have: string | undefined,
+    off = 0,
+    commit?: string,
+    sum?: string,
+  ) =>
+    decodeSettingsReply(
+      await handle(encodeSettingsRequest(have, off, commit, sum), peer, sig),
+    );
+  const start = async (have: string) => {
+    const first = await ask(have, 0);
+    if (!first || !("piece" in first))
+      throw new Error(`expected piece, got ${JSON.stringify(first)}`);
+    expect(first.piece.length).toBeLessThan(first.size);
+    return first;
+  };
+  const finish = async (
+    have: string,
+    first: {
+      commit: string;
+      branch: string;
+      digest: string;
+      size: number;
+      piece: Uint8Array;
+    },
+  ) => {
+    const parts = [first.piece];
+    let offset = first.piece.length;
+    while (offset < first.size) {
+      const next = await ask(have, offset, first.commit, first.digest);
+      if (!next || !("piece" in next)) return next;
+      expect(next.commit).toBe(first.commit);
+      expect(next.branch).toBe(first.branch);
+      expect(next.digest).toBe(first.digest);
+      expect(next.size).toBe(first.size);
+      parts.push(next.piece);
+      offset += next.piece.length;
+    }
+    const body = Buffer.concat(parts);
+    expect(body.length).toBe(first.size);
+    expect(digest(body)).toBe(first.digest);
+    return { kind: "done" as const };
+  };
+  try {
+    w.enableSettings();
+    const bases = [w.seedSha];
+    for (let i = 1; i <= 4; i++) {
+      writeText(join(w.deskRepo, `step-${i}.md`), `step ${i}\n`);
+      git(w.deskRepo, w.gitHome, ["add", "."]);
+      git(w.deskRepo, w.gitHome, ["commit", "-m", `step-${i}`]);
+      bases.push(git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim());
+    }
+    const blob = randomBytes(1_500_000);
+    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    writeFileSync(join(w.deskRepo, "data.bin"), blob);
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+
+    const t0 = await start(bases[0]!);
+    const t1 = await start(bases[1]!);
+    expect(t0.digest).not.toBe(t1.digest);
+    const t2 = await start(bases[2]!);
+    const t3 = await start(bases[3]!);
+    const t4 = await start(bases[4]!);
+    expect(await ask(bases[0], t0.piece.length, t0.commit, t0.digest)).toEqual({
+      error: "changed",
+    });
+    for (const [base, first] of [
+      [bases[1]!, t1],
+      [bases[2]!, t2],
+      [bases[3]!, t3],
+      [bases[4]!, t4],
+    ] as const) {
+      expect(await finish(base, first)).toEqual({ kind: "done" });
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender clears all prepared bundles when sharing turns off or expires", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const sig = new AbortController().signal;
+  const ask = async (
+    have: string | undefined,
+    off = 0,
+    commit?: string,
+    sum?: string,
+  ) =>
+    decodeSettingsReply(
+      await handle(encodeSettingsRequest(have, off, commit, sum), peer, sig),
+    );
+  const start = async (have: string) => {
+    const first = await ask(have, 0);
+    if (!first || !("piece" in first))
+      throw new Error(`expected piece, got ${JSON.stringify(first)}`);
+    expect(first.piece.length).toBeLessThan(first.size);
+    return first;
+  };
+  try {
+    w.enableSettings();
+    const base0 = w.seedSha;
+    writeText(join(w.deskRepo, "step-1.md"), "step 1\n");
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "step-1"]);
+    const base1 = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const blob = randomBytes(1_500_000);
+    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    writeFileSync(join(w.deskRepo, "data.bin"), blob);
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+
+    const u0 = await start(base0);
+    const u1 = await start(base1);
+    w.enableSettings(null);
+    expect(await ask(base0, u0.piece.length, u0.commit, u0.digest)).toEqual({
+      error: "off",
+    });
+    w.enableSettings(w.deskRepo);
+    expect(await ask(base0, u0.piece.length, u0.commit, u0.digest)).toEqual({
+      error: "changed",
+    });
+    expect(await ask(base1, u1.piece.length, u1.commit, u1.digest)).toEqual({
+      error: "changed",
+    });
+
+    const v0 = await start(base0);
+    const v1 = await start(base1);
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 61_000;
+      expect(await ask(base0, v0.piece.length, v0.commit, v0.digest)).toEqual({
+        error: "changed",
+      });
+    } finally {
+      Date.now = realNow;
+    }
+    expect(await ask(base1, v1.piece.length, v1.commit, v1.digest)).toEqual({
+      error: "changed",
+    });
   } finally {
     w.cleanup();
   }
