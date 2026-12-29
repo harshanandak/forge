@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { mkdirSync, readdirSync } from "node:fs";
 import { test, expect } from "bun:test";
 import {
@@ -17,7 +18,7 @@ import {
 import manifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
 import { guardFixture } from "../cloud/v3-project.fixture.ts";
 
-test("remote admin keeps both credentials out of success, refusal and recovery output", async () => {
+async function remoteAdminJourney(journey: "restore" | "dump" | "device") {
   const cwd = mkdtempSync(join(tmpdir(), "forge-admin-"));
   const guard =
     process.platform === "win32"
@@ -76,7 +77,7 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       calls.push(path);
       if (req.headers.get("authorization") !== "Bearer " + admin)
         return new Response(null, { status: 401 });
-      if (fault === "deadline") return new Promise<Response>(() => {});
+      if (fault === "deadline") return Response.json({});
       if (path === "/p/a/dump") {
         const cursor = new URL(req.url).searchParams.get("cursor");
         if (
@@ -181,6 +182,14 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     const child = Bun.spawn(
       [
         "node",
+        ...(fault === "deadline"
+          ? [
+              "--import",
+              pathToFileURL(
+                resolve(import.meta.dirname, "remote-deadline.fixture.mjs"),
+              ).href,
+            ]
+          : []),
         resolve(import.meta.dirname, "../../dist/bin/forge.js"),
         "remote",
         command,
@@ -240,6 +249,8 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
       expect(calls).toEqual([]);
       return;
     }
+    if (journey === "device") return await devices();
+    if (journey === "dump") return await dumpRefusals();
     const folder = join(cwd, "backup");
     expect((await dump("backup")).result).toEqual({ pages: 3, path: folder });
     guard?.directory(folder);
@@ -309,13 +320,13 @@ test("remote admin keeps both credentials out of success, refusal and recovery o
     mkdirSync(config, { recursive: true });
     const cutOffAfterAsking = async (
       path: string,
-      start: (deadlineMs: number) => ReturnType<typeof run>,
+      start: () => ReturnType<typeof run>,
     ) => {
-      for (let deadlineMs = 300; ; deadlineMs *= 2) {
-        const asked = calls.length;
-        writeFileSync(
-          join(config, "config.yaml"),
-          `schemaVersion: forge.config/1
+      const deadlineMs = 300;
+      const asked = calls.length;
+      writeFileSync(
+        join(config, "config.yaml"),
+        `schemaVersion: forge.config/1
 blocks:
   cloud:
     source: { builtin: forge/cloud }
@@ -324,17 +335,15 @@ blocks:
       cloud.remote-dump: ${deadlineMs}
       cloud.remote-restore: ${deadlineMs}
 `,
-        );
-        const result = await start(deadlineMs);
-        expect(result.code).not.toBe(0);
-        if (calls.length === asked) continue;
-        expect(calls.slice(asked)).toEqual([path]);
-        return result;
-      }
+      );
+      const result = await start();
+      expect(result.code).not.toBe(0);
+      expect(calls.slice(asked)).toEqual([path]);
+      return result;
     };
-    let partial = "";
-    const interrupted = await cutOffAfterAsking("/p/a/dump", (deadlineMs) =>
-      dump((partial = `partial-${deadlineMs}`)),
+    const partial = "partial";
+    const interrupted = await cutOffAfterAsking("/p/a/dump", () =>
+      dump(partial),
     );
     expect(readdirSync(join(cwd, partial))).toContain(".incomplete");
     expect(interrupted.error.message).toContain("new folder");
@@ -346,162 +355,183 @@ blocks:
     );
     expect(stopped.error.message).toContain("Local pages are unchanged");
     rmSync(join(config, "config.yaml"));
-    restoring = false;
-    for (fault of [
-      "DUMP_CHANGED",
-      "OTHER",
-      "INPUT_CONFLICT",
-      "number",
-      "format",
-      "large",
-      "echo",
-      "credential",
-      "cursor",
-      "device-cursor",
-    ]) {
-      const before = calls.length;
-      const result = await dump(fault);
-      expect(result.code).not.toBe(0);
-      if (fault === "INPUT_CONFLICT" || fault === "DUMP_CHANGED")
-        expect(result.error).toMatchObject({ code: fault });
-      if (fault === "INPUT_CONFLICT")
-        expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
-      if (fault.endsWith("cursor")) expect(calls.length).toBe(before + 1);
-      if (
-        [
-          "number",
-          "format",
-          "large",
-          "echo",
-          "credential",
-          "cursor",
-          "device-cursor",
-        ].includes(fault)
-      )
-        expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
-      if (fault === "OTHER")
-        expect(result.error.message).toContain(
-          "only read. Discard the folder marked .incomplete",
-        );
-      if (fault === "OTHER" || fault === "DUMP_CHANGED")
-        expect(readdirSync(join(cwd, fault)).sort()).toEqual([
-          ".incomplete",
-          "000000.json",
-        ]);
-    }
-    fault = "";
-    secrets.pop();
-    const provision = (out: string, ttl = "60000") =>
-      run(
-        "provision",
-        "--device",
-        "laptop",
-        "--session",
-        "session1",
-        "--agent",
-        "agent1",
-        "--harness",
-        "cli",
-        "--ttl-ms",
-        ttl,
-        "--out",
-        out,
-      );
 
-    calls.length = 0;
-    expect(
-      (
-        await run(
+    async function dumpRefusals() {
+      for (fault of [
+        "DUMP_CHANGED",
+        "OTHER",
+        "INPUT_CONFLICT",
+        "number",
+        "format",
+        "large",
+        "echo",
+        "credential",
+        "cursor",
+        "device-cursor",
+      ]) {
+        const before = calls.length;
+        const result = await dump(fault);
+        expect(result.code).not.toBe(0);
+        if (fault === "INPUT_CONFLICT" || fault === "DUMP_CHANGED")
+          expect(result.error).toMatchObject({ code: fault });
+        if (fault === "INPUT_CONFLICT")
+          expect(JSON.stringify(result.error)).toContain("v3-backup.mjs");
+        if (fault.endsWith("cursor")) expect(calls.length).toBe(before + 1);
+        if (
+          [
+            "number",
+            "format",
+            "large",
+            "echo",
+            "credential",
+            "cursor",
+            "device-cursor",
+          ].includes(fault)
+        )
+          expect(readdirSync(join(cwd, fault))).toEqual([".incomplete"]);
+        if (fault === "OTHER")
+          expect(result.error.message).toContain(
+            "only read. Discard the folder marked .incomplete",
+          );
+        if (fault === "OTHER" || fault === "DUMP_CHANGED")
+          expect(readdirSync(join(cwd, fault)).sort()).toEqual([
+            ".incomplete",
+            "000000.json",
+          ]);
+      }
+    }
+    async function devices() {
+      secrets.pop();
+      const provision = (out: string, ttl = "60000") =>
+        run(
           "provision",
           "--device",
           "laptop",
+          "--session",
+          "session1",
+          "--agent",
+          "agent1",
+          "--harness",
+          "cli",
           "--ttl-ms",
-          "60000",
+          ttl,
           "--out",
-          "missing-session",
-        )
-      ).code,
-    ).not.toBe(0);
-    expect((await provision("over-a-week", "604800001")).code).not.toBe(0);
-    expect(calls).toEqual([]);
-    linkSync(join(cwd, "admin"), join(cwd, "alias"));
-    expect((await provision("linked")).code).not.toBe(0);
-    expect(calls).toEqual([]);
-    rmSync(join(cwd, "alias"));
-    expect(await run("status")).toMatchObject({
-      code: 0,
-      result: { initialized: false, dump: { bytes: 0 } },
-    });
-    fault = "future";
-    expect((await run("status")).result).toEqual({
-      initialized: true,
-      selected: true,
-      v3: { coveredHead: 3, activated: false },
-    });
-    fault = "invalid";
-    expect((await run("status")).code).not.toBe(0);
-    deny = true;
-    expect((await run("status")).code).not.toBe(0);
-    deny = false;
-    calls.length = 0;
-    fault = "";
-    const issued = await provision("device");
-    expect(issued).toMatchObject({ code: 0, ok: true });
-    const { id, path } = issued.result as { id: string; path: string };
-    expect(Object.keys(issued.result as object).sort()).toEqual([
-      "expiresAt",
-      "id",
-      "path",
-    ]);
-    expect(privateEntry(path, false)).toBe(true);
-    guard?.file(path);
-    expect(readFileSync(path, "utf8").trim() === secrets[1]).toBe(true);
-    expect((await provision("device")).code).not.toBe(0);
-    expect(calls).toEqual(["/p/a/devices"]);
-    expect(await run("revoke", "--id", id)).toMatchObject({
-      code: 0,
-      result: { released: [] },
-    });
-    deny = true;
-    const refused = await provision("denied-device");
-    expect(refused.error.message).not.toContain("may have been created");
-    for (const result of [refused, await run("revoke", "--id", id)])
-      expect(result.code).not.toBe(0);
-    expect(calls.slice(2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
-    deny = false;
-    redirect = true;
-    expect((await run("revoke", "--id", id)).code).not.toBe(0);
-    expect(calls.at(-1)).toBe("/p/a/revoke");
-    redirect = false;
-    race = true;
-    const failed = await provision("race");
-    expect(failed.error.message).toContain(secrets[2]!.slice(4, 20));
-    expect(calls.slice(-2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
-    expect(readFileSync(join(cwd, "race"), "utf8") === "untouched").toBe(true);
-    expect(failed.error.message).toContain("It was revoked.");
-    expect((await run("revoke", "--id", id)).code).toBe(0);
-    fault = "lost";
-    const lost = await provision(fault);
-    for (fault of ["missing-envelope", "missing-id"])
-      expect((await provision(fault)).error.message).toBe(lost.error.message);
-    fault = "empty";
-    const direct = await run("revoke", "--id", id);
-    const empty = await provision(fault);
-    const emptyId = secrets.at(-1)!.slice(4, 20);
-    fault = "stall";
-    const start = Date.now();
-    const stalled = await provision(fault);
-    expect(Date.now() - start).toBeLessThan(8000);
-    expect(stalled.error.message).toContain(secrets.at(-1)!.slice(4, 20));
-    expect(direct.code).not.toBe(0);
-    expect(empty.error.message).toMatch(
-      new RegExp(emptyId + ".*Revoke it by id"),
-    );
-    expect(lost.error.message).toMatch(
-      /may have been created.*device.*remote revoke/,
-    );
+          out,
+        );
+
+      calls.length = 0;
+      expect(
+        (
+          await run(
+            "provision",
+            "--device",
+            "laptop",
+            "--ttl-ms",
+            "60000",
+            "--out",
+            "missing-session",
+          )
+        ).code,
+      ).not.toBe(0);
+      expect((await provision("over-a-week", "604800001")).code).not.toBe(0);
+      expect(calls).toEqual([]);
+      linkSync(join(cwd, "admin"), join(cwd, "alias"));
+      expect((await provision("linked")).code).not.toBe(0);
+      expect(calls).toEqual([]);
+      rmSync(join(cwd, "alias"));
+      expect(await run("status")).toMatchObject({
+        code: 0,
+        result: { initialized: false, dump: { bytes: 0 } },
+      });
+      fault = "future";
+      expect((await run("status")).result).toEqual({
+        initialized: true,
+        selected: true,
+        v3: { coveredHead: 3, activated: false },
+      });
+      fault = "invalid";
+      expect((await run("status")).code).not.toBe(0);
+      deny = true;
+      expect((await run("status")).code).not.toBe(0);
+      deny = false;
+      calls.length = 0;
+      fault = "";
+      const issued = await provision("device");
+      expect(issued).toMatchObject({ code: 0, ok: true });
+      const { id, path } = issued.result as { id: string; path: string };
+      expect(Object.keys(issued.result as object).sort()).toEqual([
+        "expiresAt",
+        "id",
+        "path",
+      ]);
+      expect(privateEntry(path, false)).toBe(true);
+      guard?.file(path);
+      expect(readFileSync(path, "utf8").trim() === secrets[1]).toBe(true);
+      expect((await provision("device")).code).not.toBe(0);
+      expect(calls).toEqual(["/p/a/devices"]);
+      expect(await run("revoke", "--id", id)).toMatchObject({
+        code: 0,
+        result: { released: [] },
+      });
+      deny = true;
+      const refused = await provision("denied-device");
+      expect(refused.error.message).not.toContain("may have been created");
+      for (const result of [refused, await run("revoke", "--id", id)])
+        expect(result.code).not.toBe(0);
+      expect(calls.slice(2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
+      deny = false;
+      redirect = true;
+      expect((await run("revoke", "--id", id)).code).not.toBe(0);
+      expect(calls.at(-1)).toBe("/p/a/revoke");
+      redirect = false;
+      race = true;
+      const failed = await provision("race");
+      expect(failed.error.message).toContain(secrets[2]!.slice(4, 20));
+      expect(calls.slice(-2)).toEqual(["/p/a/devices", "/p/a/revoke"]);
+      expect(readFileSync(join(cwd, "race"), "utf8") === "untouched").toBe(
+        true,
+      );
+      expect(failed.error.message).toContain("It was revoked.");
+      expect((await run("revoke", "--id", id)).code).toBe(0);
+      fault = "lost";
+      const lost = await provision(fault);
+      for (fault of ["missing-envelope", "missing-id"])
+        expect((await provision(fault)).error.message).toBe(lost.error.message);
+      fault = "empty";
+      const direct = await run("revoke", "--id", id);
+      const empty = await provision(fault);
+      const emptyId = secrets.at(-1)!.slice(4, 20);
+      fault = "stall";
+      const start = Date.now();
+      const stalled = await provision(fault);
+      expect(Date.now() - start).toBeLessThan(8000);
+      expect(stalled.error.message).toContain(secrets.at(-1)!.slice(4, 20));
+      expect(direct.code).not.toBe(0);
+      expect(empty.error.message).toMatch(
+        new RegExp(emptyId + ".*Revoke it by id"),
+      );
+      expect(lost.error.message).toMatch(
+        /may have been created.*device.*remote revoke/,
+      );
+    }
   } finally {
     await server.stop(true);
     rmSync(cwd, { recursive: true, force: true });
   }
-}, 60000);
+}
+
+test(
+  "remote admin keeps credentials out of dump and restore recovery output",
+  () => remoteAdminJourney("restore"),
+  60_000,
+);
+test(
+  "remote admin keeps credentials out of dump refusals",
+  () => remoteAdminJourney("dump"),
+  60_000,
+);
+test(
+  "remote admin keeps both credentials out of device success, refusal and recovery output",
+  () => remoteAdminJourney("device"),
+  60_000,
+);
