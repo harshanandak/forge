@@ -176,6 +176,7 @@
     "Note": {
       "type": "object",
       "properties": {
+        "age": { "enum": ["stale", "archived"] },
         "subject": { "$ref": "defs.json#/$defs/FactName" },
         "predicate": { "$ref": "defs.json#/$defs/FactName" },
         "id": {
