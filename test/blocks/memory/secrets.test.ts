@@ -61,7 +61,15 @@ test("all memory operations are accounted for when adding a new writer", () => {
 }, 5000);
 
 test("checks note fields, encoded values, split tokens and the classifier limit", () => {
-  for (const field of ["text", "scope", "tags", "links", "rawTrail"]) {
+  for (const field of [
+    "text",
+    "scope",
+    "subject",
+    "predicate",
+    "tags",
+    "links",
+    "rawTrail",
+  ]) {
     const problem = memoryProblem({ [field]: [token] });
     expect(problem).toContain(field);
     expect(problem).not.toContain(token);

@@ -1402,6 +1402,33 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
         }),
   };
 }
+interface Fact {
+  subject: string;
+  predicate: string;
+  number: number;
+  revision: number;
+}
+
+function factFields(source: Source, record: StateRecord) {
+  const number = numberOf(record);
+  const key = numberKey("fact-index/", number);
+  if (!source.state.count(key)) return;
+  const pointer = source.state.get(key)?.value;
+  if (typeof pointer !== "string" || !pointer.startsWith("fact/")) return;
+  const fact = source.state.get(pointer)?.value as Fact | undefined;
+  if (fact?.number === number && fact.revision === record.revision)
+    return { subject: fact.subject, predicate: fact.predicate };
+}
+
+function factNotice(dropped: boolean) {
+  return dropped
+    ? {
+        notice:
+          "The destination note has no subject or predicate because fact keys stay in their original store.",
+      }
+    : {};
+}
+
 function checkNewNote(
   source: Source,
   value: NoteValue,
@@ -2575,6 +2602,8 @@ module.exports = {
       expectRevision?: number;
       approval?: Approval;
       replaces?: readonly string[];
+      subject?: string;
+      predicate?: string;
       coexistsWith?: readonly string[];
       reason?: string;
     };
@@ -2596,6 +2625,26 @@ module.exports = {
       input.validTo === undefined
     )
       fail("INPUT_INVALID", "text or validTo is required when editing a note");
+    const { subject, predicate } = input;
+    const keyed = subject !== undefined || predicate !== undefined;
+    if (keyed) {
+      if (input.id !== undefined || input.tags?.includes("rule"))
+        fail(
+          "INPUT_INVALID",
+          "Only a new ordinary note can have a subject and predicate.",
+        );
+      for (const name of [subject, predicate])
+        if (
+          typeof name !== "string" ||
+          !name.trim() ||
+          [...name].length > 120 ||
+          /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)
+        )
+          fail(
+            "INPUT_INVALID",
+            "Supply both subject and predicate as single-line names of at most 120 characters without control characters.",
+          );
+    }
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
     if (input.id !== undefined && retrying(services.state).keyed)
@@ -2957,7 +3006,11 @@ module.exports = {
           ? resolvedScope(config, services)
           : undefined,
       );
-      const problem = services.levels.memoryProblem?.(value);
+      const problem = services.levels.memoryProblem?.({
+        ...value,
+        subject,
+        predicate,
+      });
       if (problem) fail("INPUT_INVALID", problem);
       let matches: ReturnType<typeof checkNewNote>;
       try {
@@ -2972,16 +3025,47 @@ module.exports = {
         throw error;
       }
       const { readSet, exact, hints } = matches;
-      if (exact) {
+      const factKey = keyed
+        ? "fact/" +
+          services.crypto.sha256(
+            JSON.stringify([value.scope, subject, predicate]),
+          )
+        : undefined;
+      const row = factKey ? target.state.get(factKey) : undefined;
+      const current = row?.value as Fact | undefined;
+      let previous: string | undefined;
+      if (current) {
+        const record = target.state.get(noteKey(current.number));
+        const old = record?.value as NoteValue | undefined;
+        if (old?.tags?.includes("rule"))
+          fail("INPUT_INVALID", "A fact cannot replace a rule.");
+        if (
+          record &&
+          old &&
+          !old.deleted &&
+          record.revision === current.revision &&
+          old.scope === value.scope
+        ) {
+          previous = idIn(target, current.number);
+          if (old.text === value.text)
+            return { status: "exists" as const, id: previous };
+          if (current.number >= number)
+            fail("REVISION_CONFLICT", "The fact changed during this save.");
+          readSet.push({ key: record.key, expectRevision: current.revision });
+        }
+      }
+      if (exact && !keyed) {
         const replay = retrying(target.state).prior?.(NOTE_PREFIX);
         return replay
           ? { ...addedNote(target, replay, config), ...evidenceNotice }
           : { status: "exists" as const, id: exact };
       }
       const targets = new Map<number, number>();
-      if ((input.replaces?.length ?? 0) > 8)
+      const requested = [...(input.replaces ?? [])];
+      if (previous && !requested.includes(previous)) requested.push(previous);
+      if (requested.length > 8)
         fail("INPUT_INVALID", "A note can replace at most eight notes");
-      for (const id of input.replaces ?? []) {
+      for (const id of requested) {
         const n = noteNumberIn(target, id);
         if (!n || n >= number)
           fail(
@@ -3017,6 +3101,19 @@ module.exports = {
           expectRevision: 0,
         },
       ];
+      if (factKey && subject && predicate)
+        entries.push(
+          {
+            key: factKey,
+            value: { subject, predicate, number, revision: 1 } satisfies Fact,
+            expectRevision: row?.revision ?? 0,
+          },
+          {
+            key: numberKey("fact-index/", number),
+            value: factKey,
+            expectRevision: 0,
+          },
+        );
       for (const [n, expectRevision] of targets) {
         const key = numberKey(numberKey(REPLACED_BY, n) + "/", number);
         entries.push({ key, value: number, expectRevision: 0 });
@@ -3424,6 +3521,7 @@ module.exports = {
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...factFields(source, note.record),
           ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
           trust: served.trust,
@@ -3573,16 +3671,19 @@ module.exports = {
     )
       return {
         status: "found" as const,
-        note: present(
-          source,
-          id,
-          record,
-          value,
-          value.text,
-          shown(source.state, record, value),
-          movedFrom,
-          replacedBy,
-        ),
+        note: {
+          ...present(
+            source,
+            id,
+            record,
+            value,
+            value.text,
+            shown(source.state, record, value),
+            movedFrom,
+            replacedBy,
+          ),
+          ...factFields(source, record),
+        },
       };
     const older = value.previous.find(
       (entry) => entry.revision === input.revision,
@@ -3777,6 +3878,7 @@ module.exports = {
       let after = 0;
       let end = false;
       const moved: { id: string; to: string }[] = [];
+      let droppedFact = false;
       let skipped = 0;
       let stopped: { id: string; code: string } | undefined;
       let slowestMoveMs = 0;
@@ -4026,6 +4128,7 @@ module.exports = {
               stopped ??= { id: note.id, code: "VERIFY_FAILED" };
               break;
             }
+            droppedFact ||= !!factFields(source, note.record);
             moved.push({ id: note.id, to });
             const ref = parseRef(to);
             const destination =
@@ -4076,6 +4179,7 @@ module.exports = {
       return {
         status: "moved" as const,
         moved,
+        ...factNotice(droppedFact),
         complete,
         ...(skipped > 0 ? { skipped } : {}),
         ...(refused.length ? { refused } : {}),
@@ -4115,6 +4219,7 @@ module.exports = {
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
+    const notice = factNotice(!!factFields(source, existing));
     const copy = moveCopy(source, existing, value, input.id);
     const problem = services.levels.memoryProblem?.(copy);
     if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
@@ -4198,6 +4303,7 @@ module.exports = {
     if (input.keep === true)
       return {
         status: "copied" as const,
+        ...notice,
         id: qualified(input.id),
         to,
         transfer: qualified(input.id),
@@ -4211,6 +4317,7 @@ module.exports = {
     await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
+      ...notice,
       id: qualified(input.id),
       to,
       transfer: qualified(input.id),

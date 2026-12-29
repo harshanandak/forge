@@ -8,6 +8,8 @@ import { isObject } from "../core/config/pointer.ts";
 const fields = [
   "text",
   "scope",
+  "subject",
+  "predicate",
   "tags",
   "links",
   "rawTrail",

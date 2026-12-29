@@ -107,6 +107,13 @@ export function memoryRoute(
   if (declared === "memory.search" || declared === "decision.list")
     return level === "project" ? "cloud" : "local";
   if (declared !== "memory.add" || level === "device") return "local";
+  if (
+    isObject(input) &&
+    (input.subject !== undefined || input.predicate !== undefined)
+  )
+    return refused(
+      "This project's home does not support subject and predicate yet.",
+    );
   if (id !== undefined)
     return level === undefined &&
       !(typeof id === "string" && id.startsWith("project/"))
