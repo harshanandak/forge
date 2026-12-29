@@ -1023,14 +1023,14 @@ export function credentialStore(
         if (!e) return;
         const states = renewals(all),
           r = states[name],
-          end = Date.parse(e.expiresAt ?? ""),
           peer = Object.keys(all)
             .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
             .map((k) => states[k])
             .find((s) => s?.pending);
-        if (!e.expiresAt) return peer;
-        if (!r || r.pending) return r ?? peer;
-        if (peer) return { ...peer, since: r.since };
+        if (r?.pending) return r;
+        if (peer) return r ? { ...peer, since: r.since } : peer;
+        if (!e.expiresAt || !r) return;
+        const end = Date.parse(e.expiresAt);
         if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
           return r;
       };
@@ -1138,7 +1138,9 @@ export function credentialStore(
           }
         }
         const old = await resolveStoredCredential(entry, handles);
-        if (now >= Date.parse(entry.expiresAt!)) return;
+        const expiry =
+          entry.expiresAt ?? peers.map((k) => all[k]!.expiresAt).find(Boolean);
+        if (expiry && now >= Date.parse(expiry)) return;
         const newHash = digest(token);
         const { meshIdentity } = await import("./mesh-identity.ts");
         const key = opts.key?.() ?? meshIdentity(opts.root).read()?.privateKey;

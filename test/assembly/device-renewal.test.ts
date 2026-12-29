@@ -1328,3 +1328,33 @@ test("reconnect refuses to overwrite renewals.json when reading it fails", async
     f.close();
   }
 });
+
+for (const mode of ["file", "handles"]) {
+  test(
+    "sibling without expiry stops at the sibling expiry after AUTH_INVALID in " +
+      mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const {
+          expiresAt: _e,
+          renewal: _r,
+          ...noExpiry
+        } = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        await f.store().save(noExpiry);
+        f.state.fault = "busy before";
+        await f.resolve();
+        f.state.fault = "";
+        f.state.requests.length = 0;
+        const expired = start + 4 * DAY;
+        const result = await resolveCredential(f.store(), noExpiry, expired);
+        expect(result.token).toBe(f.initial.token);
+        expect(f.state.requests).toEqual(["probe"]);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
