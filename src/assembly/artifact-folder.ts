@@ -27,5 +27,6 @@ export function privateArtifactStore(folder: string): ArtifactStore {
     folder,
     process.platform,
     process.platform === "win32" ? windowsArtifactGuard() : undefined,
+    "device",
   );
 }

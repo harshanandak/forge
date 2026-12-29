@@ -10,7 +10,7 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/blocks/policy/team-verify.integration.test.ts":
     "Runs the built foreground policy verification commands under Node.",
   "test/assembly/artifact-store/block.integration.test.ts":
-    "Launches selected Node to kill a put before it publishes.",
+    "Launches selected Node for a CLI round trip below a link and to kill a put before it publishes.",
   "test/assembly/artifact-transfer/mesh.integration.test.ts":
     "Moves an artifact between two verified devices in a Node process.",
   "test/assembly/artifact-transfer/share-devices.integration.test.ts":

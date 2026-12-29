@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -349,6 +350,34 @@ test("a cloud-connected project stores bytes on this device and sends nothing", 
   expect(f.stored()).toHaveLength(1);
   expect(f.requests).toEqual([]);
   expect(existsSync(join(f.root, ".forge/state.sqlite"))).toBe(false);
+}, 30_000);
+
+test("the CLI stores and restores bytes below a linked device parent", async () => {
+  await using f = await project();
+  const grant = await f.install("first");
+  expect(await grant()).toMatchObject({ ok: true });
+  const link = resolve(f.deviceRoot, "..", "linked");
+  symlinkSync(resolve(f.deviceRoot, ".."), link, "junction");
+  const cli = resolve(import.meta.dirname, "../../../bin/forge.ts");
+  const child = spawnSync(
+    "node",
+    [cli, "first", "trip", "--input", JSON.stringify(input)],
+    {
+      cwd: f.root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FORGE_DEVICE_ROOT: join(link, "device"),
+        FORGE_DAEMON: "0",
+      },
+    },
+  );
+  expect(child.status, child.stdout + child.stderr).toBe(0);
+  expect(JSON.parse(child.stdout)).toMatchObject({
+    ok: true,
+    result: { put: { digest, created: true }, got: { size: bytes.length } },
+  });
+  expect(readFileSync(join(f.root, input.output))).toEqual(bytes);
 }, 30_000);
 
 test("a put killed before it publishes leaves no artifact", async () => {
