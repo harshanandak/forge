@@ -822,8 +822,12 @@ for (const scenario of [
   "failed open",
   "busy",
   "wrong while busy",
+  "late busy",
+  "late wrong while busy",
+  "format retry",
+  "locked",
 ] as const) {
-  test(`read-only SQLITE_CANTOPEN during project authorization: ${scenario}`, async () => {
+  test(`read-only inspection during project authorization: ${scenario}`, async () => {
     const registryDb = makeDatabase();
     const registry = new Registry(registryDb);
     registry.init();
@@ -844,7 +848,9 @@ for (const scenario of [
     const [id, secret] = second.token.split(".") as [string, string];
     const wrong =
       id + "." + (secret.startsWith("A") ? "B" : "A") + secret.slice(1);
-    const busy = scenario === "busy" || scenario === "wrong while busy";
+    const busy = scenario.endsWith("busy");
+    const late = scenario.startsWith("late") || scenario === "format retry";
+    const lone = scenario === "missing handle" || scenario === "locked";
     const inspecting = deferred();
     const competing = deferred();
     const opening = deferred();
@@ -865,21 +871,26 @@ for (const scenario of [
         if (scenario === "failed open") throw new Error("open failed");
         return db;
       },
-      () => undefined,
+      () => {
+        if (scenario === "format retry" && inspections === 2)
+          throw new Error("inspection close failed");
+      },
       async () => {
         inspections += 1;
+        if (scenario === "locked")
+          throw Object.assign(new Error("database is locked"), {
+            code: "SQLITE_BUSY",
+          });
         if (scenario !== "missing handle") {
           if (inspections === 1) {
             inspecting.resolve();
-            await competing.promise;
+            if (!late) await competing.promise;
             return db;
           }
           competing.resolve();
           await opening.promise;
-          if (busy && inspections > 2) {
-            if (scenario === "busy") release.resolve();
-            return db;
-          }
+          if (scenario === "format retry") return db;
+          if (busy && inspections > 2) return db;
         }
         throw Object.assign(new Error("cannot open"), {
           code: "SQLITE_CANTOPEN",
@@ -891,13 +902,20 @@ for (const scenario of [
     projects.opened = (project) => {
       lookups += 1;
       const pending = opened(project);
-      if (pending !== undefined && !busy) release.resolve();
+      if (pending !== undefined) setImmediate(release.resolve);
       return pending;
     };
     const calls: ServeCall[] = [];
     const server = createServeServer({
       registry,
       projects,
+      tokens: {
+        ...localDeviceTokenIssuer,
+        checkFormat() {
+          if (scenario === "format retry" && inspections === 2)
+            throw new Error("first inspection format fault");
+        },
+      },
       handler: echoHandler(calls),
       closeRegistry: () => registryDb.close(),
     });
@@ -906,11 +924,10 @@ for (const scenario of [
       post("http://127.0.0.1:" + port, "/p/proj/command", { token });
     const log = spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const initial =
-        scenario === "missing handle" ? undefined : command(first.token);
-      if (initial) await inspecting.promise;
+      const initial = lone ? undefined : command(first.token);
+      if (initial) await (late ? opening : inspecting).promise;
       const response = await command(
-        scenario === "wrong while busy" ||
+        scenario.endsWith("wrong while busy") ||
           scenario === "wrong" ||
           scenario === "missing handle"
           ? wrong
@@ -918,8 +935,8 @@ for (const scenario of [
       );
       release.resolve();
       const original = await initial;
-      if (scenario === "busy") {
-        expect(response.status).toBe(503);
+      if (scenario === "busy" || scenario === "late busy") {
+        expect([original?.status, response.status]).toEqual([503, 503]);
         expect(await response.json()).toMatchObject({
           error: {
             code: "UNAVAILABLE",
@@ -928,7 +945,7 @@ for (const scenario of [
           },
         });
         expect(calls).toHaveLength(0);
-      } else if (scenario === "valid") {
+      } else if (scenario === "valid" || scenario === "format retry") {
         expect([original?.status, response.status]).toEqual([200, 200]);
         expect(JSON.stringify(log.mock.calls)).not.toContain(
           "serve.project_storage_failed",
@@ -941,7 +958,7 @@ for (const scenario of [
             code: scenario === "revoked" ? "AUTH_REVOKED" : "AUTH_INVALID",
           },
         });
-        if (scenario === "wrong while busy") {
+        if (scenario.endsWith("wrong while busy")) {
           expect(original?.status).toBe(503);
           expect(calls).toHaveLength(0);
         }
@@ -952,7 +969,9 @@ for (const scenario of [
           ]);
         } else expect(calls).toHaveLength(0);
       }
-      expect(lookups).toBe(scenario === "missing handle" ? 2 : 3);
+      if (scenario === "locked") expect(inspections).toBe(1);
+      if (scenario === "format retry") expect(inspections).toBe(3);
+      expect(lookups).toBe(lone || late ? 2 : 3);
     } finally {
       log.mockRestore();
       release.resolve();

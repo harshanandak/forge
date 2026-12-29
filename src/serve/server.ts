@@ -718,8 +718,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
         let formatFault: Error | undefined;
         const { project } = route;
         let pending = options.projects.opened(project);
-        const inspect = () =>
-          options.projects.inspect(project, async (db, seal) => {
+        const inspect = () => {
+          formatFault = undefined;
+          return options.projects.inspect(project, async (db, seal) => {
             const identity = await checkToken(route, db, seal, presented);
             try {
               tokens.checkFormat?.(db);
@@ -728,6 +729,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
             }
             return identity;
           });
+        };
         const accepted = await hideStorageFault(async () => {
           if (pending && knownHandles.has(project)) return pending;
           const retry = async (error: unknown) => {
@@ -737,13 +739,13 @@ export function createServeServer(options: ServeOptions): ServeServer {
             )
               throw error;
             pending ??= options.projects.opened(project);
+            if (pending === undefined) throw error;
             try {
               return (await inspect()) ?? pending;
             } catch (retryError) {
               if (
-                !pending ||
-                (retryError instanceof ForgeFailure &&
-                  retryError.error.code.startsWith("AUTH_"))
+                retryError instanceof ForgeFailure &&
+                retryError.error.code.startsWith("AUTH_")
               )
                 throw retryError;
               return pending;
