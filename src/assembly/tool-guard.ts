@@ -151,6 +151,15 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     }
   }
   const any = desktop ? commands.concat(files) : commands;
+  const segmented = new Map<string, ReturnType<typeof guard.commandSegments>>();
+  const getSegments = (x: string) => {
+    let segs = segmented.get(x);
+    if (!segs) {
+      segs = guard.commandSegments(x);
+      segmented.set(x, segs);
+    }
+    return segs;
+  };
   let decision: CallDecision = run;
   for (const [i, r] of rules.entries()) {
     if (r.tool && r.tool !== tool) continue;
@@ -158,13 +167,11 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     const inputs = { command: commands, path: files, any }[field];
     const match = words
       ? inputs.some((x) =>
-          guard
-            .commandSegments(x)
-            .some((tokens) =>
-              words.every((word) =>
-                tokens.some((token) => matchesWord(token.text, word)),
-              ),
+          getSegments(x).some((tokens) =>
+            words.every((word) =>
+              tokens.some((token) => matchesWord(token.text, word)),
             ),
+          ),
         )
       : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));
     if (match) {

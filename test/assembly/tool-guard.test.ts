@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import starter from "../../templates/mesh-guard-git.json" with { type: "json" };
 import { powerShellArgs } from "../powershell.ts";
 import { commandRule } from "#guard-rules";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
@@ -287,3 +288,57 @@ for (const [result, commands] of Object.entries({
       ).toMatchObject({ result });
     });
 }
+
+test("deeply nested Windows shells fail closed instead of blowing up", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  for (const prefix of ["pwsh (", "pwsh -c $(", "cmd /c $("]) {
+    const command = prefix.repeat(150) + "x" + ")".repeat(150);
+    expect(checkCall(start(command), rules)).toMatchObject({
+      result: "block",
+      rule: "check-failed",
+    });
+  }
+  expect(checkCall(start("echo ok\n".repeat(20000)), rules).result).toBe("run");
+  expect(checkCall(start('bash -c "git push --force=x"'), rules).result).toBe(
+    "require_approval",
+  );
+});
+
+test("heredoc bodies do not repeat or slice the outer command", () => {
+  const rules = validateRules(starter);
+  const win = (command: string) =>
+    checkCall(
+      { ...start(command), platform: "win32", homeDir: "D:/owner" },
+      rules,
+    );
+  for (const k of [20, 30]) {
+    const command = "cat" + " <<E".repeat(k) + "\n/pwsh";
+    expect(win(command).result).toBe("run");
+  }
+  expect(
+    win('echo "git push --force" && cat <<EOF\n$(pwsh xxxxxxxxxxxxxxxx)\nEOF')
+      .result,
+  ).toBe("run");
+});
+
+test("separate quoted arguments stay quoted for every Windows shell", () => {
+  const rules = validateRules(starter);
+  const win = (command: string) =>
+    checkCall(
+      { ...start(command), platform: "win32", homeDir: "D:/owner" },
+      rules,
+    );
+  for (const command of [
+    'powershell -NoProfile -File "C:\\Program Files\\MyApp\\check.ps1" -Message "do not git push --force"',
+    'pwsh -File "C:\\scripts\\notify.ps1" "avoid git push --force"',
+    'powershell -File "C:\\My Scripts\\log.ps1" "remember: git push --force-with-lease"',
+    'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
+    'cmd /c "" "do not git push --force"',
+  ])
+    expect(win(command).result).toBe("run");
+  for (const command of [
+    'pwsh -c "git push --force=x"',
+    'cmd /c "git push --force=x"',
+  ])
+    expect(win(command).result).toBe("require_approval");
+});
