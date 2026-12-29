@@ -197,6 +197,7 @@ export async function pair(
         refuse("INPUT_CONFLICT", "Trust changed during pairing.");
       if (known) {
         known.lan = lan;
+        cfg.transports.lan.enabled = true;
         return mesh.writeMeshNodeConfig(root, cfg);
       }
       mesh.writeMeshNodeConfig(root, {
