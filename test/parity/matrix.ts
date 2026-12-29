@@ -273,12 +273,6 @@ export const MATRIX: readonly Step[] = [
     expect: { code: "INPUT_INVALID" },
   },
   {
-    name: "propose forgetting a note",
-    op: "memory.propose-forget",
-    input: { id: NOTE },
-    expect: { includes: { id: "note-1", status: "proposed" } },
-  },
-  {
     name: "add a note with an intent_id",
     op: "memory.add",
     input: { text: "kept once", level: "project", intent_id: "note-1" },
@@ -565,12 +559,9 @@ export const ONLY: Readonly<
         "memory_export",
         "memory_forget",
         "memory_move",
-        "memory_proposals",
-        "memory_reject",
         "memory_restore",
         "memory_rules",
         "memory_scope",
-        "memory_withdraw",
       ],
     },
     {

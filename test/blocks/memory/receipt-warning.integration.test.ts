@@ -154,7 +154,10 @@ module.exports["memory.rules"] = (args) => {
     expect(JSON.stringify(result.receipt.warnings)).not.toContain("forged");
     if (large) {
       expect(result.receipt.omittedCount).toBe(0);
-      expect(result.receipt.proposed?.count).toBe(56);
+      expect(result.receipt.proposed?.count).toBe(1);
+      expect(result.text.text).toContain(
+        "1 rule pending. Owner: forge memory accept --input",
+      );
     }
   } finally {
     await assembly.close();
@@ -176,7 +179,7 @@ test(
 );
 
 test(
-  "integration: restored rules stay proposed with the true total through CLI and MCP",
+  "integration: restored evidence does not inflate the pending rule count through CLI and MCP",
   () => memoryTimings(() => warningReceipt(false, true)),
   30_000,
 );

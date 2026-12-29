@@ -6756,9 +6756,12 @@ test.each(acceptance)(
                 "OK",
                 ["records.sqlite"],
               );
-              await check("memory.propose-forget", { id: device.id }, "OK", [
-                "records.sqlite",
-              ]);
+              await check(
+                "memory.add",
+                { id: device.id, verify: true, expectRevision: 1 },
+                "OK",
+                ["records.sqlite"],
+              );
               break;
             case "Explicit custom device state":
               await check("renamed.device", {}, "OK", ["records.sqlite"]);

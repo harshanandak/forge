@@ -1015,12 +1015,6 @@
         },
         {
           "blockId": "forge/memory",
-          "declaredOp": "memory.propose-forget",
-          "cli": "forge memory propose-forget",
-          "mcp": { "exposure": "tool", "name": "memory_propose-forget" }
-        },
-        {
-          "blockId": "forge/memory",
           "declaredOp": "memory.forget",
           "cli": "forge memory forget",
           "mcp": { "exposure": "tool", "name": "memory_forget" }
@@ -1048,24 +1042,6 @@
           "declaredOp": "memory.accept",
           "cli": "forge memory accept",
           "mcp": { "exposure": "tool", "name": "memory_accept" }
-        },
-        {
-          "blockId": "forge/memory",
-          "declaredOp": "memory.reject",
-          "cli": "forge memory reject",
-          "mcp": { "exposure": "tool", "name": "memory_reject" }
-        },
-        {
-          "blockId": "forge/memory",
-          "declaredOp": "memory.withdraw",
-          "cli": "forge memory withdraw",
-          "mcp": { "exposure": "tool", "name": "memory_withdraw" }
-        },
-        {
-          "blockId": "forge/memory",
-          "declaredOp": "memory.proposals",
-          "cli": "forge memory proposals",
-          "mcp": { "exposure": "tool", "name": "memory_proposals" }
         },
         {
           "blockId": "forge/memory",

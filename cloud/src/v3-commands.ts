@@ -80,13 +80,9 @@ import {
 import { invokeV3Block, listV3Blocks, showV3Block } from "./v3-block-reads.ts";
 import {
   decisionEffect,
-  forgetEffect,
-  memorySlotValid,
   noteEffect,
   validateDecisionInput,
-  validateForgetInput,
   validateNoteInput,
-  type NoteValue,
 } from "./v3-memory.ts";
 import {
   checkSharedNote,
@@ -157,7 +153,6 @@ import {
   HEAD_WRITE_INVALID,
   MEMORY_ADD_INVALID,
   MEMORY_DEVICE_LEVEL,
-  MEMORY_FORGET_INVALID,
   LINK_INVALID,
   LINK_URL_INVALID,
   claimDecision,
@@ -375,24 +370,6 @@ const commands: Readonly<Record<string, Command>> = {
         ...fields,
         number: memoryFloor(state, "notes") + 1,
         time: state.now,
-      });
-      return { events: effect.events, result: effect.result };
-    },
-  },
-  "memory.propose-forget": {
-    refusalCodes: MEMORY_REFUSALS,
-    write(state) {
-      store.countWork(state.image, "decisions.typed");
-      const input = validateForgetInput(state.call.input);
-      if (input === undefined)
-        throw store.fail("INPUT_INVALID", MEMORY_FORGET_INVALID);
-      const existing = state.image.load("memory", input.id);
-      if (existing !== undefined && !memorySlotValid(input.id, existing))
-        throw store.unavailable();
-      const effect = forgetEffect({
-        ...input,
-        time: state.now,
-        existing: existing as NoteValue | undefined,
       });
       return { events: effect.events, result: effect.result };
     },

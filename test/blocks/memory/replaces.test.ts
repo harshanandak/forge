@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   accepted,
+  legacyStatus,
   blockSchema,
   decisionItems,
   done,
@@ -77,20 +78,17 @@ test(
 test(
   "an owner-tagged replacer retires an agent note only after acceptance",
   async () => {
-    const { call, add, packet } = fixture();
+    const { call, add, packet, state } = fixture();
     const old = await add("Use the old falcon procedure");
     const tags = ["rule"];
     const rejected = await add("Try the heron procedure", {
       tags,
       replaces: [old.id],
     });
-    expect(await call("memory.proposals", {})).toMatchObject({
-      groups: [{ items: [{ id: rejected.id, replaces: [old.id] }] }],
+    expect(await call("memory.show", { id: rejected.id })).toMatchObject({
+      note: { replaces: [old.id] },
     });
-    await call("memory.reject", {
-      items: await decisionItems(call, [rejected.id]),
-      approval: ownerApproval,
-    });
+    legacyStatus(state, rejected.id, "rejected");
     const proposed = await add("Use the approved owl procedure", {
       tags,
       replaces: [old.id],
@@ -242,7 +240,7 @@ test(
 test(
   "edits preserve a replacement and cannot write a new replacement list",
   async () => {
-    const { state, call, add, search } = fixture();
+    const { state, add, search } = fixture();
     const old = await add("oriole obsolete", { scope: "alpha" });
     const current = await add("oriole current", {
       scope: "alpha",
@@ -262,12 +260,10 @@ test(
     }
     await add("oriole changed", { ...edit, scope: "alpha" });
     expect(await search("oriole")).toEqual([current.id]);
-    await call("memory.propose-forget", { id: current.id });
-    expect(await search("oriole")).toEqual([current.id]);
     await add("oriole moved out of scope", {
       id: current.id,
       scope: "beta",
-      expectRevision: current.note.revision + 2,
+      expectRevision: current.note.revision + 1,
     });
     expect(await search("oriole")).toContain(old.id);
   },

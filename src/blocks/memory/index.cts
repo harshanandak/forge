@@ -281,8 +281,6 @@ const DECISION_ID_PREFIX = "decision-id/";
 const DECISION_COUNTER = "meta/decision-counter";
 const DOC_OBLIGATION_PREFIX = "doc-sync/";
 const DOC_RECEIPT_PREFIX = "doc-receipt/";
-// The longest text that waits for an owner accept. The accept schema caps item text at the same
-// 8000 characters, so a restored proposal can always be accepted unchanged.
 const MAX_TEXT_CHARS = 8000;
 const SEARCH_WINDOW = 1000;
 const EXPORT_READ = 100;
@@ -301,8 +299,6 @@ const RESTORE_RACE =
 const DEFAULT_LIMIT = 10;
 const SNIPPET_LENGTH = 200;
 const SIMILAR_LIMIT = 2;
-const PROPOSALS_DEFAULT = 7;
-const PROPOSALS_MAX = 10;
 // A bare note-N is a note written before notes had levels: every one of those is a device note.
 const NOTE_REF = /^(?:(device|project\/([0-9a-f]{16}))\/)?note-([0-9]{1,9})$/;
 const LEGACY_REF = /^note-[0-9]{1,9}$/;
@@ -459,7 +455,7 @@ function similarity(similar: readonly string[]) {
     : {
         similarTo: [...similar],
         notice:
-          "It is similar to the notes in similarTo; withdraw this one if it says the same thing.",
+          "It is similar to the notes in similarTo; compare them before editing.",
       };
 }
 // Characters the way a JSON schema maxLength counts them: code points, not UTF-16 units.
@@ -1407,7 +1403,7 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
     ...(tag === undefined
       ? {}
       : {
-          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then ${tag === "rule" ? "run forge memory accept --input with those items at a terminal and type the code" : "follow the approval request"}.`,
+          notice: `${id} waits for the owner. Copy id, revision and text from memory.show ${id} into items, run forge memory accept --input at a terminal and type the code.`,
         }),
   };
 }
@@ -1757,12 +1753,11 @@ interface DecideArgs {
 }
 async function decide(
   { input, config = {}, services }: DecideArgs,
-  decision: "accept" | "reject",
   check = false,
 ) {
   const approval = check
     ? undefined
-    : approved(input.approval, `memory.${decision}`, "proposed notes");
+    : approved(input.approval, "memory.accept", "rules");
   const outcome = check
     ? "nothing was written and no owner approval was used"
     : "nothing was written";
@@ -1804,30 +1799,27 @@ async function decide(
       continue;
     }
     if (
-      old.status !== "proposed" &&
-      old.proposal === undefined &&
-      !(
-        decision === "accept" &&
-        old.status === undefined &&
-        old.tags.includes("rule") &&
-        !confirmedRule(old)
-      )
+      (!old.tags.includes("rule") && !old.proposal?.tags.includes("rule")) ||
+      (old.status !== "proposed" &&
+        old.proposal === undefined &&
+        !(
+          old.status === undefined &&
+          old.tags.includes("rule") &&
+          !confirmedRule(old)
+        ))
     ) {
       report(id, "not_proposed");
       continue;
     }
-    if (decision === "accept") {
-      const problem = services.levels.memoryProblem?.(
-        old.proposal ?? { ...old, previous: [], rejectedProposals: [] },
-      );
-      if (problem) fail("INPUT_INVALID", problem);
-    }
+    const problem = services.levels.memoryProblem?.(
+      old.proposal ?? { ...old, previous: [], rejectedProposals: [] },
+    );
+    if (problem) fail("INPUT_INVALID", problem);
     const proposed = old.proposal?.text ?? old.text;
     if (
       existing.revision !== item.revision ||
-      (item.text === undefined
-        ? decision === "accept"
-        : neutralize(item.text) !== neutralize(proposed))
+      item.text === undefined ||
+      neutralize(item.text) !== neutralize(proposed)
     )
       fail(
         "PROPOSAL_CHANGED",
@@ -1839,32 +1831,30 @@ async function decide(
       config,
     );
     if (
-      decision === "accept" &&
       canonical(dropped) !==
-        canonical([...(item.removedOwnerTags ?? [])].sort())
+      canonical([...(item.removedOwnerTags ?? [])].sort())
     )
       fail(
         "PROPOSAL_CHANGED",
         `${id} removes the owner tags [${dropped.join(", ")}]; ${outcome}. Retry with removedOwnerTags set to that list.`,
       );
     const expectedScope =
-      decision === "accept" &&
       old.status === undefined &&
       old.proposal !== undefined &&
       old.proposal.scope !== old.scope
         ? (old.proposal.scope ?? null)
         : undefined;
-    if (decision === "accept" && item.changedScope !== expectedScope)
+    if (item.changedScope !== expectedScope)
       fail(
         "PROPOSAL_CHANGED",
         expectedScope === undefined
           ? `${id} does not change its scope; ${outcome}. Retry without changedScope.`
           : `${id} changes its scope to ${JSON.stringify(expectedScope)}; ${outcome}. Retry with changedScope set to ${JSON.stringify(expectedScope)}.`,
       );
-    if (decision === "accept" && item.changedValidTo !== expiryChange(old))
+    if (item.changedValidTo !== expiryChange(old))
       fail(
         "PROPOSAL_CHANGED",
-        `${id} expiry differs; ${outcome}. Copy changedValidTo from memory.proposals.`,
+        `${id} expiry differs; ${outcome}. Copy the changed expiry from memory.show.`,
       );
     if (written.has(id)) continue;
     written.add(id);
@@ -1873,43 +1863,26 @@ async function decide(
   if (check && results.length > 0)
     fail(
       "PROPOSAL_CHANGED",
-      `${results.map(({ id, status }) => `${id} is ${status.replace("_", " ")}`).join("; ")}; ${outcome}. Only pending proposals can be accepted or rejected. Read these items again, ask the owner about what is pending now, and retry without the others.`,
+      `${results.map(({ id, status }) => `${id} is ${status.replace("_", " ")}`).join("; ")}; ${outcome}. Only pending rules and rule changes can be confirmed.`,
     );
   if (approval === undefined) return { results: [] };
-  if (decision === "accept") {
-    for (const { id, old } of planned) {
-      const next = old.proposal ?? old;
-      if (old.tags.includes("rule") || next.tags.includes("rule"))
-        await confirmRule(
-          services,
-          "Accept " + id + " with text, tags, scope and expiry:",
-          next,
-        );
-    }
+  for (const { id, old } of planned) {
+    const next = old.proposal ?? old;
+    await confirmRule(
+      services,
+      "Accept " + id + " with text, tags, scope and expiry:",
+      next,
+    );
   }
   const at = approval.at;
   for (const { id, source, key, existing, old } of planned) {
-    const { status: _status, proposal, ruleStamp: priorStamp, ...kept } = old;
+    const { status: _status, proposal, ruleStamp: _priorStamp, ...kept } = old;
     const base: NoteValue = {
       ...kept,
-      ...(decision === "reject" && priorStamp ? { ruleStamp: priorStamp } : {}),
       textRevision: old.textRevision ?? existing.revision,
     };
     let value: NoteValue;
-    if (decision === "reject")
-      value =
-        proposal === undefined
-          ? { ...base, status: "rejected" }
-          : {
-              ...base,
-              // A note that was never accepted stays unserved when its pending revision is rejected.
-              ...(old.status === undefined ? {} : { status: old.status }),
-              rejectedProposals: [
-                ...(old.rejectedProposals ?? []),
-                proposal,
-              ].slice(-MAX_VERSIONS),
-            };
-    else if (proposal === undefined)
+    if (proposal === undefined)
       value = { ...base, approval, versionApproval: approval };
     else {
       const stamps = shown(source.state, existing, old);
@@ -1952,7 +1925,7 @@ async function decide(
           : {}),
       };
     }
-    if (decision === "accept" && value.tags.includes("rule"))
+    if (value.tags.includes("rule"))
       value = { ...value, ruleStamp: ruleStamp(value) };
     try {
       source.state.put(key, value, { expectRevision: existing.revision });
@@ -1963,7 +1936,7 @@ async function decide(
     }
     results.push({
       id,
-      status: decision === "accept" ? "accepted" : "rejected",
+      status: "accepted",
     });
   }
   return { results };
@@ -2207,9 +2180,13 @@ module.exports = {
             freshness(source, note, nowMs).age === "archived"
           )
             continue;
-          // Proposed notes and revisions wait for the owner: they are counted, never served.
-          if (value.proposal !== undefined || value.status === "proposed")
-            waiting += 1;
+          if (
+            (value.status === "proposed" && value.tags?.includes("rule")) ||
+            (value.proposal &&
+              (value.tags?.includes("rule") ||
+                value.proposal.tags.includes("rule")))
+          )
+            waiting++;
           if (value.status !== undefined) continue;
           if (replacers(replacements, note, config).length) continue;
           const noteScope =
@@ -2322,6 +2299,8 @@ module.exports = {
     }
     if (omittedCount)
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
+    const message = `${waiting} rule${waiting === 1 ? "" : "s"} pending. Owner: forge memory accept --input at a terminal.`;
+    if (waiting) lines.push(message);
     if (unstamped)
       lines.push(
         (damaged ? "Damaged memory-rules record. " : "") +
@@ -2348,10 +2327,7 @@ module.exports = {
           : {
               proposed: {
                 count: waiting,
-                message:
-                  waiting === 1
-                    ? "1 proposed note awaits owner review"
-                    : `${waiting} proposed notes await owner review`,
+                message,
               },
             }),
         omitted,
@@ -2870,7 +2846,7 @@ module.exports = {
       )
         fail(
           "INPUT_INVALID",
-          "Edit without approval, then use memory accept to approve the proposed note.",
+          "Edit without approval. Confirm rule changes separately at a terminal.",
         );
       const approval =
         removed === undefined || old.status === undefined
@@ -2944,7 +2920,7 @@ module.exports = {
           ...(services.levels.memoryProblem?.(waiting)
             ? {}
             : { note: present(source, editing, record, waiting, old.text) }),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then run forge memory accept --input at a terminal and type the code.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -2979,7 +2955,7 @@ module.exports = {
       // An edit to a rejected owner-tagged note puts the corrected note back in front of the owner.
       const resubmitted =
         (old.status === "rejected" || old.status === "withdrawn") &&
-        ownerTag(value.tags, config) !== undefined;
+        value.tags.includes("rule");
       if (resubmitted) Object.assign(value, { status: "proposed" });
       checkEdit(value);
       // A pending note whose text or scope changes, or a note put back in front of the owner, never
@@ -3804,49 +3780,6 @@ module.exports = {
         replacedBy,
         input.revision,
       ),
-    };
-  },
-
-  "memory.propose-forget": async ({
-    input,
-    services,
-  }: {
-    input: { id: string; expectRevision?: number; withdraw?: boolean };
-    services: Services;
-  }) => {
-    const id = qualified(input.id);
-    const found = await sourceFor(services, id);
-    if (unreached(found)) return { status: "not_found" as const, id };
-    const { source, number } = found;
-    if (source.readOnly) return { status: "read_only" as const, id };
-    const key = noteKey(number);
-    const existing = source.state.get(key);
-    if (!existing) return { status: "not_found" as const, id };
-    const old = existing.value as NoteValue;
-    if (old.deleted === true)
-      return { status: "already_forgotten" as const, id };
-    const withdraw = input.withdraw === true;
-    if ((old.proposedForget === true) !== withdraw)
-      return {
-        status: withdraw
-          ? ("not_proposed" as const)
-          : ("already_proposed" as const),
-        id,
-        note: present(source, id, existing, old, old.text),
-      };
-    const { proposedForget: _proposal, ...kept } = old;
-    const value: NoteValue = {
-      ...kept,
-      textRevision: old.textRevision ?? existing.revision,
-      ...(withdraw ? {} : { proposedForget: true as const }),
-    };
-    const record = source.state.put(key, value, {
-      expectRevision: input.expectRevision ?? existing.revision,
-    });
-    return {
-      status: withdraw ? ("withdrawn" as const) : ("proposed" as const),
-      id,
-      note: present(source, id, record, value, value.text),
     };
   },
 
@@ -4885,9 +4818,7 @@ module.exports = {
               },
             }),
       });
-      // A bundle's own fields are never proof that the owner accepted a note: a new owner-tagged
-      // note comes back proposed, whatever status the bundle claims, and only memory.accept serves it.
-      let proposals = 0;
+      let restoredEvidence = 0;
       for (const { key, note, source, number, replacements } of adding) {
         const sourceId = `${source}/note-${number}`;
         const ownerTagged = ownerTag(note.tags, config) !== undefined;
@@ -4899,9 +4830,6 @@ module.exports = {
               : note.status === "rejected"
                 ? "rejected"
                 : undefined;
-        // Text that waits for an owner accept must fit what memory.accept takes, or it could be
-        // restored but never accepted unchanged. Notes that are never accepted (plain, rejected,
-        // withdrawn, history) keep any size. Nothing is truncated; the restore refuses before it writes.
         const pending =
           status === "proposed"
             ? note.text.text
@@ -4911,9 +4839,9 @@ module.exports = {
         if (pending !== undefined && overLimit(pending))
           fail(
             "RESTORE_TEXT_TOO_LONG",
-            `${qualified(note.id)} waits for owner accept but its text is longer than ${MAX_TEXT_CHARS} characters, the most memory.accept takes; nothing was restored. Shorten it in the export and retry.`,
+            `${qualified(note.id)} has text longer than the ${MAX_TEXT_CHARS} character restore limit; nothing was restored. Shorten it in the export and retry.`,
           );
-        if (ownerTagged && status === "proposed") proposals += 1;
+        if (ownerTagged && status === "proposed") restoredEvidence += 1;
         const replaces: string[] = [];
         const pendingLinks: string[] = [];
         for (const replaced of replacements) {
@@ -5072,216 +5000,17 @@ module.exports = {
         skipped,
         conflicts,
         ...(paged ? { restoreId } : {}),
-        ...(proposals === 0
+        ...(restoredEvidence === 0
           ? {}
           : {
-              notice: `${proposals} owner-tagged note${proposals === 1 ? "" : "s"} restored as proposal${proposals === 1 ? "" : "s"}; accept them with memory.accept.`,
+              notice: `${restoredEvidence} owner-tagged note${restoredEvidence === 1 ? "" : "s"} restored as evidence.`,
             }),
       };
     });
   },
 
-  "memory.accept": (args: DecideArgs) => decide(args, "accept"),
-  "memory.reject": (args: DecideArgs) => decide(args, "reject"),
-  "memory.accept#check": (args: DecideArgs) => decide(args, "accept", true),
-  "memory.reject#check": (args: DecideArgs) => decide(args, "reject", true),
-  /**
-   * An agent takes back a proposal that is a duplicate or no longer needed. It needs no owner
-   * approval because it never serves text: the note or revision closes, stays in history with who
-   * withdrew and why, and only memory.accept can ever serve anything.
-   */
-  "memory.withdraw": async ({
-    input,
-    services,
-  }: {
-    input: { items: { id: string; revision: number }[]; reason: string };
-    services: Services;
-  }) => {
-    const at = new Date().toISOString();
-    const withdrawn = {
-      by: services.levels.caller,
-      reason: input.reason,
-      at,
-    };
-    const results: { id: string; status: string }[] = [];
-    const seen = new Set<string>();
-    for (const item of input.items) {
-      const requested = qualified(item.id);
-      const found = await sourceFor(services, requested);
-      const done = (id: string, status: string) => {
-        if (seen.has(id)) return;
-        seen.add(id);
-        results.push({ id, status });
-      };
-      if (unreached(found)) {
-        done(requested, "not_found");
-        continue;
-      }
-      const { source, number } = found;
-      const id = idIn(source, number);
-      if (seen.has(id)) continue;
-      const key = noteKey(number);
-      const existing = source.state.get(key);
-      const old = existing && (existing.value as NoteValue);
-      if (source.readOnly) done(id, "read_only");
-      else if (!existing || !old || old.deleted === true) done(id, "not_found");
-      else if (old.proposal === undefined && old.status !== "proposed")
-        done(id, "not_proposed");
-      else if (existing.revision !== item.revision) done(id, "conflict");
-      else {
-        const { proposal, ...kept } = old;
-        const closed: Proposal = proposal ?? {
-          text: old.text,
-          ...(old.scope === undefined ? {} : { scope: old.scope }),
-          ...(old.validTo === undefined ? {} : { validTo: old.validTo }),
-          tags: old.tags,
-          links: old.links,
-          at: old.changedAt ?? old.createdAt ?? at,
-        };
-        const value: NoteValue = {
-          ...kept,
-          textRevision: old.textRevision ?? existing.revision,
-          ...(proposal === undefined ? { status: "withdrawn" as const } : {}),
-          rejectedProposals: [
-            ...(old.rejectedProposals ?? []),
-            { ...closed, withdrawn },
-          ].slice(-MAX_VERSIONS),
-        };
-        try {
-          source.state.put(key, value, { expectRevision: existing.revision });
-          done(id, "withdrawn");
-        } catch (error) {
-          if (!conflict(error)) throw error;
-          done(id, "conflict");
-        }
-      }
-    }
-    return { results };
-  },
-  /** What waits for the owner, in batches: similar proposals sit together and each item is ready for memory.accept. */
-  "memory.proposals": async ({
-    input = {},
-    config = {},
-    services,
-  }: {
-    input?: { limit?: number; skip?: number };
-    config?: MemoryConfig;
-    services: Services;
-  }) => {
-    const sources = [deviceSource(services.state)];
-    const project = services.levels.inProject
-      ? await ownProject(services)
-      : undefined;
-    if (project) sources.push(project);
-    const replacements: Replacements = new Map();
-    const entries: {
-      id: string;
-      revision: number;
-      kind: "note" | "revision";
-      level: Level;
-      scope?: string;
-      tags: readonly string[];
-      removedOwnerTags: string[];
-      changedScope?: string | null;
-      changedValidTo?: string | null;
-      text: string;
-      proposedBy: { kind: string; id: string };
-      value: NoteValue;
-      proposedAt: string;
-    }[] = [];
-    for (const source of sources) {
-      let after = 0;
-      for (;;) {
-        const page = notePage(source, {
-          after,
-          limit: LIST_LIMIT,
-          descending: false,
-        });
-        indexNotes(page, replacements);
-        for (const { id, value, record } of page) {
-          if (value.deleted === true) continue;
-          const waiting = value.proposal;
-          if (waiting === undefined && value.status !== "proposed") continue;
-          const scope = waiting === undefined ? value.scope : waiting.scope;
-          const changedValidTo = expiryChange(value);
-          entries.push({
-            id,
-            revision: record.revision,
-            kind: waiting === undefined ? "note" : "revision",
-            level: source.level,
-            ...(scope === undefined ? {} : { scope }),
-            tags: waiting === undefined ? value.tags : waiting.tags,
-            removedOwnerTags: removedOwnerTags(
-              value.tags,
-              waiting?.tags ?? value.tags,
-              config,
-            ),
-            ...(value.status === undefined &&
-            waiting !== undefined &&
-            waiting.scope !== value.scope
-              ? { changedScope: waiting.scope ?? null }
-              : {}),
-            ...(changedValidTo === undefined ? {} : { changedValidTo }),
-            text: waiting === undefined ? value.text : waiting.text,
-            value,
-            proposedBy: {
-              kind: record.updatedBy.kind,
-              id: record.updatedBy.id,
-            },
-            proposedAt:
-              waiting?.at ??
-              value.changedAt ??
-              value.createdAt ??
-              record.updatedAt,
-          });
-        }
-        const last = page.at(-1);
-        if (page.length < LIST_LIMIT || !last) break;
-        after = last.number;
-      }
-    }
-    // Oldest first; a tie keeps the scan order (device, then project, by note number).
-    entries.sort((a, b) => a.proposedAt.localeCompare(b.proposedAt));
-    const groups: (typeof entries)[] = [];
-    for (const entry of entries) {
-      const group = groups.find(
-        ([lead]) =>
-          lead!.level === entry.level &&
-          lead!.scope === entry.scope &&
-          textMatcher(lead!.text)(entry.text) !== undefined,
-      );
-      if (group) group.push(entry);
-      else groups.push([entry]);
-    }
-    const flat = groups.flat();
-    const skip = input.skip ?? 0;
-    const limit = Math.min(input.limit ?? PROPOSALS_DEFAULT, PROPOSALS_MAX);
-    const place = new Map(flat.map((entry, index) => [entry, index]));
-    const shownGroups = groups
-      .map((group) =>
-        group.filter((entry) => {
-          const at = place.get(entry)!;
-          return at >= skip && at < skip + limit;
-        }),
-      )
-      .filter((group) => group.length > 0);
-    const returned = shownGroups.reduce((sum, group) => sum + group.length, 0);
-    return {
-      total: flat.length,
-      returned,
-      ...(skip + returned < flat.length ? { next: skip + returned } : {}),
-      groups: shownGroups.map((group) => ({
-        items: group.map(({ text, value, removedOwnerTags, ...entry }) => ({
-          ...entry,
-          ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
-          ...relations(replacements, { id: entry.id, value }, config),
-          tags: [...entry.tags],
-          text: fence(text, `memory:${entry.id}:proposal`, entry.proposedAt),
-        })),
-      })),
-    };
-  },
-
+  "memory.accept": (args: DecideArgs) => decide(args),
+  "memory.accept#check": (args: DecideArgs) => decide(args, true),
   "decision.propose": ({
     input,
     config,

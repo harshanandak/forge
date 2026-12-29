@@ -81,6 +81,7 @@ Discover block operations over the CLI, expose them to MCP clients over stdio, a
 - Support limitation: Outside the supported release.
 - Main witness `57f825a3ffb4e6778f43d2277fe4df31b2771091` · source `src/assembly/mcp.ts` · tests `test/assembly/first-run/mcp.test.ts`
 - Docs `README.md`
+- `forge/core` / `catalog.batch` · CLI `forge catalog batch` · MCP conditional `catalog_batch`
 - `forge/core` / `catalog.call` · CLI `forge catalog call` · MCP tool `catalog_call`
 - `forge/core` / `catalog.describe` · CLI `forge catalog describe` · MCP tool `catalog_describe`
 - `forge/core` / `catalog.list` · CLI `forge catalog list` · MCP tool `catalog_list`
@@ -213,15 +214,11 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `memory.list` · CLI `forge memory list` · MCP tool `memory_list`
 - `forge/memory` / `memory.move` · CLI `forge memory move` · MCP tool `memory_move`
 - `forge/memory` / `memory.projects` · CLI `forge memory projects` · MCP tool `memory_projects`
-- `forge/memory` / `memory.proposals` · CLI `forge memory proposals` · MCP tool `memory_proposals`
-- `forge/memory` / `memory.propose-forget` · CLI `forge memory propose-forget` · MCP tool `memory_propose-forget`
-- `forge/memory` / `memory.reject` · CLI `forge memory reject` · MCP tool `memory_reject`
 - `forge/memory` / `memory.restore` · CLI `forge memory restore` · MCP tool `memory_restore`
 - `forge/memory` / `memory.rules` · CLI `forge memory rules` · MCP tool `memory_rules`
 - `forge/memory` / `memory.scope` · CLI `forge memory scope` · MCP tool `memory_scope`
 - `forge/memory` / `memory.search` · CLI `forge memory search` · MCP tool `memory_search`
 - `forge/memory` / `memory.show` · CLI `forge memory show` · MCP tool `memory_show`
-- `forge/memory` / `memory.withdraw` · CLI `forge memory withdraw` · MCP tool `memory_withdraw`
 
 ### Check receipts and merge gates
 
