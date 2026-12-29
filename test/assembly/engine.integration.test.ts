@@ -29,9 +29,13 @@ type FsAdapter = typeof import("../../src/adapters/fs/index.ts");
 const { createForgeEngine, engineWorkspaceKey } = (await import(
   new URL("../../dist/src/assembly/engine.js", import.meta.url).href
 )) as Engine;
-const { createAssembly, localContext } = (await import(
+const assemblyModule = (await import(
   new URL("../../dist/src/assembly/index.js", import.meta.url).href
 )) as AssemblyIndex;
+const { createAssembly, localContext } = assemblyModule;
+const commandModule = (await import(
+  new URL("../../dist/src/assembly/command.js", import.meta.url).href
+)) as typeof import("../../src/assembly/command.ts");
 const { runCli } = (await import(
   new URL("../../dist/src/surface/cli.js", import.meta.url).href
 )) as Cli;
@@ -244,7 +248,10 @@ test("integration: warm workspaces split on environment the assembly captures on
   const base = { PATH: "/one", HOME: "/home/a" };
   const key = (env: Record<string, string>) =>
     engineWorkspaceKey("/project", "/device", env);
-  expect(key({ ...base, PATH: "/two" })).toBe(key(base));
+  expect(key({ ...base, PATH: "/two" })).not.toBe(key(base));
+  expect(key({ HOME: base.HOME, PATH: base.PATH })).toBe(key(base));
+  expect(key({ ...base, FORGE_SESSION: "second" })).not.toBe(key(base));
+  expect(key(base)).toMatch(/^[a-f0-9]{64}$/);
   expect(key({ ...base, DO_NOT_TRACK: "1" })).not.toBe(key(base));
   expect(key({ ...base, HOME: "/home/b" })).not.toBe(key(base));
 }, 30_000);
@@ -739,3 +746,126 @@ test("integration: a warm engine restores the whole process environment after su
     restoreEnvironment(original);
   }
 }, 120_000);
+
+for (const order of [
+  ["one", "two"],
+  ["two", "one"],
+] as const)
+  test(`integration: the same project serves ${order.join(" then ")} with isolated providers and sessions`, async () => {
+    const { root, project, call, answered } = fixture();
+    const cwd = await project("shared", ["same"]);
+    const argv = ["issue", "list", "--json"];
+    const before = environmentSnapshot();
+    const own = process.cwd();
+    const opened = new WeakMap<
+      Awaited<ReturnType<typeof createAssembly>>,
+      Readonly<Record<string, string>>
+    >();
+    const create = spyOn(assemblyModule, "createAssembly").mockImplementation(
+      async (options) => {
+        const assembly = await createAssembly(options);
+        if (options.providers?.env) opened.set(assembly, options.providers.env);
+        return assembly;
+      },
+    );
+    cleanups.push(() => create.mockRestore());
+    const original = commandModule.localCommandOptions;
+    const observed: string[][] = [];
+    const commands = spyOn(
+      commandModule,
+      "localCommandOptions",
+    ).mockImplementation((...args) => {
+      const options = original(...args);
+      const env = opened.get(args[0]);
+      observed.push([
+        env?.PATH ?? "",
+        env?.HOME ?? "",
+        env?.FORGE_HOME ?? "",
+        args[0].deviceRoot,
+        options.call?.context?.session?.id ?? "",
+        process.cwd(),
+        process.env.FORGE_SESSION ?? "",
+      ]);
+      return options;
+    });
+    cleanups.push(() => commands.mockRestore());
+    for (const name of order) mkdirSync(join(root, name));
+    for (const [index, name] of [...order, ...order, ...order].entries()) {
+      const identity = index < 4 ? name : order[0];
+      const home = join(root, identity);
+      const device = join(home, ".forge");
+      const path = join(root, name, "bin");
+      const env: Record<string, string> = {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        FORGE_HOME: device,
+        FORGE_DEVICE_ROOT: device,
+        FORGE_SESSION: identity,
+      };
+      for (const key of Object.keys(env))
+        if (key.toUpperCase() === "PATH") delete env[key];
+      env[process.platform === "win32" && name === "one" ? "Path" : "PATH"] =
+        path;
+      const warm = answered(await call(cwd, argv, env));
+      expect(observed.at(-1)).toEqual([
+        path,
+        home,
+        device,
+        device,
+        identity,
+        own,
+        before.FORGE_SESSION ?? "",
+      ]);
+      const local = await runLocalCli(cwd, device, argv, env);
+      expect([warm.exitCode, warm.stdout]).toEqual([
+        local.status,
+        local.stdout,
+      ]);
+      expect(process.cwd()).toBe(own);
+      expect(environmentSnapshot()).toEqual(before);
+    }
+  }, 120_000);
+
+test("integration: a deleted caller folder declines even on a cache hit", async () => {
+  const { root, call, answered } = fixture();
+  const cwd = join(root, "gone");
+  mkdirSync(cwd);
+  const argv = ["--help"];
+  answered(await call(cwd, argv));
+  rmSync(cwd, { recursive: true });
+  expect(await call(cwd, argv)).toMatchObject({
+    kind: "decline",
+    reason: "error",
+  });
+  answered(await call(root, argv));
+}, 120_000);
+
+test("integration: Git pins stay inside one caller even with the same filesystem probe", async () => {
+  const { withCallerResolution, resolveExecutable } = (await import(
+    new URL("../../dist/src/adapters/process/resolve.js", import.meta.url).href
+  )) as typeof import("../../src/adapters/process/resolve.ts");
+  const probe = {
+    realpath: (path: string) => path,
+    isFile: (path: string) => path.endsWith("/git"),
+    isExecutable: () => true,
+    hasEntry: () => false,
+  };
+  const resolve = (path: string) =>
+    resolveExecutable("git", { PATH: path }, "linux", probe);
+  for (const path of ["/one", "/two", "/one"]) {
+    withCallerResolution("/home", "/tmp", undefined, () => {
+      const expected = { kind: "resolved" as const, path: `${path}/git` };
+      expect(resolve(path)).toEqual(expected);
+      expect(resolve("/other")).toEqual(expected);
+    });
+  }
+}, 30000);
+
+test("integration: project status watch stays in the foreground", async () => {
+  const { project, call } = fixture();
+  const cwd = await project("watch", ["a"]);
+  expect(
+    await call(cwd, ["project", "status", "--watch", "--json"]),
+  ).toMatchObject({ kind: "decline", reason: "foreground" });
+}, 120000);

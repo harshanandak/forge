@@ -1557,3 +1557,60 @@ test("serve recovers from a full history tail on a refused write, never on a rea
     await h.close();
   }
 }, 30_000);
+
+for (const enabled of [true, false])
+  test(`self-hosted reopen with switch enabled=${enabled}`, async () => {
+    const h = await harness({ env: enabled ? { FORGE_HOME_REOPEN: "1" } : {} });
+    try {
+      expect(
+        (
+          await post(h.url, "/p/proj/provision", {
+            token: h.adminToken,
+            body: {},
+          })
+        ).status,
+      ).toBe(200);
+      const { token } = await adminDevice(h);
+      const context = {
+        actor: { kind: "agent", id: "agent-1" },
+        session: { id: "s1" },
+      };
+      const held = { ...context, leaseGeneration: 1 };
+      const id = "proj-1";
+      for (const call of [
+        createCall("create"),
+        {
+          op: "issue.claim",
+          requestId: "claim",
+          input: { id, ttlSeconds: 60 },
+          context,
+        },
+        {
+          op: "issue.close",
+          requestId: "close",
+          input: { id, withoutReceipt: "manual" },
+          context: held,
+        },
+        {
+          op: "issue.release",
+          requestId: "release",
+          input: { id },
+          context: held,
+        },
+      ])
+        expect((await command(h, token, call)).status).toBe(200);
+      const reply = await resultOf(
+        await command(h, token, {
+          op: "issue.claim",
+          requestId: "reopen",
+          input: { id, ttlSeconds: 60, reopen: "mistake" },
+          context,
+        }),
+      );
+      if (enabled)
+        expect(reply.body).toMatchObject({ result: { id, generation: 2 } });
+      else expect(JSON.stringify(reply.body)).toContain("switched off");
+    } finally {
+      await h.close();
+    }
+  }, 30000);

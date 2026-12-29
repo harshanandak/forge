@@ -226,7 +226,7 @@ export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const RAW_TAIL_BYTES = MiB;
 const MAX_JSON_DEPTH = 64;
-const RESTORE_LEASES = 16;
+const RESTORE_LEASES = 64;
 const ACTIVATION_BYTES = 2048;
 const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
@@ -2317,7 +2317,10 @@ export function activateV3(
     if (counted) observedWork.set(imported, counted);
   }
   if (activationResult.live > RESTORE_LEASES)
-    throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
+    throw fail(
+      "RESTORE_TOO_LARGE",
+      `Too many live claims (limit ${RESTORE_LEASES}). Release finished claims on the source project and export again.`,
+    );
   if (validateBucketPages) {
     const usage = { ...imported.usage };
     const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
@@ -3351,6 +3354,8 @@ function digestPointerFor(
     collection !== "link"
   )
     return undefined;
+  if (operation === "issue.reopen" && collection === "comment")
+    return undefined;
   if (!("value" in slot)) return undefined;
   if (transcriptPage === undefined) return undefined;
   if (
@@ -3397,7 +3402,7 @@ function digestPointerFor(
 
 function apply(
   image: V3Image,
-  frame: Pick<Frame, "events">,
+  frame: Pick<Frame, "events"> & Partial<Pick<Frame, "operation">>,
   sequence: number,
   writes: readonly SlotWrite[],
   transcriptPage?: number,
@@ -3449,6 +3454,7 @@ function apply(
         slot,
         sequence,
         transcriptPage,
+        frame.operation === "issue.reopen" ? frame.operation : undefined,
       );
       if (entry) {
         if (entry.cache)
@@ -3589,7 +3595,11 @@ export function revokeV3LeasesForTokens(
   return released;
 }
 
+export const reopenStepId = (id: string) =>
+  "c2:" + digestBytes("reopen:" + id).slice(7);
+
 type IssueClaim = Pick<LeaseCommand, "subject" | "holder"> & {
+  reopenStep?: string;
   prefix: string;
   ttlMs: number;
 };
@@ -3740,11 +3750,21 @@ export function claimEffect(
     });
   }
   checkTtl(ttlMs, expiresAt, time);
-  const lease = transition(
-    { route: "claim", subject, holder, ttlMs, generation: null },
-    current,
-    time,
-  );
+  const step = claim.reopenStep;
+  const retain =
+    step !== undefined &&
+    current &&
+    holds({ ...current }, time) &&
+    canonicalJson(current.holder) === canonicalJson(holder);
+  if (retain && Date.parse(current.expiresAt) > expiresAt)
+    throw fail("INPUT_INVALID", "Lease exceeds the token expiry");
+  const lease = retain
+    ? current
+    : transition(
+        { route: "claim", subject, holder, ttlMs, generation: null },
+        current,
+        time,
+      );
   checkLeaseRecord(lease);
   const readSet = [{ id, ...record }, ...dependencies].map(
     ({ id, revision }) => ({
@@ -3755,7 +3775,16 @@ export function claimEffect(
   const { generation, expiresAt: expiry } = lease;
   return {
     lease,
-    events: [{ subject, prefix, holder, ttlMs, readSet }],
+    events: [
+      {
+        subject,
+        prefix,
+        holder,
+        ttlMs,
+        readSet,
+        ...(step && { reopenStep: step }),
+      },
+    ],
     result: { id: shownId(id, prefix), generation, expiresAt: expiry },
   };
 }
@@ -3767,6 +3796,11 @@ function verifyClaimFrame(image: V3Image, frame: Frame): Frame {
     return frame;
   }
   const claim = frame.events[0] as IssueClaim;
+  if (claim?.reopenStep !== undefined) {
+    const step = claim.reopenStep;
+    if (step !== reopenStepId(outcome.id) || !image.entries.outcome.has(step))
+      throw unavailable();
+  }
   if (image.entries.witness.has(outcome.id)) throw unavailable();
   try {
     const { lease, events, result } = claimEffect(

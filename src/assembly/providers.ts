@@ -4,7 +4,7 @@ import {
 } from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { cpus, freemem } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -237,6 +237,11 @@ export interface ProviderOptions {
 }
 export interface AssemblyProviders {
   readonly processPort: ProcessPort;
+  routingSource?(scope: ServiceScope): {
+    read(): Promise<
+      ReturnType<typeof import("./agent-config/commands.ts").routingSource>
+    >;
+  };
   deviceFiles?(scope: ServiceScope): DeviceFiles;
   cloudLogin?(scope: ServiceScope): CloudLogin;
   process(scope: ServiceScope): ProcessService;
@@ -300,6 +305,7 @@ export const SNAPSHOT_TIMEOUT_MS: number =
 export const SNAPSHOT_OPERATION_TIMEOUT_MS: number = SNAPSHOT_TIMEOUT_MS + 1000;
 export const DEVICE_PROJECT_STATE = "forge.device-project-state@1.0.0";
 export const ASSEMBLY_PROVIDES: readonly string[] = [
+  "forge.routing-source@1.0.0",
   "forge.device-files@1.0.0",
   "forge.cloud-login@1.0.0",
   "forge.state@1.0.0",
@@ -705,6 +711,27 @@ export function createAssemblyProviders(
     });
   const providers: InternalProviders = {
     processPort: port,
+    routingSource(scope) {
+      return {
+        async read() {
+          active(scope);
+          if (!scope.effects.includes("files:read"))
+            refuse("EFFECT_UNDECLARED", "Routing input requires files:read");
+          if (
+            !options.deviceRoot ||
+            !statSync(options.deviceRoot, {
+              throwIfNoEntry: false,
+            })?.isDirectory()
+          )
+            refuse("UNAVAILABLE", "Routing input requires a device directory");
+          const { routingSource } = await import("./agent-config/commands.ts");
+          active(scope);
+          const source = routingSource(root, options.deviceRoot, env);
+          active(scope);
+          return source;
+        },
+      };
+    },
     deviceFiles(scope) {
       const home = privateLocation(env);
       if (!home)

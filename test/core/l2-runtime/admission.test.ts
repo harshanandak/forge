@@ -269,7 +269,7 @@ test("capture accepts manifest-only and state distribution declarations", () => 
       }),
     ),
   );
-  assert.equal(manifestOnly.manifest.distribution?.manifest.publish, false);
+  assert.equal(manifestOnly.manifest.distribution?.manifest?.publish, false);
   const withState = captureFiles(
     capturedFiles(
       capturedManifest({
@@ -311,7 +311,7 @@ for (const [name, distribution] of [
   ],
   [
     "a wrong schemaVersion",
-    { schemaVersion: "forge.distribution/2", manifest: { publish: true } },
+    { schemaVersion: "forge.distribution/3", manifest: { publish: true } },
   ],
   [
     "state with publish false",
@@ -417,4 +417,107 @@ test("new manifest bytes need fresh admission and no grant carries over; old byt
   assert.throws(() => trust.check(withEffect.digest, []), /ADMISSION_REQUIRED/);
   assert.equal(captureFiles(base).digest, original.digest);
   trust.check(original.digest, ["sample:write"]);
+}, 5000);
+
+const cooldown = {
+  scope: "user",
+  kind: "record",
+  offline: "queue",
+  schema: "cooldown.json",
+  containsSecrets: false,
+};
+
+function captureStreams(
+  streams: unknown,
+  files: Record<string, string> = { "cooldown.json": "{}" },
+  id = "example.org/sample",
+) {
+  return captureFiles(
+    capturedFiles(
+      capturedManifest({
+        id,
+        distribution: { schemaVersion: "forge.distribution/2", streams },
+      }),
+      files,
+    ),
+  );
+}
+
+for (const [kind, scope, offline] of [
+  ["record", "user", "queue"],
+  ["record", "project", "refuse"],
+  ["log", "project", "queue"],
+])
+  test(`capture accepts ${scope} ${kind} with ${offline}`, () => {
+    const streams = {
+      cooldown: { ...cooldown, scope, kind, offline },
+    };
+    assert.deepEqual(
+      captureStreams(streams).manifest.distribution?.streams,
+      streams,
+    );
+  }, 5000);
+
+for (const [change, error] of [
+  [{ scope: "org" }, /cooldown.scope.*user.*project/],
+  [{ scope: "device" }, /cooldown.scope.*user.*project/],
+  [{ kind: "other" }, /cooldown.kind.*record.*log/],
+  [{ offline: "e2ee" }, /cooldown.offline.*refuse.*queue/],
+  [{ kind: "log", offline: "refuse" }, /cooldown.offline.*queue/],
+  [{ containsSecrets: true }, /cooldown.containsSecrets.*false/],
+  [
+    { protection: "e2ee" },
+    /cooldown.protection.*scope.*kind.*offline.*schema.*containsSecrets/,
+  ],
+  [{ schema: "../outside.json" }, /cooldown.schema/],
+] as const)
+  test(`capture refuses stream fields ${JSON.stringify(change)}`, () => {
+    assert.throws(
+      () => captureStreams({ cooldown: { ...cooldown, ...change } }),
+      error,
+    );
+  }, 5000);
+
+for (const field of Object.keys(cooldown))
+  test(`streams require ${field}`, () => {
+    assert.throws(
+      () =>
+        captureStreams({
+          cooldown: { ...cooldown, [field]: undefined },
+        }),
+      /INPUT_INVALID/,
+    );
+  }, 5000);
+
+test("two blocks can each declare a local cooldown stream", () => {
+  for (const id of ["example.org/sample", "other.org/sample"]) {
+    const { manifest } = captureStreams({ cooldown }, undefined, id);
+    assert.equal(manifest.id, id);
+    assert.deepEqual(manifest.distribution?.streams, { cooldown });
+  }
+}, 5000);
+
+test("capture bounds the stream map and checks names", () => {
+  for (const streams of [
+    {},
+    { "bad name": cooldown },
+    { "forge/memory": cooldown },
+    { "~builtin/x": cooldown },
+    Object.fromEntries(
+      Array.from({ length: 17 }, (_, i) => ["item" + i, cooldown]),
+    ),
+  ])
+    assert.throws(() => captureStreams(streams), /INPUT_INVALID/);
+}, 5000);
+
+test("every stream schema is captured, checked and digested", () => {
+  const streams = {
+    cooldown,
+    events: { ...cooldown, kind: "log", schema: "events.json" },
+  };
+  const capture = (schema: string) =>
+    captureStreams(streams, { "cooldown.json": "{}", "events.json": schema });
+  assert.throws(() => captureStreams(streams), /events\.json/);
+  assert.throws(() => capture('{"type":"broken"}'), /type/);
+  assert.notEqual(capture("{}").digest, capture('{"type":"object"}').digest);
 }, 5000);

@@ -70,6 +70,7 @@ async function setup(lookup = options.lookup) {
   handler = invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
+  const closeLinks = new Set<() => void>();
   const dial = async () => {
     const raw = connect(port, host);
     sockets.push(raw);
@@ -101,6 +102,7 @@ async function setup(lookup = options.lookup) {
       undefined,
       (socket, bytes) => {
         const link = openLink(socket, raw, signal, limits);
+        closeLinks.add(link.fail);
         link.arm(false);
         ready.resolve({ link, n: bytes.subarray(64) });
         return link.done;
@@ -160,6 +162,7 @@ async function setup(lookup = options.lookup) {
     },
     close: () => {
       invite.close();
+      for (const close of closeLinks) close();
       for (const socket of sockets) socket.destroy();
       server.close();
     },

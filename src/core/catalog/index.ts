@@ -133,6 +133,8 @@ export class CapturedBlock {
       schemaPaths.add(manifest.configSchema);
     if (manifest.distribution?.state !== undefined)
       schemaPaths.add(manifest.distribution.state.schema);
+    for (const stream of Object.values(manifest.distribution?.streams ?? {}))
+      schemaPaths.add(stream.schema);
     const documents = new Map<
       string,
       import("../../contract/schema.ts").SchemaObject
@@ -521,20 +523,31 @@ function captureDetailed(
   const checked = buildChecked.has(hashes.get("block.json")!)
     ? { ok: true as const, value: parsed.value as BlockManifest }
     : validateBlockManifest(parsed.value);
-  if (!checked.ok)
-    throw new ForgeFailure(
-      inputError(
-        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
-        new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE)
-          .validate("block.json", parsed.value, true)
-          .sort((a, b) => missingField(b) - missingField(a)),
-        undefined,
-        {},
-        [],
-        undefined,
-        true,
-      ),
+  if (!checked.ok) {
+    const problems = new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE)
+      .validate("block.json", parsed.value, true)
+      .sort((a, b) => missingField(b) - missingField(a));
+    const failure = inputError(
+      `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
+      problems,
+      undefined,
+      {},
+      [],
+      undefined,
+      true,
     );
+    const unknown = problems.find(
+      ({ keyword, pointer }) =>
+        keyword === "additionalProperties" &&
+        pointer.startsWith("/distribution/streams/"),
+    );
+    if (unknown?.expected)
+      throw new ForgeFailure({
+        ...failure,
+        message: failure.message + ". Allowed fields: " + unknown.expected,
+      });
+    throw new ForgeFailure(failure);
+  }
   const manifest = checked.value;
   const duplicate = (manifest.requires ?? []).findIndex(
     ({ slot }, index, slots) => slots.findIndex((s) => s.slot === slot) < index,
@@ -573,6 +586,8 @@ function captureDetailed(
   if (manifest.configSchema !== undefined) paths.add(manifest.configSchema);
   if (manifest.distribution?.state !== undefined)
     paths.add(manifest.distribution.state.schema);
+  for (const stream of Object.values(manifest.distribution?.streams ?? {}))
+    paths.add(stream.schema);
   for (const path of paths) read(path);
   const blockDigest = digest(
     JSON.stringify(
@@ -659,7 +674,15 @@ function requiredPackedPaths(
       Array.isArray(distribution)
     )
       return undefined;
-    const state = (distribution as Record<string, unknown>).state;
+    const { state, streams } = distribution as Record<string, unknown>;
+    if (streams !== undefined) {
+      if (!isSchemaObject(streams)) return undefined;
+      for (const stream of Object.values(streams)) {
+        if (!isSchemaObject(stream) || typeof stream.schema !== "string")
+          return undefined;
+        paths.push(stream.schema);
+      }
+    }
     if (state !== undefined) {
       if (typeof state !== "object" || state === null || Array.isArray(state))
         return undefined;

@@ -106,7 +106,7 @@ const cap = {
   directory: store.directoryAdmissionBytes(store.MINIMUM_SNAPSHOT_BUCKETS),
   rows: 1024,
   raw: 1_048_576,
-  leases: 16,
+  leases: 64,
 };
 const hard = { ...cap, raw: 16 * 1_048_576, leases: Infinity };
 const empty = {

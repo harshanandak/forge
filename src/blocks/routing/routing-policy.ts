@@ -119,6 +119,7 @@ type Target = {
   readonly explicitOnly?: boolean;
 };
 type Route = {
+  readonly chain?: readonly string[];
   readonly target: string;
   readonly scope?: {
     readonly user?: string;
