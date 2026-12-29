@@ -157,6 +157,34 @@ and [operation schema](https://github.com/harshanandak/forge/blob/main/schemas/o
 Unexpected handler errors keep their public code, message and retry posture; `BLOCK_EXECUTION_FAILED` adds `error.observed.cause`: the constructor `name`, limited to 200 UTF-8 bytes, plus optional `code` matching `^[A-Z0-9_]{1,40}$` and `syscall` matching `^[a-z_]{1,40}$`. It never carries the message or stack, which can hold paths and secrets.
 Free-text error messages are omitted because they may contain credentials or private paths. Frames outside the block are omitted.
 
+## Request sharing by stream
+
+This is a request and nothing is shared yet. Undeclared streams stay on the device.
+Use `forge.distribution/2` to name 1 to 16 streams using state namespace names.
+For example, a router can ask for its cooldown list to follow the user.
+
+```json
+{
+  "distribution": {
+    "schemaVersion": "forge.distribution/2",
+    "streams": {
+      "router/cooldown": {
+        "scope": "user",
+        "kind": "record",
+        "offline": "queue",
+        "schema": "schemas/cooldown.json",
+        "containsSecrets": false
+      }
+    }
+  }
+}
+```
+
+Each stream needs all five fields. Choose `user` or `project` scope. A `record`
+can request `refuse` or `queue` while offline. A `log` requires `queue`.
+The schema must be a relative path to a valid JSON Schema inside the block.
+Forge captures it in the block digest. Only `containsSecrets: false` is allowed.
+
 ## Check, add, admit, use
 
 Use Node 24.15+ in the 24.x line, or Node 26+, and Git. In a scratch Git project,

@@ -2,35 +2,41 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/block-standard.json",
   "title": "BlockDistribution",
-  "description": "forge.distribution/1: what a block wants to distribute. A request only; it grants nothing, enables no sync and changes no runtime behaviour.",
+  "description": "What a block asks to distribute. This declaration enables no sync.",
   "type": "object",
-  "required": ["schemaVersion", "manifest"],
+  "required": ["schemaVersion"],
   "properties": {
-    "schemaVersion": { "const": "forge.distribution/1" },
-    "manifest": { "$ref": "#/$defs/DistributionManifest" },
-    "state": { "$ref": "#/$defs/DistributionState" }
-  },
-  "additionalProperties": false,
-  "allOf": [
-    {
-      "description": "Declared state may ride along only when the block's manifest is published.",
-      "if": { "required": ["state"] },
-      "then": {
-        "properties": {
-          "manifest": {
-            "properties": { "publish": { "const": true } }
-          }
-        }
+    "schemaVersion": {
+      "enum": ["forge.distribution/1", "forge.distribution/2"]
+    },
+    "manifest": {
+      "$ref": "#/$defs/DistributionManifest"
+    },
+    "state": {
+      "$ref": "#/$defs/DistributionState"
+    },
+    "streams": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 16,
+      "propertyNames": {
+        "$ref": "common.json#/$defs/StateNamespace"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/DistributionStream"
       }
     }
-  ],
+  },
+  "additionalProperties": false,
   "$defs": {
     "DistributionManifest": {
       "description": "Whether the block asks to publish its manifest.",
       "type": "object",
       "required": ["publish"],
       "properties": {
-        "publish": { "type": "boolean" }
+        "publish": {
+          "type": "boolean"
+        }
       },
       "additionalProperties": false
     },
@@ -39,10 +45,18 @@
       "type": "object",
       "required": ["scope", "protection", "schema"],
       "properties": {
-        "scope": { "enum": ["user", "org", "project"] },
-        "protection": { "enum": ["standard", "e2ee"] },
-        "schema": { "$ref": "common.json#/$defs/RelativePath" },
-        "containsSecrets": { "type": "boolean" }
+        "scope": {
+          "enum": ["user", "org", "project"]
+        },
+        "protection": {
+          "enum": ["standard", "e2ee"]
+        },
+        "schema": {
+          "$ref": "common.json#/$defs/RelativePath"
+        },
+        "containsSecrets": {
+          "type": "boolean"
+        }
       },
       "additionalProperties": false,
       "allOf": [
@@ -50,13 +64,97 @@
           "description": "State that may contain secrets requires end-to-end encryption.",
           "if": {
             "required": ["containsSecrets"],
-            "properties": { "containsSecrets": { "const": true } }
+            "properties": {
+              "containsSecrets": {
+                "const": true
+              }
+            }
           },
           "then": {
-            "properties": { "protection": { "const": "e2ee" } }
+            "properties": {
+              "protection": {
+                "const": "e2ee"
+              }
+            }
           }
         }
       ]
+    },
+    "DistributionStream": {
+      "type": "object",
+      "required": ["scope", "kind", "offline", "schema", "containsSecrets"],
+      "properties": {
+        "scope": {
+          "enum": ["user", "project"]
+        },
+        "kind": {
+          "enum": ["record", "log"]
+        },
+        "offline": {
+          "enum": ["refuse", "queue"]
+        },
+        "schema": {
+          "$ref": "common.json#/$defs/RelativePath"
+        },
+        "containsSecrets": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "const": "log"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "offline": {
+            "const": "queue"
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "schemaVersion": {
+        "const": "forge.distribution/1"
+      }
+    }
+  },
+  "then": {
+    "required": ["manifest"],
+    "properties": {
+      "streams": false
+    },
+    "allOf": [
+      {
+        "description": "Declared state may ride along only when the block's manifest is published.",
+        "if": {
+          "required": ["state"]
+        },
+        "then": {
+          "properties": {
+            "manifest": {
+              "properties": {
+                "publish": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "else": {
+    "required": ["streams"],
+    "properties": {
+      "manifest": false,
+      "state": false
     }
   }
 }
