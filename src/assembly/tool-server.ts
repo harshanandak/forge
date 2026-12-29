@@ -1,7 +1,6 @@
 import { toolAnswer } from "./tool-answer.ts";
 import { ToolLine } from "./tool-line.ts";
 import { daemonDeviceRoot } from "./daemon-protocol.ts";
-import { Buffer } from "node:buffer";
 import {
   createProcessPort,
   ProcessSpawnError,

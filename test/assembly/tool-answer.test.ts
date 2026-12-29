@@ -77,7 +77,7 @@ test("a tool error keeps its status and a complete UTF-8 prefix", () => {
   const answer = toolAnswer(
     {
       isError: true,
-      content: [{ type: "text", text: prefix + "?" + large.data }],
+      content: [{ type: "text", text: prefix + "\u20ac" + large.data }],
     },
     device(),
   );
