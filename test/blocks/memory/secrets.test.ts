@@ -189,7 +189,10 @@ test("legacy text can expire or be removed but cannot survive a content edit", a
     "variable name",
   );
   expect(state.get(key)?.revision).toBe(1);
-  await edit({ validTo });
+  const expired = await edit({ validTo });
+  expect(expired).toMatchObject({ status: "updated" });
+  expect(expired).not.toHaveProperty("note");
+  expect(JSON.stringify(expired)).not.toContain(token);
   await edit({ text: "GITHUB_TOKEN" });
   expect(state.get(key)?.value).toMatchObject({
     text: "GITHUB_TOKEN",
@@ -197,12 +200,12 @@ test("legacy text can expire or be removed but cannot survive a content edit", a
   });
 }, 5000);
 
-function legacyMoves(values: object[]) {
+function legacyMoves(values: object[], inProject = true) {
   const project = memoryState();
   const identity = { id: "fedcba9876543210", name: "alpha" };
   let opens = 0;
   const state = memoryState(undefined, {
-    inProject: true,
+    inProject,
     project: () => {
       opens++;
       return Promise.resolve({
@@ -240,6 +243,101 @@ function legacyMoves(values: object[]) {
 
 const single = { id: "device/note-1", to: "project", expectRevision: 1 };
 const scopeMove = { scope: "alpha", to: "project" };
+
+const legacyApproval = { ...ownerApproval, quote: token };
+
+test("accept replaces stale approval quotes", async () => {
+  const f = legacyMoves([
+    {
+      status: "proposed",
+      tags: ["preference"],
+      approval: legacyApproval,
+      versionApproval: legacyApproval,
+    },
+  ]);
+  const result = await f.call(
+    {
+      items: [{ id: single.id, revision: 1, text: "clean 0" }],
+      approval: ownerApproval,
+    },
+    "memory.accept",
+  );
+  expect(f.read(1)?.value).toMatchObject({
+    approval: ownerApproval,
+    versionApproval: ownerApproval,
+  });
+  expect(JSON.stringify(result)).not.toContain(token);
+}, 5000);
+
+test("plain edits retain private approvals without echoing them and reject new secret quotes", async () => {
+  const f = legacyMoves([
+    { approval: legacyApproval, versionApproval: legacyApproval },
+  ]);
+  const input = {
+    id: single.id,
+    expectRevision: 1,
+    scope: "beta",
+    validTo: "2031-01-01T00:00:00.000Z",
+  };
+  const result = await f.call(input, "memory.add");
+  expect(result).toMatchObject({ status: "updated" });
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(f.read(1)?.value).toMatchObject({
+    scope: input.scope,
+    approval: legacyApproval,
+    versionApproval: legacyApproval,
+  });
+  await expect(
+    f.call(
+      { ...input, expectRevision: 2, approval: legacyApproval },
+      "memory.add",
+    ),
+  ).rejects.toThrow("variable name");
+  expect(f.read(1)?.revision).toBe(2);
+  const edited = await f.call(
+    { id: single.id, expectRevision: 2, text: "clean replacement" },
+    "memory.add",
+  );
+  expect(edited).toMatchObject({ status: "updated" });
+  expect(JSON.stringify(edited)).not.toContain(token);
+  expect(f.read(1)?.value).toMatchObject({
+    text: "clean replacement",
+    previous: [{ approval: legacyApproval }],
+  });
+}, 5000);
+
+test("undo replaces the forgotten approval before checking restored content", async () => {
+  const f = legacyMoves([
+    {
+      deleted: true,
+      forgotten: {
+        text: "clean",
+        tags: [],
+        links: [],
+        previous: [],
+        approval: legacyApproval,
+      },
+    },
+  ]);
+  const result = await f.call(
+    { id: single.id, undo: true, approval: ownerApproval },
+    "memory.forget",
+  );
+  expect(result).toMatchObject({ status: "restored" });
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(f.read(1)?.value).toMatchObject({ approval: ownerApproval });
+}, 5000);
+
+test("scope moves require a project even for empty batches and never open it for refused notes", async () => {
+  const absent = legacyMoves([], false);
+  await expect(absent.call(scopeMove)).rejects.toMatchObject({
+    error: { code: "LEVEL_UNAVAILABLE" },
+  });
+  expect(absent.opens()).toBe(0);
+  const refused = legacyMoves([{ text: token }]);
+  expect(await refused.call(scopeMove)).toMatchObject({ moved: [] });
+  expect(refused.opens()).toBe(0);
+}, 5000);
 
 test("owner edits can replace legacy secrets without echoing them", async () => {
   for (const tag of ["rule", "preference", "decision"]) {
