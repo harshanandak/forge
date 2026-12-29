@@ -40,12 +40,14 @@ import {
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
+  FORMER_ROUTING_POLICY_PATH,
   isRemovableStandalonePath,
   parseAppliedState,
   parseApplyJournal,
   planApply,
   planKeyStates,
   planTargetPaths,
+  ROUTING_POLICY_PATH,
   type AppliedStateRecord,
   type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
@@ -278,8 +280,10 @@ function trustedRoute(
     readonly explicit?: readonly string[];
   },
 ) {
-  const path = ".agent-state/routing-policy.json";
   const applied = readAppliedState(deviceRoot);
+  const path = applied?.files[ROUTING_POLICY_PATH]
+    ? ROUTING_POLICY_PATH
+    : FORMER_ROUTING_POLICY_PATH;
   const configuredHome =
     process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
   if (!configuredHome || !applied?.files[path]) return;
