@@ -17,7 +17,7 @@ const error = new Error("Mesh session failed");
 export interface MeshLimits {
   messageBytes?: number;
   requestBytes?: number;
-  extendedRequest?: { prefix: string; bytes: number };
+  extendedRequest?: { prefixes: string[]; bytes: number };
   idleMs?: number;
   exchangeMs?: number;
 }
@@ -286,9 +286,9 @@ export async function acceptMeshExchange(
       link.over.throwIfAborted();
       if (
         request.length > limits.requestBytes &&
-        !request
-          .subarray(0, options.extendedRequest?.prefix.length)
-          .equals(Buffer.from(options.extendedRequest?.prefix ?? ""))
+        !options.extendedRequest?.prefixes.some((prefix) =>
+          request.subarray(0, prefix.length).equals(Buffer.from(prefix)),
+        )
       )
         throw error;
       reply = await answer.handle(request, peer, link.over);

@@ -153,10 +153,10 @@ const openElsewhere = new Set(["EPERM", "EACCES", "EBUSY"]);
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-function replaceOpenFile(path: string, text: string): void {
+export function retryOpenFile(write: () => void): void {
   for (let retries = 20; ; retries--)
     try {
-      writePrivateTextAtomic(path, text);
+      write();
       return;
     } catch (error) {
       if (
@@ -180,7 +180,7 @@ export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
     }
     const path = join(deviceRoot, file);
     inspect(path);
-    replaceOpenFile(path, text);
+    retryOpenFile(() => writePrivateTextAtomic(path, text));
     if (process.platform === "win32") windowsGuard(true).file(path);
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;

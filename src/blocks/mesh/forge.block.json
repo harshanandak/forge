@@ -77,6 +77,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "mesh.get": {
+      "args": ["name", "path", "local"],
+      "input": "schemas/get-input.json",
+      "output": "schemas/get-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 86400000,
+      "effects": ["external:network", "external:process", "files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "mesh.list": {
       "args": ["name", "path"],
       "input": "schemas/list-input.json",

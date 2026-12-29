@@ -1,3 +1,4 @@
+import { answerGet, getFile, getPrefix } from "./mesh-get.ts";
 import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -201,7 +202,7 @@ const trust: Run = async (args, { request, paths }) => {
       `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
     );
   const ask = (format: (text: string) => string) =>
-    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file listing is on it can also list any folder you can access.`;
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file sharing is on it can list folders and copy any file you can access.`;
   const approval = await paths.attendedApproval?.(
     ask(String),
     ask(quoteDisplayText),
@@ -261,8 +262,8 @@ const untrust: Run = async ({ name }, { request, paths }) => {
 const files: Run = async ({ mode }, { paths, request }) => {
   const ask =
     mode === "on"
-      ? "Let all trusted devices list names and metadata in any folder you can access while listening."
-      : "Stop trusted devices listing folders on this device.";
+      ? "Let all trusted devices list folders and copy any file you can access while listening."
+      : "Stop trusted devices listing folders and copying files on this device.";
   const approval = await paths.attendedApproval?.(ask, ask);
   if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
     refuse(
@@ -335,7 +336,7 @@ const pieceLimits = {
 export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
-  extendedRequest: { prefix: listPrefix, bytes: 256 * 1024 },
+  extendedRequest: { prefixes: [listPrefix, getPrefix], bytes: 256 * 1024 },
 };
 export const connectTrusted =
   (
@@ -369,6 +370,7 @@ export async function answerDevices(
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [getPrefix.trimEnd()]: answerGet(deviceRoot),
     [listPrefix.trimEnd()]: answerList(deviceRoot),
   });
   try {
@@ -466,6 +468,13 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
         return result;
       }),
     ),
+  ],
+  [
+    "mesh.get",
+    handler(async (args, { paths, signal, warnings }) => {
+      const connect = connectTrusted(paths.deviceRoot, warnOnClose(warnings));
+      return untilStopped(signal, (cancel) => getFile(connect, cancel, args));
+    }),
   ],
   ["mesh.status", handler(status)],
 ]);
