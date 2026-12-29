@@ -6,6 +6,7 @@ import {
   openProjectFileBytes,
   type ProjectFileBytes,
 } from "../adapters/fs/clone-files.ts";
+import { escapeDisplayText } from "../contract/display-text.ts";
 import { classify } from "../core/classify/classify.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { refuse } from "../core/trust/index.ts";
@@ -57,6 +58,11 @@ export type SharedArtifact = Pick<
   "digest" | "key" | "size" | "devices"
 >;
 export interface ArtifactStoreService {
+  viewHtml(
+    key: string,
+    expectedDigest: string,
+    personalData: boolean,
+  ): Promise<string>;
   putFile(
     key: string,
     path: string,
@@ -144,13 +150,13 @@ function utf8Text(bytes: Uint8Array): string | undefined {
   }
 }
 
-function classified(text: string) {
+function classified(text: string, action: string) {
   try {
     return classify(text);
   } catch {
     return refuse(
       "UNAVAILABLE",
-      "This file could not be checked for secrets, so it was not stored",
+      `This file could not be checked for secrets, so it was not ${action}`,
     );
   }
 }
@@ -158,6 +164,7 @@ function classified(text: string) {
 export async function refuseSecrets(
   bytes: Uint8Array,
   checkActive: () => void,
+  action = "stored",
 ): Promise<{ scanned: boolean; personalData: boolean }> {
   const text = utf8Text(bytes);
   if (text === undefined) return { scanned: false, personalData: false };
@@ -166,12 +173,12 @@ export async function refuseSecrets(
   scanLong(text, (window) => windows.push(window));
   for (const window of windows) {
     checkActive();
-    const { label, hasNonPiiFinding } = classified(window);
+    const { label, hasNonPiiFinding } = classified(window, action);
     if (label === "secret-denied") {
       if (hasNonPiiFinding)
         refuse(
           "SECRET_FOUND",
-          "This file looks like it contains a secret, so it was not stored",
+          `This file looks like it contains a secret, so it was not ${action}`,
         );
       personalData = true;
     }
@@ -289,6 +296,43 @@ export function createArtifactStoreService(
         };
         return { ...(await store.put(key, bytes, options)), ...checked };
       });
+    },
+    async viewHtml(key, expectedDigest, personalData) {
+      if (!scope.attended || scope.op !== "artifact.view")
+        refuse("GRANT_REQUIRED", "Viewing requires a person at a terminal");
+      const store = open("read");
+      if (
+        typeof expectedDigest !== "string" ||
+        !/^sha256:[a-f0-9]{64}$/.test(expectedDigest)
+      )
+        refuse("INPUT_INVALID", "Viewing requires a sha256 digest");
+      const { body } = await store
+        .get(key, {
+          expectedDigest,
+          maxBytes: 256 * 1024,
+          signal: scope.signal,
+        })
+        .catch(translate);
+      checkActive();
+      const checked = await refuseSecrets(body, checkActive, "shown");
+      const html = utf8Text(body);
+      if (!checked.scanned || html === undefined)
+        refuse("INPUT_INVALID", "Viewing requires UTF-8 text");
+      const { htmlText } = await import("../adapters/html-text/index.ts");
+      checkActive();
+      try {
+        const { text, omitted } = htmlText(html);
+        const lines = ["Simplified HTML view"];
+        if (personalData || checked.personalData)
+          lines.push("Notice: this artifact contains personal data.");
+        lines.push(escapeDisplayText(text), "Elements left out: " + omitted);
+        checkActive();
+        return lines.join("\n");
+      } catch (error) {
+        if (error instanceof RangeError)
+          refuse("LIMIT_EXCEEDED", "HTML exceeds the node or depth limit");
+        throw error;
+      }
     },
     async getFile(key, path, limits) {
       const store = open("read");

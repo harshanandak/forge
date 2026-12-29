@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^art-[a-f0-9]{12}$", "maxLength": 16 }
+  },
+  "additionalProperties": false
+}
