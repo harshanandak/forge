@@ -5,9 +5,20 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  watch,
+  statSync,
+  readdirSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { readMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
+import {
+  readMeshNodeConfig,
+  writeMeshNodeConfig,
+} from "../../src/assembly/mesh-config.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -425,4 +436,45 @@ test.if(posix)(
     expect((await list(folder)).ok).toBe(false);
     await listener.stop();
   },
+);
+
+test.if(posix)(
+  "mesh get accepts long requests and untrust interrupts a live copy",
+  async () => {
+    const port = await pickFreePort();
+    await trustBothWays(port);
+    expect((await desk.typed(["mesh", "files", "on"])).ok).toBe(true);
+    const listener = await desk.listen("--port", String(port));
+    const out = join(fleet.folder, "out");
+    mkdirSync(out);
+    const path = join(fleet.folder, "source");
+    const long = fleet.folder + "/" + "./".repeat(600) + "source";
+    const get = (name: string) =>
+      laptop.run("mesh", "get", "desk", long, join(out, name));
+    writeFileSync(path, "contents");
+    expect((await get("first")).ok).toBe(true);
+    expect(readFileSync(join(out, "first"), "utf8")).toBe("contents");
+    const size = 32 * 1024 * 1024;
+    writeFileSync(path, Buffer.alloc(size));
+    let revokedAt = 0;
+    const watcher = watch(out, (_, name) => {
+      if (revokedAt || !name?.endsWith(".tmp")) return;
+      const bytes = statSync(join(out, name), { throwIfNoEntry: false })?.size;
+      if (!bytes || bytes >= size) return;
+      revokedAt = bytes;
+      writeMeshNodeConfig(desk.root, {
+        ...readMeshNodeConfig(desk.root),
+        peers: [],
+      });
+    });
+    try {
+      expect((await get("second")).ok).toBe(false);
+      expect(revokedAt).toBeGreaterThan(0);
+      expect(readdirSync(out)).toEqual(["first"]);
+    } finally {
+      watcher.close();
+      await listener.stop();
+    }
+  },
+  60000,
 );

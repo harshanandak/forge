@@ -72,5 +72,5 @@ Confirm `forge mesh files off` on the desk to stop listing and copying immediate
 
 Run `forge mesh get desk "My Documents/notes.txt"` to save `notes.txt` in the current folder.
 Give a local name or existing folder after the remote path. Use `--replace` to overwrite a file.
-If the file grows, Forge copies its initial length and reports `grew: true`.
-A copy can run for up to 24 hours.
+Without hard links, use `--replace` to copy anyway. Windows requires a disk that supports private access lists even with `--replace`.
+If the file grows, Forge rereads the initial length and reports `grew: true` only if the bytes match.

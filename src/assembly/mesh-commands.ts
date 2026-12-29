@@ -1,3 +1,4 @@
+import { failureEnvelope } from "../core/runtime/index.ts";
 import { answerGet, getFile, getPrefix } from "./mesh-get.ts";
 import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
@@ -87,8 +88,13 @@ const handler =
       );
     const warnings: Warning[] = [];
     const args = input as Record<string, unknown>;
-    const result = await run(args, { request, paths, signal, warnings });
-    return { ok: true, op, status: "OK", result, warnings };
+    try {
+      const result = await run(args, { request, paths, signal, warnings });
+      return { ok: true, op, status: "OK", result, warnings };
+    } catch (error) {
+      if (!warnings.length) throw error;
+      return { ...failureEnvelope(request, error), warnings };
+    }
   };
 
 function settingsFor(deviceRoot: string, name: unknown, role: unknown) {
@@ -473,7 +479,11 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "mesh.get",
     handler(async (args, { paths, signal, warnings }) => {
       const connect = connectTrusted(paths.deviceRoot, warnOnClose(warnings));
-      return untilStopped(signal, (cancel) => getFile(connect, cancel, args));
+      return untilStopped(signal, (cancel) =>
+        getFile(connect, cancel, args, undefined, (message) => {
+          warnings.push({ code: "PROCESS_SUPERVISION", message });
+        }),
+      );
     }),
   ],
   ["mesh.status", handler(status)],

@@ -27,7 +27,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
@@ -1013,6 +1013,13 @@ export function safeName(name: string, windows: boolean): boolean {
   );
 }
 
+export function windowsDevice(path: string): boolean {
+  const normalized = path.replaceAll("/", "\\");
+  return (
+    reserved.test(win32.basename(normalized)) ||
+    /^\\\\(?:\.\\|(?:\?\\UNC\\)?[^\\]+\\pipe(?:\\|$))/i.test(normalized)
+  );
+}
 export async function readPiece(
   path: string,
   offset: number,
@@ -1020,10 +1027,7 @@ export async function readPiece(
 ): Promise<Buffer> {
   const name = basename(path);
   const windows = process.platform === "win32";
-  if (
-    (windows && (reserved.test(name) || /^\\\\[.?]\\pipe\\/i.test(path))) ||
-    !(await stat(path)).isFile()
-  )
+  if ((windows && windowsDevice(path)) || !(await stat(path)).isFile())
     return Buffer.from("file");
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = constants;
   const file = await open(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOCTTY ?? 0));
@@ -1055,80 +1059,111 @@ export async function readPiece(
   }
 }
 
-const unsupportedLink =
-  /^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EISDIR)$/;
 export function destination(
   local: string | undefined,
-  name: string,
   replace: boolean,
   protect: (path: string) => void,
+  retry: (write: () => void) => void,
+  warn: (message: string) => void,
   link: typeof linkSync = linkSync,
+  remove: typeof removeDurable = removeDurable,
 ): {
-  path: string;
+  select(name: string): void;
   write(data: Buffer): void;
-  finish(): void;
+  finish(): string;
   dispose(): void;
 } {
   let path = resolve(local ?? ".");
-  if (!local || statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
-    if (!safeName(name, process.platform === "win32"))
-      throw new Error("Give a local name for this file.");
-    path = join(path, name);
-  }
-  if (!replace && inspect(path))
-    throw new Error("File exists. Use --replace to replace it.");
-  const temp = join(dirname(path), "." + randomUUID() + ".tmp");
+  const folder =
+    !local || statSync(path, { throwIfNoEntry: false })?.isDirectory();
+  const temp = join(folder ? path : dirname(path), "." + randomUUID() + ".tmp");
   const fd = createPrivateFile(temp, false);
-  try {
-    if (process.platform === "win32") protect(temp);
-  } catch {
-    closeSync(fd);
-    removeDurable(temp);
-    throw new Error("Could not make a private file.");
-  }
   let closed = false,
     moved = false;
+  function cleanup(file: string) {
+    try {
+      retry(() => remove(file));
+      return true;
+    } catch {
+      warn("Could not remove temporary file " + basename(file) + ".");
+      return false;
+    }
+  }
+  function dispose() {
+    if (!closed) {
+      closed = true;
+      try {
+        closeSync(fd);
+      } catch {
+        warn("Could not close the temporary file.");
+      }
+    }
+    if (!moved) {
+      moved = true;
+      cleanup(temp);
+    }
+  }
+  function publish(to: string) {
+    try {
+      retry(() => link(temp, to));
+    } catch (error) {
+      if (
+        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EISDIR)$/.test(
+          errorCode(error) ?? "",
+        )
+      )
+        throw error;
+      throw new Error(
+        "This disk cannot protect an existing file. Use --replace to copy anyway.",
+        { cause: error },
+      );
+    }
+  }
+  try {
+    if (process.platform === "win32") {
+      try {
+        protect(temp);
+      } catch {
+        throw new Error(
+          "Cannot make a private file. Choose a disk that supports Windows access lists.",
+        );
+      }
+    }
+    if (!replace) {
+      const probe = temp + ".link";
+      publish(probe);
+      if (!cleanup(probe))
+        throw new Error("Could not remove the disk test file.");
+    }
+  } catch (error) {
+    dispose();
+    throw error;
+  }
   return {
-    path,
+    select(name: string) {
+      if (folder) {
+        if (!safeName(name, process.platform === "win32"))
+          throw new Error("Give a local name for this file.");
+        path = join(path, name);
+      }
+      if (!replace && inspect(path))
+        throw new Error("File exists. Use --replace to replace it.");
+    },
     write: (data: Buffer) => writeAllSync(fd, data),
     finish() {
-      if (!closed) {
-        fsyncSync(fd);
-        closed = true;
-        closeSync(fd);
-      }
-      if (!replace) {
-        try {
-          link(temp, path);
-        } catch (error) {
-          if (!unsupportedLink.test(errorCode(error) ?? "")) throw error;
-          const reservation = createPrivateFile(path, false);
-          let held;
-          try {
-            held = fstatSync(reservation, { bigint: true });
-          } finally {
-            closeSync(reservation);
-          }
-          try {
-            renameSync(temp, path);
-          } catch (error) {
-            if (removeSameEntry(path, held)) syncParentDirectory(path);
-            throw error;
-          }
-          moved = true;
-        }
-      } else {
-        renameSync(temp, path);
+      fsyncSync(fd);
+      closed = true;
+      closeSync(fd);
+      if (replace) {
+        retry(() => renameSync(temp, path));
         moved = true;
+      } else {
+        publish(path);
+        dispose();
       }
       syncParentDirectory(path);
+      return path;
     },
-    dispose() {
-      try {
-        if (!closed) closeSync(fd);
-      } finally {
-        if (!moved) removeDurable(temp);
-      }
-    },
+    dispose,
   };
 }
