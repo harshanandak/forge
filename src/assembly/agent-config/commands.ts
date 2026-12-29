@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import {
   sessionStart,
   preToolUse,
@@ -1536,7 +1537,7 @@ async function pullApply(
       if (!path.startsWith(tree.prefix) && tree.incoming.get(path)?.id === id)
         continue;
       const bytes = checkout.read(path, 131072);
-      if (!bytes?.includes(13)) continue;
+      if (!bytes?.includes(13) || !isUtf8(bytes)) continue;
       const original = Buffer.from(await tree.read("cat-file", "blob", id));
       const lf = Buffer.from(bytes).toString().replaceAll("\r\n", "\n");
       if (original.equals(bytes) || !original.equals(Buffer.from(lf))) continue;

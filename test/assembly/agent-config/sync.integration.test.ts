@@ -1984,3 +1984,32 @@ for (const [mode, folder] of [
     },
     60000,
   );
+for (const dirty of [false, true]) {
+  test(`pull apply with a ${dirty ? "locally edited" : "clean"} binary outside settings`, async () => {
+    using w = previewWorld("settings", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    const sender = join(a.root, "../image.png");
+    const receiver = join(b.root, "../image.png");
+    const png = (version: number) =>
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, version]);
+    a.writeConfig("../.gitattributes", "*.png binary\n");
+    writeFileSync(sender, png(1));
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig(behavior, "Second version.\n");
+    writeFileSync(sender, png(2));
+    w.publish();
+    if (dirty) writeFileSync(receiver, png(3));
+    const result = await b.run("setup.pull", receive, approve);
+    if (dirty) {
+      expect(result.ok).toBe(false);
+      expect(readFileSync(receiver)).toEqual(png(3));
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+      expect(readFileSync(receiver)).toEqual(png(2));
+      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+    }
+  });
+}
