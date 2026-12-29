@@ -2737,17 +2737,19 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
-        note: services.levels.memoryProblem?.({
+        ...(services.levels.memoryProblem?.({
           rejectedProposals: value.rejectedProposals,
         })
-          ? undefined
-          : present(
-              source,
-              editing,
-              record,
-              record.value as NoteValue,
-              nextText,
-            ),
+          ? {}
+          : {
+              note: present(
+                source,
+                editing,
+                record,
+                record.value as NoteValue,
+                nextText,
+              ),
+            }),
         ...(resubmitted || hint.notice !== undefined
           ? {
               notice: [
