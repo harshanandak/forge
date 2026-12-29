@@ -1,5 +1,38 @@
 # Forge Board backend
 
+Vercel Board tasks do not sync with issues in Forge. The issue in Forge
+is the authority for claims, checks and merges. Use Board for a separate task list.
+Forge has no block that imports Board tasks or shares claims with Board.
+The existing `forge/board` block serves HTTP requests.
+
+## Using Vercel Board alongside Forge
+
+Run these commands against a Board that supports tasks. The Forge
+listener below does not support this workflow. These examples use
+`@vercel/board` 0.87.1. Replace `812` with the task ID from the list.
+
+```sh
+vb tasks create work "fix CVE-123 in acme/web" --label step=fix
+vb tasks work/ --state ready --label step=fix
+vb tasks claim 812
+vb tasks renew 812 --lease 5m
+vb tasks complete 812 "fixed in a1b2c3, tests pass"
+```
+
+An agent must keep its claim token and renew before the lease ends.
+If Board refuses a renewal, stop work. Complete the task only while
+the claim is valid. Replace the example completion message with your result.
+
+In [PR #2186](https://github.com/harshanandak/forge/pull/2186),
+`test/assembly/board/board-claims.integration.test.ts` raced two agents
+on 25 local SQLite tasks. Each race had one winner. After expiry, Board
+refused the old holder's attempts to renew, complete, fail or release
+the task. A new process reopened the same folder and found both surviving
+claims still held. These results apply only to the local backend in
+`@vercel/board` 0.87.1.
+
+## Serving the Forge backend
+
 `forge board serve` starts a self-hostable, Vercel Board-compatible HTTP
 backend for the current Forge project. Forge stays the single authority for
 the project: the listener reads and writes Board state, but owner approvals
