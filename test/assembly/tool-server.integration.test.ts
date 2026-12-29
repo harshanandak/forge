@@ -392,7 +392,15 @@ function answering(
     expect(reply.id).toBe(id);
     return reply;
   }
-  return { folder, ask, access, config, peer, close: () => server.close() };
+  return {
+    folder,
+    ask,
+    access,
+    config,
+    peer,
+    handle: server.handle,
+    close: () => server.close(),
+  };
 }
 test("mesh calls require live pairing and opt-in, share state and record only metadata", async () => {
   const d = answering();
@@ -1036,3 +1044,60 @@ test("one node over the result budget is refused on the answering side", () =>
       /tool did run but its answer exceeds.*maxNodes/,
     );
   }));
+
+test("own exit with failed tree end tells the pending call it may still run", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    const crashed = d.ask("crash");
+    const [first, second] = await Promise.all([held, crashed]);
+    expect(first.error).toMatch(/may still be running/i);
+    expect(first.error).not.toMatch(/commands are gone/i);
+    expect(second.error).toMatch(/may still be running/i);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("clean own exit still tells the pending call commands are gone", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    const crashed = d.ask("crash");
+    const [first] = await Promise.all([held, crashed]);
+    expect(first.error).toContain("Running commands are gone.");
+    expect(first.error).not.toMatch(/may still be running/i);
+  } finally {
+    await d.close();
+  }
+});
+
+test("connection lost before launch or call while access is on reports lost", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const dropped = new AbortController();
+    dropped.abort();
+    const id = randomUUID();
+    const bytes = Buffer.from(
+      toolsPrefix + JSON.stringify({ id, tool: "count", arguments: {} }),
+    );
+    const reply = JSON.parse(
+      Buffer.from(await d.handle(bytes, d.peer, dropped.signal)).toString(),
+    ) as { error?: string };
+    expect(reply.error).toContain("Connection lost before sending.");
+    expect(reply.error).not.toContain("Tool access stopped");
+  } finally {
+    await d.close();
+  }
+});

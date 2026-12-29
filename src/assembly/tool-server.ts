@@ -82,7 +82,10 @@ export async function open(
   const lifetime = AbortSignal.any([signal, stop.signal]);
   const pending = new Map<
     number,
-    { name: string; finish(value: Fields | ForgeFailure): void }
+    {
+      name: string;
+      finish(value: Fields | ForgeFailure | ProcessSpawnError): void;
+    }
   >();
   let stdin: ProcessInput | undefined;
   let queued = 0;
@@ -90,7 +93,7 @@ export async function open(
   let requests: number[] = [];
   let discoveryBytes = 0;
   const line = new ToolLine();
-  let reason: ForgeFailure | undefined;
+  let reason: ForgeFailure | ProcessSpawnError | undefined;
   function send(message: Fields) {
     if (!stdin || lifetime.aborted)
       throw failure("input closed", "INVOCATION_CANCELLED");
@@ -109,7 +112,7 @@ export async function open(
       throw error;
     }
   }
-  function end(error: ForgeFailure) {
+  function end(error: ForgeFailure | ProcessSpawnError) {
     line.take();
     reason ??= error;
     for (const entry of pending.values()) entry.finish(reason);
@@ -142,10 +145,10 @@ export async function open(
           end(failure("input closed"));
         }
       }
-      function finish(value: Fields | ForgeFailure) {
+      function finish(value: Fields | ForgeFailure | ProcessSpawnError) {
         pending.delete(key);
         cancel.removeEventListener("abort", abort);
-        if (value instanceof ForgeFailure) reject(value);
+        if (value instanceof Error) reject(value);
         else resolve(value);
       }
       pending.set(key, { name, finish });
@@ -282,6 +285,7 @@ export async function open(
     )
     .then(() => {
       const error =
+        cleanupFailure ??
         reason ??
         (signal.aborted
           ? failure("stopped", "INVOCATION_CANCELLED")

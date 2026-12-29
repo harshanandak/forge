@@ -151,8 +151,8 @@ export function answerTools(
     const { name } = allowed.settings;
     const blocked = guard(name);
     if (blocked) return blocked;
-    if (connection.aborted || !isDeepStrictEqual(allowed, access(root)))
-      return cancelled();
+    if (!isDeepStrictEqual(allowed, access(root))) return cancelled();
+    if (connection.aborted) return lost();
     if (!slot) {
       const next = launch(root, allowed, startupMs);
       slot = next;
@@ -178,10 +178,10 @@ export function answerTools(
       if (refused) return refused;
       if (
         !current.live() ||
-        connection.aborted ||
         !isDeepStrictEqual(allowed.settings, readMeshTools(root))
       )
         return cancelled();
+      if (connection.aborted) return lost();
       if (clock() - start >= callMs)
         return notSent("No time left before sending.");
       if (tool) sent = true;
