@@ -15,7 +15,7 @@ import { redactDoctorReport } from "./doctor-redactor.ts";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessPort } from "../ports/process.ts";
-import { emptyFolder, sharedOrForeign } from "../adapters/fs/doctor-storage.ts";
+import { privateNames, sharedOrForeign } from "../adapters/fs/durable-io.ts";
 import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
 import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
 import {
@@ -52,7 +52,9 @@ function inspectRoot(device: string, absent: boolean): Reading {
     try {
       if (!absent && sharedOrForeign(join(held.root, "records.sqlite"), "file"))
         return unsafe;
-      return absent && emptyFolder(held.root) ? uninitialized : uncertain;
+      return absent && privateNames(held.root).length === 0
+        ? uninitialized
+        : uncertain;
     } finally {
       held.close();
     }
