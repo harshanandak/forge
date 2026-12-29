@@ -12,6 +12,7 @@ test("views returns raw, unescaped and normalized forms without duplicates", () 
   expect(views("plain")).toEqual(["plain"]);
   expect(views('a\\"b\\/c')).toEqual(['a\\"b\\/c', 'a"b/c']);
   expect(views("a%20b")).toEqual(["a%20b", "a b"]);
+  expect(views("a\u034fb")).toEqual(["a\u034fb", "ab"]);
 }, 5000);
 
 test("extractRepeatValues extracts runs, skips safe identifiers and decodes Basic passwords", () => {
@@ -61,4 +62,16 @@ test("decoded short symbolic values survive without alphanumeric runs", () => {
 
 test("adjacent labels supply both compact and spaced forms", () => {
   expect(joinedLabels(["Ab", "Cd7Q"])).toEqual(["AbCd7Q", "Ab Cd7Q"]);
+}, 5000);
+
+test("an invisible character cannot hide a repeated value on either side", () => {
+  expect(views("xk9mP%3\u034f2qR7vL4")).toContain("xk9mP2qR7vL4");
+  const split = "ab12\u034fcd34";
+  expect(extractRepeatValues("forge/named-secret", split)).toContain(
+    "ab12cd34",
+  );
+  const basic = Buffer.from(`user:${split}`).toString("base64");
+  expect(extractRepeatValues("forge/basic-credentials", basic)).toContain(
+    "ab12cd34",
+  );
 }, 5000);
