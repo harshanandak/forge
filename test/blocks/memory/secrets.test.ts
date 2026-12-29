@@ -1,3 +1,5 @@
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
@@ -412,3 +414,31 @@ test("export excludes private approval fields from the secret check", async () =
   expect(bundle).toMatchObject({ count: 1 });
   expect(JSON.stringify(bundle)).not.toContain(token);
 }, 5000);
+
+test("runtime encodes a clean edit without rejected secret history", async () => {
+  const h = await openHarness(["memory"]);
+  try {
+    done(await h.call("memory.add", { level: "device", text: "original" }));
+    const db = new Database(join(h.deviceRoot, "records.sqlite"));
+    try {
+      db.run(
+        "UPDATE state_records SET body = json_set(body, '$.value.rejectedProposals', json(?)) WHERE namespace='forge/memory' AND key='note/000000001'",
+        [JSON.stringify([{ text: token, tags: [], links: [] }])],
+      );
+    } finally {
+      db.close();
+    }
+    const result = done(
+      await h.call("memory.add", {
+        id: single.id,
+        expectRevision: 1,
+        text: "clean replacement",
+      }),
+    );
+    expect(result).toMatchObject({ status: "updated", id: single.id });
+    expect(result).not.toHaveProperty("note");
+    expect(JSON.stringify(result)).not.toContain(token);
+  } finally {
+    await h.close();
+  }
+}, 30000);
