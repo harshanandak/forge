@@ -6605,6 +6605,7 @@ test.each(acceptance)(
                     code,
                     retry:
                       code === "GRANT_REQUIRED" ||
+                      (op === "memory.move" && code === "INPUT_INVALID") ||
                       (code === "UNAVAILABLE" &&
                         !message &&
                         (op.startsWith("memory.") || op === "renamed.escalate"))
