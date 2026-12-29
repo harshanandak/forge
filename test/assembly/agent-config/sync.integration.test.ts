@@ -2004,20 +2004,20 @@ for (const folder of ["", "settings"] as const) {
     const message = refused.error.message;
     expect(message).toContain("line endings");
     expect(message).toContain("git status");
+    expect(message).toContain("top folder of the settings repository");
+    expect(message).not.toContain("-C");
+    expect(message).not.toContain(top);
+    expect(message).not.toContain(w.work);
+    expect(message).not.toContain(b.home);
     const commands = message
       .split("\n")
-      .filter((line) => line.startsWith("git -C "));
+      .filter((line) => line.startsWith("git "));
     expect(commands).toHaveLength(3);
     expect(b.head()).toBe(beforeHead);
     expect(git(b.root, w.gitHome, ["write-tree"])).toBe(beforeTree);
     expect(readFileSync(join(b.root, path), "utf8")).toBe(crlf);
-    for (const command of commands) {
-      const match = /^git -C (".+") (.+)$/.exec(command);
-      expect(match).not.toBeNull();
-      const target = JSON.parse(match![1]!) as string;
-      expect(target).toBe(top);
-      git(w.work, w.gitHome, ["-C", target, ...match![2]!.split(" ")]);
-    }
+    for (const command of commands)
+      git(top, w.gitHome, command.split(" ").slice(1));
     const applied = await b.run("setup.pull", receive, approve);
     expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
     expect(readFileSync(join(b.root, behavior), "utf8")).toBe(

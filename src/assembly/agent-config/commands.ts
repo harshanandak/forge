@@ -1271,7 +1271,7 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       (await clean("diff", "--quiet", ...exact, "--ignore-cr-at-eol"))
     )
       conflict(
-        `Checkout differs only in line endings. Make sure git status shows no changes, then run:\ngit -C ${visible(top)} config core.autocrlf false\ngit -C ${visible(top)} rm -r -q --cached .\ngit -C ${visible(top)} reset -q --hard`,
+        "Checkout differs only in line endings. Make sure git status shows no changes, then in the top folder of the settings repository run:\ngit config core.autocrlf false\ngit rm -r -q --cached .\ngit reset -q --hard",
       );
     conflict("Commit or stash local changes before preview.");
   }
