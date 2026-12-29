@@ -817,9 +817,11 @@ async function assemble(
         (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
       if (!eligible || failure.op.startsWith("report.") || captureClosed)
         return;
-      captureQueue = captureQueue.then(async () => {
-        (await ensureCapture()).capture(failure, harness);
-      });
+      captureQueue = captureQueue
+        .then(async () => {
+          (await ensureCapture()).capture(failure, harness);
+        })
+        .catch(() => undefined);
     },
     ingest(harness = "cli") {
       if (captureClosed) return Promise.resolve();
@@ -841,7 +843,7 @@ async function assemble(
     async drain() {
       await captureQueue.catch(() => undefined);
       await Promise.allSettled([...pendingIngests]);
-      await loadedCapture?.drain();
+      await loadedCapture?.drain().catch(() => undefined);
     },
     async close() {
       captureClosed = true;

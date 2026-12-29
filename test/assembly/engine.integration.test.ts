@@ -1235,6 +1235,21 @@ test("integration: drain tolerates a rejected capture queue", async () => {
   const { root, device } = fixture();
   const assembly = await createAssembly({ root, deviceRoot: device });
   cleanups.push(() => assembly.close());
+  const reports = (await import(
+    new URL("../../dist/src/assembly/report-capture.js", import.meta.url).href
+  )) as typeof import("../../src/assembly/report-capture.ts");
+  const original = reports.createReportCapture;
+  let drained = false;
+  const factory = spyOn(reports, "createReportCapture").mockImplementation(
+    (options) => ({
+      ...original(options),
+      drain() {
+        drained = true;
+        return Promise.reject(new Error("drain failed"));
+      },
+    }),
+  );
+  cleanups.push(() => factory.mockRestore());
   let attempted = false;
   assembly.reportCapture.capture(
     {
@@ -1250,4 +1265,20 @@ test("integration: drain tolerates a rejected capture queue", async () => {
   );
   await assembly.reportCapture.drain();
   expect(attempted).toBe(true);
+  expect(drained).toBe(true);
+  let retried = false;
+  assembly.reportCapture.capture(
+    {
+      op: "issue.list",
+      kind: "bug",
+      code: "INTERNAL",
+      get message() {
+        retried = true;
+        return "later failure";
+      },
+    },
+    "cli",
+  );
+  await assembly.reportCapture.drain();
+  expect(retried).toBe(true);
 }, 30000);

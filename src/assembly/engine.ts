@@ -171,13 +171,13 @@ function shippedOperations() {
 export function createForgeEngine(
   limit: number = ENGINE_WORKSPACE_LIMIT,
   ready: Promise<void> = Promise.resolve(),
-  open: typeof createAssembly = createAssembly,
+  open: typeof createAssembly = (options) => createAssembly(options),
   deadline: () => AbortSignal = () => AbortSignal.timeout(1000),
 ): ForgeEngine {
   interface Workspace {
     users: number;
     links: number;
-    pending: Set<() => Promise<void>>;
+    pending: Set<() => Promise<() => void>>;
     tail: Promise<void>;
     assembly?: Assembly;
   }
@@ -209,14 +209,16 @@ export function createForgeEngine(
   function schedule(slot: Workspace) {
     if (slot.links >= slot.pending.size) return;
     slot.links++;
-    slot.tail = slot.tail.then(async () => {
-      slot.links--;
-      const next = slot.pending.values().next().value;
-      if (next) {
-        slot.pending.delete(next);
-        await next();
-      }
-    });
+    slot.tail = slot.tail
+      .then(() => {
+        slot.links--;
+        const next = slot.pending.values().next().value;
+        if (next) {
+          slot.pending.delete(next);
+          return next();
+        }
+      })
+      .then((finish) => finish?.());
   }
 
   function serve(call: EngineCall): Promise<EngineReply> | EngineReply {
@@ -342,7 +344,7 @@ export function createForgeEngine(
           }
           slot.users--;
         })
-        .then(result.resolve);
+        .then((reply) => () => result.resolve(reply));
     slot.pending.add(task);
     schedule(slot);
     if (wait.aborted || call.signal?.aborted) expired();
