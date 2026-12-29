@@ -27,6 +27,7 @@ export interface SpawnOptions {
   readonly signal?: AbortSignal;
   readonly containment?: "supervised" | "strict";
   readonly tunnel?: boolean;
+  readonly toolServer?: boolean;
 }
 
 export interface ProcessInput {
