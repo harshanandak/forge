@@ -434,18 +434,11 @@ async function fence() {
       approval,
     });
     assert.equal(asked.error.code, "APPROVAL_REQUIRED");
-    assert.equal(
-      (
-        await server.call("memory_forget", {
-          id: "device/note-1",
-          approval: approvalReply(asked, undefined, approval.quote),
-        })
-      ).result.status,
-      "forgotten",
-    );
-    const forgotten = await server.call("memory_show", { id: "device/note-1" });
-    assert.equal(forgotten.result.approval.quote.kind, "untrusted");
-    assert.equal(forgotten.result.approval.quote.text, approval.quote);
+    const refused = await server.call("memory_forget", {
+      id: "device/note-1",
+      approval: approvalReply(asked, undefined, approval.quote),
+    });
+    assert.equal(refused.error.code, "HUMAN_REQUIRED");
   } finally {
     await server.close();
   }
@@ -691,7 +684,6 @@ async function rules() {
       JSON.stringify({ text: marker, level, scope, tags }),
     ]).result;
   const device = add("device", "general", ["rule"]);
-  // An owner-tagged add is only proposed: the owner's relayed reply to memory accept serves it.
   const claim = { by: "owner", quote: "Accept this rule." };
   const acceptRule = () => {
     // The approval binds the revision and text the owner is shown, so read them first.
@@ -705,12 +697,16 @@ async function rules() {
     ];
     const accept = (approval) => JSON.stringify({ items, approval });
     const asked = cli(["memory", "accept", "--input", accept(claim)], 1);
-    cli([
-      "memory",
-      "accept",
-      "--input",
-      accept(approvalReply(asked, undefined, claim.quote)),
-    ]);
+    const refused = cli(
+      [
+        "memory",
+        "accept",
+        "--input",
+        accept(approvalReply(asked, undefined, claim.quote)),
+      ],
+      1,
+    );
+    assert.equal(refused.error.code, "HUMAN_REQUIRED");
   };
   acceptRule();
   assert.equal(
@@ -718,14 +714,9 @@ async function rules() {
     "string",
     "first decision time is returned",
   );
-  const createdDate = device.note.createdAt.slice(0, 10);
   const packet = () =>
     cli(["memory", "rules", "--input", '{"notes":true}']).result.text.text;
-  assert.ok(
-    packet().includes(
-      `${device.id} (created ${createdDate}) deploy PRIVATE_STARTUP_MARKER`,
-    ),
-  );
+  assert.ok(!packet().includes("PRIVATE_STARTUP_MARKER"));
   add("device", null);
   const scope = mode === "rules" ? "myproj" : "project";
   add("device", scope);
@@ -735,7 +726,7 @@ async function rules() {
   add("project", "other-project");
   const loaded = cli(["memory", "rules"]).result;
   assert.ok(
-    loaded.text.text.includes("general 3"),
+    loaded.text.text.includes("general 2"),
     "general device notes are counted",
   );
   assert.ok(
@@ -781,7 +772,6 @@ async function rules() {
     "--input",
     JSON.stringify({
       id: device.id,
-      // The accept above wrote revision 2; read the current one rather than assume it.
       expectRevision: cli(["memory", "show", device.id]).result.note.revision,
       text: "dated rule revision",
     }),
@@ -790,15 +780,11 @@ async function rules() {
   // A text edit of an owner-tagged note is only proposed until the owner accepts it.
   assert.ok(!packet().includes("dated rule revision"));
   acceptRule();
-  assert.ok(
-    packet().includes(
-      `${device.id} (created ${createdDate}, updated ${edited.updatedAt.slice(0, 10)}) dated rule revision`,
-    ),
-  );
+  assert.ok(!packet().includes("dated rule revision"));
   const outside = join(work, "outside");
   mkdirSync(outside);
   const deviceOnly = cli(["memory", "rules"], 0, outside).result;
-  assert.ok(deviceOnly.text.text.includes("general 2"));
+  assert.ok(deviceOnly.text.text.includes("general 1"));
   assert.ok(!deviceOnly.text.text.includes(scope + " "));
   assert.equal(existsSync(join(outside, ".forge")), false);
   console.log("PASS rules");

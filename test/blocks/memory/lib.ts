@@ -261,6 +261,20 @@ export function loadEntry(
   return module.exports;
 }
 
+let stampHandler: Handler | undefined;
+export function fixtureRuleStamp(input: {
+  text: string;
+  tags: string[];
+  scope?: string;
+  validTo?: string;
+}) {
+  stampHandler ??= loadEntry("memory", {
+    from: "module.exports = {",
+    to: "module.exports = { stamp: ({ input }) => ruleStamp(input),",
+  }).stamp!;
+  return stampHandler({ input, services: {} }) as string;
+}
+
 export interface CallOptions {
   readonly caller?: "agent" | "human";
   readonly context?: AmbientContext;
@@ -323,6 +337,7 @@ export async function openHarness(
     readonly deviceRoot?: string;
     readonly project?: string;
     readonly terminal?: AssemblyOptions["terminal"];
+    readonly providers?: AssemblyOptions["providers"];
   } = {},
 ): Promise<Harness> {
   const work = mkdtempSync(join(tmpdir(), "forge-l8-"));
@@ -349,6 +364,7 @@ export async function openHarness(
     const opened = await createAssembly({
       root,
       deviceRoot,
+      ...(place.providers && { providers: place.providers }),
       ...(place.terminal === undefined ? {} : { terminal: place.terminal }),
     });
     assembly = opened;
@@ -508,10 +524,14 @@ export function memoryState(
   levels: Partial<StoreLevels> = {},
 ): ExtendedStateClient &
   StoreLevels & {
+    confirmRule(): Promise<boolean>;
+    remember(key: string, stamp: string): void;
+    legacy(local: boolean, key: string, stamp: string): boolean;
     readonly counts: Counts;
     count(prefix: string): number;
     maxNumber(prefix: string): number;
   } {
+  const rules = new Map<string, string>();
   const records = new Map<string, StateRecord>();
   let raced = beforeFirstWrite === undefined;
   const race = () => {
@@ -549,6 +569,11 @@ export function memoryState(
     return record;
   }
   return {
+    confirmRule: () => Promise.resolve(true),
+    remember(key, stamp) {
+      rules.set(key, stamp);
+    },
+    legacy: (local, key, stamp) => local && rules.get(key) === stamp,
     caller: "agent",
     inProject: false,
     project: () => Promise.resolve(undefined),

@@ -68,7 +68,22 @@ interface Services {
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
-  readonly levels: StoreLevels;
+  readonly levels: StoreLevels & {
+    snapshot?: (local: boolean) => Record<string, string>;
+    legacy?: (
+      local: boolean,
+      key: string,
+      stamp: string,
+    ) => boolean | "damaged" | "baseline";
+    seal?: (
+      local: boolean,
+      kept: Record<string, string>,
+      check?: () => void,
+    ) => void;
+    remember?: (key: string, stamp: string) => void;
+    memoryProblem?: (note: unknown) => string | undefined;
+    confirmRule?: (ask: string) => Promise<boolean>;
+  };
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
   readonly process?: DocSyncProcess;
   readonly environment?: DocSyncEnvironment;
@@ -92,6 +107,7 @@ interface NoteValue {
   readonly createdAtApprox?: true;
   readonly changedAt?: string;
   readonly textAt?: string;
+  readonly ruleStamp?: string;
   readonly versionApproval?: Approval & { readonly at: string };
   readonly scope?: string;
   readonly validTo?: string;
@@ -309,10 +325,58 @@ function fence(text: string, source: string, receivedAt?: string): Untrusted {
   if (receivedAt !== undefined) fenced.receivedAt = receivedAt;
   return fenced;
 }
+type RuleFields = NoteValue | Proposal;
+function ruleStamp(value: RuleFields) {
+  return JSON.stringify([value.text, value.tags, value.scope, value.validTo]);
+}
+function confirmedRule(
+  levels: Services["levels"],
+  local: boolean,
+  key: string,
+  value: NoteValue,
+) {
+  const stamp = ruleStamp(value);
+  return local ? levels.legacy?.(true, key, stamp) : value.ruleStamp === stamp;
+}
+function deviceRule(source: Source, value: NoteValue) {
+  return source.level === "device" && value.tags.includes("rule")
+    ? { ...value, ruleStamp: ruleStamp(value) }
+    : value;
+}
+function rememberRule(
+  services: Services,
+  source: Source,
+  key: string,
+  value: NoteValue,
+) {
+  if (source.level === "project" && value.tags.includes("rule"))
+    services.levels.remember?.(key, ruleStamp(value));
+}
+async function confirmRule(
+  services: Services,
+  action: string,
+  value: RuleFields,
+) {
+  const shown = services.levels.memoryProblem?.(value)
+    ? "(possible secret)"
+    : ruleStamp(value);
+  if (!(await services.levels.confirmRule?.(action + " " + shown)))
+    fail(
+      "HUMAN_REQUIRED",
+      "No rule changes were written. Only the owner at a terminal can change a rule. Run the same forge memory command without approval and type the displayed code.",
+    );
+}
+function inline(text: string) {
+  return text
+    .replace(/[\s\u0085]+/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .trim();
+}
 function ownerTag(
   tags: readonly string[],
   config: MemoryConfig,
 ): string | undefined {
+  if (tags.includes("rule")) return "rule";
   return tags.find((tag) =>
     (config.approval?.ownerTags ?? ["rule", "preference", "decision"]).includes(
       tag,
@@ -639,7 +703,7 @@ function settledTransfer(
   current: StateRecord | undefined,
   keep = false,
 ):
-  | { readonly at: number; readonly settled: true }
+  | { readonly at: number; readonly settled: true; readonly edited?: true }
   | { readonly conflict: string }
   | undefined {
   if (!recorded) return undefined;
@@ -654,7 +718,7 @@ function settledTransfer(
   if (current && current.revision !== recorded.revision) {
     const live = (current.value as NoteValue).deleted !== true;
     return keep || live
-      ? { at, settled: true }
+      ? { at, settled: true, edited: true }
       : {
           conflict: `${idIn(target, at)} was forgotten after ${qualified(id)} was copied there; nothing was written`,
         };
@@ -1093,6 +1157,11 @@ function searchText(
     ? { text: value.proposal.text, trust: "unreviewed" }
     : { text: value.text, trust: trustOf(record, value) };
 }
+function evidence(value: NoteValue) {
+  return value.status === "proposed" && !value.tags.includes("rule")
+    ? { evidence: "saved without the owner's confirmation" as const }
+    : {};
+}
 function present(
   source: Source,
   id: string,
@@ -1110,6 +1179,7 @@ function present(
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value, servedRevision),
+    ...evidence(value),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     ...(value.kind === undefined ? {} : { kind: value.kind }),
@@ -1145,6 +1215,7 @@ function row(source: Source, { id, record, value }: Note) {
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value),
+    ...evidence(value),
     ...(value.scope === undefined ? {} : { scope: value.scope }),
     ...(value.validTo === undefined ? {} : { validTo: value.validTo }),
     tags: [...value.tags],
@@ -1345,7 +1416,7 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
     ...(tag === undefined
       ? {}
       : {
-          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then follow the approval request.`,
+          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then ${tag === "rule" ? "run forge memory accept --input with those items at a terminal and type the code" : "follow the approval request"}.`,
         }),
   };
 }
@@ -1684,9 +1755,29 @@ async function decide(
       report(id, "not_found");
       continue;
     }
-    if (old.status !== "proposed" && old.proposal === undefined) {
+    if (
+      old.status !== "proposed" &&
+      old.proposal === undefined &&
+      !(
+        decision === "accept" &&
+        old.status === undefined &&
+        old.tags.includes("rule") &&
+        confirmedRule(services.levels, source.level === "project", key, old) !==
+          true
+      )
+    ) {
       report(id, "not_proposed");
       continue;
+    }
+    if (decision === "accept") {
+      const problem = services.levels.memoryProblem?.({
+        ...(old.proposal ?? old),
+        approval,
+        versionApproval: approval,
+        previous: [],
+        rejectedProposals: [],
+      });
+      if (problem) fail("INPUT_INVALID", problem);
     }
     const proposed = old.proposal?.text ?? old.text;
     if (
@@ -1742,11 +1833,25 @@ async function decide(
       `${results.map(({ id, status }) => `${id} is ${status.replace("_", " ")}`).join("; ")}; ${outcome}. Only pending proposals can be accepted or rejected. Read these items again, ask the owner about what is pending now, and retry without the others.`,
     );
   if (approval === undefined) return { results: [] };
+  if (decision === "accept") {
+    for (const { id, old } of planned) {
+      const next = old.proposal ?? old;
+      if (old.tags.includes("rule") || next.tags.includes("rule"))
+        await confirmRule(
+          services,
+          "Accept " + id + " with text, tags, scope and expiry:",
+          next,
+        );
+    }
+  }
   const at = approval.at;
   for (const { id, source, key, existing, old } of planned) {
-    const { status: _status, proposal, ...kept } = old;
+    const { status: _status, proposal, ruleStamp: priorStamp, ...kept } = old;
     const base: NoteValue = {
       ...kept,
+      ...(source.level === "device" && decision === "reject" && priorStamp
+        ? { ruleStamp: priorStamp }
+        : {}),
       textRevision: old.textRevision ?? existing.revision,
     };
     let value: NoteValue;
@@ -1806,6 +1911,7 @@ async function decide(
           : {}),
       };
     }
+    if (decision === "accept") value = deviceRule(source, value);
     try {
       source.state.put(key, value, { expectRevision: existing.revision });
     } catch (error) {
@@ -1813,6 +1919,7 @@ async function decide(
       results.push({ id, status: "conflict" });
       continue;
     }
+    if (decision === "accept") rememberRule(services, source, key, value);
     results.push({
       id,
       status: decision === "accept" ? "accepted" : "rejected",
@@ -1852,7 +1959,172 @@ async function listProjects({
   return { projects, ...(end < all.length && { next: key(all[end - 1]!) }) };
 }
 
+async function convert({
+  services,
+  input = {},
+}: {
+  services: Services;
+  input?: {
+    preview?: boolean;
+    confirmRules?: boolean;
+    leaveOut?: string[];
+    level?: Level;
+  };
+}) {
+  const source = await writeTarget(services, input.level ?? "device");
+  const local = source.level === "project";
+  const { state } = source;
+  const { levels } = services;
+  let fresh = 0,
+    alreadyConverted = 0;
+  const rules: string[] = [],
+    flagged: string[] = [];
+  const kept: Record<string, string> = {};
+  const active: Note[] = [],
+    blocked: Note[] = [],
+    edits: Note[] = [];
+  const liveRules = new Map<string, number>();
+  const now = Date.now();
+  for (const record of state.list("note/")) {
+    const note = noteOf(source, record);
+    const { value: v, id } = note;
+    if (v.deleted) continue;
+    const edit = v.proposal;
+    const expired = isExpired(v, now);
+    const liveEdit =
+      edit &&
+      !edit.withdrawn &&
+      !isExpired(
+        {
+          validTo:
+            edit.validTo === undefined
+              ? v.validTo
+              : (edit.validTo ?? undefined),
+        },
+        now,
+      );
+    if (expired && !liveEdit) continue;
+    const rule = v.tags.includes("rule");
+    const liveRule = !expired && rule && !v.status;
+    if (liveRule) liveRules.set(record.key, record.revision);
+    const unmarked =
+      liveRule && confirmedRule(levels, local, record.key, v) !== true;
+    if (local && liveRule && !unmarked) kept[record.key] = ruleStamp(v);
+    if (!unmarked && !edit && v.status !== "proposed") continue;
+    if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
+      flagged.push(id);
+      if (unmarked) blocked.push(note);
+      continue;
+    }
+    if (unmarked) active.push(note);
+    if (unmarked || rule || edit?.tags.includes("rule")) rules.push(id);
+    else if (edit) {
+      if (liveEdit) edits.push(note);
+    } else if (v.from?.startsWith(`${source.prefix}/note-`)) alreadyConverted++;
+    else fresh++;
+  }
+  const counts = {
+    new: fresh,
+    alreadyConverted,
+    edits: edits.length,
+    rules: rules.length,
+    flagged: flagged.length,
+  };
+  const { confirmRules, leaveOut = [] } = input;
+  for (const id of leaveOut)
+    if (!confirmRules || !active.some((n) => n.id === id))
+      fail("INPUT_INVALID", "Expected an unconfirmed active rule ID.");
+  if (input.preview) return { counts };
+  const result = { counts, rules, flagged };
+  const marker = "meta/converted";
+  const prior = state.get(marker);
+  if (!confirmRules && !edits.length && (prior || !(fresh + rules.length)))
+    return result;
+  const revisionEntry = ({ record, value }: Note, fields: NoteValue) => ({
+    key: record.key,
+    expectRevision: record.revision,
+    value: { ...fields, textRevision: value.textRevision ?? record.revision },
+  });
+  const entries: BatchEntry[] = [];
+  let checkUnchanged: (() => void) | undefined;
+  if (confirmRules) {
+    const keep = ["Will keep loading"],
+      skip = ["Rules that will stop loading"];
+    for (const note of active) {
+      const { id, value } = note;
+      const list = leaveOut.includes(id) ? skip : keep;
+      const scope = JSON.stringify(value.scope ?? "general");
+      const text = JSON.stringify(value.text);
+      const tags = JSON.stringify(value.tags);
+      const expiry = JSON.stringify(value.validTo ?? "never");
+      list.push(
+        `${list.length}. ${id} ${scope} ${text} tags=${tags} expires=${expiry}`,
+      );
+      if (list === keep && local) kept[note.record.key] = ruleStamp(value);
+      else if (list === keep)
+        entries.push(
+          revisionEntry(note, { ...value, ruleStamp: ruleStamp(value) }),
+        );
+    }
+    for (const { id } of blocked)
+      skip.push(`${skip.length}. ${id} (possible secret)`);
+    const question = `Confirm these ${source.prefix} rules and permanently require typed approval.`;
+    const ask = [...keep, ...skip, question].join("\n");
+    if (!levels.seal || !(await levels.confirmRule?.(ask)))
+      fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
+    checkUnchanged = () => {
+      const after = state.list("note/").filter((record) => {
+        const v = record.value as NoteValue;
+        return (
+          !v.deleted &&
+          !v.status &&
+          v.tags.includes("rule") &&
+          !isExpired(v, Date.now())
+        );
+      });
+      if (
+        after.length !== liveRules.size ||
+        after.some((record) => liveRules.get(record.key) !== record.revision)
+      )
+        fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
+    };
+    checkUnchanged();
+  }
+  const snapshot = levels.snapshot?.(local);
+  if (!snapshot) fail("HUMAN_REQUIRED", "Run forge memory convert locally.");
+  if (confirmRules) {
+    if (entries.length) state.putMany(entries);
+    levels.seal!(local, kept, local ? checkUnchanged : undefined);
+  } else
+    for (const note of edits) {
+      const { proposal, ...original } = note.value;
+      const { at, validTo = original.validTo, ...fields } = proposal!;
+      const counter = readCounter(state, NOTE_COUNTER);
+      const last = counter.last + 1;
+      const split: NoteValue = {
+        ...fields,
+        createdAt: at,
+        ...(validTo ? { validTo } : {}),
+        from: note.id,
+        previous: [],
+        status: "proposed",
+      };
+      state.putMany([
+        {
+          key: NOTE_COUNTER,
+          value: { last },
+          expectRevision: counter.revision,
+        },
+        { key: noteKey(last), value: split, expectRevision: 0 },
+        revisionEntry(note, original),
+      ]);
+    }
+  if (!confirmRules && !prior) state.put(marker, true, { expectRevision: 0 });
+  return { ...result, snapshot };
+}
+
 module.exports = {
+  "memory.convert": convert,
   "memory.projects": listProjects,
   "memory.scope": ({
     config = {},
@@ -1882,6 +2154,9 @@ module.exports = {
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
+    let unstamped = 0,
+      damaged = false;
+
     const rules: {
       scope: string;
       text: string;
@@ -1928,27 +2203,47 @@ module.exports = {
           const count = counts.get(countScope);
           if (count !== undefined) counts.set(countScope, count + 1);
           if (
-            count !== undefined &&
-            input.notes &&
-            value.tags?.includes("rule")
+            count === undefined ||
+            !input.notes ||
+            !value.tags?.includes("rule")
           )
-            rules.push({
-              scope: noteScope,
-              text: value.text,
-              at: dates(source.state, note.record, note.value).createdAt,
-              id: note.id,
-              revision: note.record.revision,
-              updated: contentTime(source.state, note.record, note.value),
-              groupKey: JSON.stringify([
-                noteScope,
-                value.text,
-                trustOf(note.record, note.value),
-                value.kind ?? "note",
-                [...value.tags].sort(),
-              ]),
-              source: sourceIndex,
-              number: note.number,
-            });
+            continue;
+          const local = source.level === "project";
+          const confirmed = confirmedRule(
+            services.levels,
+            local,
+            note.record.key,
+            note.value,
+          );
+          if (confirmed !== true) {
+            unstamped++;
+            const status = local
+              ? confirmed
+              : services.levels.legacy?.(
+                  false,
+                  note.record.key,
+                  ruleStamp(note.value),
+                );
+            if (status === "damaged") damaged = true;
+            if (status !== true && status !== "baseline") continue;
+          }
+          rules.push({
+            scope: noteScope,
+            text: value.text,
+            at: dates(source.state, note.record, note.value).createdAt,
+            id: note.id,
+            revision: note.record.revision,
+            updated: contentTime(source.state, note.record, note.value),
+            groupKey: JSON.stringify([
+              noteScope,
+              value.text,
+              trustOf(note.record, note.value),
+              value.kind ?? "note",
+              [...value.tags].sort(),
+            ]),
+            source: sourceIndex,
+            number: note.number,
+          });
         }
         const last = records.at(-1);
         if (records.length < LIST_LIMIT || !last) break;
@@ -1957,10 +2252,12 @@ module.exports = {
     }
     const text = [
       "Forge memory notes: " +
-        [...counts].map(([name, count]) => name + " " + count).join(", ") +
+        [...counts]
+          .map(([name, count]) => inline(name) + " " + count)
+          .join(", ") +
         ".",
       "Before a task, search memory for its topic; prefer hits scoped " +
-        (scope === "general" ? "general" : scope + " or general") +
+        (scope === "general" ? "general" : inline(scope) + " or general") +
         ".",
       `${services.commandsFor?.("memory.search")[0] ?? "forge memory search"} "<topic>"`,
       `${showCommand(services)} <id>`,
@@ -1989,14 +2286,14 @@ module.exports = {
         revision: rule.revision,
         scope: rule.scope,
       };
-      const note = rule.text.replace(/[\s\u0085]+/gu, " ").trim();
+      const note = inline(rule.text);
       const key = rule.groupKey;
       const group = groups.get(key);
       const datesLabel = `(created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`})`;
       const source = `${rule.id}@${rule.revision} ${datesLabel}`;
       const sources = group ? `${group.sources}, ${source}` : source;
       const label = group ? sources : `${rule.id} ${datesLabel}`;
-      const line = `- [${rule.scope}] ${label} ${note}`;
+      const line = `- [${inline(rule.scope).replaceAll("]", ")")}] ${label} ${note}`;
       const size = group
         ? line.length - lines[group.index]!.length
         : line.length + (lines.length ? 1 : 0);
@@ -2014,6 +2311,12 @@ module.exports = {
     }
     if (omittedCount)
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
+    if (unstamped)
+      lines.push(
+        (damaged ? "Damaged memory-rules record. " : "") +
+          unstamped +
+          " rules await owner confirmation. Run forge memory convert --confirm-rules for device and --level project for project rules.",
+      );
     const packet = fence([...lines, text].join("\n"), "memory:rules");
     let utf8Bytes = 0;
     let characters = 0;
@@ -2101,14 +2404,6 @@ module.exports = {
       return { utf8Bytes, characters, jsonBytes };
     };
     const ids = new Map([...new Set(input.ids ?? [])].map((id, i) => [id, i]));
-    const words = new Set(
-      [
-        ...(input.labels ?? []),
-        ...(input.paths ?? []).flatMap((path) => path.split(/[\\/.]/u)),
-      ]
-        .filter(Boolean)
-        .map((word) => word.toLowerCase()),
-    );
     const seen = new Set(
       (input.seen ?? []).map((note) => `${note.id}@${note.revision}`),
     );
@@ -2118,7 +2413,7 @@ module.exports = {
       : undefined;
     if (project) sources.push(project);
     const scope = resolvedScope(config, services);
-    const nowMs = Date.now();
+
     type Selection = {
       id: string;
       movedFrom?: string;
@@ -2180,17 +2475,8 @@ module.exports = {
             noteScope !== scope
           )
             continue;
-          const reasons = [
-            ...(ids.has(note.id) ? ["asked"] : []),
-            ...(isExpired(value, nowMs)
-              ? []
-              : (value.tags ?? []).filter(
-                  (tag) =>
-                    tag.toLowerCase().startsWith("on:") &&
-                    words.has(tag.slice(3).toLowerCase()),
-                )),
-          ];
-          if (!reasons.length) continue;
+          if (!ids.has(note.id)) continue;
+          const reasons = ["asked"];
           const existing = byId.get(note.id);
           if (existing) {
             if (movedFrom !== undefined) existing.movedFrom = movedFrom;
@@ -2471,6 +2757,16 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
+      const checkEdit = (next: NoteValue | Proposal) => {
+        const problem = services.levels.memoryProblem?.({
+          ...next,
+          approval: input.approval,
+          versionApproval: undefined,
+          previous: [],
+          rejectedProposals: [],
+        });
+        if (problem) fail("INPUT_INVALID", problem);
+      };
       const newTags = input.tags ?? old.tags;
       const dropped = removedOwnerTags(old.tags, newTags, config);
       const removed = dropped[0];
@@ -2502,7 +2798,8 @@ module.exports = {
         input.validTo === undefined ? old.validTo : input.validTo;
       if (
         old.status === undefined &&
-        (taggedNow !== undefined ||
+        (old.tags.includes("rule") ||
+          taggedNow !== undefined ||
           removed !== undefined ||
           (ownerTag(old.tags, config) !== undefined &&
             (nextText !== old.text ||
@@ -2543,6 +2840,7 @@ module.exports = {
             at,
           },
         };
+        checkEdit(waiting.proposal!);
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
@@ -2560,8 +2858,10 @@ module.exports = {
         return {
           status: "updated" as const,
           id: editing,
-          note: present(source, editing, record, waiting, old.text),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          ...(services.levels.memoryProblem?.(waiting)
+            ? {}
+            : { note: present(source, editing, record, waiting, old.text) }),
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -2598,6 +2898,7 @@ module.exports = {
         (old.status === "rejected" || old.status === "withdrawn") &&
         ownerTag(value.tags, config) !== undefined;
       if (resubmitted) Object.assign(value, { status: "proposed" });
+      checkEdit(value);
       // A pending note whose text or scope changes, or a note put back in front of the owner, never
       // becomes a second proposal of exactly what another owner note already says.
       const twins =
@@ -2642,13 +2943,17 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
-        note: present(
-          source,
-          editing,
-          record,
-          record.value as NoteValue,
-          nextText,
-        ),
+        ...(services.levels.memoryProblem?.(value)
+          ? {}
+          : {
+              note: present(
+                source,
+                editing,
+                record,
+                record.value as NoteValue,
+                nextText,
+              ),
+            }),
         ...(resubmitted || hint.notice !== undefined
           ? {
               notice: [
@@ -2689,8 +2994,8 @@ module.exports = {
           ? resolvedScope(config, services)
           : undefined,
       );
-      // An owner tag never reaches the served rules on an agent's say-so: the note starts proposed
-      // and only the owner's relayed memory.accept activates it, whatever approval the add carries.
+      const problem = services.levels.memoryProblem?.(value);
+      if (problem) fail("INPUT_INVALID", problem);
       let readSet: ReturnType<typeof checkNewNote>;
       try {
         readSet = checkNewNote(target, value, config, input, Date.parse(at));
@@ -3399,15 +3704,36 @@ module.exports = {
         config,
       ),
     );
+    if (input.undo && old.deleted && old.forgotten) {
+      const problem = services.levels.memoryProblem?.({
+        ...old.forgotten,
+        approval,
+      });
+      if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
+    }
+    const affected = old.deleted === true ? old.forgotten : old;
+    if (
+      affected?.tags.includes("rule") &&
+      (old.deleted === true) === (input.undo === true)
+    )
+      await confirmRule(
+        services,
+        (input.undo ? "Restore " : "Forget ") + input.id,
+        affected,
+      );
     if (input.undo === true) {
       if (old.deleted !== true)
         return { status: "not_forgotten" as const, id: qualified(input.id) };
       if (old.movedTo !== undefined || old.forgotten === undefined)
         return { status: "undo_unavailable" as const, id: qualified(input.id) };
-      const value = { ...old.forgotten, approval };
+      const value = deviceRule(source, {
+        ...old.forgotten,
+        approval,
+      });
       const record = source.state.put(key, value, {
         expectRevision: input.expectRevision ?? existing.revision,
       });
+      rememberRule(services, source, key, value);
       return {
         status: "restored" as const,
         id: qualified(input.id),
@@ -3459,12 +3785,14 @@ module.exports = {
     onReplaced?: () => void;
   }): Promise<object> {
     if ("scope" in input) {
+      requireProject(services);
       const limit = input.limit ?? 25;
       const reserveMs =
         deadline === undefined
           ? 1_000
           : Math.max(1_000, (deadline - Date.now()) / 10);
-      const target = await writeTarget(services, "project");
+      let destination: Source | undefined;
+      const refused: string[] = [];
       const source = deviceSource(services.state);
       const scope = input.scope;
       let complete = false;
@@ -3513,6 +3841,23 @@ module.exports = {
             index += 1;
             continue;
           }
+          if (
+            note &&
+            services.levels.memoryProblem?.({
+              ...note.value,
+              links: qualifiedLinks(note.value.links),
+            })
+          ) {
+            refused.push(note.id);
+            skipped++;
+            index++;
+            continue;
+          }
+          if (note?.value.tags.includes("rule")) {
+            skipped++;
+            index++;
+            continue;
+          }
           if (note && group.length === size) break;
           const first = !readPage && moved.length === 0;
           const needed =
@@ -3536,12 +3881,13 @@ module.exports = {
             end = records.length < LIST_LIMIT;
             slowestPageMs = Math.max(slowestPageMs, Date.now() - collected);
           } else if (note) {
+            destination ??= await writeTarget(services, "project");
             const current = source.state.get(note.record.key);
             const regular =
               current &&
               current.revision === note.record.revision &&
               (current.value as NoteValue).deleted !== true &&
-              !target.state.get(`${TRANSFER_PREFIX}${note.id}`);
+              !destination.state.get(`${TRANSFER_PREFIX}${note.id}`);
             const replaced = regular && activeReplacer(source, note, config);
             slowestReadMs = Math.max(slowestReadMs, Date.now() - collected);
             if (replaced) {
@@ -3572,6 +3918,7 @@ module.exports = {
         };
         trim(affordable());
         if (group.length === 0) break;
+        const target = destination!;
         const started = Date.now();
         let failedNote = group[0]!;
         try {
@@ -3757,6 +4104,7 @@ module.exports = {
         moved,
         complete,
         ...(skipped > 0 ? { skipped } : {}),
+        ...(refused.length ? { refused } : {}),
         ...(stopped ? { stopped } : {}),
         ...(!complete
           ? {
@@ -3793,6 +4141,15 @@ module.exports = {
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
+    const copy = moveCopy(source, existing, value, input.id);
+    const problem = services.levels.memoryProblem?.(copy);
+    if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
+    if (value.tags.includes("rule"))
+      await confirmRule(
+        services,
+        "Move " + input.id + " to " + input.to,
+        value,
+      );
     const note = noteOf(source, existing);
     const refuseReplaced = (id: string) => {
       if (!onReplaced) fail("REPLACED_NOTE", `${note.id} is replaced by ${id}`);
@@ -3808,13 +4165,16 @@ module.exports = {
     // the same transaction, so a retry after a failure between the two stores finds the copy it
     // already made instead of making another.
     const marker = `${TRANSFER_PREFIX}${qualified(input.id)}`;
-    const copy = moveCopy(source, existing, value, input.id);
     // The transfer record names the copy and the revisions it was made at: the copy's own revision
     // and the source revision it was taken from. The copy and its record commit together, so a
     // destination at another revision was changed after the transfer, never left half-made.
     const placed = committed(
       ():
-        | { readonly at: number; readonly settled: boolean }
+        | {
+            readonly at: number;
+            readonly settled: boolean;
+            readonly edited?: true;
+          }
         | { readonly replaced: string }
         | { readonly conflict: string } => {
         const made = target.state.get(marker);
@@ -3845,7 +4205,7 @@ module.exports = {
               ]),
           {
             key: noteKey(at),
-            value: copy,
+            value: deviceRule(target, copy),
             expectRevision: current?.revision ?? 0,
           },
           {
@@ -3864,6 +4224,8 @@ module.exports = {
     );
     if ("replaced" in placed) return refuseReplaced(placed.replaced);
     if ("conflict" in placed) return fail("TRANSFER_CONFLICT", placed.conflict);
+    if (!placed.edited)
+      rememberRule(services, target, noteKey(placed.at), copy);
     const to = idIn(target, placed.at);
     if (input.keep === true)
       return {
@@ -4020,7 +4382,7 @@ module.exports = {
             },
           }),
     });
-    return {
+    const bundle = {
       format: waiting
         ? ("forge.memory.export/3" as const)
         : ("forge.memory.export/2" as const),
@@ -4065,6 +4427,11 @@ module.exports = {
           : {}),
       })),
     };
+    for (const note of bundle.notes) {
+      const problem = services.levels.memoryProblem?.(note);
+      if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+    }
+    return bundle;
   },
 
   "memory.restore": async ({

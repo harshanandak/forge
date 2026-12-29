@@ -284,6 +284,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Uses the built CLI and real Git to verify local merge file learning.",
   "test/blocks/l7-work/work-map-process.integration.test.ts":
     "Launches the built CLI with the selected Node to observe advisory processes.",
+  "test/blocks/memory/convert-restore.integration.test.ts":
+    "Runs the returned Node SQLite restore command through the platform shell.",
   "test/blocks/memory/move-scope.integration.test.ts":
     "Launches selected Node for move scope coverage.",
   "test/blocks/memory/moved.integration.test.ts":

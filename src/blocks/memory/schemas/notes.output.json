@@ -23,6 +23,7 @@
           "proposedForget": {
             "$ref": "defs.json#/$defs/ProposedForget"
           },
+          "evidence": { "const": "saved without the owner's confirmation" },
           "status": {
             "$ref": "defs.json#/$defs/NoteStatus"
           },

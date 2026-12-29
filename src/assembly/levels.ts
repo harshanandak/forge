@@ -1,4 +1,5 @@
 import { basename, isAbsolute, join, relative } from "node:path";
+import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
 import { realpathSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
@@ -46,6 +47,9 @@ function unreachableStore(error: unknown) {
       [5, 6, 8, 10, 11, 14, 26].includes(errcode & 255))
   );
 }
+export const projectRulesFile = (root: string, id: string): string =>
+  join(root, "memory-rules-" + id);
+
 const PROJECT_ID = /^[0-9a-f]{16}$/;
 
 export interface ProjectIdentity {
@@ -324,6 +328,8 @@ export function openLevels(options: {
   readonly replaceRegistration?: boolean;
   readonly deferRegistration?: (publish: () => void) => void;
   readonly beforeRegistration?: () => void;
+  readonly captureRules?: (owner: StateOwner | undefined, id: string) => void;
+  readonly registrationStatus?: (known: boolean) => void;
   readonly onStorePath?: (storeKey: string, dbPath: string) => void;
 }): { readonly levels: StoreLevels; close(): Promise<void> } {
   const { root, actor, namespace, requestId, signal } = options;
@@ -408,6 +414,21 @@ export function openLevels(options: {
     if (known?.name === name && relative(known.root, where) === "") return;
     signal?.throwIfAborted();
     options.beforeRegistration?.();
+    const directory = options.deviceState.storeDirectory;
+    if (
+      directory !== undefined &&
+      (!known || relative(known.root, where) !== "")
+    ) {
+      const file = projectRulesFile(directory, id);
+      try {
+        writePrivateTextAtomic(file, "{}");
+      } catch {
+        refuse(
+          "UNAVAILABLE",
+          "Cannot register this project because Forge could not save its memory rule baseline. Check device folder permissions and free space, then retry.",
+        );
+      }
+    }
     const publish = () => {
       try {
         device.put(REGISTRY_NAMESPACE, key, { name, root: where }, actor, {
@@ -490,12 +511,23 @@ export function openLevels(options: {
       recorded !== manifest.id
     )
       throw projectIdConflict(recorded, manifest.id);
+    if (options.write && owner) id ??= mint(owner);
+    if (!id) return undefined;
+    if (options.registrationStatus && (options.write || options.captureRules)) {
+      const device = await deviceOwner();
+      const known = registered(
+        device?.get(REGISTRY_NAMESPACE, REGISTRY_PREFIX + id)?.value,
+      );
+      options.registrationStatus(
+        !!known &&
+          relative(known.root, canonicalRoot(options.stateRoot)) === "",
+      );
+    }
     if (options.write && owner) {
-      id ??= mint(owner);
       await register(id, name);
       if (manifest && !recorded) recordProjectId(owner, manifest.id);
     }
-    if (!id) return undefined;
+    options.captureRules?.(owner, id);
     options.onStorePath?.(
       `project/${id}`,
       join(options.stateRoot, ".forge", "state.sqlite"),

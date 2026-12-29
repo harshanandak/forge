@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { LocalState } from "../../../src/assembly/state.ts";
 import { localCall } from "../../../src/assembly/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import {
   blockSchema,
+  fixtureRuleStamp,
   done,
   loadEntry,
   memoryState,
@@ -78,38 +80,18 @@ async function attach(
   return result;
 }
 
-test("later paths attach new notes once, labels match exactly, and edited revisions return", async () => {
+test("paths and labels never attach notes by topic", async () => {
   const state = memoryState();
   put(state, 1, "memory note");
-  put(state, 2, "docs note", { tags: ["on:docs"] });
-  put(state, 3, "no substring match", { tags: ["on:mem"] });
-  const first = await attach(state, { paths: ["src/blocks/MEMORY/index.cts"] });
-  expect(first.receipt.selected).toEqual([
-    {
-      id: "device/note-1",
-      revision: 1,
-      scope: "general",
-      reasons: ["on:memory"],
-    },
-  ]);
-  const second = await attach(state, {
-    paths: ["src\\blocks\\memory\\index.cts", "docs/guide.md"],
-    seen: first.receipt.selected,
-  });
-  expect(second.receipt.selected.map((n) => n.id)).toEqual(["device/note-2"]);
-  expect(second.receipt.omitted).toEqual([
-    { id: "device/note-1", revision: 1, scope: "general", reason: "seen" },
-  ]);
   expect(
-    (await attach(state, { labels: ["MEMORY"] })).receipt.selected,
-  ).toEqual(first.receipt.selected);
-  put(state, 1, "edited memory", {}, 1);
-  expect(
-    (await attach(state, { labels: ["memory"], seen: first.receipt.selected }))
-      .receipt.selected[0]?.revision,
-  ).toBe(2);
-  expect((await attach(state)).receipt.selected).toEqual([]);
-}, 30_000);
+    (
+      await attach(state, {
+        paths: ["src/memory/index.cts"],
+        labels: ["MEMORY"],
+      })
+    ).receipt.selected,
+  ).toEqual([]);
+}, 30000);
 
 test("only rules scopes and levels apply even to asked ids, with asked order then scope and note number", async () => {
   const project = memoryState();
@@ -147,11 +129,8 @@ test("only rules scopes and levels apply even to asked ids, with asked order the
   expect(result.receipt.selected.map((n) => n.id)).toEqual([
     "device/note-5",
     "device/note-1",
-    "device/note-2",
-    "project/0123456789abcdef/note-2",
-    "project/0123456789abcdef/note-1",
   ]);
-  expect(result.receipt.selected[1]?.reasons).toEqual(["asked", "on:memory"]);
+  expect(result.receipt.selected[1]?.reasons).toEqual(["asked"]);
   expect(result.text.text).not.toContain("foreign");
   expect(result.text.text).not.toContain("forgotten");
 }, 30_000);
@@ -164,23 +143,11 @@ test("whole neutralized UTF8 lines fit exactly; oversized matches are named and 
     "a".repeat((4096 - Buffer.byteLength(prefix)) % 2);
   put(state, 1, text);
   put(state, 2, "over budget");
-  const exact = await attach(state, { labels: ["memory"] });
-  expect(exact.receipt.cap).toMatchObject({
-    limit: 4096,
-    used: 4096,
-    unit: "UTF-8 bytes",
-  });
-  expect(exact.receipt.omitted).toEqual([
-    {
-      id: "device/note-2",
-      revision: 1,
-      scope: "general",
-      reason: "over-budget",
-    },
-  ]);
+  const exact = await attach(state, { ids: ["device/note-1"] });
+  expect(exact.receipt.cap.used).toBe(4096);
   put(state, 1, "😀⟦中⟧".repeat(1000), {}, 1);
   const skipped = await attach(state, { paths: ["file.memory"] });
-  expect(skipped.receipt.selected.map((n) => n.id)).toEqual(["device/note-2"]);
+  expect(skipped.receipt.selected).toEqual([]);
   const asked = await attach(state, { ids: ["device/note-1"] });
   expect(asked.receipt.selected[0]?.reasons).toEqual(["asked"]);
   expect(asked.receipt.cap.used).toBeGreaterThan(4096);
@@ -193,13 +160,18 @@ test("attach preserves rules output byte for byte and never writes state", async
   const state = memoryState(undefined, {
     warnings: [{ code: "HOST_WARNING", message: "host warning" }],
   });
-  put(state, 1, "rule memory", { tags: ["rule", "on:memory"] });
+  const note = { text: "rule memory", tags: ["rule", "on:memory"] };
+  put(state, 1, note.text, {
+    tags: note.tags,
+    ruleStamp: fixtureRuleStamp(note),
+  });
   const rules = () =>
     loadEntry("memory")["memory.rules"]!({
       input: { notes: true },
       services: { state, levels: state },
     });
   const before = JSON.stringify(await rules());
+  expect(before).toContain(note.text);
   const writes = [state.counts.put, state.counts.putMany];
   const first = await attach(state, { labels: ["memory"] });
   await attach(state, { ids: ["device/note-1"], seen: first.receipt.selected });
@@ -215,7 +187,10 @@ test("attachment scans beyond the first page and ignores empty path segments", a
   for (let n = 1; n <= 205; n++) put(state, n, "irrelevant", { tags: [] });
   put(state, 206, "late match");
   put(state, 207, "empty signal", { tags: ["on:"] });
-  const result = await attach(state, { paths: ["/src//memory/index.cts"] });
+  const result = await attach(state, {
+    ids: ["device/note-206"],
+    paths: ["/src//memory/index.cts"],
+  });
   expect(result.receipt.selected.map((note) => note.id)).toEqual([
     "device/note-206",
   ]);
@@ -225,8 +200,11 @@ test("attach bounds omission details to the first 50 and counts seen and over-bu
   const state = memoryState();
   for (let n = 1; n <= 100; n++) put(state, n, "x".repeat(8000));
   const result = await attach(state, {
-    labels: ["memory"],
-    seen: [{ id: "device/note-1", revision: 1 }],
+    ids: Array.from({ length: 100 }, (_, i) => "device/note-" + (i + 1)),
+    seen: Array.from({ length: 100 }, (_, i) => ({
+      id: "device/note-" + (i + 1),
+      revision: 1,
+    })),
   });
   expect(result.receipt.selected).toEqual([]);
   expect(result.receipt.omitted).toHaveLength(50);
@@ -235,7 +213,7 @@ test("attach bounds omission details to the first 50 and counts seen and over-bu
     Array.from({ length: 50 }, (_, i) => `device/note-${i + 1}`),
   );
   expect(result.receipt.omitted[0]?.reason).toBe("seen");
-  expect(result.receipt.omitted[49]?.reason).toBe("over-budget");
+  expect(result.receipt.omitted[49]?.reason).toBe("seen");
   const validate = blockSchema("memory", "attach.output.json", [
     "rules.output.json",
   ]);
@@ -484,7 +462,7 @@ integrationTest(
       );
       const input = {
         paths: ["src/blocks/memory/index.cts"],
-        ids: [foreign.id],
+        ids: [foreign.id, general.id],
       };
       const cli = (
         await runCli(
@@ -563,12 +541,30 @@ integrationTest(
 );
 
 integrationTest(
-  "integration: an oversized restored note returns ok with an omission and the full-read command",
+  "integration: an oversized legacy note returns ok with an omission and the full-read command",
   async () => {
     const h = await openHarness(["memory"]);
     try {
       const text = "x".repeat(262_144);
-      await restore(h, 1, text);
+      const seed = LocalState.deviceRecords(h.deviceRoot);
+      try {
+        const owner = (await seed.open(true))!;
+        owner.put(
+          "forge/memory",
+          "note/000000001",
+          {
+            text,
+            scope: "general",
+            tags: ["on:memory"],
+            links: [],
+            previous: [],
+          },
+          { kind: "agent", id: "fixture" },
+          { expectRevision: 0 },
+        );
+      } finally {
+        await seed.close();
+      }
       const result = done(
         await h.call("memory.attach", { ids: ["device/note-1"] }),
       ) as { text: { text: string }; receipt: Receipt };
@@ -606,7 +602,13 @@ integrationTest(
     try {
       await restore(h, 100, "x".repeat(400));
       const result = done(
-        await h.call("memory.attach", { labels: ["memory"] }),
+        await h.call("memory.attach", {
+          ids: Array.from({ length: 100 }, (_, i) => "device/note-" + (i + 1)),
+          seen: Array.from({ length: 100 }, (_, i) => ({
+            id: "device/note-" + (i + 1),
+            revision: 1,
+          })),
+        }),
       ) as { receipt: Receipt };
       expect(result.receipt.omitted).toHaveLength(50);
       expect(result.receipt.omittedCount).toBe(

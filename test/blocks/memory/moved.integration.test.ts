@@ -93,15 +93,14 @@ test("integration: built CLI loads moved project notes and resolves old ids once
       level: "device",
       scope: "forge",
       text: "moved rule",
-      tags: ["rule", "on:deploy"],
+      tags: ["preference", "on:deploy"],
     })) as { id: string };
     const foreign = (await local("add", {
       level: "device",
       scope: "other",
       text: "foreign rule",
-      tags: ["rule", "on:deploy"],
+      tags: ["preference", "on:deploy"],
     })) as { id: string };
-    // Owner-tagged adds are only proposed: the owner's relayed accept makes them served rules.
     const items = await Promise.all(
       [old.id, foreign.id].map(async (id) => {
         const shown = (await local("show", { id })) as {
@@ -137,7 +136,7 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     const start = cli("rules", { notes: true }) as {
       text: { text: string };
     };
-    expect(start.text.text).toContain("moved rule");
+    expect(start.text.text).not.toContain("moved rule");
     expect(start.text.text).not.toContain("foreign rule");
     for (const ids of [[moved.to], [old.id], [old.id, moved.to]]) {
       const attached = cli("attach", { ids }) as {
@@ -240,6 +239,12 @@ async function setup() {
       textAt: at,
       scope: "forge",
       tags: ["rule", "on:deploy"],
+      ruleStamp: JSON.stringify([
+        "moved rule",
+        ["rule", "on:deploy"],
+        "forge",
+        null,
+      ]),
       links: [],
       previous: [],
     },
@@ -272,11 +277,7 @@ test("the start packet includes a moved project rule with its old scope", async 
   expect(packet.text.text).toContain("moved rule");
 }, 30_000);
 
-for (const input of [
-  { ids: [destination] },
-  { ids: ["device/note-1"] },
-  { labels: ["deploy"] },
-]) {
+for (const input of [{ ids: [destination] }, { ids: ["device/note-1"] }]) {
   test(`attach selects a moved project note by ${JSON.stringify(input)}`, async () => {
     const { call, device, project } = await setup();
     const before = device.counts.get + project.counts.get;

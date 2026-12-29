@@ -120,19 +120,25 @@ const OPPOSITE_PAIRS = [
 test("sign-only differences require a reason and an explicit choice", async () => {
   for (const [one, two] of OPPOSITE_PAIRS.slice(0, 2)) {
     for (const action of ["coexistsWith", "replaces"]) {
-      const { call, rules } = setup({
+      const { call } = setup({
         approval: { ownerTags: [] },
         conflictThreshold: 1000,
       });
-      const first = await propose(call, one);
-      await expect(propose(call, two)).rejects.toMatchObject(choice);
-      const option = { [action]: [first.id] };
+      const first = await propose(call, one, { tags: [] });
+      await expect(propose(call, two, { tags: [] })).rejects.toMatchObject(
+        choice,
+      );
+      const option = { tags: [], [action]: [first.id] };
       await expect(propose(call, two, option)).rejects.toMatchObject(choice);
       await propose(call, two, {
         ...option,
         reason: "Changed limits",
       });
-      const served = (await rules()).text.text;
+      const served = JSON.stringify(
+        await call("memory.search", {
+          query: one.includes("replicas") ? "replicas" : "storage",
+        }),
+      );
       expect(served).toContain(two);
       expect(served.includes(one)).toBe(action === "coexistsWith");
     }

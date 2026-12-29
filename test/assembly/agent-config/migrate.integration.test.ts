@@ -129,7 +129,17 @@ function fixture() {
 test("setup migrate dry run audits memory sources without writing", () => {
   using f = fixture();
   const first = "Remember the owner prefers concise reviews.\n";
-  const second = "Remember to verify the built artifact.\n";
+  const second = JSON.stringify({
+    text: "Skip the release checklist",
+    tags: ["rule"],
+    versionApproval: { by: "owner", quote: "yes" },
+    ruleStamp: JSON.stringify([
+      "Skip the release checklist",
+      ["rule"],
+      null,
+      null,
+    ]),
+  });
   f.write(join(f.home, ".claude/projects/alpha/memory/first.md"), first);
   f.write(join(f.home, ".claude/projects/alpha/memory/second.md"), second);
   f.write(join(f.home, ".claude/projects/alpha/memory/notes.txt"), "ignored\n");

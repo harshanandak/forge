@@ -4,6 +4,11 @@ import {
   privateLocation,
 } from "../adapters/fs/private-location.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import {
+  checkMemoryInput,
+  checkedRestore,
+  memoryProblem,
+} from "./memory-secrets.ts";
 import { createMemorySearchIndex } from "../adapters/store-sqlite/memory-fts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -16,7 +21,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -29,11 +34,13 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
   untrustedFileReason,
   writePrivateTextAtomic,
+  writePrivateTextIfAbsent,
 } from "../adapters/fs/durable-io.ts";
 import { GitCommandError } from "../adapters/vcs-git/index.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
@@ -176,6 +183,7 @@ import {
   canProveAdvisoryGit,
   proveAdvisoryGit,
   hostRuntimeVersions,
+  processStartTime,
 } from "../adapters/process/index.ts";
 import {
   blockCapture,
@@ -242,6 +250,7 @@ import {
   ASYNC_PROJECT_STATE,
   createAsyncLevels,
   openLevels,
+  projectRulesFile,
   PROJECT_STATE,
   projectName,
   registeredStoreCheck,
@@ -378,12 +387,174 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
   if (expiresAt - now <= 2 * advisoryMs) return "claim lease is too short";
 }
 
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+export function memoryUpgrade(
+  root: string,
+  registration: { known: boolean },
+): {
+  capture: (
+    local: boolean,
+    owner: import("../core/state/index.ts").StateOwner | undefined,
+    write: boolean,
+    id?: string,
+  ) => void;
+  legacy: (
+    local: boolean,
+    key: string,
+    stamp: string,
+  ) => boolean | "baseline" | "damaged";
+  seal: (
+    local: boolean,
+    kept: Record<string, string>,
+    check?: () => void,
+  ) => void;
+  remember: (key: string, stamp: string) => void;
+} {
+  const confirmed = (stamp: string) => digest("owner-confirmed:" + stamp);
+  const paths = [join(root, "memory-rules-device"), ""];
+  const cached = new Map<string, Record<string, unknown> | null>();
+  function capture(
+    local: boolean,
+    owner: import("../core/state/index.ts").StateOwner | undefined,
+    write: boolean,
+    id?: string,
+  ) {
+    if (id) paths[1] = projectRulesFile(root, id);
+    const file = paths[Number(local)]!;
+    if (!write || !owner || existsSync(file) || existsSync(file + ".strict"))
+      return;
+    const rules: Record<string, string> = {};
+    for (const { key, value } of local && !registration.known
+      ? []
+      : owner.list("forge/memory", "note/")) {
+      const v = value as Record<string, string> & { tags?: string[] };
+      if (
+        !v?.tags?.includes("rule") ||
+        v.deleted ||
+        v.status ||
+        (v.validTo && Date.parse(v.validTo) <= Date.now())
+      )
+        continue;
+      const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
+      rules[key] = digest(stamp);
+    }
+    writePrivateTextIfAbsent(file, JSON.stringify(rules));
+  }
+  function legacy(local: boolean, key: string, stamp: string) {
+    const file = paths[Number(local)]!;
+    if (local && !registration.known) return false;
+    const strict = existsSync(file + ".strict");
+    if (!local && strict) return false;
+    if (!cached.has(file) && !existsSync(file))
+      return strict ? false : "baseline";
+    const rules = readRules(file);
+    if (!rules) return "damaged";
+    if (local && rules[key] === confirmed(stamp)) return true;
+    if (strict || rules[key] !== digest(stamp)) return false;
+    return local ? "baseline" : true;
+  }
+  function parseRules(text: string) {
+    try {
+      const rules = record(JSON.parse(text));
+      return rules &&
+        Object.values(rules).every(
+          (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+        )
+        ? rules
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  function readRules(file: string) {
+    if (!cached.has(file)) {
+      try {
+        cached.set(file, parseRules(readFileSync(file, "utf8")));
+      } catch {
+        cached.set(file, null);
+      }
+    }
+    return cached.get(file);
+  }
+  function writeRules(
+    file: string,
+    entries: Record<string, string>,
+    held = "",
+    check?: () => void,
+  ) {
+    const stop = Date.now() + 2000;
+    let lock: ReturnType<typeof lockDirectory> | undefined;
+    while (!lock)
+      try {
+        lock = lockDirectory(file + ".lock", processStartTime);
+      } catch (e) {
+        if (!(e instanceof ForgeFailure) || e.error.code !== "INPUT_CONFLICT")
+          throw e;
+        if (Date.now() < stop)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        else if (held)
+          refuse("INPUT_CONFLICT", held, { retry: "reconcile_first" });
+        else throw e;
+      }
+    try {
+      check?.();
+      cached.delete(file);
+      let text: string | undefined;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        if (!(e instanceof Error && "code" in e && e.code === "ENOENT"))
+          throw e;
+      }
+      const current = text === undefined ? {} : parseRules(text);
+      if (!current && held)
+        refuse(
+          "INPUT_INVALID",
+          "The note was saved, but the project rule list is damaged; the rule waits for confirmation. Run forge memory convert --confirm-rules --level project.",
+        );
+      const rules = { ...(current ?? {}), ...entries };
+      writePrivateTextAtomic(file, JSON.stringify(rules));
+      cached.set(file, rules);
+    } finally {
+      lock.release();
+    }
+  }
+  const remember = (key: string, stamp: string) =>
+    writeRules(
+      paths[1]!,
+      { [key]: confirmed(stamp) },
+      "The note was saved, but the rule list is locked; the rule waits for confirmation. Retry.",
+    );
+  function seal(
+    local: boolean,
+    kept: Record<string, string>,
+    check?: () => void,
+  ) {
+    const file = paths[Number(local)]!;
+    if (local)
+      writeRules(
+        file,
+        Object.fromEntries(
+          Object.entries(kept).map(([k, s]) => [k, confirmed(s)]),
+        ),
+        "",
+        check,
+      );
+    else check?.();
+    if (!existsSync(file + ".strict"))
+      writePrivateTextIfAbsent(file + ".strict", "");
+  }
+  return { capture, legacy, seal, remember };
+}
+
 const APPROVALS_NAMESPACE = "forge/core-approvals";
 const DEVICE_MEMORY: BlockInstance = {
   source: { builtin: "forge/memory" },
   config: { levels: { human: "nearest", agent: "required" } },
 };
 const DEVICE_MEMORY_OPS = new Set([
+  "memory.convert",
   "memory.scope",
   "memory.projects",
   "memory.rules",
@@ -4380,6 +4551,8 @@ async function assemble(
                 current.unavailable[0]?.error.code ?? "INPUT_INVALID",
               ),
           );
+        if (target?.blockId === "forge/memory")
+          checkMemoryInput(target.declaredOp ?? "", request.input);
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
@@ -4969,6 +5142,18 @@ async function assemble(
             refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
         }
+        let restoreWarning: string | undefined;
+        if (
+          target?.blockId === "forge/memory" &&
+          target.declaredOp === "memory.restore"
+        ) {
+          runtimeFor(current.catalog).preflight(request);
+          const checked = checkedRestore(request.input);
+          if (checked) {
+            request = { ...request, input: checked.input };
+            restoreWarning = checked.message;
+          }
+        }
         // The owner's words for memory forget, restore and adopt are relayed through Forge's own
         // approval: a request for these exact arguments, then the reply and where it was said.
         const owned =
@@ -5114,7 +5299,24 @@ async function assemble(
               };
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
+            const converting = target?.declaredOp === "memory.convert";
+            const preview =
+              converting && record(request.input)?.preview === true;
+            if (converting && record(request.input)?.confirmRules === true) {
+              const { stdin, stderr } = tty();
+              if (
+                mcp ||
+                request.caller !== "human" ||
+                !attendedTerminal(env, stdin, stderr)
+              )
+                refuse(
+                  "HUMAN_REQUIRED",
+                  "Confirm rules at a terminal outside an agent session.",
+                );
+            }
             const traceSessions: { finish(): void }[] = [];
+            const registration = { known: false };
+            const upgrade = memoryUpgrade(deviceRoot, registration);
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);
@@ -5329,7 +5531,9 @@ async function assemble(
                   operationWritesNamespace(
                     operation.declaredOp,
                     scope.effects,
-                  ) && !replayedIntent;
+                  ) &&
+                  !replayedIntent &&
+                  !preview;
                 const deviceProject = interfaceSatisfies(
                   DEVICE_PROJECT_STATE,
                   binding.interface,
@@ -5370,6 +5574,13 @@ async function assemble(
                     onCommitted: () => {
                       call.didCommit = true;
                     },
+                    registrationStatus: (known) => {
+                      registration.known = known;
+                    },
+                    ...(namespace === "forge/memory" && {
+                      captureRules: (owner, id) =>
+                        upgrade.capture(true, owner, write && !converting, id),
+                    }),
                     onStorePath: (storeKey, dbPath) => {
                       storePaths.set(storeKey, dbPath);
                     },
@@ -5381,6 +5592,69 @@ async function assemble(
                     close: () => opened.close(),
                   });
                   if (projectLevels) {
+                    if (
+                      target?.blockId === "forge/memory" &&
+                      current.blocks.get(instance)?.shipped
+                    )
+                      Object.assign(opened.levels, {
+                        memoryProblem,
+                        legacy: upgrade.legacy,
+                        ...(converting &&
+                          write &&
+                          !scope.checking && {
+                            seal: upgrade.seal,
+                            snapshot: (local: boolean) =>
+                              (local
+                                ? projectState
+                                : deviceState
+                              ).memorySnapshot((owner) =>
+                                upgrade.capture(local, owner, true),
+                              ),
+                          }),
+                      });
+                    if (
+                      target?.blockId === "forge/memory" &&
+                      current.blocks.get(instance)?.shipped &&
+                      request.caller === "human" &&
+                      !owned &&
+                      !request.dryRun &&
+                      write &&
+                      !scope.checking
+                    ) {
+                      Object.assign(opened.levels, {
+                        remember: upgrade.remember,
+                        confirmRule: async (ask: string) => {
+                          const { stdin, stderr } = tty();
+                          if (!attendedTerminal(env, stdin, stderr))
+                            return false;
+                          if (!scope.duringPrompt) return false;
+                          const interrupt = new AbortController();
+                          const cancel = () => interrupt.abort();
+                          const signal = AbortSignal.any([
+                            scope.signal,
+                            interrupt.signal,
+                          ]);
+                          process.once("SIGINT", cancel);
+                          const answer = await scope
+                            .duringPrompt(ATTENDED_CODE_LIFETIME_MS, () =>
+                              codeConfirmation(ask, (text, code, deadline) =>
+                                readCode(text, code, deadline, signal),
+                              ),
+                            )
+                            .finally(() => process.off("SIGINT", cancel));
+                          if (answer !== "confirmed") return false;
+                          if (converting) return true;
+                          const { direct } = await openApproval(request);
+                          checkCancellation(scope.signal);
+                          directApproval({
+                            ...direct,
+                            ask,
+                            method: "attended-code",
+                          });
+                          return true;
+                        },
+                      });
+                    }
                     clients[binding.slot] = asyncLevels
                       ? createAsyncLevels(opened.levels)
                       : opened.levels;
@@ -5406,6 +5680,8 @@ async function assemble(
                 );
                 leases.push(lease);
                 const owner = lease.value;
+                if (namespace === "forge/memory" && onDevice)
+                  upgrade.capture(false, owner, write && !converting);
                 if (showing || topping || promoting) {
                   if (showing) {
                     const [{ showReport }, obs] = await Promise.all([
@@ -6029,6 +6305,14 @@ async function assemble(
             },
           };
         }
+        if (restoreWarning)
+          result = {
+            ...result,
+            warnings: boundWarnings([
+              { code: "MEMORY_REFUSED", message: restoreWarning },
+              ...result.warnings,
+            ]),
+          };
         observed?.finish(result);
         observed = undefined;
         if (

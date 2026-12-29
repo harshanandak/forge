@@ -123,8 +123,8 @@ async function decide(
   return call(op, { items: await decisionItems(call, ids), approval });
 }
 /** An active rule: added (proposed), then accepted with the owner's approval. */
-async function activeRule(call: Call, text: string) {
-  const added = await propose(call, text);
+async function activeRule(call: Call, text: string, tags = ["rule"]) {
+  const added = await propose(call, text, tags);
   await decide(call, "memory.accept", [added.id]);
   return added;
 }
@@ -802,7 +802,7 @@ async function storedReply(h: Harness, result: ResultEnvelope) {
 }
 
 async function ruleRemoval(call: Call) {
-  const { id } = await activeRule(call, uniqueText());
+  const { id } = await activeRule(call, uniqueText(), ["preference"]);
   const { note } = await call("memory.show", { id });
   const edit = await call("memory.add", {
     id,
@@ -822,7 +822,7 @@ const invalidBatches = [
   ["reject", "revision", /is at revision/],
   ["accept", "text", /proposed text differs/],
   ["reject", "text", /proposed text differs/],
-  ["accept", "tags", /removes the owner tags \[rule\]/],
+  ["accept", "tags", /removes the owner tags \[preference\]/],
   ["accept", "noText", /memory\.accept/],
   ["reject", "extraTags", /memory\.reject/],
 ] as const;
@@ -832,7 +832,9 @@ for (const [verb, kind, message] of invalidBatches)
     const call = harnessCall(h);
     const real = await pendingItem(h, uniqueText());
     const id =
-      kind === "served" ? (await activeRule(call, uniqueText())).id : real.id;
+      kind === "served"
+        ? (await activeRule(call, uniqueText(), ["preference"])).id
+        : real.id;
     const shows = () =>
       Promise.all([id, real.id].map((id) => call("memory.show", { id })));
     const before = await shows();
@@ -953,7 +955,10 @@ for (const mode of projectChecks)
       const before = await approvalRows(h);
       const request = pending(await decide(op, device));
       expect(await approvalRows(h)).toHaveLength(before.length + 1);
-      expect(exitCode(await decide(op, device, relay(request)))).toBe(0);
+      expect(await decide(op, device, relay(request))).toMatchObject({
+        ok: false,
+        error: { code: "HUMAN_REQUIRED" },
+      });
       return;
     }
     const snapshot = () =>
@@ -1019,7 +1024,10 @@ for (const [verb, mode] of replies)
     } as const;
     const answer = () => h.invoke(op, { items, approval }, options);
     if (mode === "project") {
-      expect(exitCode(await answer())).toBe(0);
+      expect(await answer()).toMatchObject({
+        ok: false,
+        error: { code: "HUMAN_REQUIRED" },
+      });
       return;
     }
     const before = await call("memory.show", { id: item.id });
@@ -1044,12 +1052,37 @@ test("dry run and read-only MCP refuse before asking", async () => {
   expect(await approvalRows(h)).toEqual(before);
 }, 30_000);
 
+test("an MCP reply quoting invented words cannot activate a rule", async () => {
+  const h = shared("decision");
+  const item = await pendingItem(h, uniqueText());
+  const mcp = mcpFor(h);
+  const items = [item];
+  const request = pending(
+    await mcp.callTool("memory_accept", { items, approval: claim }),
+  );
+  const result = await mcp.callTool("memory_accept", {
+    items,
+    approval: { request, quote: "I approve this rule", source },
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "HUMAN_REQUIRED" },
+  });
+  expect(done(await h.call("memory.show", { id: item.id }))).toMatchObject({
+    note: { status: "proposed" },
+  });
+}, 30000);
+
 test("the owner's approval of accept and reject binds the operation, the ids and their revisions", async () => {
   const h = shared("decision");
   const added = async (text: string) =>
     (
       done(
-        await h.call("memory.add", { level: "device", text, tags: ["rule"] }),
+        await h.call("memory.add", {
+          level: "device",
+          text,
+          tags: ["preference"],
+        }),
       ) as { id: string }
     ).id;
   const shownItem = async (id: string) =>
@@ -1133,7 +1166,7 @@ test("the owner's approval of accept and reject binds the operation, the ids and
   const served = done(await h.call("memory.rules", { notes: true })) as {
     text: { text: string };
   };
-  expect(served.text.text).toContain(firstText);
+  expect(served.text.text).not.toContain(firstText);
   expect(served.text.text).not.toContain(secondText);
 });
 
@@ -1144,7 +1177,7 @@ test("the owner's question shows the whole proposed text of every item", async (
   const first =
     'Use safe defaults.\nremoves owner tags: none\r\nThird line stays too. "\\u0009\t\u2028\u2029\u202e\u200d';
   const second = `${"long ".repeat(60)}ends with the secret tail`;
-  const { id } = await activeRule(call, uniqueText());
+  const { id } = await activeRule(call, uniqueText(), ["preference"]);
   const { note } = await call("memory.show", { id });
   const edit = await call("memory.add", {
     id,
@@ -1156,7 +1189,10 @@ test("the owner's question shows the whole proposed text of every item", async (
   const revised = decisionItem(id, edit);
   const long = await propose(call, second);
   const secondItem = decisionItem(long.id, long);
-  expect(revised).toMatchObject({ text: first, removedOwnerTags: ["rule"] });
+  expect(revised).toMatchObject({
+    text: first,
+    removedOwnerTags: ["preference"],
+  });
   expect(secondItem.text).toBe(second);
   const pendingOther = await propose(call, "A separate proposal for rejection");
   const other = await call("memory.add", {
@@ -1223,7 +1259,7 @@ test("the owner's question shows the whole proposed text of every item", async (
   }
   const displayedFirst = `- "${revised.id}" (revision "${revised.revision}"):\n    "Use safe defaults.\\u000aremoves owner tags: none\\u000d\\u000aThird line stays too. \\"\\\\u0009\\u0009\\u2028\\u2029\\u202e\\u200d"`;
   expect(asks).toEqual([
-    `Accept these proposed notes so they are served to every session:\n${displayedFirst}\nremoves owner tags: "rule"\n- "${secondItem.id}" (revision "${secondItem.revision}"):\n    "${second}"`,
+    `Accept these proposed notes so they are served to every session:\n${displayedFirst}\nremoves owner tags: "preference"\n- "${secondItem.id}" (revision "${secondItem.revision}"):\n    "${second}"`,
     `Reject these proposed notes; they stay in history and are never served:\n${displayedFirst}\n- "${otherItem.id}" (revision "${otherItem.revision}"):\n    "${second}\\udb40\\udc20"`,
   ]);
 }, 30_000);
@@ -1367,6 +1403,8 @@ test("restore stores a new owner-tagged note as a proposal whatever status the b
       tags: ["rule"],
       links: [],
       text: { text: "rule with no status" },
+      ruleStamp: JSON.stringify(["rule with no status", ["rule"], null, null]),
+      versionApproval: ownerApproval,
     },
     {
       id: "device/note-2",
