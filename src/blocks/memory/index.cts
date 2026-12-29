@@ -4196,8 +4196,7 @@ module.exports = {
     );
     if ("replaced" in placed) return refuseReplaced(placed.replaced);
     if ("conflict" in placed) return fail("TRANSFER_CONFLICT", placed.conflict);
-    if (!placed.settled)
-      rememberRule(services, target, noteKey(placed.at), copy);
+    rememberRule(services, target, noteKey(placed.at), copy);
     const to = idIn(target, placed.at);
     if (input.keep === true)
       return {

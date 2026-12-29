@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  mkdirSync,
+  rmdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { LocalState, storeSecurity } from "../../src/assembly/state.ts";
@@ -550,4 +558,44 @@ test("typed project accept, undo and move persist device digests", async () => {
     }),
   );
   await check(2);
+}, 30000);
+
+test("retrying a settled move records the typed confirmation after a failed rule write", async () => {
+  let codes = 0;
+  h = await openHarness(
+    ["memory"],
+    {},
+    {
+      terminal: {
+        ...terminal(true, true),
+        code: (_ask, code) => {
+          codes++;
+          return Promise.resolve(code);
+        },
+      },
+    },
+  );
+  const project = await pendingItem(h, "another rule", "project");
+  const item = await pendingItem(h, "retry this rule");
+  live.on = true;
+  done(await h.call("memory.accept", { items: [item] }));
+  const file = join(h.deviceRoot, "memory-rules-" + project.id.split("/")[1]);
+  const move = () =>
+    h!.call("memory.move", { id: item.id, to: "project", expectRevision: 2 });
+  const before = codes;
+  renameSync(file, file + ".saved");
+  mkdirSync(file);
+  expect((await move()).ok).toBe(false);
+  rmdirSync(file);
+  renameSync(file + ".saved", file);
+  const destination = project.id.replace(/note-1$/, "note-2");
+  expect(done(await h.call("memory.show", { id: destination }))).toMatchObject({
+    note: { text: { text: "retry this rule" }, revision: 1 },
+  });
+  const result = done(await move());
+  expect(codes).toBe(before + 2);
+  expect(result).toMatchObject({ to: destination });
+  expect(
+    JSON.stringify(done(await h.call("memory.rules", { notes: true }))),
+  ).toContain("retry this rule");
 }, 30000);
