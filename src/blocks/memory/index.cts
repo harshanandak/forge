@@ -69,6 +69,7 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels & {
+    memoryProblem?: (note: unknown) => string | undefined;
     confirmRule?: (ask: string) => Promise<boolean>;
   };
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
@@ -1726,6 +1727,10 @@ async function decide(
       report(id, "not_proposed");
       continue;
     }
+    if (decision === "accept") {
+      const problem = services.levels.memoryProblem?.(old.proposal ?? old);
+      if (problem) fail("INPUT_INVALID", problem);
+    }
     const proposed = old.proposal?.text ?? old.text;
     if (
       existing.revision !== item.revision ||
@@ -2523,6 +2528,20 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
+      if (
+        Object.keys(input).some(
+          (key) =>
+            !["id", "expectRevision", "validTo", "level", "approval"].includes(
+              key,
+            ),
+        )
+      ) {
+        const problem = services.levels.memoryProblem?.({
+          ...fields([], old),
+          approval: input.approval,
+        });
+        if (problem) fail("INPUT_INVALID", problem);
+      }
       const newTags = input.tags ?? old.tags;
       const dropped = removedOwnerTags(old.tags, newTags, config);
       const removed = dropped[0];
@@ -2742,6 +2761,8 @@ module.exports = {
           ? resolvedScope(config, services)
           : undefined,
       );
+      const problem = services.levels.memoryProblem?.(value);
+      if (problem) fail("INPUT_INVALID", problem);
       let readSet: ReturnType<typeof checkNewNote>;
       try {
         readSet = checkNewNote(target, value, config, input, Date.parse(at));

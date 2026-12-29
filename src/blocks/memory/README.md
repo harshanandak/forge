@@ -17,3 +17,7 @@ Use `forge memory projects` to find ids for cross-project searches. Pass the nam
 Only the owner at a terminal can activate a `rule` note. This tag is always protected, even with custom owner tags. Agents can propose changes. Review them with `forge memory proposals` or inspect an older unconfirmed rule with `forge memory show <id>`. Run `forge memory accept --input '{"items":[{"id":"device/note-1","revision":1,"text":"Use the release checklist."}]}'` with the actual item and any changes shown. Check the text, tags, scope and expiry and type the code. Use individual moves for rules. Forget and undo also require a code.
 
 Session start omits unconfirmed or changed rules. Topic tags do not attach notes. A relayed quote, MCP, import, restore or cloud write cannot grant rule authority. This protects against mistaken or misled CLI and MCP agents running as the owner. It assumes a genuine terminal and does not cover malware that edits local files or simulates a terminal.
+
+### When Forge refuses a note
+
+Forge checks new notes, edits and shared notes before saving or sending them. If a field looks like a secret, save the variable name (for example, `GITHUB_TOKEN`) and omit the value. For a false match, rephrase the field or replace the example with a variable name. Emails and phone numbers are allowed. Shorten notes whose combined fields exceed 100,000 characters. Restore skips flagged notes and reports their IDs. Remove the flagged values from the export before retrying those notes.

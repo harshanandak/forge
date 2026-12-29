@@ -6688,6 +6688,14 @@ test.each(acceptance)(
               break;
             }
             case "Bound project memory":
+              await check(
+                "memory.add",
+                {
+                  level: "project",
+                  text: ["gh", "p_", "A".repeat(36)].join(""),
+                },
+                "INPUT_INVALID",
+              );
               for (const [input, code] of [
                 [{ text: "project", level: "project" }, "AUTH_REQUIRED"],
                 [{ text: "nearest" }, "LEVEL_REQUIRED"],

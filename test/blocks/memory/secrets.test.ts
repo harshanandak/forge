@@ -1,0 +1,170 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import {
+  memoryProblem,
+  checkMemoryInput,
+} from "../../../src/assembly/memory-secrets.ts";
+import {
+  approvalRows,
+  done,
+  loadEntry,
+  memoryState,
+  openHarness,
+  ownerApproval,
+} from "./lib.ts";
+
+const token = ["gh", "p_", "A".repeat(36)].join("");
+
+test("all memory operations are accounted for when adding a new writer", () => {
+  const manifest = JSON.parse(
+    readFileSync(
+      new URL("../../../src/blocks/memory/forge.block.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { operations: Record<string, unknown> };
+  const writers = [
+    "memory.add",
+    "memory.accept",
+    "memory.reject",
+    "memory.withdraw",
+    "decision.propose",
+    "decision.adopt",
+    "decision.supersede",
+  ];
+  const others = [
+    "memory.projects",
+    "memory.scope",
+    "memory.rules",
+    "memory.attach",
+    "memory.search",
+    "memory.list",
+    "memory.show",
+    "memory.diff",
+    "memory.blame",
+    "memory.propose-forget",
+    "memory.forget",
+    "memory.move",
+    "memory.export",
+    "memory.proposals",
+    "decision.doc-sync",
+    "decision.show",
+    "decision.list",
+  ];
+  expect(Object.keys(manifest.operations).sort()).toEqual(
+    [...writers, ...others, "memory.restore"].sort(),
+  );
+  for (const op of writers)
+    expect(() => checkMemoryInput(op, { text: token })).toThrow(
+      "variable name",
+    );
+}, 5000);
+
+test("checks note fields, encoded values, split tokens and the classifier limit", () => {
+  for (const field of ["text", "scope", "tags", "links", "rawTrail"]) {
+    const problem = memoryProblem({ [field]: [token] });
+    expect(problem).toContain(field);
+    expect(problem).not.toContain(token);
+  }
+  expect(
+    memoryProblem({ text: Buffer.from(token).toString("base64") }),
+  ).toContain("text");
+  expect(
+    memoryProblem({ text: token.slice(0, 3), scope: token.slice(3) }),
+  ).toContain("text, scope");
+  expect(memoryProblem({ text: "a".repeat(100001) })).toContain("too large");
+  expect(memoryProblem({ proposal: { text: { text: token } } })).toContain(
+    "text",
+  );
+  for (const text of [
+    "GITHUB_TOKEN",
+    "4e28663f18315f3fbb980ec974996e2d7285354e",
+    "bf1cc77b-c03a-4c2d-a556-520a11fc87a5",
+    "forge-3342",
+    "person@example.org",
+    "+1 202 555 0100",
+    "src/assembly/index.ts",
+  ])
+    expect(memoryProblem({ text })).toBeUndefined();
+}, 5000);
+
+test("refused notes leave no note or approval and restore keeps the two clean notes", async () => {
+  const h = await openHarness(["memory"]);
+  try {
+    const before = await approvalRows(h);
+    for (const level of ["device", "project"]) {
+      const result = await h.call("memory.add", {
+        level,
+        text: token,
+        tags: ["rule"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+        },
+      });
+      expect(!result.ok && result.error.message).toContain("variable name");
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(done(await h.call("memory.list", { level }))).toMatchObject({
+        notes: [],
+      });
+    }
+    expect(await approvalRows(h)).toEqual(before);
+    const result = await h.call("memory.restore", {
+      format: "forge.memory.export/2",
+      level: "device",
+      approval: ownerApproval,
+      notes: ["first", token, "third"].map((text, index) => ({
+        id: `device/note-${index + 1}`,
+        tags: [],
+        links: [],
+        text: { kind: "untrusted", source: "export", text },
+      })),
+    });
+    expect(done(result)).toMatchObject({ added: 2 });
+    expect(result.warnings.map((row) => row.message).join(" ")).toMatch(
+      /Refused 1 .*device\/note-2/,
+    );
+    expect(JSON.stringify([result, await approvalRows(h)])).not.toContain(
+      token,
+    );
+    expect(
+      done(await h.call("memory.show", { id: "device/note-2" })),
+    ).toMatchObject({ status: "not_found" });
+  } finally {
+    await h.close();
+  }
+}, 30000);
+
+test("legacy text can expire or be removed but cannot survive a content edit", async () => {
+  const entry = loadEntry("memory");
+  const state = memoryState();
+  Object.assign(state, { memoryProblem });
+  const services = { state, levels: state };
+  const key = "note/000000001";
+  state.put(
+    key,
+    { text: token, tags: [], links: [], previous: [] },
+    { expectRevision: 0 },
+  );
+  const edit = async (input: object) =>
+    await entry["memory.add"]!({
+      services,
+      input: {
+        id: "device/note-1",
+        expectRevision: state.get(key)!.revision,
+        ...input,
+      },
+    });
+  const validTo = "2031-01-01T00:00:00.000Z";
+  await expect(edit({ scope: "new", validTo })).rejects.toThrow(
+    "variable name",
+  );
+  expect(state.get(key)?.revision).toBe(1);
+  await edit({ validTo });
+  await edit({ text: "GITHUB_TOKEN" });
+  expect(state.get(key)?.value).toMatchObject({
+    text: "GITHUB_TOKEN",
+    validTo,
+  });
+}, 5000);

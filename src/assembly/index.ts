@@ -4,6 +4,11 @@ import {
   privateLocation,
 } from "../adapters/fs/private-location.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
+import {
+  checkMemoryInput,
+  checkedRestore,
+  memoryProblem,
+} from "./memory-secrets.ts";
 import { createMemorySearchIndex } from "../adapters/store-sqlite/memory-fts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -4373,6 +4378,8 @@ async function assemble(
                 current.unavailable[0]?.error.code ?? "INPUT_INVALID",
               ),
           );
+        if (target?.blockId === "forge/memory")
+          checkMemoryInput(target.declaredOp ?? "", request.input);
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
@@ -4924,6 +4931,18 @@ async function assemble(
             refuse("OUTPUT_INVALID", "Invalid issue.preflight result.");
           return success(request.op, result);
         }
+        let restoreWarning: string | undefined;
+        if (
+          target?.blockId === "forge/memory" &&
+          target.declaredOp === "memory.restore"
+        ) {
+          runtimeFor(current.catalog).preflight(request);
+          const checked = checkedRestore(request.input);
+          if (checked) {
+            request = { ...request, input: checked.input };
+            restoreWarning = checked.message;
+          }
+        }
         // The owner's words for memory forget, restore and adopt are relayed through Forge's own
         // approval: a request for these exact arguments, then the reply and where it was said.
         const owned =
@@ -5319,6 +5338,11 @@ async function assemble(
                     close: () => opened.close(),
                   });
                   if (projectLevels) {
+                    if (
+                      target?.blockId === "forge/memory" &&
+                      current.blocks.get(instance)?.shipped
+                    )
+                      Object.assign(opened.levels, { memoryProblem });
                     if (
                       target?.blockId === "forge/memory" &&
                       current.blocks.get(instance)?.shipped &&
@@ -5998,6 +6022,14 @@ async function assemble(
             },
           };
         }
+        if (restoreWarning)
+          result = {
+            ...result,
+            warnings: boundWarnings([
+              { code: "MEMORY_REFUSED", message: restoreWarning },
+              ...result.warnings,
+            ]),
+          };
         observed?.finish(result);
         observed = undefined;
         if (
