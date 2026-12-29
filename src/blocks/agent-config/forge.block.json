@@ -13,7 +13,7 @@
       "context": "stateless",
       "foregroundOnly": true,
       "timeoutMs": 15000,
-      "effects": [],
+      "effects": ["external:process"],
       "idempotent": true,
       "callers": ["human", "agent"],
       "stability": "experimental"
