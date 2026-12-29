@@ -6,6 +6,7 @@ import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import {
   blockSchema,
+  fixtureRuleStamp,
   done,
   loadEntry,
   memoryState,
@@ -158,13 +159,18 @@ test("attach preserves rules output byte for byte and never writes state", async
   const state = memoryState(undefined, {
     warnings: [{ code: "HOST_WARNING", message: "host warning" }],
   });
-  put(state, 1, "rule memory", { tags: ["rule", "on:memory"] });
+  const note = { text: "rule memory", tags: ["rule", "on:memory"] };
+  put(state, 1, note.text, {
+    tags: note.tags,
+    ruleStamp: fixtureRuleStamp(note),
+  });
   const rules = () =>
     loadEntry("memory")["memory.rules"]!({
       input: { notes: true },
       services: { state, levels: state },
     });
   const before = JSON.stringify(await rules());
+  expect(before).toContain(note.text);
   const writes = [state.counts.put, state.counts.putMany];
   const first = await attach(state, { labels: ["memory"] });
   await attach(state, { ids: ["device/note-1"], seen: first.receipt.selected });
