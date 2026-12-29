@@ -1,0 +1,188 @@
+import { resolve } from "node:path";
+import {
+  acquireSqliteLock,
+  openDeviceRecordStore,
+} from "../adapters/store-sqlite/index.ts";
+import { secretShape } from "../blocks/agent-config/secrets.ts";
+import {
+  BATCH_SIZE,
+  RevisionConflict,
+  type StreamItem,
+  validateStreamItem,
+} from "../contract/stream.ts";
+import type { SqlDatabase, SqlRow } from "../ports/store.ts";
+import { deviceStoreSecurity } from "./state.ts";
+
+type Edit<T = StreamItem> = T extends StreamItem
+  ? Omit<T, "device" | "sequence">
+  : never;
+type Receipt = {
+  device: string;
+  sequence: number;
+  epoch: string;
+  txSeq: number;
+};
+type Sender = {
+  epoch(): Promise<string>;
+  appendIfEpoch(
+    epoch: string,
+    items: readonly StreamItem[],
+  ): Promise<readonly Receipt[]>;
+};
+type Waiting = {
+  item: StreamItem;
+  conflict: { revision: number; body: string | null } | null;
+};
+export interface StreamOutbox {
+  enqueue(offline: "queue" | "refuse", edit: Edit): number;
+  waiting(): Waiting[];
+  drain(send: Sender): Promise<number>;
+  close(): Promise<void>;
+}
+
+function initialize(db: SqlDatabase, device: string, epoch: string) {
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS cursor(device TEXT, epoch TEXT, sequence INTEGER, tx INTEGER)",
+  );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS pending(seq INTEGER PRIMARY KEY, item TEXT, target TEXT, winner TEXT)",
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS conflicts ON pending(target) WHERE winner IS NOT NULL",
+  );
+  const old = db.get("SELECT * FROM cursor");
+  if (old && (old.device !== device || old.epoch !== epoch))
+    throw new Error("Outbox device or epoch changed");
+  if (!old) db.run("INSERT INTO cursor VALUES(?,?,0,0)", [device, epoch]);
+}
+
+function enqueue(db: SqlDatabase, device: string, edit: Edit) {
+  const sequence = Number(db.get("SELECT sequence FROM cursor")?.sequence) + 1;
+  const item = validateStreamItem({ ...edit, device, sequence });
+  const text = JSON.stringify(item);
+  if (
+    secretShape(text) ||
+    secretShape(item.body) ||
+    secretShape(JSON.stringify(JSON.parse(item.body)))
+  )
+    throw new Error("Refusing secret in offline edit");
+  const usage = db.get(
+    "SELECT count(*) AS n,total(length(CAST(item AS BLOB))) AS bytes FROM pending",
+  );
+  if (
+    Number(usage?.n) >= 1000 ||
+    Number(usage?.bytes) + Buffer.byteLength(text) > 8 * 1024 * 1024
+  )
+    throw new Error("Offline outbox full; sync or reconcile waiting edits");
+  const target =
+    item.kind === "record"
+      ? JSON.stringify([item.scope, item.block, item.name, item.key])
+      : null;
+  db.run("INSERT INTO pending VALUES(?,?,?,NULL)", [sequence, text, target]);
+  db.run("UPDATE cursor SET sequence=?", [sequence]);
+  return sequence;
+}
+
+const decode = (row: SqlRow) => JSON.parse(String(row.item)) as StreamItem;
+
+export async function openStreamOutbox(
+  deviceRoot: string,
+  device: string,
+  epoch: string,
+): Promise<StreamOutbox> {
+  if (!epoch || !device || secretShape(device))
+    throw new Error("Expected a known home epoch and non-secret device");
+  const path = resolve(deviceRoot, "stream-outbox.sqlite");
+  const opened = await openDeviceRecordStore(path, false, (verify) =>
+    deviceStoreSecurity(!!verify),
+  );
+  if (!opened?.ok) throw new Error("Private stream outbox unavailable");
+  const db = opened.handle.value;
+  try {
+    db.transaction(() => initialize(db, device, epoch));
+  } catch (error) {
+    await opened.handle.close();
+    throw error;
+  }
+  return {
+    close: () => opened.handle.close(),
+    enqueue(offline, edit) {
+      if (offline !== "queue")
+        throw new Error("This stream refuses offline edits");
+      return db.transaction(() => enqueue(db, device, edit));
+    },
+    waiting: () =>
+      db.all("SELECT * FROM pending ORDER BY seq").map((row) => ({
+        item: decode(row),
+        conflict: row.winner
+          ? (JSON.parse(String(row.winner)) as Waiting["conflict"])
+          : null,
+      })),
+    async drain(send) {
+      const lock = await acquireSqliteLock(path + ".lock", "exclusive");
+      try {
+        return await drain(db, send, epoch, device);
+      } finally {
+        lock.release();
+      }
+    },
+  };
+}
+
+async function drain(
+  db: SqlDatabase,
+  send: Sender,
+  epoch: string,
+  device: string,
+) {
+  const cursor = db.get("SELECT * FROM cursor");
+  let tx = Number(cursor?.tx);
+  for (;;) {
+    if ((await send.epoch()) !== epoch)
+      throw new Error("Home epoch changed; reconcile before sending");
+    const rows = db.all(
+      "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
+      [Number(cursor?.sequence), BATCH_SIZE],
+    );
+    const items = rows.map(decode);
+    const first = items[0];
+    if (!first) return tx;
+    const record = items.findIndex((item) => item.kind === "record");
+    const batch = record < 0 ? items : items.slice(0, record || 1);
+    const ids = batch.map((item) => item.sequence);
+    let answers: readonly Receipt[];
+    try {
+      answers = await send.appendIfEpoch(epoch, batch);
+    } catch (error) {
+      if (!(error instanceof RevisionConflict) || first.kind !== "record")
+        throw error;
+      const { revision, body } = error;
+      db.transaction(() =>
+        db.run("UPDATE pending SET winner=? WHERE seq=?", [
+          JSON.stringify({ revision, body }),
+          first.sequence,
+        ]),
+      );
+      continue;
+    }
+    if (answers.length !== ids.length)
+      throw new Error("Incomplete home response");
+    for (const [index, id] of ids.entries()) {
+      const answer = answers[index];
+      if (
+        !answer ||
+        answer.device !== device ||
+        answer.sequence !== id ||
+        answer.epoch !== epoch ||
+        !Number.isSafeInteger(answer.txSeq) ||
+        answer.txSeq <= tx
+      )
+        throw new Error("Unexpected home receipt");
+      tx = answer.txSeq;
+    }
+    db.transaction(() => {
+      for (const id of ids) db.run("DELETE FROM pending WHERE seq=?", [id]);
+      db.run("UPDATE cursor SET tx=?", [tx]);
+    });
+  }
+}
