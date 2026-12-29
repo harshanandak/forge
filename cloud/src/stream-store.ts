@@ -1,5 +1,6 @@
 import {
   BATCH_SIZE,
+  EPOCH_CHANGED,
   RevisionConflict,
   StreamBehind,
   StreamInputError,
@@ -130,6 +131,7 @@ export function appendStreams(
   db: SqlDatabase,
   env: Switch,
   items: readonly StreamItem[],
+  expectedEpoch?: string,
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
@@ -137,6 +139,8 @@ export function appendStreams(
   return db.transaction(() => {
     initializeStreams(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
+    if (expectedEpoch !== undefined && expectedEpoch !== epoch)
+      throw new StreamInputError(EPOCH_CHANGED);
     return items.map((item) => append(db, item, epoch));
   });
 }

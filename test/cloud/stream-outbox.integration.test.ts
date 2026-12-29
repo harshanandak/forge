@@ -1,3 +1,7 @@
+import { streamReply } from "../../cloud/src/stream-route.ts";
+import { createCloudHttp } from "../../src/adapters/http/index.ts";
+import { streamSender } from "../../src/assembly/stream-sender.ts";
+import { entry } from "../assembly/cloud-fixture.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -77,7 +81,7 @@ function fixture() {
     if (page.restart) throw new Error("restart");
     return page.changes.slice(1).map((c) => c.item);
   };
-  return { root, open, epoch, send, batches, changes, write };
+  return { db, root, open, epoch, send, batches, changes, write };
 }
 
 test("refusal, oversized UTF-8, malformed JSON and secrets consume no sequence", async () => {
@@ -283,3 +287,101 @@ for (const draining of [false, true])
       expect(changes().map((i) => i.sequence)).toEqual(draining ? [1, 2] : [1]);
     },
   );
+
+function connected(f: ReturnType<typeof fixture>, fault = "", device = "me") {
+  const key = entry(Date.now(), { device });
+  const http = createCloudHttp({
+    origin: key.origin,
+    project: key.project,
+    ...(fault === "timeout" ? { timeoutMs: 20 } : {}),
+    async fetch(url, init) {
+      expect(init.headers.authorization).toBe("Bearer " + key.token);
+      const route = url.split("/").slice(-2).join("/");
+      const append = route === "streams/append";
+      if (append) {
+        if (fault === "restore")
+          f.db.run("UPDATE stream_home SET epoch='restored'");
+        if (fault === "timeout") return new Promise<Response>(() => {});
+        if (["401", "403", "503"].includes(fault))
+          return Response.json({ ok: false }, { status: Number(fault) });
+      }
+      const answer = streamReply(
+        f.db,
+        route,
+        init.body!,
+        { device, approver: "owner" },
+        true,
+      );
+      if (append && fault === "lost") throw new Error("answer lost");
+      return Response.json(answer.body, { status: answer.status });
+    },
+  });
+  return streamSender({
+    key,
+    http,
+    credentials: { lookup: () => key },
+    now: Date.now,
+  });
+}
+
+test("same-key successor uses the committed revision even after a lost answer and restart", async () => {
+  const f = fixture();
+  const box = await f.open();
+  for (const body of ['"first"', '"second"'])
+    box.enqueue("queue", { ...record, key: "b", body });
+  await expect(box.drain(connected(f, "lost"))).rejects.toThrow();
+  expect(f.changes()).toHaveLength(1);
+  expect(box.waiting()).toHaveLength(2);
+  await box.close();
+  const reopened = await f.open();
+  expect(await reopened.drain(connected(f))).toBe(3);
+  expect(f.changes()).toMatchObject([
+    { base: 0, body: '"first"', device: "me", sequence: 1 },
+    { base: 1, body: '"second"', device: "me", sequence: 2 },
+  ]);
+  expect(reopened.waiting()).toEqual([]);
+});
+
+test("route conflict preserves winner and parks both edits while another key arrives", async () => {
+  const f = fixture();
+  const box = await f.open();
+  box.enqueue("queue", record);
+  box.enqueue("queue", { ...record, body: '"second"' });
+  box.enqueue("queue", { ...record, key: "b" });
+  expect(await box.drain(connected(f))).toBe(2);
+  expect(box.waiting().map((w) => w.conflict)).toEqual([
+    { revision: 1, body: '"winner"' },
+    null,
+  ]);
+  expect(f.changes()).toMatchObject([{ key: "b", sequence: 3 }]);
+});
+
+for (const [fault, message] of [
+  ["restore", "epoch"],
+  ["timeout", "timed out"],
+  ["401", "revoked"],
+  ["403", "writable"],
+  ["503", "refused"],
+  ["device", "different device"],
+] as const)
+  test(`stream append ${fault} leaves the queue intact and writes nothing`, async () => {
+    const f = fixture();
+    const box = await f.open();
+    box.enqueue("queue", log);
+    await expect(
+      box.drain(connected(f, fault, fault === "device" ? "other" : "me")),
+    ).rejects.toThrow(message);
+    expect(box.waiting()).toHaveLength(1);
+    expect(f.changes()).toEqual([]);
+    if (fault !== "restore") expect(await box.drain(connected(f))).toBe(2);
+  });
+
+test("large logs fit the route byte limit across multiple batches", async () => {
+  const f = fixture();
+  const box = await f.open();
+  for (let i = 0; i < 18; i++)
+    box.enqueue("queue", { ...log, body: JSON.stringify("x".repeat(32766)) });
+  expect(await box.drain(connected(f))).toBe(19);
+  expect(f.changes().length).toBeGreaterThan(0);
+  expect(box.waiting()).toEqual([]);
+});

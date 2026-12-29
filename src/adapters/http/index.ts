@@ -577,6 +577,19 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
   return {
     origin,
     project,
+    async stream(token, route, body, signal) {
+      if (!TOKEN.test(token))
+        throw invalid("the device token is not well formed");
+      return exchange(
+        "POST",
+        `streams/${route}`,
+        JSON.stringify(body),
+        token,
+        signal,
+        commandMax,
+        route === "read" ? "safe" : "reconcile_first",
+      );
+    },
     stateRead: (token, body, signal) =>
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
