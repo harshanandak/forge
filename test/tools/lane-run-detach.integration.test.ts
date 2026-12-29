@@ -1,8 +1,12 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -263,6 +267,39 @@ test("detach reports a configured readiness stall and leaves the child alive", a
     confirmProcessExit("stalled child cleanup", probe.pid());
   }
 });
+
+test.skipIf(process.platform !== "win32")(
+  "waitForProcess wakes on an open-handle write before the writer exits",
+  async () => {
+    const f = roleFixture();
+    const log = join(f.root, "open-handle.log");
+    const fd = openSync(log, "wx");
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        'setTimeout(() => { console.log("READY"); setTimeout(() => process.exit(0), 2500); }, 150);',
+      ],
+      { detached: true, windowsHide: true, stdio: ["ignore", fd, fd] },
+    );
+    closeSync(fd);
+    const closed = once(child, "close");
+    const started = Date.now();
+    try {
+      await waitForProcess(
+        "open-handle write",
+        () => readFileSync(log, "utf8").includes("READY"),
+        [f.root],
+        undefined,
+        1_200,
+      );
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      child.kill();
+      await closed;
+    }
+  },
+);
 
 test("detach waits for a deliberately delayed parent lock handoff", async () => {
   const f = autoFixture("auto-clean");
