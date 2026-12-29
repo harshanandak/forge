@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -101,7 +102,21 @@ async function scenario(
   const remote = join(dir, action);
   const data = randomBytes(size);
   writeFileSync(local, data);
-  if (action === "folder") mkdirSync(remote);
+  if (action.startsWith("folder")) mkdirSync(remote);
+  if (action === "size1") {
+    const failure = new ForgeFailure({
+      code: "AUTH_FORBIDDEN",
+      message: "original",
+      retry: "never",
+    });
+    await assert.rejects(
+      putFile(() => Promise.reject(failure), AbortSignal.timeout(5000), {
+        local,
+        remote,
+      }),
+      (e) => e === failure,
+    );
+  }
   if (action === "pipe") execFileSync("mkfifo", [remote]);
   const replace =
     action.startsWith("drop") ||
@@ -111,12 +126,15 @@ async function scenario(
         "exists",
         "race",
         "folder",
+        "missingSlash",
+        "missingBackslash",
         "pipe",
         "device",
         "namedPipe",
         "lost",
       ].includes(action));
-  if (replace || action === "exists") writeFileSync(remote, "keep");
+  if ((replace && action !== "folderReplace") || action === "exists")
+    writeFileSync(remote, "keep");
   let sessions = 0,
     pieces = 0;
   const connect: DeviceConnection = async (_, signal, use) => {
@@ -205,7 +223,11 @@ async function scenario(
             : "/dev/null"
           : action === "namedPipe"
             ? "//./pipe/x"
-            : remote,
+            : action === "missingSlash"
+              ? remote + "/"
+              : action === "missingBackslash"
+                ? remote + "\\"
+                : remote,
       replace,
     },
     () => {
@@ -221,13 +243,18 @@ async function scenario(
     await assert.rejects(send, failure);
     if (
       action === "exists" ||
-      action === "folder" ||
+      action.startsWith("folder") ||
+      action.startsWith("missing") ||
       action === "device" ||
       action === "pipe" ||
       action === "namedPipe"
     )
       assert.equal(pieces, 0);
-    if (replace || action === "exists" || action === "race")
+    if (
+      (replace && action !== "folderReplace") ||
+      action === "exists" ||
+      action === "race"
+    )
       assert.equal(readFileSync(remote, "utf8"), "keep");
     if (action === "lost") {
       assert.equal(sessions, 1);
@@ -260,7 +287,10 @@ try {
     ["untrust publish", /turned off/],
     ["exists", /File exists/],
     ["race", /File exists/],
-    ["folder", /folder/],
+    ["folder", /Target already exists as a folder/],
+    ["folderReplace", /Target already exists as a folder/],
+    ["missingSlash", /File or folder not found/],
+    ["missingBackslash", /File or folder not found/],
     ["device", /regular file/],
     [process.platform === "win32" ? "namedPipe" : "pipe", /regular file/],
     ["lost", /may already be saved/],

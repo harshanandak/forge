@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { powerShellArgs } from "../powershell.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -121,6 +122,14 @@ async function scenario(
     });
     const handle = answerByStart({ [getPrefix.trimEnd()]: get });
     const connect: DeviceConnection = async (_, signal, use) => {
+      if (action === "reconnect" && sessions === 1) {
+        sessions++;
+        throw new ForgeFailure({
+          code: "TRANSPORT_UNREACHABLE",
+          message: "offline",
+          retry: "safe",
+        });
+      }
       const [a, b] = duplexPair();
       const session = ++sessions;
       a.once("close", () => b.destroy());
@@ -147,7 +156,8 @@ async function scenario(
             if (reply[0] === 0) {
               pieces++;
               if (
-                (session === 1 && action === "drop" + pieces) ||
+                (session === 1 &&
+                  (action === "drop" + pieces || action === "reconnect")) ||
                 action === "always drop"
               ) {
                 b.destroy();
@@ -230,6 +240,50 @@ async function scenario(
               : undefined,
           ),
       );
+    if (action === "bytes" && size === 1) {
+      for (const sep of ["/", "\\"]) {
+        await assert.rejects(
+          getFile(connect, AbortSignal.timeout(5000), {
+            path,
+            local: saved + sep,
+          }),
+          /File or folder not found/,
+        );
+        assert.equal(sessions, 0);
+      }
+      for (const code of [
+        "AUTH_FORBIDDEN",
+        "PEER_IDENTITY_MISMATCH",
+        "INPUT_INVALID",
+        "TRANSPORT_UNREACHABLE",
+      ] as const) {
+        const failure = new ForgeFailure({
+          code,
+          message: "original",
+          retry: "never",
+        });
+        await assert.rejects(
+          getFile(() => Promise.reject(failure), AbortSignal.timeout(5000), {
+            path,
+            local: folder,
+          }),
+          (e) => e === failure,
+        );
+      }
+      mkdirSync(saved);
+      for (const replace of [false, true]) {
+        await assert.rejects(
+          getFile(connect, AbortSignal.timeout(5000), {
+            path,
+            local: folder,
+            replace,
+          }),
+          /Target already exists as a folder/,
+        );
+        assert.equal(pieces, 0);
+      }
+      renameSync(saved, join(root, "empty"));
+    }
     const errors: Record<string, RegExp> = {
       append: /changed/,
       longer: /changed/,
@@ -259,7 +313,7 @@ async function scenario(
         const lock = spawn(
           "powershell.exe",
           powerShellArgs(
-            "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:LOCK_FILE,'Open','Read','None'); [Console]::WriteLine('locked'); [Console]::ReadLine(); $f.Dispose()",
+            "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:LOCK_FILE,'Open','Read','None'); [Console]::WriteLine('locked'); $until=[DateTime]::UtcNow.AddSeconds(30); while (![IO.File]::Exists($env:LOCK_FILE+'.release')) { if ([DateTime]::UtcNow -gt $until) { throw 'release timeout' }; Start-Sleep -Milliseconds 20 }; $f.Dispose()",
           ),
           { env: { ...process.env, LOCK_FILE: file }, windowsHide: true },
         );
@@ -267,10 +321,14 @@ async function scenario(
         try {
           const ready = await Promise.race([once(lock.stdout, "data"), exited]);
           assert.equal(String(ready[0]).trim(), "locked");
+          const checkLock = () =>
+            assert.throws(() => readFileSync(file), { code: "EBUSY" });
+          checkLock();
           await assert.rejects(copy(path), error);
+          checkLock();
         } finally {
-          lock.stdin.end("\n");
-          await exited;
+          writeFileSync(file + ".release", "");
+          assert.equal((await exited)[0], 0);
         }
       } else await assert.rejects(copy(path), error);
       const keep = replace || action === "exists" || action === "race";
@@ -312,6 +370,7 @@ async function scenario(
         assert.deepEqual(readdirSync(folder), [basename(path)]);
       }
       assert.ok(readFileSync(saved).equals(data));
+      if (action === "reconnect") assert.deepEqual(pauses, [1000, 2000]);
       if (action.startsWith("drop")) {
         assert.equal(sessions, 2);
         assert.equal(opens, 2);
@@ -339,6 +398,7 @@ for (const action of [
   "replace",
   "count",
   "digest",
+  "reconnect",
   "drop1",
   "drop2",
   "drop3",

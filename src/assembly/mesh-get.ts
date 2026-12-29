@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../contract/failure.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { meshPath } from "./mesh-list.ts";
@@ -14,7 +15,7 @@ export const putPrefix = "forge.mesh-put/1 ";
 export const putLimit: number = 256 * 1024 - putPrefix.length - 1;
 const delays = [1000, 2000, 4000, 8000, 8000];
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const messages = {
+const messages: Record<string, string> = {
   off: "File sharing is turned off on that device.",
   file: "Not a regular file.",
   changed: "The file changed during the copy. Try again.",
@@ -32,9 +33,7 @@ const messages = {
   failed: "Could not copy this file.",
 };
 function message(code: string) {
-  return Object.hasOwn(messages, code)
-    ? messages[code as keyof typeof messages]
-    : messages.failed;
+  return Object.hasOwn(messages, code) ? messages[code]! : messages.failed!;
 }
 export function answerGet(
   root: string,
@@ -83,11 +82,10 @@ export function answerGet(
           (put && typeof options?.replace !== "boolean")
         )
           throw new Error();
-        const file = meshPath(path);
         const warnings: string[] = [];
-        const source = put ? undefined : open(file);
+        const source = put ? undefined : open(meshPath(path));
         const output = options
-          ? receive(file, options.replace, warnings, prepare)
+          ? receive(path, options.replace, warnings, prepare)
           : undefined;
         function close() {
           active.delete(signal);
@@ -144,11 +142,18 @@ export function answerGet(
   };
 }
 function failureMessage(error: unknown) {
-  return error instanceof Error &&
-    !io.errorCode(error) &&
-    !(error instanceof SyntaxError)
-    ? error.message
-    : message(io.errorCode(error) ?? "failed");
+  const code = io.errorCode(error);
+  if (code || !(error instanceof Error) || error instanceof SyntaxError)
+    return message(code ?? "failed");
+  return error.message;
+}
+function retryDelay(error: unknown, attempt: number, exchanging: boolean) {
+  if (error instanceof ForgeFailure) {
+    if (!attempt || error.error.code !== "TRANSPORT_UNREACHABLE") throw error;
+  } else if (!exchanging) refuse("UNAVAILABLE", failureMessage(error));
+  const delay = delays[attempt];
+  if (!delay) throw error;
+  return delay;
 }
 function protect(temp: string) {
   const acl = windowsPrivateFiles();
@@ -164,8 +169,8 @@ export async function getFile(
   prepare: typeof io.destination = io.destination,
 ): Promise<{ path: string; bytes: number }> {
   const path = String(args.path);
-  const local = args.local as string | undefined,
-    replace = args.replace === true;
+  const replace = args.replace === true;
+  const local = args.local as string | undefined;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     let output: ReturnType<typeof prepare> | undefined;
@@ -206,9 +211,7 @@ export async function getFile(
       return { path: target.finish(end.bytes, end.digest), bytes: end.bytes };
     } catch (error) {
       signal.throwIfAborted();
-      if (!exchanging) refuse("UNAVAILABLE", failureMessage(error));
-      const delay = delays[attempt];
-      if (!delay) throw error;
+      const delay = retryDelay(error, attempt, exchanging);
       output?.dispose();
       await pause(delay);
     } finally {
@@ -218,11 +221,12 @@ export async function getFile(
 }
 
 function receive(
-  path: string,
+  remote: string,
   replace: boolean,
   warnings: string[],
   prepare: typeof io.destination,
 ) {
+  const path = meshPath(remote);
   if (process.platform === "win32" && !io.windowsFilePath(path))
     throw Object.assign(new Error(), { code: "file" });
   const entry = io.inspect(path);
@@ -230,7 +234,8 @@ function receive(
     throw Object.assign(new Error(), {
       code: entry.isDirectory() ? "EISDIR" : "file",
     });
-  if (entry && !replace) throw Object.assign(new Error(), { code: "EEXIST" });
+  if (/[\\/]$/.test(remote)) throw io.copyError("ENOENT");
+  if (entry && !replace) throw io.copyError("EEXIST");
   return prepare(path, replace, protect, retryOpenFile, (warning) =>
     warnings.push(warning),
   );
@@ -306,9 +311,7 @@ export async function putFile(
           "The file may already be saved. Check the destination before trying again.",
         );
       signal.throwIfAborted();
-      if (!exchanging) refuse("UNAVAILABLE", failureMessage(error));
-      const delay = delays[attempt];
-      if (!delay) throw error;
+      const delay = retryDelay(error, attempt, exchanging);
       source?.close();
       source = undefined;
       await pause(delay);
