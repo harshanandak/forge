@@ -216,13 +216,12 @@ test("stopping the listener during a download ends its process and leaves nothin
   const file = await put(randomBytes(ARTIFACT_BYTES));
   await desk.ok("share.offer", file);
   const listener = await desk.listen("--port", String(port));
-  let stopped: Awaited<ReturnType<typeof listener.stop>> | undefined;
-  const wire = await pausedHalfway(port, async () => {
-    stopped = await listener.stop();
-  });
+  let stopping: ReturnType<typeof listener.stop> | undefined;
+  const wire = await pausedHalfway(port, () => (stopping = listener.stop()));
   try {
     reach(laptop, wire.through);
     await refused(file.digest, "The connection to the other device was lost");
+    const stopped = await stopping;
     if (posix) expect(stopped).toMatchObject({ code: 0 });
     expect(stopped).toBeDefined();
     expect(() => process.kill(listener.pid, 0)).toThrow();

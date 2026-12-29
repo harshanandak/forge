@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -15,6 +16,7 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import type { Report } from "../../../tools/e2e/internal-canary/canary.ts";
+import { powerShellArgs } from "../../powershell.ts";
 
 const TIMEOUT = 30_000;
 const script = join(
@@ -251,18 +253,70 @@ const asking = (device: string, fault = "", code = "0123456789ab") => {
   return { ...started, out, result };
 };
 
-function helperRunning(pid: number) {
+function commandLine(pid: number) {
+  const windows = process.platform === "win32";
+  const query = `$ErrorActionPreference = "Stop"; (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
+  const shown = windows
+    ? spawnSync("powershell.exe", powerShellArgs(query), {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: TIMEOUT,
+      })
+    : spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
+        encoding: "utf8",
+        timeout: TIMEOUT,
+      });
+  const gone = !windows && shown.status === 1 && !shown.stderr;
+  if (shown.error || (shown.status !== 0 && !gone))
+    throw new Error(`Process ${pid} could not be read: ${shown.stderr}`);
+  return shown.stdout;
+}
+function helperRunning(pid: number, mark: string) {
   try {
     process.kill(pid, 0);
-    if (process.platform !== "linux") return true;
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat[stat.lastIndexOf(")") + 2] !== "Z";
+    if (process.platform === "linux") {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      if (stat[stat.lastIndexOf(")") + 2] === "Z") return false;
+    }
+    return commandLine(pid).includes(mark);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ESRCH" || code === "ENOENT") return false;
     throw error;
   }
 }
+
+const recorded = (root: string) =>
+  readFileSync(join(root, "helpers"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [pid, mark] = line.split(" ");
+      expect(mark).toMatch(/^[0-9a-f-]{36}$/);
+      return { pid: Number(pid), mark: mark! };
+    });
+
+test(
+  "a helper left running is found, and another process with its number is not mistaken for it",
+  async () => {
+    const mark = randomUUID();
+    const helper = spawn(node, ["-e", "setTimeout(() => {}, 60000)", mark], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const exited = once(helper, "exit");
+    try {
+      await once(helper, "spawn");
+      expect(helperRunning(helper.pid!, mark)).toBe(true);
+      expect(helperRunning(helper.pid!, randomUUID())).toBe(false);
+    } finally {
+      helper.kill("SIGKILL");
+      await exited;
+    }
+    expect(helperRunning(helper.pid!, mark)).toBe(false);
+  },
+  2 * TIMEOUT,
+);
 
 test.if(process.platform === "linux")(
   "a helper awaiting reaping has exited while its parent is still running",
@@ -280,8 +334,8 @@ test.if(process.platform === "linux")(
       await until(() =>
         readFileSync(`/proc/${pid}/stat`, "utf8").includes(") Z "),
       );
-      expect(helperRunning(parent.pid!)).toBe(true);
-      expect(helperRunning(pid)).toBe(false);
+      expect(helperRunning(parent.pid!, "readSync")).toBe(true);
+      expect(helperRunning(pid, "")).toBe(false);
     } finally {
       parent.stdin.end();
       await closed;
@@ -374,12 +428,10 @@ test(
         ["trust-removal", "PASS"],
       ]);
       expect(good.left()).toEqual([]);
-      const helpers = readFileSync(join(good.root, "helpers"), "utf8");
-      expect(helpers.trim().split("\n")).toHaveLength(3);
-      for (const pid of helpers.trim().split("\n"))
-        expect(helperRunning(Number(pid)), `good helper PID ${pid}`).toBe(
-          false,
-        );
+      const helpers = recorded(good.root);
+      expect(helpers).toHaveLength(3);
+      for (const { pid, mark } of helpers)
+        expect(helperRunning(pid, mark), `good helper PID ${pid}`).toBe(false);
 
       for (const { fault, id, sentence, pair } of bad) {
         const { ended, result, seen } = pair;
@@ -400,12 +452,10 @@ test(
       ).toMatchObject({
         status: "NOT_EXECUTED",
       });
-      const attempts = readFileSync(join(slow.root, "helpers"), "utf8")
-        .trim()
-        .split("\n");
+      const attempts = recorded(slow.root);
       expect(attempts).toHaveLength(2);
-      for (const pid of attempts)
-        expect(helperRunning(Number(pid)), `slow-start helper PID ${pid}`).toBe(
+      for (const { pid, mark } of attempts)
+        expect(helperRunning(pid, mark), `slow-start helper PID ${pid}`).toBe(
           false,
         );
       expect(slow.left()).toEqual([]);
