@@ -331,7 +331,9 @@ export function createArtifactStoreService(
         if (personalData || checked.personalData || shown.personalData)
           lines.push("Notice: this artifact contains personal data.");
         if (stylesIgnored)
-          lines.push("Stylesheets are ignored. Hidden text may be shown.");
+          lines.push(
+            "Styles are ignored except for inline hiding rules. Hidden text may be shown.",
+          );
         lines.push(escapeDisplayText(text), "Elements left out: " + omitted);
         if (omitted)
           lines.push(

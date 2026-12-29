@@ -12,7 +12,7 @@ export const htmlText: HtmlTextPort = (html) => {
   let line = false;
   let space = false;
   let omitted = 0;
-  let stylesIgnored = false;
+  const notices: { stylesIgnored?: boolean } = {};
   let nodes = 0;
   function count() {
     if (++nodes > 8192) throw new RangeError("HTML node limit");
@@ -35,11 +35,12 @@ export const htmlText: HtmlTextPort = (html) => {
       count();
       if (stack.length >= 64) throw new RangeError("HTML depth limit");
       if (
+        Object.hasOwn(attrs, "style") ||
         name === "style" ||
         (name === "link" &&
           attrs.rel?.toLowerCase().split(/\s+/).includes("stylesheet"))
       )
-        stylesIgnored = true;
+        notices.stylesIgnored = true;
       const parent = stack.at(-1);
       const skip =
         !!parent?.skip ||
@@ -82,6 +83,6 @@ export const htmlText: HtmlTextPort = (html) => {
   return {
     text: chunks.join(""),
     omitted,
-    ...(stylesIgnored && { stylesIgnored }),
+    ...notices,
   };
 };

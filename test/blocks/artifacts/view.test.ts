@@ -209,7 +209,7 @@ test("view removes hidden and active content, counts discarded elements, escapes
   );
   try {
     expect(await f.run({ personalData: true })).toBe(
-      "Simplified HTML view\nNotice: this artifact contains personal data.\nStylesheets are ignored. Hidden text may be shown.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
+      "Simplified HTML view\nNotice: this artifact contains personal data.\nStyles are ignored except for inline hiding rules. Hidden text may be shown.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
     );
     expect(f.reads()).toBe(1);
     expect(network).not.toHaveBeenCalled();
@@ -308,17 +308,25 @@ test("styled reports retain readable rows and skip hidden cells", () => {
     htmlText(
       '<body style="font-family:sans-serif"><header><h1>Report</h1></header><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>42</td><td style="color:red; visibility: Hidden !important">gone</td><td>43</td></tr></tbody></table><footer><blockquote>End<br>Notes</blockquote></footer></body>',
     ),
-  ).toEqual({ text: "Report\nA B\n42 43\nEnd\nNotes", omitted: 1 });
+  ).toEqual({
+    text: "Report\nA B\n42 43\nEnd\nNotes",
+    omitted: 1,
+    stylesIgnored: true,
+  });
 }, 10_000);
 
-test("embedded and linked stylesheets warn once even in the document head", async () => {
+test("inline, embedded and linked styles warn once", async () => {
   const link = '<link rel="alternate StyleSheet" href="/ignored">';
-  for (const css of [link, "<style>p{display:none}</style>" + link]) {
-    const result = await fixture(
-      "<head>" + css + "</head><p>visible</p>",
-    ).run();
+  for (const markup of [
+    "<head>" + link + "</head>",
+    "<head><style>p{display:none}</style>" + link + "</head>",
+    '<p style="color:red">one</p><p style="font:bold">two</p>',
+  ]) {
+    const result = await fixture(markup + "<p>visible</p>").run();
     expect(
-      result.split("Stylesheets are ignored. Hidden text may be shown."),
+      result.split(
+        "Styles are ignored except for inline hiding rules. Hidden text may be shown.",
+      ),
     ).toHaveLength(2);
   }
 }, 10_000);
