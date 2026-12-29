@@ -9,6 +9,12 @@ export const BODY_BYTES = 32 * 1024;
 export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
+export const STREAM_LIMITS = {
+  streams: 256,
+  heads: 16_384,
+  changeBytes: 64 * 1024 * 1024,
+  requests: 65_536,
+};
 const HOME = "stream_home";
 const segment = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
@@ -45,8 +51,12 @@ function enabled(env: Switch) {
 function initialize(db: SqlDatabase) {
   if (present(db)) return;
   stampFormat(db, 5);
-  db.exec("CREATE TABLE stream_home(epoch TEXT, txSeq INTEGER, floor INTEGER)");
-  db.run("INSERT INTO stream_home VALUES (?,0,0)", [crypto.randomUUID()]);
+  db.exec(
+    "CREATE TABLE stream_home(epoch TEXT, txSeq INTEGER, floor INTEGER, owner TEXT, bytes INTEGER)",
+  );
+  db.run("INSERT INTO stream_home VALUES (?,0,0,NULL,0)", [
+    crypto.randomUUID(),
+  ]);
   db.exec(
     "CREATE TABLE stream_requests(device TEXT, sequence INTEGER, digest TEXT, txSeq INTEGER, revision INTEGER, PRIMARY KEY(device,sequence))",
   );
@@ -64,7 +74,17 @@ function initialize(db: SqlDatabase) {
 const label = (s: string) =>
   typeof s === "string" && s.length > 0 && s.length <= 256;
 
-function validate(item: StreamItem) {
+const logKeys = new Set(
+  "scope block name device sequence author body kind".split(" "),
+);
+const recordKeys = new Set([...logKeys, "key", "base", "deleted"]);
+
+function validate(item: StreamItem): StreamItem {
+  if (!item || typeof item !== "object" || Array.isArray(item))
+    throw new Error("Invalid stream item");
+  const allowed = item.kind === "record" ? recordKeys : logKeys;
+  for (const key of Object.keys(item))
+    if (!allowed.has(key)) throw new Error("Invalid stream item");
   if (
     !["user", "project"].includes(item.scope) ||
     !validateBlockId(item.block).ok ||
@@ -92,6 +112,9 @@ function validate(item: StreamItem) {
   } catch {
     throw new Error("Invalid stream JSON");
   }
+  const out = { ...item };
+  if (out.kind === "record" && out.deleted === undefined) delete out.deleted;
+  return out;
 }
 
 export class RevisionConflict extends Error {
@@ -130,8 +153,22 @@ function recordRevision(
   return revision + 1;
 }
 
-function append(db: SqlDatabase, item: StreamItem, epoch: string) {
-  validate(item);
+const count = (db: SqlDatabase, table: string) =>
+  Number(db.get(`SELECT count(*) AS n FROM ${table}`)?.n);
+
+function append(
+  db: SqlDatabase,
+  raw: StreamItem,
+  epoch: string,
+  limits: typeof STREAM_LIMITS,
+) {
+  const item = validate(raw);
+  if (item.scope === "user") {
+    const owner = db.get("SELECT owner FROM stream_home")?.owner;
+    if (owner == null) db.run("UPDATE stream_home SET owner=?", [item.author]);
+    else if (owner !== item.author)
+      throw new Error("Stream home owner mismatch");
+  }
   const id = [item.device, item.sequence];
   const digest = digestValue(item);
   const prior = db.get(
@@ -150,18 +187,33 @@ function append(db: SqlDatabase, item: StreamItem, epoch: string) {
     throw new Error("Stream sequence must increase");
   const stream = JSON.stringify([item.scope, item.block, item.name]);
   const kind = db.get("SELECT kind FROM stream_kinds WHERE stream=?", [stream]);
-  if (!kind)
-    db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
-  else if (kind.kind !== item.kind) throw new Error("Stream kind mismatch");
+  if (kind && kind.kind !== item.kind) throw new Error("Stream kind mismatch");
   const revision =
     item.kind === "record" ? recordRevision(db, stream, item) : 0;
-  db.run("UPDATE stream_home SET txSeq=txSeq+1");
+  const encoded = JSON.stringify(item);
+  const size = Buffer.byteLength(encoded);
+  const bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  if (bytes + size > limits.changeBytes)
+    throw new Error("Home stream change byte limit");
+  if (!kind && count(db, "stream_kinds") >= limits.streams)
+    throw new Error("Home streams limit");
+  if (
+    item.kind === "record" &&
+    revision === 1 &&
+    count(db, "stream_heads") >= limits.heads
+  )
+    throw new Error("Home stream heads limit");
+  if (count(db, "stream_requests") >= limits.requests)
+    throw new Error("Home stream requests limit");
+  if (!kind)
+    db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
+  db.run("UPDATE stream_home SET txSeq=txSeq+1, bytes=bytes+?", [size]);
   const txSeq = Number(db.get("SELECT txSeq FROM stream_home")?.txSeq);
   const deleted = Number(item.kind === "record" && !!item.deleted);
   db.run("INSERT INTO stream_changes VALUES (?,?,?,?,?)", [
     txSeq,
     stream,
-    JSON.stringify(item),
+    encoded,
     revision,
     deleted,
   ]);
@@ -186,6 +238,7 @@ export function appendStreams(
   db: SqlDatabase,
   env: Switch,
   items: readonly StreamItem[],
+  limits = STREAM_LIMITS,
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
@@ -193,7 +246,7 @@ export function appendStreams(
   return db.transaction(() => {
     initialize(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
-    return items.map((item) => append(db, item, epoch));
+    return items.map((item) => append(db, item, epoch, limits));
   });
 }
 
@@ -201,19 +254,33 @@ export function pruneStreams(db: SqlDatabase, env: Switch) {
   enabled(env);
   return db.transaction(() => {
     if (!present(db)) return 0;
-    const rows = db.all(
-      "SELECT txSeq FROM stream_changes WHERE deleted=1 ORDER BY txSeq LIMIT ?",
+    const current = Number(db.get("SELECT floor FROM stream_home")?.floor);
+    const deleted = db.all(
+      "SELECT txSeq, item FROM stream_changes WHERE deleted=1 ORDER BY txSeq LIMIT ?",
       [BATCH_SIZE],
     );
-    const last = rows.at(-1);
-    if (last) {
-      const floor = Number(last.txSeq);
-      db.run("DELETE FROM stream_changes WHERE deleted=1 AND txSeq<=?", [
+    const floor = Math.max(current, Number(deleted.at(-1)?.txSeq ?? current));
+    const stale =
+      deleted.length < BATCH_SIZE
+        ? db.all(
+            "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.txSeq<=? AND c.revision>0 AND h.txSeq IS NULL ORDER BY c.txSeq LIMIT ?",
+            [floor, BATCH_SIZE - deleted.length],
+          )
+        : [];
+    const drop = [...deleted, ...stale];
+    if (drop.length) {
+      let removed = 0;
+      for (const r of drop) removed += Buffer.byteLength(String(r.item));
+      db.run(
+        `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
+        drop.map((r) => Number(r.txSeq)),
+      );
+      db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
         floor,
+        removed,
       ]);
-      db.run("UPDATE stream_home SET floor=max(floor,?)", [floor]);
     }
-    return rows.length;
+    return deleted.length || stale.length;
   });
 }
 

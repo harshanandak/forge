@@ -286,3 +286,180 @@ test("one removal takes at most a batch and subsequent floors never retreat", ()
   expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE + 1);
   expect(read().changes).toEqual([]);
 });
+
+test("user scope allows only the first author and refuses others before reading or comparing", () => {
+  const { write, read } = fixture();
+  const secret = JSON.stringify({ note: "private-owner-text" });
+  const first = {
+    ...record,
+    scope: "user" as const,
+    author: "alice",
+    body: secret,
+  };
+  write(first);
+  for (const probe of [
+    {
+      ...first,
+      device: "z",
+      sequence: 1,
+      key: "other",
+      base: 0,
+      author: "bob",
+      body: "null",
+    },
+    { ...first, author: "bob", body: "null" },
+    {
+      ...first,
+      device: "z",
+      sequence: 1,
+      base: 0,
+      author: "bob",
+      body: "false",
+    },
+  ]) {
+    try {
+      write(probe);
+      throw new Error("accepted");
+    } catch (error) {
+      expect(String(error)).toContain("owner");
+      expect(String(error)).not.toContain("private-owner-text");
+    }
+  }
+  expect(
+    write({
+      ...record,
+      scope: "project",
+      device: "z",
+      sequence: 1,
+      author: "bob",
+    })[0]?.revision,
+  ).toBe(1);
+  expect(read().changes).toHaveLength(2);
+});
+
+test("validate rejects unknown fields, log record fields, and normalizes explicit deleted undefined", () => {
+  const { write, read } = fixture();
+  const first = write(record);
+  const bloated = {
+    ...record,
+    sequence: 2,
+    base: 1,
+    extra: "x".repeat(300_000),
+  } as StreamItem;
+  expect(() => write(bloated)).toThrow("Invalid stream item");
+  expect(read().changes).toHaveLength(1);
+  for (const bad of [
+    { ...log, key: "k" },
+    { ...log, base: 0 },
+    { ...log, deleted: false },
+    { ...log, extra: true },
+  ])
+    expect(() => write(bad as StreamItem)).toThrow("Invalid stream item");
+  expect(
+    write({ ...record, deleted: undefined } as unknown as StreamItem),
+  ).toEqual(first);
+  expect(read().changes).toHaveLength(1);
+  expect(Object.hasOwn(read().changes[0]!.item, "deleted")).toBe(false);
+});
+
+test("home limits refuse the whole batch while deleting an existing key works at the heads limit", () => {
+  const { db, read } = fixture();
+  const send = (
+    items: StreamItem[],
+    limits: {
+      streams: number;
+      heads: number;
+      changeBytes: number;
+      requests: number;
+    },
+  ) => appendStreams(db, on, items, limits);
+  const open = {
+    streams: 100,
+    heads: 100,
+    changeBytes: 1_000_000,
+    requests: 100,
+  };
+
+  send([record], { ...open, streams: 1 });
+  expect(() =>
+    send([log, { ...log, sequence: 2 }], { ...open, streams: 1 }),
+  ).toThrow("streams limit");
+  expect(read().changes).toHaveLength(1);
+
+  expect(() =>
+    send(
+      [
+        { ...record, sequence: 2, base: 1, body: "true" },
+        { ...record, sequence: 3, key: "k2", base: 0, body: "true" },
+      ],
+      { ...open, heads: 1 },
+    ),
+  ).toThrow("heads limit");
+  expect(read().changes).toHaveLength(1);
+
+  send([{ ...record, sequence: 2, base: 1, deleted: true, body: "null" }], {
+    ...open,
+    heads: 1,
+  });
+  expect(() =>
+    send([{ ...record, sequence: 3, key: "k2", base: 0 }], {
+      ...open,
+      heads: 1,
+    }),
+  ).toThrow("heads limit");
+
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  expect(() =>
+    send(
+      [
+        {
+          ...record,
+          sequence: 3,
+          base: 2,
+          body: JSON.stringify("y".repeat(64)),
+        },
+      ],
+      { ...open, changeBytes: stored + 10 },
+    ),
+  ).toThrow("change byte limit");
+  expect(read().changes).toHaveLength(2);
+
+  expect(() =>
+    send([{ ...record, sequence: 3, base: 2, body: "true" }], {
+      ...open,
+      requests: 2,
+    }),
+  ).toThrow("requests limit");
+  expect(read().changes).toHaveLength(2);
+});
+
+test("pruning drops superseded record rows at or below the floor and updates stored bytes", () => {
+  const { db, write, read } = fixture();
+  const base = { ...record, body: "null" };
+  let last: StreamItem = base;
+  write(base);
+  for (let i = 1; i < 20; i++) {
+    last = { ...base, sequence: i + 1, base: i, body: JSON.stringify(i) };
+    write(last);
+  }
+  const keptLog = { ...log, device: "l", sequence: 1, body: '"keep"' };
+  write(keptLog);
+  write({
+    ...record,
+    key: "gone",
+    device: "d",
+    sequence: 1,
+    base: 0,
+    deleted: true,
+    body: "null",
+  });
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(22);
+  expect(pruneStreams(db, on)).toBe(1);
+  expect(pruneStreams(db, on)).toBe(0);
+  const rows = db.all("SELECT txSeq, item FROM stream_changes ORDER BY txSeq");
+  expect(rows).toHaveLength(2);
+  expect(Number(db.get("SELECT bytes FROM stream_home")?.bytes)).toBe(
+    rows.reduce((sum, r) => sum + Buffer.byteLength(String(r.item)), 0),
+  );
+  expect(read().changes.map((c) => c.item)).toEqual([last, keptLog]);
+});
