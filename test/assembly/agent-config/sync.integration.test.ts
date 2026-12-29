@@ -1,3 +1,4 @@
+import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   cpSync,
@@ -145,6 +146,7 @@ function world(subdirectory = "") {
       input: Record<string, unknown> = {},
       approval?: () => Promise<OwnerApproval | undefined>,
       signal?: AbortSignal,
+      configRoot = root,
     ): Promise<ResultEnvelope> => {
       const request: InvocationRequest = {
         schemaVersion: "forge.invocation/1",
@@ -162,9 +164,9 @@ function world(subdirectory = "") {
           request,
           targetFor(op),
           {
-            root,
-            stateRoot: root,
-            manifestRoot: root,
+            root: configRoot,
+            stateRoot: configRoot,
+            manifestRoot: configRoot,
             deviceRoot,
             ...(approval ? { attendedApproval: approval } : {}),
           },
@@ -1243,3 +1245,72 @@ test("setup rejects a rewound upstream after push and pull and accepts a reviewe
 
   expect((await fresh.run("setup.pull")).ok).toBe(true);
 }, 60000);
+
+for (const operation of ["push", "pull"] as const) {
+  test(`setup ${operation} preserves success when recording fails and records on retry`, async () => {
+    using w = world();
+    const a = w.laptop("a");
+    const b = w.laptop("b");
+    for (const laptop of [a, b])
+      expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig("instructions/shared/behavior.md", "New.\n");
+    const push = () => a.run("setup.push", { message: "advance" }, approve);
+    if (operation === "pull") expect((await push()).ok).toBe(true);
+    const device = operation === "push" ? a : b;
+    const run = operation === "push" ? push : () => b.run("setup.pull");
+    const completed = await withAgentConfigLock(device.deviceRoot, run);
+    const commit = a.head();
+    expect(commit).not.toBe(w.seedSha);
+    expect(w.headOfBare()).toBe(commit);
+    expect(device.head()).toBe(commit);
+    expect(completed).toMatchObject({
+      ok: true,
+      result:
+        operation === "push"
+          ? { commit, committed: true, pushed: true }
+          : { before: w.seedSha, after: commit, changed: true },
+      warnings: [
+        {
+          code: "UPSTREAM_RECORD_FAILED",
+          message: expect.stringContaining(
+            `Run forge setup ${operation} again`,
+          ) as string,
+        },
+      ],
+    });
+    const records = () =>
+      readdirSync(device.deviceRoot).filter((name) =>
+        name.startsWith("agent-config-upstream-"),
+      );
+    expect(records()).toHaveLength(0);
+    expect(await run()).toMatchObject({ ok: true, warnings: [] });
+    expect(records()).toHaveLength(1);
+    expect(
+      JSON.parse(readFileSync(join(device.deviceRoot, records()[0]!), "utf8")),
+    ).toEqual({ commit });
+  }, 60_000);
+}
+
+test.skipIf(process.platform !== "win32")(
+  "setup pull detects rewinds across Windows path casing",
+  async () => {
+    using w = world();
+    const a = w.laptop("a");
+    const b = w.laptop("b");
+    for (const laptop of [a, b])
+      expect((await laptop.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig("instructions/shared/behavior.md", "New.\n");
+    expect(
+      (await a.run("setup.push", { message: "advance" }, approve)).ok,
+    ).toBe(true);
+    expect((await b.run("setup.pull")).ok).toBe(true);
+    git(a.root, w.gitHome, ["push", "--force", "origin", w.seedSha + ":main"]);
+    expect(
+      await b.run("setup.pull", {}, undefined, undefined, b.root.toUpperCase()),
+    ).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("git clone") as string },
+    });
+  },
+  60_000,
+);

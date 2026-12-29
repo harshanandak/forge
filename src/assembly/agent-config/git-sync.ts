@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { upstreamRecord } from "./trust-store.ts";
-import { entryKind } from "../../adapters/fs/index.ts";
+import { entryKind, realpath } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
 import { secretShape } from "../../blocks/agent-config/secrets.ts";
@@ -461,6 +461,14 @@ export async function stagePaths(
   );
 }
 
+function upstreamRoot(root: string): string {
+  try {
+    return realpath(root);
+  } catch {
+    return root;
+  }
+}
+
 export async function fetchUpstream(
   git: GitRunner,
   root: string,
@@ -491,7 +499,7 @@ export async function fetchUpstream(
       { repair: "Set one with git branch --set-upstream-to <branch>." },
     );
   const key = createHash("sha256")
-    .update(JSON.stringify([root, remote, branch]))
+    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
     .digest("hex");
   const { previous, accept } = upstreamRecord(deviceRoot, key);
   const fetched = await git.run("fetch", ["fetch", "--", remote, branch]);

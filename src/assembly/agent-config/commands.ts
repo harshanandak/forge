@@ -1054,11 +1054,29 @@ function requireBoundProfile(profile: string, deviceRoot: string): void {
     refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
 }
 
-async function pull(
-  root: string,
-  deviceRoot: string,
-  signal?: AbortSignal,
-): Promise<object> {
+async function completeSync(
+  operation: "pull" | "push",
+  result: object,
+  accept: (commit: string) => Promise<void>,
+  commit: string,
+) {
+  try {
+    await accept(commit);
+    return { result, warnings: [] };
+  } catch {
+    return {
+      result,
+      warnings: [
+        {
+          code: "UPSTREAM_RECORD_FAILED",
+          message: `Setup ${operation} succeeded, but Forge could not save the accepted upstream commit ${commit} locally. Run forge setup ${operation} again to update the record.`,
+        },
+      ],
+    };
+  }
+}
+
+async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   const { manifest: local } = loadAndRender(root).bundle;
   const profile = local.profile.name;
   requireBoundProfile(profile, deviceRoot);
@@ -1119,8 +1137,12 @@ async function pull(
     );
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
-  await accept(target);
-  return { before, after, changed: before !== after };
+  return completeSync(
+    "pull",
+    { before, after, changed: before !== after },
+    accept,
+    target,
+  );
 }
 
 async function push(
@@ -1129,7 +1151,7 @@ async function push(
   args: Record<string, unknown>,
   approve: AttendedApproval,
   signal?: AbortSignal,
-): Promise<object> {
+) {
   const { manifest } = loadAndRender(root).bundle;
   const profile = manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
@@ -1222,8 +1244,12 @@ async function push(
       observed: { commit, committed, pushed: false },
       retry: "never",
     });
-  await upstream.accept(commit);
-  return { commit, committed, pushed: true };
+  return completeSync(
+    "push",
+    { commit, committed, pushed: true },
+    upstream.accept,
+    commit,
+  );
 }
 
 type Execute<T extends object> = (
@@ -1245,7 +1271,10 @@ const handler =
           message: string;
         }
       | undefined,
-    unwrap?: (value: T) => object,
+    unwrap?: (value: T) => {
+      result: object;
+      warnings: { code: string; message: string }[];
+    },
   ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
@@ -1270,7 +1299,9 @@ const handler =
       signal,
       paths.openBlockTrust,
     );
-    const result = unwrap ? unwrap(value) : value;
+    const { result, warnings } = unwrap
+      ? unwrap(value)
+      : { result: value, warnings: [] };
     const problem = outcome?.(value);
     if (problem)
       return {
@@ -1281,7 +1312,7 @@ const handler =
         warnings: [],
         error: { code: problem.code, message: problem.message, retry: "never" },
       };
-    return { ok: true, op, status: "OK", result, warnings: [] };
+    return { ok: true, op, status: "OK", result, warnings };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
@@ -1308,7 +1339,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
                 "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
             }
           : undefined,
-      ({ report }) => report,
+      ({ report }) => ({ result: report, warnings: [] }),
     ),
   ],
   ["setup.route", handler(route)],
@@ -1317,11 +1348,14 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.apply", handler(apply)],
   [
     "setup.pull",
-    handler((root, deviceRoot, _args, _approve, signal) =>
-      pull(root, deviceRoot, signal),
+    handler(
+      (root, deviceRoot, _args, _approve, signal) =>
+        pull(root, deviceRoot, signal),
+      undefined,
+      (value) => value,
     ),
   ],
-  ["setup.push", handler(push)],
+  ["setup.push", handler(push, undefined, (value) => value)],
   ["setup.rollback", handler(rollback)],
   [
     "setup.migrate",

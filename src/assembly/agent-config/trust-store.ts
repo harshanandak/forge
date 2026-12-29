@@ -1,3 +1,4 @@
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../adapters/fs/clone-files.ts";
 import {
@@ -261,11 +262,13 @@ export function upstreamRecord(
   const label = "Accepted upstream commit";
   function parse(text: string) {
     try {
-      const value: unknown = JSON.parse(text);
+      const value = parseJsonWithUniqueNames(text) as {
+        commit?: unknown;
+      } | null;
       if (
         typeof value === "object" &&
         value !== null &&
-        "commit" in value &&
+        Object.hasOwn(value, "commit") &&
         Object.keys(value).length === 1 &&
         typeof value.commit === "string" &&
         /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value.commit)
