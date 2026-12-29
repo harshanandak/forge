@@ -13,7 +13,10 @@ setDefaultTimeout(30_000);
 const COMPACT_TOOL_LIST_CEILING_BYTES = 37_000;
 
 const agentDiscoveryTools = discoveryOperations
-  .filter(({ declaration }) => declaration.callers.includes("agent"))
+  .filter(
+    ({ op, declaration }) =>
+      op !== "catalog.batch" && declaration.callers.includes("agent"),
+  )
   .map(({ op }) => op.replaceAll(".", "_"));
 
 function trackedCatalog(
@@ -134,7 +137,26 @@ test("compact profile pins its names and stays under a byte ceiling", () => {
   expect(
     new TextEncoder().encode(JSON.stringify({ tools })).length,
   ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);
-});
+  const enabled = createMcpHandlers(
+    catalog,
+    { profile: "compact" },
+    {
+      compactOperations: COMPACT_MCP_OPERATIONS,
+      batch: {
+        pending: new WeakMap(),
+        callTool: () => Promise.resolve(undefined),
+      },
+    },
+  );
+  expect(enabled.listTools().at(-1)?.name).toBe("catalog_batch");
+  expect(
+    Buffer.byteLength(
+      JSON.stringify({
+        tools: enabled.listTools().map(({ title: _title, ...rest }) => rest),
+      }),
+    ),
+  ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);
+}, 5000);
 
 for (const expose of [undefined, ["ticket", "memory"]])
   test(`compact keeps its typed tools when a project renames the issue noun, expose ${expose === undefined ? "unset" : "set"}`, async () => {

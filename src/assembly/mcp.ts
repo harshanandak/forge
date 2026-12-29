@@ -1,4 +1,4 @@
-﻿import { createMcpHandlers } from "../surface/mcp.ts";
+import { createMcpHandlers } from "../surface/mcp.ts";
 import { delivery } from "./write-delivery.ts";
 import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -96,16 +96,32 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         )
           assembly.reportCapture.capture(failure, "mcp");
       };
+      const pending = new WeakMap<object, () => Promise<void>>();
+      const enabled = process.env.FORGE_MCP_BATCH === "1";
       const buildRequest = () => {
         const metadata = assembly.mcpMetadata();
         const { candidates, exposure, revision } = metadata;
         const catalog = { ...assembly.mcpCatalog, list: () => candidates };
-        const handlers = createMcpHandlers(catalog, exposure, {
+        const options = {
           context,
           resolveContext,
           onReportFailure,
           captureSilentNouns: [REPORT_OP.split(".")[0]!],
           compactOperations: COMPACT_MCP_OPERATIONS,
+        };
+        const reads = enabled
+          ? createMcpHandlers(catalog, { ...exposure, readOnly: true }, options)
+          : undefined;
+        const handlers = createMcpHandlers(catalog, exposure, {
+          ...options,
+          ...(reads
+            ? {
+                batch: {
+                  pending,
+                  callTool: (...args) => reads.callTool(...args),
+                },
+              }
+            : {}),
         });
         return { revision, candidates, catalog, exposure, handlers };
       };
@@ -212,7 +228,6 @@ function providers(assembly: Assembly, options: McpServeOptions) {
           return { prompts: created, initialInstructions: instructions() };
         },
       );
-      const pending = new WeakMap<object, () => Promise<void>>();
       const value: McpServeOptions = {
         ...options,
         takeConfirmation: (result) => pending.get(result),
@@ -230,7 +245,12 @@ function providers(assembly: Assembly, options: McpServeOptions) {
         handlers: {
           listTools: () =>
             assembly.withTrust(() =>
-              assembly.warmCall(() => request().handlers.listTools()),
+              assembly.warmCall(() => {
+                const tools = request().handlers.listTools();
+                return enabled
+                  ? tools.map(({ title: _title, ...rest }) => rest)
+                  : tools;
+              }),
             ),
           async callTool(name, args, signal) {
             const waiting: (() => Promise<void>)[] = [];
