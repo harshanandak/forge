@@ -18,13 +18,14 @@ const port = createProcessPort({
 });
 const program = Bun.which("node")!;
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = (adapter?: typeof port, mode = "") =>
+const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
   open(
     program,
     [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
     env,
     AbortSignal.timeout(15000),
     adapter,
+    clock,
   );
 async function usingServer(
   run: (
@@ -136,6 +137,7 @@ test("close reports the same tree kill failure after releasing pending calls", a
 });
 
 for (const [mode, message] of [
+  ["repeat", "invalid MCP message"],
   ["pages", "tool list exceeds 2 MiB"],
   ["flood", "invalid MCP message"],
   ["long", "invalid MCP message"],
@@ -144,3 +146,60 @@ for (const [mode, message] of [
   test("startup rejects " + mode, async () => {
     await expect(start(undefined, mode)).rejects.toThrow(message);
   });
+
+test("spaced pings receive empty results across multiple minutes", async () => {
+  let now = 0;
+  const server = await start(undefined, "", () => now);
+  try {
+    const signal = AbortSignal.timeout(10000);
+    for (let i = 0; i < 130; i++) {
+      now += 1000;
+      expect(await server.call("ping", {}, signal)).toEqual({ pong: true });
+    }
+    now += 60000;
+    for (let i = 0; i < 64; i++) await server.call("ping", {}, signal);
+    await expect(server.call("ping", {}, signal)).rejects.toThrow(
+      "invalid MCP message",
+    );
+    await server.closed;
+  } finally {
+    await server.close();
+  }
+});
+
+test("malformed JSON before converse prevents late initialization", async () => {
+  let late: () => void = () => {
+    throw new Error("missing converse");
+  };
+  await expect(
+    start({
+      ...port,
+      run(_program, _args, options) {
+        options.observer!.push("stdout", new TextEncoder().encode("{\n"));
+        late = () => {
+          options.converse!({
+            write() {
+              throw new Error("unexpected write");
+            },
+            end() {},
+          });
+        };
+        return Promise.reject(new Error("exited"));
+      },
+    }),
+  ).rejects.toThrow("invalid MCP message");
+  late();
+});
+
+test("the tool server receives only its supplied environment", async () => {
+  const previous = process.env.FORGE_TEST_PRIVATE_MARKER;
+  process.env.FORGE_TEST_PRIVATE_MARKER = "present";
+  try {
+    await usingServer(async (call) => {
+      expect(await call("environment")).toEqual({ inherited: false });
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_TEST_PRIVATE_MARKER;
+    else process.env.FORGE_TEST_PRIVATE_MARKER = previous;
+  }
+});

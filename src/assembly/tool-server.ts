@@ -50,6 +50,7 @@ export async function open(
   env: Readonly<Record<string, string>>,
   signal: AbortSignal,
   port: ProcessPort = defaultPort,
+  clock: () => number = () => performance.now(),
 ): Promise<ToolServer> {
   const failure = (message: string, code = "BLOCK_EXECUTION_FAILED") =>
     new ForgeFailure({
@@ -68,7 +69,7 @@ export async function open(
   >();
   let stdin: ProcessInput;
   let id = 0;
-  let serverRequests = 0;
+  let requests: number[] = [];
   let discoveryBytes = 0;
   let tail = "";
   let reason: ForgeFailure | undefined;
@@ -130,12 +131,15 @@ export async function open(
     const { id, method, error, result } = parsed.value;
     if (typeof method === "string") {
       if (id !== undefined) {
+        const now = clock();
+        requests = requests.filter((time) => now - time < 60000);
         if (
-          ++serverRequests > 16 ||
+          requests.push(now) > 64 ||
           (typeof id !== "number" &&
             (typeof id !== "string" || id.length > 128))
         )
           throw invalid();
+        if (method === "ping") return send({ id, result: {} });
         send({ id, error: { code: -32601, message: "Method not found" } });
       }
       return;
@@ -204,6 +208,7 @@ export async function open(
       signal: lifetime,
       observer: { push },
       converse(input) {
+        if (reason || lifetime.aborted) return;
         stdin = input;
         started.resolve(request("initialize", hello, lifetime));
       },

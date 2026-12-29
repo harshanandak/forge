@@ -15,7 +15,7 @@ let held = 0;
 let initialized = false;
 let cancellations = 0;
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params, error } = JSON.parse(line) as {
+  const { id, method, params, error, result } = JSON.parse(line) as {
     id: number;
     method: string;
     params: {
@@ -25,8 +25,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       protocolVersion: string;
     };
     error?: { code: number };
+    result?: object;
   };
   if (mode === "silent") continue;
+  if (result && Object.keys(result).length === 0) {
+    reply(id, { pong: true });
+    continue;
+  }
   if (method === "initialize")
     reply(id, { protocolVersion: params.protocolVersion });
   else if (method === "notifications/initialized") initialized = true;
@@ -36,7 +41,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       tools: [
         { name: params.cursor ?? "count", inputSchema: { type: "object" } },
       ],
-      nextCursor: params.cursor ? undefined : "hold",
+      nextCursor: params.cursor && mode !== "repeat" ? undefined : "hold",
     });
   } else if (method === "notifications/cancelled") {
     cancellations++;
@@ -45,6 +50,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(held, { answered: true });
   else if (method === "tools/call") {
     switch (params.name) {
+      case "ping":
+        send({ id, method: "ping" });
+        break;
+      case "environment":
+        reply(id, { inherited: "FORGE_TEST_PRIVATE_MARKER" in process.env });
+        break;
       case "count":
         reply(id, { count: ++count, cancellations, pid: process.pid });
         break;
