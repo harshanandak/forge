@@ -6,7 +6,7 @@ import { jsonEqual } from "../../contract/schema.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import type { ExternalProgramHost } from "../../ports/external-program.ts";
 import type { ProcessInput, ProcessResult } from "../../ports/process.ts";
-import { version } from "../../version.ts";
+import { hello, MCP_VERSIONS } from "./mcp-hello.ts";
 import { codeFile, type CapturedBlock } from "../catalog/index.ts";
 import type { classify } from "../classify/index.ts";
 import { digest, refuse } from "../trust/index.ts";
@@ -14,7 +14,6 @@ import type { RunIsolation, RunIsolationPort, RuntimeLimits } from "./index.ts";
 
 type Fields = Readonly<Record<string, unknown>>;
 
-const MCP_VERSIONS = "2025-11-25 2025-06-18 2025-03-26 2024-11-05".split(" ");
 const EXIT_GRACE_MS = 2000;
 const UNTRUSTED_LIMIT = 400;
 const CHECKED_LIMIT = 16_384;
@@ -140,9 +139,6 @@ function conversation(
     stderr: () => stderr,
     start(opened: ProcessInput): void {
       stdin = opened;
-      const clientInfo = { name: "forge", version };
-      const [protocolVersion] = MCP_VERSIONS;
-      const hello = { protocolVersion, capabilities: {}, clientInfo };
       ask("initialize", hello, (result) => {
         if (!MCP_VERSIONS.includes(String(result.protocolVersion)))
           incompatible("speaks no MCP version that Forge knows");

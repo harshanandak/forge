@@ -1,3 +1,4 @@
+import { storeRoot, storeTemp } from "./caller.ts";
 import {
   chmodSync,
   lstatSync,
@@ -5,7 +6,6 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
 
@@ -31,7 +31,7 @@ export async function hardenPrivatePaths(
   const sid = /"(S-1-[0-9-]+)"\s*$/.exec(user)?.[1];
   if (sid === undefined) throw failed("current user SID not found");
   // icacls /save writes the DACL as SDDL, which names SIDs whatever the system language.
-  const scratch = mkdtempSync(join(tmpdir(), "forge-acl-"));
+  const scratch = mkdtempSync(join(storeTemp(), "forge-acl-"));
   try {
     for (const path of paths) {
       const directory = inspect(path);
@@ -144,7 +144,7 @@ function systemTool(
     const executable = processPort.resolve(join(root, "System32", name), env);
     if (executable.kind !== "resolved") throw new Error(executable.reason);
     const result = await processPort.run(executable, args, {
-      cwd: process.cwd(),
+      cwd: storeRoot(),
       env,
       timeoutMs: 30000,
       maxOutputBytes: 4096,

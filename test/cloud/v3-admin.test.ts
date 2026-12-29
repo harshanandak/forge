@@ -216,6 +216,7 @@ test(
           initialized: true,
           selected: true,
           v3: { coveredHead: root.coveredHead, activated: false },
+          organization: { state: "unavailable" },
         },
       },
     });
@@ -249,6 +250,7 @@ test(
             initialized: false,
             selected: true,
             restore: { staged, next: staged, pin: exported.pin },
+            organization: { state: "unavailable" },
           },
         },
       });
@@ -275,6 +277,7 @@ test(
           stopped: true,
           v3: { coveredHead: exported.manifest.head, activated: true },
           restore: { staged: 3, next: 3, pin: exported.pin },
+          organization: { state: "unavailable" },
         },
       },
     });
@@ -283,7 +286,7 @@ test(
 );
 
 test(
-  "fresh and v2 status shapes stay unchanged",
+  "fresh and v2 status shapes gain only the organization",
   async () => {
     const fresh = guardFixture(env);
     using _fresh = fresh.db;
@@ -300,7 +303,11 @@ test(
     expect(reply.status).toBe(200);
     const status = value<Json>(reply);
     expect(status.initialized).toBe(true);
-    expect(Object.keys(status).sort()).toEqual(["dump", "initialized"]);
+    expect(Object.keys(status).sort()).toEqual([
+      "dump",
+      "initialized",
+      "organization",
+    ]);
   },
   timeout,
 );
@@ -538,6 +545,7 @@ test(
       initialized: true,
       selected: false,
       v3: { coveredHead: 0, activated: false },
+      organization: { state: "unavailable" },
     });
   },
   timeout,

@@ -1,3 +1,4 @@
+import { directory } from "../../tools/workflows/help-fingerprints.ts";
 import { evaluateStopFindings } from "../../src/assembly/agent-config/orientation.ts";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, test } from "bun:test";
@@ -7,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -202,23 +204,150 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "2e1e67a7ff8555b13434c9d3c3b8420dc78a2ccd5f486d64bcb6b48747d3e2f3",
+      "8ca32ad936ba158e2c378c38cb37e87eac3af38ad841c893fdc23ce4e4b91af5",
     );
   } finally {
     removeQuietly(root);
   }
 }, 30_000);
 
-test("root JSON help preserves the full catalog contract apart from block code digests", () => {
-  const { root, cli } = project(boardConfig);
+function fingerprints(contracts: Record<string, string>) {
+  const files = new Map<string, string>();
+  const order: string[] = [];
+  const shells: string[] = [];
+  for (const [contract, raw] of Object.entries(contracts)) {
+    type Items = { op?: string; name?: string }[];
+    const doc = JSON.parse(raw) as {
+      result?: { operations?: Items; tools: Items };
+      tools: Items;
+    };
+    const end = raw.slice(raw.trimEnd().length);
+    expect(JSON.stringify(doc) + end, contract).toBe(raw);
+    const items = doc.result?.operations ?? doc.result?.tools ?? doc.tools;
+    order.push("[" + contract + "]");
+    for (const item of items.splice(0)) {
+      const key = contract === "help" ? "op" : "name";
+      const name = item[key]!;
+      expect(name).toMatch(/^[a-z0-9_.-]+$/);
+      order.push(name);
+      const file = "tool-" + name.replaceAll(".", "_") + ".txt";
+      item[key] = "";
+      files.set(
+        file,
+        (files.get(file) ?? "") +
+          contract +
+          " " +
+          sha(JSON.stringify(item)) +
+          "\n",
+      );
+    }
+    shells.push(JSON.stringify(doc) + end);
+  }
+  files.set(
+    "order.txt",
+    ["envelopes " + sha(JSON.stringify(shells)), ...order, ""].join("\n"),
+  );
+  return files;
+}
+
+function differences(files: Map<string, string>, path: string) {
+  const recorded = new Set(readdirSync(path));
+  const errors: string[] = [];
+  for (const [name, content] of files) {
+    const old = recorded.delete(name)
+      ? readFileSync(join(path, name), "utf8")
+      : "";
+    if (old !== content) {
+      const lines = content.split("\n");
+      const previous = old.split("\n");
+      const changed =
+        name === "order.txt"
+          ? "order/envelopes"
+          : [
+              ...lines.filter((line) => !previous.includes(line)),
+              ...previous.filter((line) => !lines.includes(line)),
+            ]
+              .map((line) => line.split(" ")[0])
+              .filter((label, index, labels) => labels.indexOf(label) === index)
+              .join(", ");
+      errors.push(`${name} changed ${changed} received:\n${content}`);
+    }
+  }
+  for (const name of recorded)
+    errors.push(name + " received: absent (remove file)");
+  return errors;
+}
+
+test("help fingerprints", async () => {
+  const { root, cli, env } = project(boardConfig);
+  const contracts: Record<string, string> = {};
   try {
     const digest = /"sha256:[0-9a-f]{64}"/g;
     const help = cli(["--help", "--json"]);
     expect(help).toMatch(digest);
-    expect(
-      sha(help.replace(digest, '"sha256:block"')),
-      "Full JSON help contract",
-    ).toBe("d540b1bac12f899ed27b12926d6722402ff0a12502c5ee776d6fc6a8df774b98");
+    contracts.help = help.replace(digest, '"sha256:block"');
+    contracts.default = await mcpTools(root, env);
+  } finally {
+    removeQuietly(root);
+  }
+  for (const profile of ["legacy", "compact"])
+    contracts[profile] = await inlined(profile);
+  const files = fingerprints(contracts);
+  if (process.env.FORGE_PRINT_FINGERPRINTS === "1")
+    console.log(JSON.stringify(Object.fromEntries(files)));
+  else {
+    const errors = differences(files, directory);
+    if (errors.length) throw new Error(errors.join("\n"));
+  }
+}, 90_000);
+
+test("a byte changes only its tool and independent edits merge", () => {
+  const { root, env } = project();
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", args, { cwd: root, env }).status).toBe(0);
+  const sample = (a: string, b: string) =>
+    fingerprints({
+      legacy: JSON.stringify({
+        tools: [
+          { name: "alpha", a },
+          { name: "beta", b },
+        ],
+      }),
+    });
+  const commit = (files: Map<string, string>) => {
+    for (const [name, value] of files) writeFileSync(join(root, name), value);
+    git("add", "--", "*.txt");
+    git("commit", "-m", "record");
+  };
+  try {
+    const path = join(root, "records");
+    mkdirSync(path);
+    const base = sample("a", "b");
+    for (const [name, value] of base) writeFileSync(join(path, name), value);
+    const left = sample("A", "b");
+    expect(differences(left, path)).toEqual([
+      "tool-alpha.txt changed legacy received:\n" + left.get("tool-alpha.txt"),
+    ]);
+    const removed = new Map(base);
+    removed.delete("tool-beta.txt");
+    expect(differences(removed, path)).toEqual([
+      "tool-beta.txt received: absent (remove file)",
+    ]);
+    const extra = new Map(base).set("tool-new.txt", "legacy 123\n");
+    expect(differences(extra, path)).toEqual([
+      "tool-new.txt changed legacy received:\nlegacy 123\n",
+    ]);
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    commit(base);
+    git("switch", "-c", "left");
+    commit(left);
+    git("switch", "main");
+    commit(sample("a", "B"));
+    git("merge", "--no-edit", "left");
+    for (const [name, value] of sample("A", "B"))
+      expect(readFileSync(join(root, name), "utf8")).toBe(value);
   } finally {
     removeQuietly(root);
   }
@@ -492,39 +621,26 @@ function expandedSchema(schema: Record<string, unknown>) {
   return expand(root);
 }
 
-test.each([
-  [
-    "legacy",
-    "bf62aa0db70c254f8ffc7cfa389bbb7ae96a32a87b807bb2b0703a481279040e",
-  ],
-  [
-    "compact",
-    "1c42a938b23fa1820175893d79b558fb1773d2168e8bf19dff1e0fac488eff70",
-  ],
-] as const)(
-  "inlining preserves every %s tool, field, required list, enum and limit",
-  async (profile, baseline) => {
-    const { root, env } = project(
-      profile === "legacy" ? config : `${config}mcp:\n  profile: compact\n`,
-    );
-    try {
-      const { result } = JSON.parse(await mcpTools(root, env)) as {
-        result: { tools: Record<string, unknown>[] };
-      };
-      for (const tool of result.tools) {
-        for (const key of ["inputSchema", "outputSchema"]) {
-          const schema = tool[key];
-          if (schema)
-            tool[key] = expandedSchema(schema as Record<string, unknown>);
-        }
+async function inlined(profile: string) {
+  const { root, env } = project(
+    profile === "legacy" ? config : `${config}mcp:\n  profile: compact\n`,
+  );
+  try {
+    const { result } = JSON.parse(await mcpTools(root, env)) as {
+      result: { tools: Record<string, unknown>[] };
+    };
+    for (const tool of result.tools) {
+      for (const key of ["inputSchema", "outputSchema"]) {
+        const schema = tool[key];
+        if (schema)
+          tool[key] = expandedSchema(schema as Record<string, unknown>);
       }
-      expect(sha(JSON.stringify(result))).toBe(baseline);
-    } finally {
-      removeQuietly(root);
     }
-  },
-  30_000,
-);
+    return JSON.stringify(result);
+  } finally {
+    removeQuietly(root);
+  }
+}
 
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
@@ -542,7 +658,6 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_add",
   "memory_attach",
   "memory_blame",
-  "memory_convert",
   "memory_diff",
   "memory_export",
   "memory_forget",
@@ -681,10 +796,6 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   const { root, env } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
-    expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "7dd8cf970621193a11c796108c60efcde15243e4ff2ca3703ca6cb536faeace2",
-    );
-
     const listed = (json: string) =>
       (JSON.parse(json) as { result: { tools: { name: string }[] } }).result
         .tools;

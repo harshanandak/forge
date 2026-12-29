@@ -1,8 +1,9 @@
 // Reviewed source inventory: direct launches, shell/npm entry points and local helpers.
 // Conservative guard-fixture entries retain coverage without interpreting embedded programs.
 export const nodeSensitive: Readonly<Record<string, string>> = {
+  "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
   "test/adapters/process/owner-exit.integration.test.ts":
-    "Kills a Node tunnel owner and verifies that the tunnel ends.",
+    "Kills a Node owner and verifies tunnel and tool server cleanup.",
   "test/tools/internal-canary/report.test.ts":
     "Loads the canary acceptance script, which starts Node.",
   "test/tools/internal-canary/run.integration.test.ts":
@@ -351,6 +352,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to start built Serve commands at the same time.",
   "test/serve/device-approval-commands.integration.test.ts":
     "Launches the built CLI on Node to print device requests as text.",
+  "test/serve/home-proof.integration.test.ts":
+    "Launches the Node Serve CLI and interrupts a committed write before acknowledgement.",
   "test/serve/reader.integration.test.ts":
     "Launches Node to check SQLite reader versions containing an embedded NUL.",
   "test/spawn-budget.test.ts":

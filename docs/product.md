@@ -39,7 +39,7 @@ Plan and record an approved repository account binding and check outgoing commit
 
 ### Agent configuration
 
-Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has.
+Check one folder of agent instructions, skills and MCP servers, and compare it with the files each agent has. Run forge setup pull --preview to inspect upstream changes without updating the checkout.
 
 - ID `forge.agent-config`
 - Support limitation: Opt-in block. Outside the supported release.
@@ -251,6 +251,9 @@ Name and trust your own devices, listen, ask one for its status and copy the fil
 - `forge/mesh` / `mesh.list` · CLI `forge mesh list` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
 - `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
+- `forge/mesh` / `mesh.tools-add` · CLI `forge mesh tools add` · MCP human-only
+- `forge/mesh` / `mesh.tools-off` · CLI `forge mesh tools off` · MCP human-only
+- `forge/mesh` / `mesh.tools-on` · CLI `forge mesh tools on` · MCP human-only
 - `forge/mesh` / `mesh.trust` · CLI `forge mesh trust` · MCP human-only
 - `forge/mesh` / `mesh.untrust` · CLI `forge mesh untrust` · MCP human-only
 

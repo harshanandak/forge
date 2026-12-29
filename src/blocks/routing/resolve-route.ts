@@ -54,7 +54,10 @@ export type RouteResult =
       options: Readonly<Record<string, string>>;
     };
 
-function matches(scope: VerifiedScope, filter: Partial<Identity> = {}) {
+export function matches(
+  scope: VerifiedScope,
+  filter: Partial<Identity> = {},
+): boolean {
   return (
     (filter.user === undefined || filter.user === scope.user) &&
     (filter.zoneOrOrg === undefined || filter.zoneOrOrg === scope.zoneOrOrg) &&
@@ -96,6 +99,28 @@ type Chain =
       quota?: QuotaDiagnostics;
     };
 
+export function eligibleChain(
+  policy: Extract<RoutingPolicy, { available: true }>,
+  scope: VerifiedScope,
+  first: string,
+  chain?: readonly string[],
+): string[] {
+  const ids: string[] = [];
+  const pending = chain?.toReversed() ?? [first];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const target = policy.targets[id];
+    if (!target) continue;
+    if (eligible(scope, id, target)) ids.push(id);
+    for (const next of (target.fallbacks ?? []).toReversed())
+      pending.push(next);
+  }
+  return ids;
+}
+
 export function resolveRoute(
   policy: RoutingPolicy,
   scope: VerifiedScope,
@@ -133,18 +158,14 @@ export function resolveRouteChain(
   }
 
   const explicit = new Set(context?.explicit ?? []);
-  const pending = [selected.target];
-  const seen = new Set<string>();
-  while (pending.length) {
-    const id = pending.pop();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const target = policy.targets[id];
-    if (!target) continue;
-    if (
-      eligible(scope, id, target) &&
-      (target.explicitOnly !== true || explicit.has(id))
-    ) {
+  for (const id of eligibleChain(
+    policy,
+    scope,
+    selected.target,
+    selected.chain,
+  )) {
+    const target = policy.targets[id]!;
+    if (target.explicitOnly !== true || explicit.has(id)) {
       const options = routeOptions(target);
       if (options)
         choices.push({
@@ -154,8 +175,6 @@ export function resolveRouteChain(
           ...(target.pool === undefined ? {} : { pool: target.pool }),
         });
     }
-    for (const next of (target.fallbacks ?? []).toReversed())
-      pending.push(next);
   }
   if (context === undefined) {
     const [primary, ...fallbacks] = choices.map(

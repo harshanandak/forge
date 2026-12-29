@@ -1,4 +1,5 @@
-﻿import { basename, dirname, join } from "node:path";
+import { storeRoot } from "../adapters/store-sqlite/caller.ts";
+import { basename, dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
 import {
   StateOwner,
@@ -84,7 +85,7 @@ export function openPrivateDeviceRoot(path: string): PrivateDeviceRoot {
 const sqliteStore: StorePort = {
   open(options) {
     const security = storeSecurity();
-    return createSqliteStore(process.cwd(), security ? { security } : {}).open(
+    return createSqliteStore(storeRoot(), security ? { security } : {}).open(
       options,
     );
   },

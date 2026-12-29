@@ -23,6 +23,8 @@ export function cleanupRemaining(
 /** Safety ceilings bound concurrent commands and cleanup even for malformed host config. */
 export const MAX_SUPERVISORS: number = 1;
 
+export const active = { command: 0, tunnel: 0, toolServer: 0 };
+
 export function validateSupervision(
   value: SupervisionOptions | undefined,
 ): SupervisionOptions {

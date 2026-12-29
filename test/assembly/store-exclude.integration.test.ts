@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { excludeStore } from "../../src/assembly/store-exclude.ts";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
@@ -269,9 +270,8 @@ test("a rule that a .gitignore overrides warns and is not added twice", async ()
   expect(f.rules()).toEqual([rule]);
 });
 
-test("a concurrent writer still syncing the published exclude rule needs no warning", async () => {
-  using f = fixture();
-  const port = createProcessPort({
+function gitPort() {
+  return createProcessPort({
     supervision: {
       cleanupTimeoutMs: 2000,
       pollIntervalMs: 20,
@@ -279,6 +279,67 @@ test("a concurrent writer still syncing the published exclude rule needs no warn
       maxConcurrent: 1,
     },
   });
+}
+
+for (const code of [
+  "INPUT_CONFLICT",
+  "INPUT_INVALID",
+  "UNAVAILABLE",
+  "EPERM",
+] as const)
+  for (const present of [true, false])
+    test(`after ${code} Git decides the warning when the rule is ${present ? "present" : "absent"}`, async () => {
+      using f = fixture();
+      let writes = 0;
+      const warning = await excludeStore(
+        f.top,
+        gitPort(),
+        process.env,
+        undefined,
+        undefined,
+        () => {
+          writes++;
+          if (present) writeFileSync(f.exclude, rule + "\n");
+          if (code === "EPERM") throw Object.assign(new Error(code), { code });
+          throw new ForgeFailure({ code, message: code, retry: "never" });
+        },
+      );
+      expect(writes).toBe(present ? 1 : 4);
+      expect(warning?.code).toBe(present ? undefined : "STORE_NOT_IGNORED");
+    });
+
+test("a transient Git read failure after publication retries without writing again", async () => {
+  using f = fixture();
+  const port = gitPort();
+  let reads = 0;
+  let writes = 0;
+  const warning = await excludeStore(
+    f.top,
+    {
+      ...port,
+      async run(executable, args, options) {
+        if (args[0] === "check-ignore" && ++reads === 2)
+          throw new Error("busy");
+        return port.run(executable, args, options);
+      },
+    },
+    process.env,
+    undefined,
+    undefined,
+    () => {
+      writes++;
+      writeFileSync(f.exclude, rule + "\n");
+      throw new Error("busy");
+    },
+  );
+  expect(writes).toBe(1);
+  expect(reads).toBe(3);
+  expect(warning).toBeUndefined();
+});
+
+test("a concurrent writer still syncing the published exclude rule needs no warning", async () => {
+  using f = fixture();
+  const port = gitPort();
   const lock = f.exclude + ".lock";
   const warning = await excludeStore(
     f.top,

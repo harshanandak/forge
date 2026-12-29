@@ -243,3 +243,18 @@ Compared against the finalized consumer brief (2026-10-19 15:41):
 | Deadline, AbortSignal, strict preflight, partial-open rollback, descendant drain            | Covered                               | Runtime invocation scope plus owned cleanup for internal Git reads and metadata locks.                                                                                                   |
 | Optional account/author/committer selection                                                 | Deliberately outside generic assembly | The accounts block owns selection and transient credential handling. Its non-secret clone binding key is `forge.githubAccount`; it does not publish credentials through catalog outputs. |
 | Worktree membership, dirty/head checks, provider login verification and uncertain mutations | Deliberately in consumer blocks       | Domain policy uses these generic capabilities; assembly has no GitHub/worktree-specific methods or blind-retry policy.                                                                   |
+
+## Routing input
+
+Only the shipped `forge/routing` block can bind `forge.routing-source@1`.
+Replacement routers receive `PROVIDER_MISSING`. Opening the service to other
+blocks requires a separate owner decision.
+
+With the `files:read` effect, `await services.routing.read()` returns verified
+routing input for the invocation's project directory name. The host selects
+the project. Only `setup.route` accepts a checked project argument.
+The result contains matching roles and overrides, permitted placements,
+routing targets and relevant quota pools. An unknown project returns
+`"invalid-project"`, an unverified policy returns `"untrusted"`, and missing
+device configuration raises `UNAVAILABLE`. Verification errors can raise
+`INPUT_CONFLICT`.

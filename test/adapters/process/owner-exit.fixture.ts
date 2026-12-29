@@ -33,14 +33,16 @@ if (role === "parent") {
       maxOutputBytes: 1024,
     });
   }
-  void port.run(executable, [file, "tunnel", root], {
+  void port.run(executable, [file, process.argv[5] ?? "tunnel", root], {
     ...options,
-    tunnel: true,
+    ...(process.argv[5] ? { toolServer: true } : { tunnel: true }),
     timeoutMs: 20000,
     maxOutputBytes: 1024,
   });
   const ready =
-    mode === "SIGKILL" ? ["tunnel"] : ["daemon", "grandchild", "tunnel"];
+    mode === "SIGKILL"
+      ? [process.argv[5] ?? "tunnel"]
+      : ["daemon", "grandchild", "tunnel"];
   const timer = setInterval(() => {
     if (!ready.every((name) => existsSync(join(root, name)))) return;
     clearInterval(timer);
