@@ -240,7 +240,7 @@ test("a listener that fails to start or stops gives back its files and can start
       JSON.parse(String((await lines.next()).value)) as {
         code: string;
         port: number;
-        open: number;
+        open: number | null;
       };
     const started = await next();
     expect(started.code).toBe("EADDRINUSE");
@@ -248,7 +248,7 @@ test("a listener that fails to start or stops gives back its files and can start
     const { key } = await laptop.ok("share.fetch", { digest: file.digest });
     await sameBytes(key, file.digest, bytes);
     child.stdin.write("stop\n");
-    expect((await next()).open).toBe(0);
+    expect((await next()).open).toBe(process.platform === "linux" ? 0 : null);
     const [code] = (await once(child, "exit")) as [number | null];
     expect(code).toBe(0);
   } finally {

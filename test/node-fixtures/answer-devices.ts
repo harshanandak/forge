@@ -13,7 +13,7 @@ const openFiles = () =>
           return false;
         }
       }).length
-    : 0;
+    : null;
 const taken = createServer().listen(0, "127.0.0.1");
 await once(taken, "listening");
 const { port: busy } = taken.address() as { port: number };
