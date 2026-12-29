@@ -47,7 +47,7 @@
       "output": "schemas/listen-output.json",
       "context": "device",
       "foregroundOnly": true,
-      "timeoutMs": 3700000,
+      "timeoutMs": 2147483647,
       "effects": ["external:network", "external:process"],
       "idempotent": false,
       "callers": ["human"],
