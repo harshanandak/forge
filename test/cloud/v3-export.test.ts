@@ -23,6 +23,10 @@ import {
   restoreV3Object,
 } from "../../cloud/src/v3-restore.ts";
 import { exportV3Stream } from "../../cloud/src/v3-export.ts";
+import {
+  EXPORT_JSON_CONTENT_TYPE,
+  createExportJsonStream,
+} from "../../cloud/src/v3-export-stream.ts";
 import { storageOf } from "../../cloud/conformance/storage.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { readV3Value } from "../../cloud/src/v3-store.ts";
@@ -819,6 +823,110 @@ test(
       }
     }
     expect(failed).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "JSON export matches collected bytes for multi-page streams and refuses a midway stream append",
+  async () => {
+    const source = await populated();
+    using _source = source.db;
+    const db = writableStore(source.storage);
+    appendStreams(db, streamsOn, [
+      entry,
+      ...Array.from({ length: 12 }, (_, i) => ({
+        scope: "user" as const,
+        block: entry.block,
+        name: "events",
+        device: entry.device,
+        author: entry.author,
+        kind: "log" as const,
+        sequence: i + 2,
+        body: JSON.stringify("x".repeat(30000)),
+      })),
+    ]);
+    const collected = exportV3Stream(
+      db,
+      source.seal(),
+      String(source.context.id),
+      Project.admitLeaseRequest,
+    );
+    const expected = JSON.stringify({
+      ok: true,
+      value: {
+        manifest: collected.manifest,
+        pin: collected.pin,
+        pages: [...collected.pages],
+      },
+    });
+    const response = await source.fetch(exportRequest());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe(EXPORT_JSON_CONTENT_TYPE);
+    expect(await response.text()).toBe(expected);
+
+    const reader = createExportJsonStream(
+      db,
+      source.seal(),
+      String(source.context.id),
+      Project.admitLeaseRequest,
+    ).getReader();
+    const decoder = new TextDecoder();
+    const parts: string[] = [];
+    const seen: { id: string; body: string }[] = [];
+    let appended = false;
+    let error: unknown;
+    for (;;) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const text = decoder.decode(chunk.value);
+        parts.push(text);
+        if (text.startsWith(',{"id":"stream:0"')) {
+          appendStreams(db, streamsOn, [
+            { ...entry, key: "midway", sequence: 99 },
+          ]);
+          appended = true;
+        }
+        if (text.startsWith('{"id":') || text.startsWith(',{"id":'))
+          seen.push(
+            JSON.parse(text.startsWith(",") ? text.slice(1) : text) as {
+              id: string;
+              body: string;
+            },
+          );
+      } catch (caught) {
+        error = caught;
+        break;
+      }
+    }
+    expect(appended).toBe(true);
+    expect(error instanceof Error ? error.message : String(error)).toContain(
+      "streams changed",
+    );
+    const cut = parts.join("");
+    expect(() => {
+      JSON.parse(cut);
+    }).toThrow();
+    const target = guardFixture(env);
+    using _target = target.db;
+    const partialStreams = seen.filter((p) => p.id.startsWith("stream:"));
+    expect(partialStreams.length).toBeGreaterThan(0);
+    expect(partialStreams.length).toBeLessThan(
+      collected.manifest.pages.filter((p) => p.id.startsWith("stream:")).length,
+    );
+    const byId = new Map(partialStreams.map((p) => [p.id, p.body]));
+    expect(() =>
+      restoreStreams(
+        writableStore(target.storage),
+        partialStreams.map((p) => ({
+          id: p.id,
+          hash: digestBytes(p.body),
+          bytes: Buffer.byteLength(p.body),
+        })),
+        (id) => byId.get(id),
+      ),
+    ).toThrow("Missing or damaged stream backup page");
   },
   timeout,
 );

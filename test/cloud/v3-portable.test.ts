@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { COLLECTIONS } from "../../cloud/src/v3-store.ts";
-import { exportV3 } from "../../cloud/src/v3-export.ts";
+import { exportV3 } from "./v3-export-helper.ts";
 import {
   buildPortable6,
   envelopeDigestOf,

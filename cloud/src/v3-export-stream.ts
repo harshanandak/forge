@@ -3,6 +3,7 @@ import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import type { AdmitLeaseRequest } from "./lease-command.ts";
 import { exportV3Stream } from "./v3-export.ts";
+import type { PortablePage } from "./v3-restore.ts";
 import { hasRetainedV3Restore, hasV3Restore } from "./v3-restore.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./v3-store.ts";
 
 export const EXPORT_STREAM_CONTENT_TYPE = "application/x-ndjson";
+export const EXPORT_JSON_CONTENT_TYPE = "application/json; charset=utf-8";
 export const EXPORT_STREAM_FORMAT = "forge-cloud-export-stream/1";
 
 export type ExportFrame =
@@ -87,6 +89,109 @@ function assertUnchanged(
     );
 }
 
+function createPagedStream(
+  pages: Iterable<PortablePage>,
+  head: Uint8Array,
+  encodePage: (index: number, page: PortablePage) => Uint8Array,
+  tail: Uint8Array,
+  check?: () => void,
+): ReadableStream<Uint8Array> {
+  let iterator: Iterator<PortablePage> | undefined = pages[Symbol.iterator]();
+  let stage: "head" | "pages" | "closed" = "head";
+  let index = 0;
+  const cleanup = (): void => {
+    if (stage === "closed") return;
+    stage = "closed";
+    try {
+      iterator?.return?.();
+    } catch {
+      void 0;
+    }
+    iterator = undefined;
+  };
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (stage === "closed") return;
+        try {
+          if (stage === "head") {
+            stage = "pages";
+            controller.enqueue(head);
+            return;
+          }
+          check?.();
+          const next = iterator?.next();
+          if (next === undefined || stage !== "pages") return;
+          if (!next.done) {
+            controller.enqueue(encodePage(index++, next.value));
+            return;
+          }
+          check?.();
+          controller.enqueue(tail);
+          cleanup();
+          controller.close();
+        } catch (error) {
+          cleanup();
+          controller.error(error);
+        }
+      },
+      cancel: cleanup,
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+export function createExportJsonResponseStream(
+  manifest: ReturnType<typeof exportV3Stream>["manifest"],
+  pin: string,
+  pages: Iterable<PortablePage>,
+  r2Key?: string,
+  check?: () => void,
+): ReadableStream<Uint8Array> {
+  const head = encoder.encode(
+    `{"ok":true,"value":{"manifest":${JSON.stringify(manifest)},"pin":${JSON.stringify(pin)},"pages":[`,
+  );
+  const tail = encoder.encode(
+    r2Key === undefined ? "]}}" : `],"r2Key":${JSON.stringify(r2Key)}}}`,
+  );
+  return createPagedStream(
+    pages,
+    head,
+    (index, page) =>
+      encoder.encode(
+        `${index === 0 ? "" : ","}${JSON.stringify({ id: page.id, body: page.body })}`,
+      ),
+    tail,
+    check,
+  );
+}
+
+export function createExportJsonStream(
+  db: SqlDatabase,
+  seal: Seal,
+  source: string,
+  admit: AdmitLeaseRequest,
+  transcriptPages?: number,
+  bucketFillBytes?: number,
+  backing?: PortableBackingPages,
+  projectIdentity?: string,
+): ReadableStream<Uint8Array> {
+  const { manifest, pin, pages, rootHash } = exportV3Stream(
+    db,
+    seal,
+    source,
+    admit,
+    transcriptPages,
+    bucketFillBytes,
+    backing,
+    projectIdentity,
+  );
+  const coveredHead = readSealedRoot(db, seal).root.coveredHead;
+  return createExportJsonResponseStream(manifest, pin, pages, undefined, () =>
+    assertUnchanged(db, seal, rootHash, coveredHead),
+  );
+}
+
 export function createExportNdjsonStream(
   db: SqlDatabase,
   seal: Seal,
@@ -109,63 +214,23 @@ export function createExportNdjsonStream(
   );
   const coveredHead = readSealedRoot(db, seal).root.coveredHead;
   const pageCount = manifest.pages.length;
-  let iterator: Iterator<{ id: string; body: string }> | undefined =
-    pages[Symbol.iterator]();
-  let stage: "manifest" | "pages" | "closed" = "manifest";
-  let index = 0;
-  const cleanup = (): void => {
-    if (stage === "closed") return;
-    stage = "closed";
-    try {
-      iterator?.return?.();
-    } catch {
-      void 0;
-    }
-    iterator = undefined;
-  };
-  return new ReadableStream<Uint8Array>(
-    {
-      pull(controller) {
-        if (stage === "closed") return;
-        try {
-          if (stage === "manifest") {
-            stage = "pages";
-            controller.enqueue(
-              line({
-                type: "manifest",
-                format: EXPORT_STREAM_FORMAT,
-                pin,
-                manifest,
-                pageCount,
-              }),
-            );
-            return;
-          }
-          assertUnchanged(db, seal, rootHash, coveredHead);
-          const next = iterator?.next();
-          if (next === undefined || stage !== "pages") return;
-          if (!next.done) {
-            controller.enqueue(
-              line({
-                type: "page",
-                index: index++,
-                id: next.value.id,
-                body: next.value.body,
-              }),
-            );
-            return;
-          }
-          assertUnchanged(db, seal, rootHash, coveredHead);
-          controller.enqueue(line({ type: "done", pin, pageCount }));
-          cleanup();
-          controller.close();
-        } catch (error) {
-          cleanup();
-          controller.error(error);
-        }
-      },
-      cancel: cleanup,
-    },
-    { highWaterMark: 0 },
+  return createPagedStream(
+    pages,
+    line({
+      type: "manifest",
+      format: EXPORT_STREAM_FORMAT,
+      pin,
+      manifest,
+      pageCount,
+    }),
+    (index, page) =>
+      line({
+        type: "page",
+        index,
+        id: page.id,
+        body: page.body,
+      }),
+    line({ type: "done", pin, pageCount }),
+    () => assertUnchanged(db, seal, rootHash, coveredHead),
   );
 }

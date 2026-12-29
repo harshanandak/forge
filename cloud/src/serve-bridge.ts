@@ -75,9 +75,10 @@ import {
   PRESENCE_MAX_ENTRIES,
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
-import { exportV3 } from "./v3-export.ts";
 import {
+  EXPORT_JSON_CONTENT_TYPE,
   EXPORT_STREAM_CONTENT_TYPE,
+  createExportJsonStream,
   createExportNdjsonStream,
   wantsExportStream,
 } from "./v3-export-stream.ts";
@@ -1949,33 +1950,26 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (call.auth.kind !== "admin")
         throw fail("AUTH_INVALID", "An admin token is required");
       const projectIdentity = exportIdentityOf(body);
-      if (wantsExportStream(call.accept, call.search))
-        return {
-          status: 200,
-          body: undefined,
-          headers: { "content-type": EXPORT_STREAM_CONTENT_TYPE },
-          stream: createExportNdjsonStream(
-            db,
-            seal,
-            call.project,
-            Project.admitLeaseRequest,
-            undefined,
-            undefined,
-            undefined,
-            projectIdentity,
-          ),
-        };
-      const { rootHash: _rootHash, ...value } = exportV3(
-        db,
-        seal,
-        call.project,
-        Project.admitLeaseRequest,
-        undefined,
-        undefined,
-        undefined,
-        projectIdentity,
-      );
-      return { status: 200, body: { ok: true, value } };
+      const stream = wantsExportStream(call.accept, call.search);
+      return {
+        status: 200,
+        body: undefined,
+        headers: {
+          "content-type": stream
+            ? EXPORT_STREAM_CONTENT_TYPE
+            : EXPORT_JSON_CONTENT_TYPE,
+        },
+        stream: (stream ? createExportNdjsonStream : createExportJsonStream)(
+          db,
+          seal,
+          call.project,
+          Project.admitLeaseRequest,
+          undefined,
+          undefined,
+          undefined,
+          projectIdentity,
+        ),
+      };
     }
     if (route === "restore" && call.method === "POST") {
       state.image = undefined;

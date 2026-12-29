@@ -16,7 +16,7 @@ import {
 } from "../../cloud/src/hosted-routing.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { inheritRowStore, writableStore } from "../../cloud/src/store.ts";
-import { exportV3 } from "../../cloud/src/v3-export.ts";
+import { exportV3 } from "./v3-export-helper.ts";
 import {
   HOSTED_ROUTING_KIND,
   plaintextRowsRemain,
