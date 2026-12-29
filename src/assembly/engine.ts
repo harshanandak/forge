@@ -292,7 +292,9 @@ export function createForgeEngine(
               detach();
               started = true;
               const assembly = slot.assembly;
-              const reply = await assembly.warmCall(() => command(assembly));
+              const reply = await assembly.warmCall(() =>
+                command(assembly).finally(() => assembly.reportCapture.drain()),
+              );
               return context.busy ? busy : reply;
             },
           ),
