@@ -1292,9 +1292,15 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     list.push(path);
     removed.set(key, list);
   }
+  const shown = (path: string) =>
+    secretShape(path) ? "[redacted]" : visible(posix.relative(prefix, path));
+  const regular = (path: string) =>
+    attempt(() => entryKind(top, path, true)) === "file";
   const sameRemoved = (path: string) =>
-    (removed.get(path.toLowerCase()) ?? []).some((old) =>
-      pointsToSamePath(join(top, path), join(top, old)),
+    regular(path) &&
+    (removed.get(path.toLowerCase()) ?? []).some(
+      (old) =>
+        regular(old) && pointsToSamePath(join(top, path), join(top, old)),
     );
   const ownEntry = (start: string): string | undefined => {
     const stack = [start];
@@ -1309,7 +1315,11 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       }
       const listed = listBoundedEntries(top, current, 1024 - seen);
       seen += listed.names.length;
-      if (listed.truncated || listed.error) return current;
+      if (listed.truncated)
+        conflict(
+          `Folder ${shown(start)} is too large to check (more than 1024 entries). Check it for ignored files with git status --ignored, move any you want to keep, then run git pull --ff-only or reduce it to 1024 entries or fewer.`,
+        );
+      if (listed.error) return current;
       for (const name of listed.names) stack.push(`${current}/${name}`);
     }
     return undefined;
@@ -1323,17 +1333,12 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       const kind = entryKind(top, parent);
       if (kind === "missing" || kind === "directory") continue;
       if (!local.has(parent) && !sameRemoved(parent))
-        conflict(
-          `Move or remove local ${visible(posix.relative(prefix, parent))} before preview.`,
-        );
+        conflict(`Move or remove local ${shown(parent)} before preview.`);
       blocked = true;
       break;
     }
     const own = blocked ? undefined : ownEntry(path);
-    if (own)
-      conflict(
-        `Move or remove local ${visible(posix.relative(prefix, own))} before preview.`,
-      );
+    if (own) conflict(`Move or remove local ${shown(own)} before preview.`);
   }
   const paths = [...new Set([...local.keys(), ...incoming.keys()])];
   await refuseFilteredPaths(git, paths, "pulling", target);
@@ -1731,6 +1736,20 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   );
 }
 
+const UNTRACKED = /^error:.*untracked/i;
+function mergeBlockers(stderr: string, truncated: boolean) {
+  const lines = stderr.split(/\r?\n/);
+  if (!lines.some((line) => UNTRACKED.test(line))) return undefined;
+  const found: string[] = [];
+  for (let i = 0; !truncated && i < lines.length; i++) {
+    if (!UNTRACKED.test(lines[i]!)) continue;
+    const one = /working tree file '([^']+)'/.exec(lines[i]!)?.[1];
+    if (one) found.push(one);
+    while (lines[i + 1]?.startsWith("\t")) found.push(lines[++i]!.slice(1));
+  }
+  return found.slice(0, 5).map((p) => (secretShape(p) ? "[redacted]" : p));
+}
+
 async function fastForward(
   git: ReturnType<typeof gitRunner>,
   probe: ReturnType<typeof probeGit>,
@@ -1755,11 +1774,17 @@ async function fastForward(
     ],
     signal,
   });
-  if (merge.exitCode !== 0)
+  if (merge.exitCode !== 0) {
+    const files = noOverwriteIgnore
+      ? mergeBlockers(merge.stderr, merge.truncated)
+      : undefined;
     refuse(
       "INPUT_CONFLICT",
-      "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
+      files
+        ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling.`
+        : "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
     );
+  }
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
   return after;

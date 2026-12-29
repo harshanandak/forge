@@ -14,12 +14,14 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2185,7 +2187,7 @@ test("pull apply keeps an ignored file created during approval and after re-prev
   Object.defineProperty(signal, "throwIfAborted", {
     value: () => {
       previewCalls += 1;
-      if (previewCalls === 2) b.writeConfig("notes.md", "mine after preview\n");
+      if (previewCalls === 3) b.writeConfig("notes.md", "mine after preview\n");
     },
   });
   const afterPreview = await b.run("setup.pull", receive, approve, signal);
@@ -2193,10 +2195,115 @@ test("pull apply keeps an ignored file created during approval and after re-prev
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
+  if (!afterPreview.ok) {
+    expect(afterPreview.error.message).toContain("local file");
+    expect(afterPreview.error.message).toContain("notes.md");
+    expect(afterPreview.error.message).not.toContain("diverged");
+  }
   expect(b.head()).toBe(beforeHead);
   expect(readFileSync(join(b.root, "notes.md"), "utf8")).toBe(
     "mine after preview\n",
   );
+}, 60000);
+
+test.skipIf(process.platform === "win32" || process.platform === "darwin")(
+  "pull apply refuses an ignored local symlink matching a removed tracked file by case",
+  async () => {
+    using w = previewWorld("", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    a.writeConfig(".gitignore", "notes.md\n");
+    a.writeConfig("Notes.md", "tracked\n");
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    symlinkSync(join(b.root, "Notes.md"), join(b.root, "notes.md"));
+    w.runGit("mv", "Notes.md", "notes.md");
+    w.runGit("commit", "-m", "case rename");
+    w.runGit("push");
+    const beforeHead = b.head();
+    let asked = false;
+    const refused = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    expect(asked).toBe(false);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    if (!refused.ok) {
+      expect(refused.error.message).toContain("notes.md");
+      expect(refused.error.message).not.toContain("diverged");
+    }
+    expect(b.head()).toBe(beforeHead);
+    expect(lstatSync(join(b.root, "notes.md")).isSymbolicLink()).toBe(true);
+  },
+  60000,
+);
+
+test("pull apply hides secret-looking local file names in preview conflicts", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const secret = "ghp_" + "x".repeat(30);
+  a.writeConfig(".gitignore", "*.ign\n");
+  a.writeConfig("docs/readme.md", "doc\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  b.writeConfig(`docs/${secret}.ign`, "mine\n");
+  rmSync(join(a.root, "docs"), { recursive: true });
+  a.writeConfig("docs", "now a file\n");
+  w.publish();
+  let asked = false;
+  const refused = await b.run("setup.pull", receive, () => {
+    asked = true;
+    return approve();
+  });
+  expect(asked).toBe(false);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  if (!refused.ok) {
+    expect(refused.error.message).toContain("[redacted]");
+    expect(refused.error.message).not.toContain(secret);
+  }
+}, 60000);
+
+test("pull apply explains when a replaced tracked folder is too large to check", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  for (const sub of ["a", "b"]) a.writeConfig(`docs/${sub}/readme.md`, "x\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  for (const sub of ["a", "b"])
+    for (let i = 0; i < 512; i++)
+      mkdirSync(join(b.root, "docs", sub, `e${i}`), { recursive: true });
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  rmSync(join(a.root, "docs"), { recursive: true });
+  a.writeConfig("docs", "now a file\n");
+  w.publish();
+  const beforeHead = b.head();
+  let asked = false;
+  const refused = await b.run("setup.pull", receive, () => {
+    asked = true;
+    return approve();
+  });
+  expect(asked).toBe(false);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  if (!refused.ok) {
+    expect(refused.error.message).toContain('"docs"');
+    expect(refused.error.message).toContain("too large");
+    expect(refused.error.message).toContain("1024");
+    expect(refused.error.message).not.toContain("Move or remove local");
+  }
+  expect(b.head()).toBe(beforeHead);
 }, 60000);
 
 test.skipIf(process.platform !== "win32" && process.platform !== "darwin")(
