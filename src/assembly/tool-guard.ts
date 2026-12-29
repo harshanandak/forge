@@ -26,7 +26,7 @@ function normalize(raw: string, c: ToolCall) {
   const win = c.platform === "win32";
   const home =
     /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
-  const path = raw.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
+  const path = raw.replaceAll("\\", "/").replace(/^\/\/[?.]\//, "");
   let value = path.replace(home, () => c.homeDir.replaceAll("\\", "/"));
   if (win || c.platform === "darwin") value = value.toLowerCase();
   const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
@@ -47,6 +47,8 @@ function gitRule(words: string[], i: number, cmd: string) {
   const end = /^(export|set|setx)$/.test(cmd) ? undefined : i + 1;
   if (words.slice(0, end).some(disablesHooks)) return "hooks";
   if (cmd === "setx" && disablesHooks(words.slice(i + 1, i + 3).join("=")))
+    return "hooks";
+  if (/^\$env:/i.test(cmd) && disablesHooks(words.slice(i, i + 3).join("")))
     return "hooks";
   if (cmd !== "git") return;
   const pair =
@@ -110,12 +112,10 @@ function block(rule: string): CallDecision {
 }
 type PdfSource = { sourcePdfPath?: unknown };
 function pdfSources(content: unknown) {
-  if (typeof content === "string" && content.trimStart().startsWith("[")) {
-    try {
-      content = JSON.parse(content);
-    } catch {
-      return [];
-    }
+  try {
+    if (typeof content === "string") content = JSON.parse(content);
+  } catch {
+    return [];
   }
   if (!Array.isArray(content)) return [];
   return content.map((op: PdfSource | null) => op?.sourcePdfPath);
@@ -189,29 +189,30 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
         const git = desktop && gitRule(words, start, cmd);
         if (git) return git;
         const inner = shellEscape(cmd);
-        const encoded = /^[-/](?:e|ec|en|enc\w*)$/i;
+        const encoded = /^[-/](?:e|ec|en|enc\w*)(?:$|:)/i;
         if (desktop && inner === ps && args.some((x) => encoded.test(x)))
           return "encoded-command";
         if (inner && !nested) {
           let at = 0;
           if (inner === ps) {
-            while (args[at]?.startsWith("-")) {
+            while (/^[-/]/.test(args[at] ?? "")) {
               const flag = args[at++]!;
-              if (/^-f(ile)?$/i.test(flag)) continue command;
-              if (/^-(command|c)$/i.test(flag)) break;
+              if (/^[-/]f(ile)?(:|$)/i.test(flag)) continue command;
+              const body = flag.match(/^[-/](?:command|c):(.*)$/is);
+              if (body) args[--at] = body[1]!;
+              if (body || /^[-/](command|c)$/i.test(flag)) break;
               const paired =
-                /^-(executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|version)$/i;
+                /^[-/](executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|version)$/i;
               if (paired.test(flag)) at++;
             }
           } else {
-            const option = inner === cmdEscape ? /^\/c$/i : /^-[^-]*c/;
+            const option = inner === cmdEscape ? /^\/[ck]$/i : /^-[^-]*c/;
             at = args.findIndex((x) => option.test(x)) + 1 || args.length;
           }
-          if (at < args.length) {
-            const body = inner === posix ? args[at]! : args.slice(at).join(" ");
-            const hit = inspect(body, inner);
-            if (hit) return hit;
-          }
+          if (at >= args.length) continue;
+          const body = inner === posix ? args[at]! : args.slice(at).join(" ");
+          const hit = inspect(body, inner);
+          if (hit) return hit;
         }
         if (!desktop) continue;
         const lists = /^(dir|ls|gci|get-childitem|gi|get-item)$/;
@@ -224,7 +225,7 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
           /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/;
         if (!removes.test(cmd)) continue;
         for (const arg of args) {
-          const p = norm(trimSuffix(arg, "*"));
+          const p = norm(trimSuffix(arg.replace(/\*\.\*$/, ""), "*"));
           if (/^(?:[a-z]:)?\/$/i.test(p) || p === norm(c.homeDir))
             return "rm-root";
         }
@@ -251,10 +252,9 @@ export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
     const hit = inspect(text);
     if (hit) return block(hit);
   } else if (!other.has(tool)) {
-    const values = pathKeys(tool)?.flatMap((k) => a[k]);
+    let values = pathKeys(tool)?.flatMap((k) => a[k]);
     if (!values) return block("unknown-tool");
-    if (tool === "write_pdf")
-      for (const x of pdfSources(a.content)) values.push(x);
+    if (tool === "write_pdf") values = values.concat(pdfSources(a.content));
     for (const file of values) {
       if (typeof file !== "string") continue;
       files.push(file);

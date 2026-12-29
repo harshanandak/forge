@@ -76,6 +76,13 @@ const dangerous = {
     "powershell -enc AQ==",
   ],
   win32: [
+    "del /s /q C:\\*.*",
+    "del /s %USERPROFILE%\\*.*",
+    'cmd /k "git push -f"',
+    'powershell /c "git push -f"',
+    "powershell " + powerShellArgs("")[2] + ':"git push -f"',
+    "powershell " + encodedCommand + ":AQ==",
+    "powershell /ExecutionPolicy:RemoteSigned /c git push -f",
     String.raw`type C:\docs\fixture.pem`,
     'more "C:\\space here\\fixture.pem"',
     "set",
@@ -116,6 +123,16 @@ for (const [platform, commands] of Object.entries(dangerous)) {
       }
   });
 }
+test("hook assignments block commits with the hooks rule", () => {
+  for (const [platform, text] of [
+    ["linux", "/usr/bin/env " + hookBypass],
+    ["win32", "$env:" + assignment.replace("=", " = ") + "; git commit"],
+  ] as const)
+    expect(command(text, platform), text).toMatchObject({
+      result: "block",
+      rule: "hooks",
+    });
+});
 test("ordinary commands and paths run", () => {
   for (const text of [
     "git status",
@@ -148,6 +165,11 @@ test("ordinary commands and paths run", () => {
     "rm -rf node_modules",
     "rd /s /q node_modules",
     "del file.tmp",
+    "del C:\\work\\*.*",
+    'cmd /k "git status"',
+    'powershell /c "git status"',
+    "powershell " + scriptFile + " build.ps1",
+    'git commit -m "no -n here"',
     "ri -r build",
     "mkdir dist",
     "set MODE=test",
@@ -231,6 +253,7 @@ test("only the intended fields are inspected", () => {
 test("normalizes device paths before checking them", () => {
   for (const path of [
     "~/.forge",
+    String.raw`\\.\C:\Users\Case\.forge\records.sqlite`,
     "$HOME/.forge/db",
     "%USERPROFILE%\\.forge\\config",
     "$env:USERPROFILE/.forge/x",
