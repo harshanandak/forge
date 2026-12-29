@@ -18,4 +18,7 @@ export const powerShellGuardCases = {
   quotedRemove:
     'powershell -Command "Remove-Item -Recurse -Force \\"C:\\Users\\me\\""',
   file: "powershell -ExecutionPolicy Bypass -File .\\build.ps1",
+  execPrefix: 'powershell -Exec Bypass -Command "Get-Content .env"',
+  execPrefixMixedCase: 'powershell -eXEC Bypass -Command "Get-Content .env"',
+  fileExecPrefix: "powershell -Exec Bypass -File .\\build.ps1",
 } as const;
