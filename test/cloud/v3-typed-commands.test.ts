@@ -3094,15 +3094,31 @@ test(
     const f = guardFixture(reopenEnv);
     using _db = f.db;
     await closedFixture(f, "owner", false);
+    await checkpoint(f);
     expect((await send(f, reopenCall)).body).toMatchObject({
       result: { generation: 1 },
     });
+    const history = async (project: Fixture) => {
+      const reply = await send(project, {
+        op: "issue.comments",
+        context: { actor },
+        input: { id: "forge-1" },
+        requestId: "history",
+      });
+      expect(reply.status).toBe(200);
+      return JSON.stringify(reply.body);
+    };
+    const bytes = await history(f);
+    expect(bytes).toContain("closedBy");
+    expect(bytes).toContain("completed");
     let more = true;
     while (more) {
       const reply = await f.send(`${probe}/checkpoint`, {});
       expect(reply.status).toBe(200);
       more = (reply.body as { value: { more: boolean } }).value.more;
     }
+    f.restart();
+    expect(await history(f)).toBe(bytes);
     const portable = portableOf(f);
     const target = guardFixture(reopenEnv);
     using _target = target.db;
@@ -3113,6 +3129,8 @@ test(
       ok: true,
       requiredVersion: 4,
     });
+    target.restart();
+    expect(await history(target)).toBe(bytes);
   },
   timeout,
 );

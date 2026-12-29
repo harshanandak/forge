@@ -529,7 +529,6 @@ interface Values {
   readonly issuehead: HeadSlot;
 }
 export interface V3Image {
-  closes?: Map<string, { closedAt: string; closedBy?: LeaseRecord["holder"] }>;
   readonly root: Readonly<Record<string, unknown>> & {
     readonly activationDigest?: string;
     readonly bytes: Readonly<Record<string, number>>;
@@ -2140,17 +2139,7 @@ function foldRow(
     read,
     unavailable,
     image.load,
-    image.closes,
   );
-  if (frame.operation === "issue.close" && records.changes[0]) {
-    const { key } = records.changes[0];
-    const lease = image.load("lease", "issue:work-" + key.slice(1)) as
-      LeaseRecord | undefined;
-    (image.closes ??= new Map()).set(key, {
-      closedAt: new Date(frame.time).toJSON(),
-      ...(lease && { closedBy: lease.holder }),
-    });
-  }
   let done: Frame = verify ? verify(frame) : frame;
   if (frame.basis !== undefined) {
     const error = refusalOf(
@@ -2744,14 +2733,7 @@ function append(
           ? slot.value
           : image.load(collection, key);
       };
-      const records = verifyRecordFrame(
-        frame,
-        floor,
-        read,
-        refuse,
-        load,
-        image.closes,
-      );
+      const records = verifyRecordFrame(frame, floor, read, refuse, load);
       floor = records.floor;
       for (const { key, value } of records.changes) pending.set(key, value);
       for (const { key, value } of records.comments)

@@ -143,6 +143,7 @@ import {
   type Links,
   shownLinks,
   closeEffect,
+  closeHistory,
   reopenEffect,
   commentEffect,
   commentGeneration,
@@ -1199,6 +1200,10 @@ function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
       prefix,
       expectRevision: slot.revision,
       closedAt: slot.updatedAt,
+      ...closeHistory(
+        current,
+        store.readV3Value(db, image, "lease", "issue:" + id)?.holder,
+      ),
       reason,
       actor: holder.actor,
     };
@@ -1207,7 +1212,6 @@ function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
       current,
       now,
       image.load,
-      image.closes,
     );
     const view = {
       ...image,

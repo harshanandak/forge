@@ -550,6 +550,19 @@ export function applyEffect(
   };
 }
 
+export function closeHistory(
+  current: Record<string, unknown>,
+  closedBy?: LeaseRecord["holder"],
+) {
+  const { receipt, withoutReceipt, closeReason } = current;
+  return {
+    ...(closedBy && { closedBy }),
+    ...(receipt !== undefined && { receipt }),
+    ...(withoutReceipt !== undefined && { withoutReceipt }),
+    ...(closeReason !== undefined && { closeReason }),
+  };
+}
+
 export function reopenEffect(
   event: {
     key: string;
@@ -558,39 +571,32 @@ export function reopenEffect(
     actor: Actor;
     reason: string;
     closedAt: string;
-  },
+  } & ReturnType<typeof closeHistory>,
   current: Record<string, unknown>,
   time: number,
   load: V3Image["load"],
-  closes: V3Image["closes"],
 ) {
-  const { key, prefix, expectRevision, actor, reason, closedAt } = event;
+  const { key, prefix, expectRevision, actor, reason, ...historyFields } =
+    event;
   const number = key.slice(1),
     id = "work-" + number;
-  const { receipt, withoutReceipt, closeReason, ...previous } = current;
+  const {
+    receipt: _receipt,
+    withoutReceipt: _without,
+    closeReason: _reason,
+    ...previous
+  } = current;
   const value = { ...previous, status: "open" };
   const updatedAt = new Date(time).toJSON();
   const stored = load("comment", "c" + number) as { floor: number } | undefined;
+  const comment = { id, prefix, time, actor, floor: stored?.floor ?? 0 };
   const history = commentEffect({
-    id,
-    prefix,
-    time,
-    actor,
-    floor: stored?.floor ?? 0,
-    body: canonicalJson({
-      reopenedAt: updatedAt,
-      ...(closes?.get(key) ?? { closedAt }),
-      ...(receipt !== undefined && { receipt }),
-      ...(withoutReceipt !== undefined && { withoutReceipt }),
-      ...(closeReason !== undefined && { closeReason }),
-    }),
+    ...comment,
+    body: canonicalJson({ reopenedAt: updatedAt, ...historyFields }),
   });
   const explanation = commentEffect({
-    id,
-    prefix,
-    time,
-    actor,
-    floor: (stored?.floor ?? 0) + 1,
+    ...comment,
+    floor: comment.floor + 1,
     body: reason,
   });
   return {
@@ -609,7 +615,6 @@ export function verifyRecordFrame(
   read: (key: string) => { readonly revision?: number } | undefined,
   refuse: () => Error,
   load: V3Image["load"],
-  closes?: V3Image["closes"],
 ): {
   floor: number;
   changes: { key: string; value: RecordValue }[];
@@ -652,12 +657,24 @@ export function verifyRecordFrame(
       current.status !== "closed"
     )
       throw refuse();
+    const closer =
+      event.closedBy === undefined
+        ? undefined
+        : validators.validateLeaseHolder(event.closedBy);
+    if (closer && !closer.ok) throw refuse();
     const effect = reopenEffect(
-      { key, prefix, expectRevision, reason, closedAt, actor: actor.value },
+      {
+        key,
+        prefix,
+        expectRevision,
+        reason,
+        closedAt,
+        actor: actor.value,
+        ...closeHistory(current, closer?.value),
+      },
       current,
       frame.time,
       load,
-      closes,
     );
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
