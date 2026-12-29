@@ -128,7 +128,7 @@ export async function findForge(run: RemoteRun): Promise<RemoteProgram> {
   }
   return {
     kind: "missing",
-    probe: posix && listed?.exitCode === 0,
+    probe: posix && system.stdout.trim() === "Linux" && listed?.exitCode === 0,
     detail:
       ordered.length === 0
         ? `Found neither ${NEWEST_NAME_FIRST.join(" nor ")} there. Install ${FORGE_PACKAGE} on that machine.`

@@ -902,3 +902,20 @@ test("usable Forge and unreachable hosts skip the prerequisite command", async (
     if (!reachable) expect(commands).toEqual(["uname -s"]);
   }
 }, 5000);
+
+test("a Mac without Forge is not given Linux install advice", async () => {
+  const launches: (readonly string[])[] = [];
+  const r = await probe({
+    hosts: ["mac"],
+    launches,
+    machine: (command) => ({
+      stdout: command === "uname -s" ? "Darwin\n" : "",
+      code: 0,
+    }),
+  });
+  expect(launches.map((args) => args.at(-1))).not.toContain(hostProbe);
+  expect(r.value.result).toMatchObject({
+    checks: { "mac/doctor": { status: "not finished" } },
+  });
+  expect(r.text).not.toContain("mac/prerequisites");
+}, 5000);
