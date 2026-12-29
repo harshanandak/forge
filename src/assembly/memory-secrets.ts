@@ -79,6 +79,7 @@ export function checkMemoryInput(op: string, input: unknown): void {
   if (
     ![
       "memory.add",
+      "memory.convert",
       "memory.restore",
       "memory.move",
       "memory.forget",

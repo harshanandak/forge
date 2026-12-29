@@ -1944,6 +1944,7 @@ async function convert({
   const rules: string[] = [],
     flagged: string[] = [];
   const active: Note[] = [],
+    blocked: Note[] = [],
     edits: Note[] = [];
   const now = Date.now();
   for (const record of state.list("note/")) {
@@ -1956,6 +1957,7 @@ async function convert({
     if (!unmarked && !edit && v.status !== "proposed") continue;
     if (levels.memoryProblem?.(v) || (edit && levels.memoryProblem?.(edit))) {
       flagged.push(id);
+      if (unmarked) blocked.push(note);
       continue;
     }
     if (unmarked) active.push(note);
@@ -1997,17 +1999,23 @@ async function convert({
       const list = leaveOut.includes(id) ? skip : keep;
       const scope = JSON.stringify(value.scope ?? "general");
       const text = JSON.stringify(value.text);
-      list.push(`${list.length}. ${id} ${scope} ${text}`);
+      const tags = JSON.stringify(value.tags);
+      const expiry = JSON.stringify(value.validTo ?? "never");
+      list.push(
+        `${list.length}. ${id} ${scope} ${text} tags=${tags} expires=${expiry}`,
+      );
       if (list === keep)
         entries.push(
           revisionEntry(note, { ...value, ruleStamp: ruleStamp(value) }),
         );
     }
+    for (const { id } of blocked)
+      skip.push(`${skip.length}. ${id} (possible secret)`);
     const question = `Confirm these ${source.prefix} rules and permanently require typed approval.`;
     const ask = [...keep, ...skip, question].join("\n");
     if (!levels.seal || !(await levels.confirmRule?.(ask)))
       fail("HUMAN_REQUIRED", "Strict loading was not enabled.");
-    for (const { record } of active)
+    for (const { record } of [...active, ...blocked])
       if (state.get(record.key)?.revision !== record.revision)
         fail("INPUT_CONFLICT", "Rules changed. Review the list again.");
   }

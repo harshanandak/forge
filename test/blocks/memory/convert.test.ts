@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { memoryProblem } from "../../../src/assembly/memory-secrets.ts";
 import { loadEntry, memoryState } from "./lib.ts";
 
 const key = (n: number) => "note/" + String(n).padStart(9, "0");
@@ -111,6 +112,45 @@ test("counts, snapshot failure, interrupted edits and old-reader visibility", as
     },
   });
 }, 30000);
+
+test("flagged rules appear by ID only and invalidate confirmation when changed", async () => {
+  const state = memoryState();
+  const token = ["gh", "p_", "A".repeat(36)].join("");
+  const rule = { ...base, tags: ["rule"], validTo: "2099-01-01T00:00:00Z" };
+  state.put(key(1), rule, { expectRevision: 0 });
+  state.put(key(2), { ...rule, text: token }, { expectRevision: 0 });
+  const prompts: string[] = [];
+  const levels = {
+    ...state,
+    memoryProblem,
+    confirmRule: (ask: string) => {
+      prompts.push(ask);
+      state.put(key(2), rule, { expectRevision: 1 });
+      return Promise.resolve(true);
+    },
+    snapshot: () => {
+      throw new Error("unexpected snapshot");
+    },
+    seal: () => {
+      throw new Error("unexpected seal");
+    },
+  };
+  await expect(
+    loadEntry("memory")["memory.convert"]!({
+      input: { confirmRules: true },
+      services: { state, levels },
+    }),
+  ).rejects.toThrow("Rules changed");
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain(
+    'device/note-1 "general" "first" tags=["rule"] expires="2099-01-01T00:00:00Z"',
+  );
+  expect(prompts[0]).toContain(
+    "Rules that will stop loading\n1. device/note-2 (possible secret)\n",
+  );
+  expect(JSON.stringify(prompts)).not.toContain(token);
+  expect(state.get(key(1))?.revision).toBe(1);
+}, 5000);
 
 test("a changed rule invalidates the one code before snapshot or marks", async () => {
   const state = memoryState();

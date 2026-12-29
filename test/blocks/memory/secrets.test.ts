@@ -24,6 +24,7 @@ test("all memory operations are accounted for when adding a new writer", () => {
   ) as { operations: Record<string, unknown> };
   const writers = [
     "memory.add",
+    "memory.convert",
     "memory.move",
     "memory.forget",
     "memory.accept",
