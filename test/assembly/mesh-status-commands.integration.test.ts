@@ -453,3 +453,22 @@ test.if(posix)(
   },
   30000,
 );
+
+test("mesh put accepts a file from an agent on the CLI", async () => {
+  const port = await pickFreePort();
+  await trustBothWays(port);
+  expect((await desk.typed(["mesh", "files", "on"])).ok).toBe(true);
+  const listener = await desk.listen("--port", String(port));
+  try {
+    const local = join(fleet.folder, "send");
+    const remote = join(fleet.folder, "receive");
+    writeFileSync(local, "contents");
+    laptop.env.CLAUDECODE = "1";
+    expect((await laptop.run("mesh", "put", "desk", local, remote)).ok).toBe(
+      true,
+    );
+    expect(readFileSync(remote, "utf8")).toBe("contents");
+  } finally {
+    await listener.stop();
+  }
+}, 30000);
