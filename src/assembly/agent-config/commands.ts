@@ -82,6 +82,7 @@ import { validateWithSchema } from "../../contract/schema.ts";
 import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
+import { fetchFromDevice, type DeviceUpstream } from "./settings-carrier.ts";
 import {
   refuseFilteredPaths,
   assertNoConfigFilters,
@@ -1204,7 +1205,22 @@ function visible(value: unknown) {
   );
 }
 
-async function previewTree(root: string, device: string, signal?: AbortSignal) {
+type PullHold = { cleanup?: () => Promise<void> };
+const withPullHold = async <T>(fn: (h: PullHold) => Promise<T>) => {
+  const h: PullHold = {};
+  try {
+    return await fn(h);
+  } finally {
+    await h.cleanup?.();
+  }
+};
+async function previewTree(
+  root: string,
+  device: string,
+  signal?: AbortSignal,
+  from?: string,
+  hold?: PullHold,
+) {
   const options = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"];
   const git = await readGit(root, 55000, options, signal);
   const read = async (...args: string[]) => {
@@ -1275,7 +1291,18 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       );
     conflict("Commit or stash local changes before preview.");
   }
-  const upstream = await fetchUpstream(git, root, device, "preview");
+  const upstream: DeviceUpstream = from
+    ? await fetchFromDevice(
+        git,
+        root,
+        device,
+        before,
+        localBranch,
+        from,
+        signal,
+      )
+    : await fetchUpstream(git, root, device, "preview");
+  if (hold && upstream.cleanup) hold.cleanup = upstream.cleanup;
   const { target } = upstream;
   if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
   if (!(await clean("merge-base", "--is-ancestor", before, target)))
@@ -1338,8 +1365,10 @@ async function previewPull(
   device: string,
   signal?: AbortSignal,
   applying = false,
+  from?: string,
+  hold?: PullHold,
 ) {
-  const tree = await previewTree(root, device, signal);
+  const tree = await previewTree(root, device, signal, from, hold);
   const { before, target, rendered, prefix, paths } = tree;
   const { bundle: local, files: checkout } = loadAndRender(root);
   const sources = (bundle: typeof local) => {
@@ -1507,7 +1536,11 @@ async function previewPull(
     digest,
     preview,
   };
-  return { result, warnings: [], tree, trust, previous };
+  const warnings =
+    from && tree.upstream.same
+      ? [{ code: "UP_TO_DATE", message: `Nothing new from ${from}.` }]
+      : [];
+  return { result, warnings, tree, trust, previous };
 }
 
 async function pullApply(
@@ -1516,8 +1549,12 @@ async function pullApply(
   approve: AttendedApproval,
   signal: AbortSignal | undefined,
   blocks: OpenBlockTrust | undefined,
+  from?: string,
+  hold?: PullHold,
 ) {
-  const shown = await previewPull(root, device, signal, true);
+  const shown = await withPullHold((h) =>
+    previewPull(root, device, signal, true, from, h),
+  );
   const { before, commit, digest, preview } = shown.result;
   const ask = `Pull and apply ${before} -> ${commit} with digest ${digest}.`;
   await requireApproval(
@@ -1527,7 +1564,7 @@ async function pullApply(
   );
   signal?.throwIfAborted();
   return withAgentConfigLock(device, async () => {
-    const current = await previewPull(root, device, signal, true);
+    const current = await previewPull(root, device, signal, true, from, hold);
     const { tree, trust, previous } = current;
     if (
       !trust ||
@@ -1544,7 +1581,7 @@ async function pullApply(
     signal?.throwIfAborted();
     if (
       (await commitSha(tree.git)) !== before ||
-      (await commitSha(tree.git, "@{upstream}")) !== commit
+      (await commitSha(tree.git, tree.upstream.ref ?? "@{upstream}")) !== commit
     )
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
@@ -1923,13 +1960,14 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       async (root, deviceRoot, args, approve, signal, blocks) => {
         if (args.apply && args.preview)
           refuse("INPUT_INVALID", "Choose --preview or --apply.");
+        const from = typeof args.from === "string" ? args.from : undefined;
         if (args.apply)
-          return pullApply(root, deviceRoot, approve, signal, blocks);
-        if (!args.preview) return pull(root, deviceRoot, signal);
-        const { result, warnings } = await previewPull(
-          root,
-          deviceRoot,
-          signal,
+          return withPullHold((h) =>
+            pullApply(root, deviceRoot, approve, signal, blocks, from, h),
+          );
+        if (!args.preview && !from) return pull(root, deviceRoot, signal);
+        const { result, warnings } = await withPullHold((h) =>
+          previewPull(root, deviceRoot, signal, false, from, h),
         );
         return { result, warnings };
       },
