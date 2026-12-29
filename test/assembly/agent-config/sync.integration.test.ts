@@ -100,7 +100,7 @@ function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
   return signal;
 }
 
-function world(subdirectory = "", source = false) {
+function world(subdirectory = "", source = false, endings = "") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
   );
@@ -122,6 +122,9 @@ function world(subdirectory = "", source = false) {
   );
   writeText(join(config, "agent-config.yaml"), MANIFEST);
   writeText(join(config, "instructions/shared/behavior.md"), "Be direct.\n");
+  if (endings === "attributes")
+    writeText(join(seed, ".gitattributes"), "* text=auto eol=crlf\n");
+  if (endings && subdirectory) writeText(join(seed, "outside.md"), "first\n");
   git(seed, gitHome, ["init", "-b", "main"]);
   git(seed, gitHome, ["config", "user.name", "Seed"]);
   git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
@@ -138,7 +141,12 @@ function world(subdirectory = "", source = false) {
     const home = join(work, name, "home");
     const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
-    git(work, gitHome, ["clone", bare, checkout]);
+    git(work, gitHome, [
+      "clone",
+      ...(endings === "auto" ? ["-c", "core.autocrlf=true"] : []),
+      bare,
+      checkout,
+    ]);
     git(root, gitHome, ["config", "user.name", name]);
     git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
     git(root, gitHome, ["config", "commit.gpgsign", "false"]);
@@ -1384,8 +1392,8 @@ test.skipIf(process.platform !== "win32")(
   60_000,
 );
 
-function previewWorld(folder = "", source = false) {
-  const w = world(folder, source);
+function previewWorld(folder = "", source = false, endings = "") {
+  const w = world(folder, source, endings);
   const a = w.laptop("sender"),
     b = w.laptop("receiver");
   const runGit = (...args: string[]) => git(a.root, w.gitHome, args);
@@ -1936,3 +1944,43 @@ test("pull apply refuses a different compiled digest after fast-forward before t
   expect(readAppliedState(b.deviceRoot)).toBeUndefined();
   expect(readdirSync(b.home)).toEqual([]);
 });
+
+for (const [mode, folder] of [
+  ["auto", ""],
+  ["attributes", ""],
+  ["auto", "settings"],
+] as const)
+  test(
+    "pull apply refreshes CRLF checkout " + mode + " " + folder,
+    async () => {
+      using w = previewWorld(folder, true, mode);
+      const { a, b } = w;
+      using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+      const path = folder ? "../outside.md" : behavior;
+      expect(readFileSync(join(b.root, path), "utf8")).toContain("\r\n");
+      expect(await b.run("setup.init", {}, approve)).toMatchObject({
+        ok: true,
+      });
+      await Bun.sleep(1100);
+      for (const change of ["second", "third", "fourth"]) {
+        a.writeConfig(path, change + "\n");
+        w.publish();
+        expect(
+          await b.run(
+            "setup.pull",
+            change === "fourth" ? {} : receive,
+            approve,
+          ),
+        ).toMatchObject({ ok: true, result: { after: a.head() } });
+        expect(readFileSync(join(b.root, path), "utf8").trim()).toBe(change);
+      }
+      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+      b.writeConfig(path, "my edit\r\n");
+      a.writeConfig(path, "upstream\n");
+      w.publish();
+      expect((await b.run("setup.pull", receive, approve)).ok).toBe(false);
+      expect(readFileSync(join(b.root, path), "utf8")).toBe("my edit\r\n");
+      expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
+    },
+    60000,
+  );

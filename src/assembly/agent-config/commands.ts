@@ -1225,7 +1225,8 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
   const location = async (flag: string) =>
     (await read("rev-parse", flag)).replace(/\r?\n$/, "");
   const prefix = await location("--show-prefix");
-  options.push("-C", await location("--show-toplevel"));
+  const top = await location("--show-toplevel");
+  options.push("-C", top);
   const tree = async (sha: string) => {
     const rows = (await read("ls-tree", "-rzl", sha))
       .split("\0")
@@ -1261,12 +1262,8 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     (await read("ls-files", "--others", "--exclude-standard", "-z"))
   )
     conflict("Commit or stash local changes before preview.");
-  const { target, acceptLocked, remote, branch } = await fetchUpstream(
-    git,
-    root,
-    device,
-    "preview",
-  );
+  const upstream = await fetchUpstream(git, root, device, "preview");
+  const { target } = upstream;
   if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
   if (!(await clean("merge-base", "--is-ancestor", before, target)))
     conflict(
@@ -1308,16 +1305,15 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       before,
       target,
       rendered,
+      top,
       prefix,
       paths,
       local,
       incoming,
       git,
       read,
-      acceptLocked,
+      upstream,
       localBranch,
-      remote,
-      branch,
     };
   } finally {
     removePrivateTreeNow(temp);
@@ -1525,31 +1521,33 @@ async function pullApply(
       JSON.stringify(current.result) !== JSON.stringify(shown.result) ||
       JSON.stringify(trust) !== JSON.stringify(shown.trust) ||
       tree.localBranch !== shown.tree.localBranch ||
-      tree.remote !== shown.tree.remote ||
-      tree.branch !== shown.tree.branch
+      tree.upstream.remote !== shown.tree.upstream.remote ||
+      tree.upstream.branch !== shown.tree.upstream.branch
     )
       refuse(
         "INPUT_CONFLICT",
         "Settings or upstream changed during approval. Retry.",
       );
     signal?.throwIfAborted();
-    const checkout = nodeConfigFiles(root, { strict: true });
-    for (const [path, entry] of tree.local) {
-      if (!path.startsWith(tree.prefix) || entry.size > 65536) continue;
-      const relative = path.slice(tree.prefix.length);
-      const bytes = checkout.read(relative, 131072);
+    const checkout = nodeConfigFiles(tree.top, { strict: true });
+    const rewritten: string[] = [];
+    for (const [path, { size, id, mode }] of tree.local) {
+      if (size > 65536 || mode !== "100644") continue;
+      if (!path.startsWith(tree.prefix) && tree.incoming.get(path)?.id === id)
+        continue;
+      const bytes = checkout.read(path, 131072);
       if (!bytes?.includes(13)) continue;
-      const original = Buffer.from(
-        await tree.read("cat-file", "blob", entry.id),
-      );
-      if (
-        !original.equals(bytes) &&
-        original.equals(
-          Buffer.from(Buffer.from(bytes).toString().replace(/\r\n/g, "\n")),
-        )
-      )
-        checkout.write(relative, original, bytes);
+      const original = Buffer.from(await tree.read("cat-file", "blob", id));
+      const lf = Buffer.from(bytes).toString().replaceAll("\r\n", "\n");
+      if (original.equals(bytes) || !original.equals(Buffer.from(lf))) continue;
+      checkout.write(path, original, bytes);
+      rewritten.push(path);
     }
+    if (rewritten.length)
+      mustSucceed(
+        "add",
+        await tree.git.run("add", ["add", "--", ...rewritten]),
+      );
     if (
       (await commitSha(tree.git)) !== before ||
       (await commitSha(tree.git, "@{upstream}")) !== commit
@@ -1599,7 +1597,7 @@ async function pullApply(
         });
       step = "saving the accepted commit";
       signal?.throwIfAborted();
-      tree.acceptLocked(commit);
+      tree.upstream.acceptLocked(commit);
       step = "applying settings";
       signal?.throwIfAborted();
       const { notices } = await apply(
@@ -1622,9 +1620,11 @@ async function pullApply(
       };
     } catch (error) {
       if (before === commit) throw error;
+      const cause =
+        error instanceof ForgeFailure ? " " + error.error.message : "";
       refuse(
         error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE",
-        `Setup pull moved the folder from ${before} to ${commit}, but ${step} failed. Run forge setup pull --apply again to finish.`,
+        `Setup pull moved the folder from ${before} to ${commit}, but ${step} failed.${cause} Run forge setup pull --apply again to finish.`,
       );
     }
   });
