@@ -43,6 +43,34 @@ import { until } from "./remote-ssh-host.fixture.ts";
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const project = "loopback";
 
+async function settleClients<T extends readonly unknown[]>(
+  tasks: readonly [...T],
+) {
+  try {
+    return await Promise.all(tasks);
+  } catch (first) {
+    await Promise.allSettled(tasks);
+    throw first;
+  }
+}
+
+test("client failure waits for the sibling and preserves the first error", async () => {
+  const sibling = Promise.withResolvers<void>();
+  const first = new Error("first client failed");
+  const events: string[] = [];
+  const result = settleClients([
+    sibling.promise.finally(() => events.push("sibling")),
+    Promise.reject(first),
+  ]).catch((error: unknown) => {
+    events.push("teardown");
+    return error;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  sibling.reject(new Error("second client failed"));
+  expect(await result).toBe(first);
+  expect(events).toEqual(["sibling", "teardown"]);
+}, 1000);
+
 function profile(dir: string, name: string, blocks: string[]) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
@@ -78,6 +106,7 @@ function profile(dir: string, name: string, blocks: string[]) {
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
+      timeout: 10_000,
       ...(input === undefined ? {} : { input }),
     });
     return commandReply(args, out);
@@ -411,17 +440,22 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     expect(readdirSync(join(a.cwd, ".forge"))).not.toContain("state.sqlite");
     a.env.FORGE_DEVICE_ROOT = connectedRoot;
-    async function exchange(writer: typeof a, reader: typeof b, title: string) {
-      const created = await writer.issue("create", { title, kind: "task" });
-      const id = String(created["id"]);
+    const id = String(
+      (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
+    );
+    const other = String(
+      (await b.issue("create", { title: "Indigo", kind: "task" }))["id"],
+    );
+    async function received(reader: typeof a, id: string, title: string) {
       expect((await reader.issue("list"))["items"]).toContainEqual(
         expect.objectContaining({ id, title }),
       );
       expect(await reader.issue("show", { id })).toMatchObject({ id, title });
-      return id;
     }
-    const id = await exchange(a, b, "Amber");
-    const other = await exchange(b, a, "Indigo");
+    await settleClients([
+      received(b, id, "Amber"),
+      received(a, other, "Indigo"),
+    ]);
     const body = "Shared observation";
     await b.issue("comment", { id, body });
     const comments = async () =>
@@ -430,7 +464,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       ]);
     await comments();
     const claim = ["issue", "claim", "--id", id];
-    const replies = await Promise.all([a.run(claim), b.run(claim)]);
+    const replies = await settleClients([a.run(claim), b.run(claim)]);
     expect(replies.map((r) => (r.ok ? "winner" : r.error.code)).sort()).toEqual(
       ["LEASE_HELD", "winner"],
     );
@@ -469,10 +503,14 @@ test("two isolated CLI clients share issues and project memory through a restart
       "--input",
       JSON.stringify({ level: "device", text: local }),
     ]);
-    expect(await search(a, "device", local)).toMatchObject([
+    const [ownDevice, otherDevice] = await settleClients([
+      search(a, "device", local),
+      search(b, "device", local),
+    ]);
+    expect(ownDevice).toMatchObject([
       { snippet: { kind: "untrusted", text: local } },
     ]);
-    expect(await search(b, "device", local)).toEqual([]);
+    expect(otherDevice).toEqual([]);
     expect(await search(b, "project", local)).toEqual([]);
     await stop();
     const offline = await b.run(["issue", "create", "--title", "Offline"]);
@@ -490,8 +528,11 @@ test("two isolated CLI clients share issues and project memory through a restart
         [away, "Sapphire"],
       ].sort(),
     );
-    await comments();
-    expect(await search(b, "project", shared)).toMatchObject([
+    const [, restored] = await settleClients([
+      comments(),
+      search(b, "project", shared),
+    ]);
+    expect(restored).toMatchObject([
       { text: { kind: "untrusted", text: shared } },
     ]);
     if (process.platform === "linux") {

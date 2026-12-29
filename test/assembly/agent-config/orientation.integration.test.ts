@@ -135,8 +135,9 @@ test("startup finds a live claim past the first open list page", () => {
 }, 60_000);
 
 test("packaged hooks require a successful write-back for each new claim generation", () => {
-  const identity = { FORGE_SESSION: "one" };
+  const identity = { FORGE_SESSION: "one", NODE_COMPILE_CACHE: "" };
   using f = fixture(identity);
+  identity.NODE_COMPILE_CACHE = join(f.device, "compile-cache");
   f.start();
   const create = (title: string) =>
     f.call(["issue", "create", "--title", title, "--json"]).id;
