@@ -1,4 +1,4 @@
-import { requireStreamFreeBackup } from "./stream-store.ts";
+import { streamPages, streamState } from "./stream-backup.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -113,7 +113,7 @@ export function exportV3Stream(
   backing?: PortableBackingPages,
   projectIdentity?: string,
 ) {
-  requireStreamFreeBackup(db);
+  const state = streamState(db);
   const { root } = readSealedRoot(db, seal);
   if (root.activationDigest !== undefined)
     conflict("the root is an activated restore");
@@ -192,6 +192,15 @@ export function exportV3Stream(
   );
   const tombstoneDigest = tombstoneDigestOf(verified.image);
   releaseV3ImageMemory(verified.image);
+  for (const { id, body } of streamPages(db)) {
+    if (members.length >= ROSTER_PAGES) throw unavailable();
+    members.push({
+      id,
+      bytes: Buffer.byteLength(body),
+      hash: digestBytes(body),
+    });
+    pagesJsonBytes += 1 + Buffer.byteLength(JSON.stringify({ body, id }));
+  }
   const manifest =
     projectIdentity === undefined
       ? signManifest(seal, unsigned)
@@ -226,6 +235,14 @@ export function exportV3Stream(
           throw unavailable();
         yield { id, body };
       }
+      let index = root.pages.length;
+      for (const page of streamPages(db)) {
+        if (members[index++]?.hash !== digestBytes(page.body))
+          conflict("streams changed");
+        yield page;
+      }
+      if (index !== members.length || state !== streamState(db))
+        conflict("streams changed");
     },
   };
   return { manifest, pin, pages, rootHash };
