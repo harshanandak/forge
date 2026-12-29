@@ -14,6 +14,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  statSync,
+  writeFileSync,
   readdirSync,
 } from "node:fs";
 import {
@@ -378,9 +380,99 @@ test.if(posix)(
     expect(await desk.typed([...add, "--replace"])).toMatchObject({
       result: { enabled: false },
     });
-    await Bun.write(file, "{");
     expect((await desk.run("mesh", "key")).result).toMatchObject({
       tools: { enabled: false },
     });
+    await Bun.write(file, "{");
+    expect(readMeshTools(desk.root)).toBeUndefined();
+    expect((await desk.run("mesh", "key")).result).toMatchObject({
+      tools: { enabled: "unknown" },
+    });
   },
 );
+
+const guardSet = ["mesh", "guard", "set", "rules.json"];
+const check = (command: string, shell = "bash") =>
+  desk.run("mesh", "guard", "check", "--shell", shell, "--command", command);
+test.if(posix)(
+  "guard changes require a local owner and show the exact replacement",
+  async () => {
+    const input = join(fleet.folder, "rules.json");
+    const saved = join(desk.root, "mesh-guard.json");
+    const rules = [
+      {
+        field: "command",
+        words: ["npm", "publish"],
+        result: "block",
+        message: "Use CI",
+      },
+      {
+        field: "command",
+        words: ["git"],
+        result: "require_approval",
+        message: "Ask first",
+      },
+    ];
+    writeFileSync(input, JSON.stringify(rules));
+    let prompt = "";
+    const confirm = () =>
+      desk.typed(guardSet, "confirm", (text) => (prompt = text));
+    expect(await desk.run(...guardSet)).toMatchObject({
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(await confirm()).toMatchObject({ result: { rules: 2 } });
+    expect(prompt).toContain("Added: user-1");
+    expect(prompt).toContain("Use CI");
+    expect(statSync(saved).mode & 0o777).toBe(0o600);
+    expect(await check("npm publish", "cmd")).toMatchObject({
+      result: { decision: "refused", rule: "user-1" },
+    });
+    expect(await check("git status", "powershell")).toMatchObject({
+      result: { decision: "needs approval", rule: "user-2" },
+    });
+    expect(await check("git push --force")).toMatchObject({
+      result: { decision: "refused", rule: "force-push" },
+    });
+    writeFileSync(input, JSON.stringify([{ ...rules[0], result: "allow" }]));
+    expect(await desk.run(...guardSet)).toMatchObject({
+      error: { message: "Rule 1: invalid result" },
+    });
+    writeFileSync(input, "[]");
+    for (const marker of ["CODEX_THREAD_ID", "FORGE_AGENT"]) {
+      desk.env[marker] = "1";
+      expect(await confirm()).toMatchObject({
+        error: { code: "APPROVAL_REQUIRED" },
+      });
+      delete desk.env[marker];
+    }
+    expect(JSON.parse(readFileSync(saved, "utf8"))).toEqual(rules);
+    expect(await confirm()).toMatchObject({ result: { rules: 0 } });
+    expect(prompt).toContain("Removed: user-1");
+    expect(prompt).toContain("Ask first");
+    expect(readFileSync(saved, "utf8")).toBe("[]");
+  },
+);
+test("guard check never runs or echoes commands and fails closed on damaged rules", async () => {
+  const reply = await check("echo private-value > marker");
+  expect(reply).toMatchObject({ result: { decision: "allowed", rule: null } });
+  expect(JSON.stringify(reply)).not.toContain("private-value");
+  expect(existsSync(join(fleet.folder, "marker"))).toBe(false);
+  expect(await check("echo private-value", "fish")).toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+  mkdirSync(desk.root, { recursive: true, mode: 0o700 });
+  const saved = join(desk.root, "mesh-guard.json");
+  for (const bad of ["{", "null", "[{}]"]) {
+    writeFileSync(saved, bad, { mode: 0o600 });
+    expect(await check("echo ok")).toMatchObject({
+      error: { message: expect.stringContaining("mesh-guard.json") as string },
+    });
+  }
+  if (posix) {
+    writeFileSync(saved, "[]");
+    chmodSync(saved, 0o644);
+    expect(await check("echo ok")).toMatchObject({
+      error: { code: "UNAVAILABLE" },
+    });
+  }
+});

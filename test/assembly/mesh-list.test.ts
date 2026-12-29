@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as io from "../../src/adapters/fs/durable-io.ts";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -78,9 +78,9 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
     blockId: manifest.id,
   }));
   const previous = entries.filter(
-    (entry) => !entry.op.startsWith("mesh.tools-"),
+    (entry) => !/^mesh\.(tools|guard)-/.test(entry.op),
   );
-  expect(entries.length - previous.length).toBe(5);
+  expect(entries.length - previous.length).toBe(7);
   expect(JSON.stringify(selectMcpTools(entries))).toBe(
     JSON.stringify(selectMcpTools(previous)),
   );
@@ -97,6 +97,8 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   expect(cli).toContain("CLI only");
   expect(cli).toContain("mesh.tools-call");
   expect(cli).toContain("mesh.tools-list");
+  expect(cli).toContain("mesh.guard-check");
+  expect(human).toContain("mesh.guard-set");
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
   expect(human).not.toContain("mesh.list`");
@@ -276,7 +278,7 @@ test("tool settings record the supplied clock and fail closed on damage", () => 
 
 import { askTools } from "../../src/assembly/mesh-tool-request.ts";
 import type { DeviceConnection } from "../../src/assembly/artifact-transfer/connect.ts";
-import { toolsPrefix } from "../../src/assembly/mesh-tools.ts";
+import { answerTools, toolsPrefix } from "../../src/assembly/mesh-tools.ts";
 import { enableTools, listenLimits } from "../../src/assembly/mesh-commands.ts";
 test("tool request sizes include the prefix and lost results are never retried", async () => {
   let calls = 0;
@@ -295,7 +297,14 @@ test("tool request sizes include the prefix and lost results are never retried",
   const ask = (tool: string, value: string) =>
     askTools(connection, "desk", tool, { value }, new AbortController().signal);
   await expect(ask("bad\n", "")).rejects.toThrow("control");
-  await expect(ask("count", "?".repeat(131071))).rejects.toThrow("256 KiB");
+  const header = JSON.stringify({
+    id: randomUUID(),
+    tool: "count",
+    arguments: { value: "" },
+  }).length;
+  await expect(ask("count", "?".repeat(262144 - header))).rejects.toThrow(
+    "256 KiB",
+  );
   expect(calls).toBe(0);
   const error = await ask("count", "").catch((cause: unknown) => cause);
   expect(error).toMatchObject({
@@ -370,3 +379,61 @@ test("settings failures preserve the operating system cause after publication", 
     fleet.remove();
   }
 }, 15000);
+
+test("paired commands stop before server launch on damaged or unreadable guard settings", async () => {
+  const fleet = devices();
+  const { root } = fleet.device("desk");
+  const listener = answerTools(root);
+  try {
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: generateKeyPairSync("ed25519").publicKey,
+    };
+    writeMeshNodeConfig(root, {
+      v: 1,
+      enabled: true,
+      nodeId: "desk",
+      role: "hub",
+      peers: [
+        {
+          nodeId: peer.nodeId,
+          role: peer.role,
+          publicKeyPem: peer.publicKey.export({ format: "pem", type: "spki" }),
+        },
+      ],
+    });
+    writeMeshTools(
+      root,
+      { name: "desktop-commander", program: process.execPath, args: [] },
+      true,
+    );
+    const path = join(root, "mesh-guard.json");
+    const ask = async () => {
+      const request = Buffer.from(
+        toolsPrefix +
+          JSON.stringify({
+            id: randomUUID(),
+            tool: "start_process",
+            arguments: { shell: "bash", command: "echo ok" },
+          }),
+      );
+      const reply = await listener.handle(
+        request,
+        peer,
+        new AbortController().signal,
+      );
+      expect(Buffer.from(reply).toString()).toContain(
+        "Cannot read or validate mesh-guard.json",
+      );
+    };
+    writeFileSync(path, "{", { mode: 0o600 });
+    await ask();
+    rmSync(path);
+    mkdirSync(path);
+    await ask();
+  } finally {
+    await listener.close();
+    fleet.remove();
+  }
+});

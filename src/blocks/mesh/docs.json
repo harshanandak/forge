@@ -73,6 +73,16 @@
           "input": { "name": "desk", "tool": "list_sessions", "arguments": {} }
         }
       ]
+    },
+    "mesh.guard-set": {
+      "title": "Replace extra guard rules",
+      "summary": "Confirm changes in a local terminal. Supply a JSON array or [] to clear extra rules.",
+      "examples": [{ "input": { "file": "rules.json" } }]
+    },
+    "mesh.guard-check": {
+      "title": "Check a shell command",
+      "summary": "Show the Desktop Commander decision and rule without executing or echoing the command.",
+      "examples": [{ "input": { "shell": "bash", "command": "git status" } }]
     }
   }
 }

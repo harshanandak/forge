@@ -10,9 +10,9 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
 import { CREDENTIAL_ENV } from "../core/catalog/index.ts";
-import { readMeshNodeConfig, readMeshTools } from "./mesh-config.ts";
+import { readGuard, readMeshNodeConfig, readMeshTools } from "./mesh-config.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
-import { checkCall, validateRules } from "./tool-guard.ts";
+import { checkCall, type CallDecision } from "./tool-guard.ts";
 import { open, validToolName } from "./tool-server.ts";
 
 export const toolsPrefix = "forge.mesh-tools/1 ";
@@ -159,19 +159,11 @@ export function answerTools(
     function guard(server: string) {
       if (!validToolName(tool)) return;
       try {
-        const rules = validateRules(
-          JSON.parse(read(root, "mesh-guard.json", 65536) ?? "[]"),
-        );
-        const decision = checkCall(
-          {
-            server,
-            tool,
-            arguments: args as Record<string, unknown>,
-            homeDir: homedir(),
-            forgeDir: root,
-            platform: process.platform,
-          },
-          rules,
+        const decision = guardDecision(
+          root,
+          server,
+          tool,
+          args as Record<string, unknown>,
         );
         if (decision.result === "run") return;
         rule = decision.rule;
@@ -251,4 +243,23 @@ export function answerTools(
       await slot?.closed;
     },
   };
+}
+
+export function guardDecision(
+  root: string,
+  server: string,
+  tool: string,
+  args: Record<string, unknown>,
+): CallDecision {
+  return checkCall(
+    {
+      server,
+      tool,
+      arguments: args,
+      homeDir: homedir(),
+      forgeDir: root,
+      platform: process.platform,
+    },
+    readGuard(root),
+  );
 }

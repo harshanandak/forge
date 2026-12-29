@@ -133,3 +133,31 @@ From the laptop, run `forge mesh list desk` for the desk's home folder or
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
 Confirm `forge mesh files off` on the desk to stop listing immediately.
+
+### Extra command rules
+
+On the answering device, save this JSON array as `rules.json` to refuse
+commands containing both words in one command segment.
+
+```json
+[
+  {
+    "field": "command",
+    "words": ["npm", "publish"],
+    "result": "block",
+    "message": "Publish through CI."
+  }
+]
+```
+
+Run `forge mesh guard set rules.json` and confirm the additions and removals
+in a local terminal. To clear extra rules, set a file containing `[]`.
+Only a person can confirm either change. Built-in restrictions always apply.
+
+`forge mesh guard check --shell bash --command "npm publish" --json`
+returns `{"decision":"refused","rule":"user-1"}` in `result`. It checks
+Desktop Commander's `start_process` without running or echoing the command.
+Shells are `bash`, `powershell` and `cmd`. An allowed command has a null rule.
+A `require_approval` match reports `needs approval` and stops the remote call.
+If private `mesh-guard.json` is unreadable or damaged, calls stop until you
+repair it locally. This stops honest mistakes and is not a sandbox.
