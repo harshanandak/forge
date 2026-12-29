@@ -66,7 +66,14 @@ async function setup(lookup = options.lookup) {
   assert(address && typeof address !== "string");
   const { port } = address;
   const config = { ...options, ...i, clock, addresses: [host], port, lookup };
-  const invite = openInvite({ ...config, acceptedRole: "worker" });
+  const roles: JoinPeer["role"][] = [];
+  const invite = openInvite({
+    ...config,
+    acceptedRole: "worker",
+    pending(_peer, role) {
+      roles.push(role);
+    },
+  });
   handler = invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
@@ -150,6 +157,7 @@ async function setup(lookup = options.lookup) {
   }
   return {
     invite,
+    roles,
     client,
     codes,
     wire,
@@ -769,7 +777,7 @@ for (const [inviter, joiner] of [
   const stored = { ...j.own, role: "hub" as const };
   await check(
     `repair inviter=${inviter} joiner=${joiner}`,
-    async ({ invite, client, codes }) => {
+    async ({ invite, client, codes, roles }) => {
       assert.equal(invite.confirm("00000000"), "none waiting");
       const result = await join({
         ...client,
@@ -777,6 +785,7 @@ for (const [inviter, joiner] of [
           trustedPeer(j.own, joiner ? [i.own] : [], peer, joiner),
       });
       assert.equal(result.repair, joiner);
+      assert.deepEqual(roles, [result.grant.role]);
       assert.equal((await invite.result).repair, inviter);
       assert.deepEqual((await invite.result).peer, inviter ? stored : j.own);
       assert.deepEqual(result.grant, (await invite.result).grant);

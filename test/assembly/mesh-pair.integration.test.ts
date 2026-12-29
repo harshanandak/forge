@@ -145,6 +145,9 @@ attended(
       peers: [],
     });
     const repair = await pending();
+    expect(repair.server.output()).toContain(
+      `${original.nodeId} (hub) requests access`,
+    );
     repair.server.send(repair.code + "\r");
     for (const side of [repair.server, repair.client])
       expect(await side.done).toBe(0);

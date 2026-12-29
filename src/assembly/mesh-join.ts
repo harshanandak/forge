@@ -93,7 +93,7 @@ export interface LiveInvite {
 type InviteOptions = JoinDevice &
   Omit<JoinInvite, "inviter"> & {
     acceptedRole: JoinPeer["role"];
-    pending?(peer: JoinPeer): void;
+    pending?(peer: JoinPeer, role: JoinPeer["role"]): void;
   };
 export function openInvite(d: InviteOptions): LiveInvite {
   const line = makeJoinLine({ ...d, inviter: d.own });
@@ -219,7 +219,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
       if (known === "conflict") finish(refused("trusted"));
       else {
         first = { peer: body, t };
-        d.pending?.(body);
+        d.pending?.(body, known?.role ?? body.role);
         until = d.clock() + ttl;
         expire();
       }

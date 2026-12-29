@@ -84,10 +84,10 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
       addresses: [host],
       port,
       acceptedRole: "worker",
-      pending(peer) {
+      pending(peer, role) {
         options.acceptedRole = peer.role;
         void ask(
-          `${peer.nodeId} (${peer.role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
+          `${peer.nodeId} (${role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
         )
           .then((code) => live.confirm(code))
           .catch(() => live.close());
