@@ -1,7 +1,7 @@
 import { afterAll } from "bun:test";
 import { mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { basename, join } from "node:path";
 import {
   createProcessPort,
@@ -95,6 +95,37 @@ test("cancel frees capacity, sends cancellation and ignores late replies", () =>
     );
     expect((await call("count")).cancellations).toBe(9);
   }));
+test("stderr never reaches diagnostics at any split or at exit", async () => {
+  const marker = new TextEncoder().encode("Authorization: Bearer fixture-only");
+  const logs = [
+    spyOn(console, "error"),
+    spyOn(console, "warn"),
+    spyOn(console, "log"),
+  ];
+  try {
+    for (let i = 0; i <= marker.length; i++) {
+      await expect(
+        start({
+          ...port,
+          run(_program, _args, options) {
+            for (const chunk of [marker.subarray(0, i), marker.subarray(i)])
+              if (chunk.length) options.observer!.push("stderr", chunk);
+            return Promise.reject(new Error("exited"));
+          },
+        }),
+      ).rejects.toMatchObject({
+        message: `BLOCK_EXECUTION_FAILED: ${basename(program)} tool server ended. Run the program in a terminal to see why.`,
+      });
+    }
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
+  } finally {
+    for (const log of logs) log.mockRestore();
+  }
+});
+test("a noisy server drains stderr before answering", () =>
+  usingServer(async (call) => {
+    expect(await call("stderr")).toEqual({ done: true });
+  }));
 for (const name of ["crash", "overflow"])
   test(name + " fails all requests and closes", () =>
     usingServer(async (call, server) => {
@@ -104,7 +135,7 @@ for (const name of ["crash", "overflow"])
         if (result.status === "rejected") {
           expect(String(result.reason)).toContain(basename(program));
           expect(String(result.reason)).toContain(
-            name === "overflow" ? "16 MiB" : "fixture stopped",
+            name === "overflow" ? "16 MiB" : "tool server ended",
           );
         }
       }
