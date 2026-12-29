@@ -248,6 +248,7 @@ import {
   ASYNC_PROJECT_STATE,
   createAsyncLevels,
   openLevels,
+  projectRulesFile,
   PROJECT_STATE,
   projectName,
   registeredStoreCheck,
@@ -395,7 +396,7 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
     write: boolean,
     id?: string,
   ) {
-    if (id) paths[1] = join(root, "memory-rules-" + id);
+    if (id) paths[1] = projectRulesFile(root, id);
     const file = paths[Number(local)]!;
     if (!write || !owner || existsSync(file) || existsSync(file + ".strict"))
       return;
@@ -5410,10 +5411,8 @@ async function assemble(
                     onCommitted: () => {
                       call.didCommit = true;
                     },
-                    registrationStatus: (owner, id, known) => {
+                    registrationStatus: (known) => {
                       registration.known = known;
-                      if (!known && write)
-                        upgrade.capture(true, owner, true, id);
                     },
                     ...(namespace === "forge/memory" && {
                       captureRules: (owner, id) =>

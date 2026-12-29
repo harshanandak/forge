@@ -227,6 +227,9 @@ export class LocalState {
     this.#upgrade = upgrade;
     this.#keepOutOfGit = keepOutOfGit;
   }
+  get storeDirectory(): string | undefined {
+    return this.#path === ":memory:" ? undefined : dirname(this.#path);
+  }
   static deviceRecords(
     root: string,
     strictRead = false,
