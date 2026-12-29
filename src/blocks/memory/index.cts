@@ -1742,7 +1742,9 @@ async function decide(
       continue;
     }
     if (decision === "accept") {
-      const problem = services.levels.memoryProblem?.(old.proposal ?? old);
+      const problem = services.levels.memoryProblem?.(
+        old.proposal ?? { ...old, previous: [], rejectedProposals: [] },
+      );
       if (problem) fail("INPUT_INVALID", problem);
     }
     const proposed = old.proposal?.text ?? old.text;
@@ -2677,7 +2679,7 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
-      const checkEdit = (next: NoteValue) => {
+      const checkEdit = (next: NoteValue | Proposal) => {
         if (
           Object.keys(input).some(
             (key) =>
@@ -2693,6 +2695,7 @@ module.exports = {
           const problem = services.levels.memoryProblem?.({
             ...next,
             previous: [],
+            rejectedProposals: [],
           });
           if (problem) fail("INPUT_INVALID", problem);
         }
@@ -2770,7 +2773,7 @@ module.exports = {
             at,
           },
         };
-        checkEdit(waiting);
+        checkEdit(waiting.proposal!);
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
@@ -2788,7 +2791,9 @@ module.exports = {
         return {
           status: "updated" as const,
           id: editing,
-          note: present(source, editing, record, waiting, old.text),
+          ...(services.levels.memoryProblem?.(waiting)
+            ? {}
+            : { note: present(source, editing, record, waiting, old.text) }),
           notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
@@ -2871,13 +2876,17 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
-        note: present(
-          source,
-          editing,
-          record,
-          record.value as NoteValue,
-          nextText,
-        ),
+        note: services.levels.memoryProblem?.({
+          rejectedProposals: value.rejectedProposals,
+        })
+          ? undefined
+          : present(
+              source,
+              editing,
+              record,
+              record.value as NoteValue,
+              nextText,
+            ),
         ...(resubmitted || hint.notice !== undefined
           ? {
               notice: [
@@ -4233,12 +4242,6 @@ module.exports = {
           stopped = true;
           break;
         }
-        const problem = services.levels.memoryProblem?.({
-          ...note.value,
-          previous: [],
-          links: qualifiedLinks(note.value.links),
-        });
-        if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
         chosen.push(note);
         chars += weight;
       }
@@ -4298,7 +4301,7 @@ module.exports = {
             },
           }),
     });
-    return {
+    const bundle = {
       format: waiting
         ? ("forge.memory.export/3" as const)
         : ("forge.memory.export/2" as const),
@@ -4343,6 +4346,11 @@ module.exports = {
           : {}),
       })),
     };
+    for (const note of bundle.notes) {
+      const problem = services.levels.memoryProblem?.(note);
+      if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+    }
+    return bundle;
   },
 
   "memory.restore": async ({

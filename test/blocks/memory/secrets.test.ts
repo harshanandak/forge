@@ -239,6 +239,37 @@ function legacyMoves(values: object[]) {
 const single = { id: "device/note-1", to: "project", expectRevision: 1 };
 const scopeMove = { scope: "alpha", to: "project" };
 
+test("owner edits can replace legacy secrets without echoing them", async () => {
+  for (const tag of ["rule", "preference", "decision"]) {
+    const f = legacyMoves([{ tags: [tag], text: token }]);
+    const edit = (text: string) =>
+      f.call({ id: single.id, expectRevision: 1, text }, "memory.add");
+    const refused = edit(`Use ${token}`);
+    await expect(refused).rejects.toThrow("variable name");
+    await expect(refused).rejects.not.toThrow(token);
+    expect(f.read(1)?.revision).toBe(1);
+    const result = await edit("Use GITHUB_TOKEN");
+    expect(result).toMatchObject({ status: "updated" });
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(f.read(1)?.value).toMatchObject({
+      proposal: { text: "Use GITHUB_TOKEN" },
+    });
+  }
+}, 5000);
+
+test("rejected legacy proposals do not block or leak through clean edits", async () => {
+  const f = legacyMoves([
+    { rejectedProposals: [{ text: token, tags: [], links: [] }] },
+  ]);
+  const result = await f.call(
+    { id: single.id, expectRevision: 1, text: "clean replacement" },
+    "memory.add",
+  );
+  expect(result).toMatchObject({ status: "updated" });
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(f.read(1)?.value).toMatchObject({ text: "clean replacement" });
+}, 5000);
+
 test("edits check the proposal that will remain on the note", async () => {
   const proposal = { text: token, tags: ["rule"], links: [] };
   const rule = legacyMoves([{ tags: ["rule"], proposal }]);
@@ -353,4 +384,31 @@ test("export and undo refuse stored secrets without changing the note", async ()
     ),
   ).rejects.toThrow("variable name");
   expect(forgotten.read(1)?.revision).toBe(1);
+}, 5000);
+test("accept checks corrected content independently of retained history", async () => {
+  const f = legacyMoves([
+    {
+      status: "proposed",
+      tags: ["rule"],
+      previous: [{ revision: 1, text: token }],
+      rejectedProposals: [{ text: token, tags: [], links: [] }],
+    },
+  ]);
+  await f.call(
+    {
+      items: [{ id: single.id, revision: 1, text: "clean 0" }],
+      approval: ownerApproval,
+    },
+    "memory.accept",
+  );
+  expect(f.read(1)?.revision).toBe(2);
+}, 5000);
+
+test("export excludes private approval fields from the secret check", async () => {
+  const f = legacyMoves([
+    { approval: { reason: token }, versionApproval: { quote: token } },
+  ]);
+  const bundle = await f.call({ level: "device" }, "memory.export");
+  expect(bundle).toMatchObject({ count: 1 });
+  expect(JSON.stringify(bundle)).not.toContain(token);
 }, 5000);
