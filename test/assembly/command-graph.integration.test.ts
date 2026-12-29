@@ -556,7 +556,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "report_create",
   "skills_sync",
 ];
-const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_899;
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 143_970;
 
 test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
   const { root, env } = project();
