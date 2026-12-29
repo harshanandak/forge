@@ -688,6 +688,41 @@ await check(
   },
 );
 
+for (const change of [
+  "downgrade",
+  "remove",
+  "nodeId",
+  "publicKeyPem",
+] as const) {
+  let stored: JoinPeer | undefined = { ...j.own, role: "hub" };
+  await check(
+    "peer changes before confirmation: " + change,
+    async ({ invite, client }) => {
+      const joining = join({
+        ...client,
+        showCode(value) {
+          stored =
+            change === "remove"
+              ? undefined
+              : change === "downgrade"
+                ? { ...j.own, lan: { host, port: 4321 } }
+                : { ...other.own, [change]: j.own[change] };
+          invite.confirm(value);
+        },
+      });
+      if (change === "nodeId" || change === "publicKeyPem") {
+        await assert.rejects(joining, { message: "trusted" });
+        await assert.rejects(invite.result, { message: "trusted" });
+        return;
+      }
+      assert.equal((await joining).grant.role, "worker");
+      const result = await invite.result;
+      assert.equal(result.repair, change === "downgrade");
+      assert.deepEqual(result.peer, stored ?? j.own);
+    },
+    () => stored,
+  );
+}
 for (const repairInviter of [true, false]) {
   await check(
     "same device repair " + String(repairInviter),
