@@ -221,7 +221,7 @@ test("partial edits allow text and added tags, and a protected tag removal waits
   expect(shown.note.approval).toBeUndefined();
 });
 
-test("ownerTags config replaces defaults for forget, undo and tag removal", async () => {
+test("ownerTags config protects forget and undo while ordinary edits apply immediately", async () => {
   const { entry, services } = setup(["custom"]);
   const config = { approval: { ownerTags: ["custom"] } };
   await refused(
@@ -241,7 +241,12 @@ test("ownerTags config replaces defaults for forget, undo and tag removal", asyn
     }),
   ).toMatchObject({
     status: "updated",
-    note: { tags: ["custom"], proposal: { tags: [] } },
+    note: { tags: [] },
+  });
+  await entry["memory.add"]!({
+    input: { id: "note-1", text: "edit", tags: ["custom"] },
+    config,
+    services,
   });
   expect(
     await entry["memory.forget"]!({

@@ -72,7 +72,7 @@ function countingMap(tally: { sets: number }): unknown {
 
 test("memory.search preserves exact hits, order, scores, counts, cursors and trust from main", async () => {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const services = { state, levels: state };
   const call = (op: string, input: object) =>
     Promise.resolve(entry[op]!({ input, services }));
@@ -359,13 +359,6 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
         tags: ["fact"],
       },
       {
-        id: "device/note-9",
-        score: 0.105,
-        trust: "unreviewed",
-        scope: "general",
-        tags: ["ops"],
-      },
-      {
         id: "device/note-8",
         score: 0.105,
         trust: "unreviewed",
@@ -386,6 +379,13 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
         trust: "unreviewed",
         scope: "forge",
         tags: ["fact"],
+      },
+      {
+        id: "device/note-9",
+        score: 0.105,
+        trust: "unreviewed",
+        scope: "general",
+        tags: ["ops"],
       },
     ],
     matched: 7,

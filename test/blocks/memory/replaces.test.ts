@@ -17,7 +17,7 @@ const approval = { by: "agent", reason: "Retire the obsolete note" };
 const timeout = 30_000;
 
 function fixture() {
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const entry = loadEntry("memory");
   const services = { state, levels: state };
   const call = (op: string, input: object) =>
@@ -260,7 +260,7 @@ test(
       });
       expect(state.counts.puttedRecords).toBe(writes);
     }
-    await add("oriole changed", edit);
+    await add("oriole changed", { ...edit, scope: "alpha" });
     expect(await search("oriole")).toEqual([current.id]);
     await call("memory.propose-forget", { id: current.id });
     expect(await search("oriole")).toEqual([current.id]);
@@ -317,7 +317,7 @@ test(
 );
 
 test(
-  "an exact owner-note twin missing the replacement fails before writing",
+  "an exact owner-note twin missing the replacement returns its id without writing",
   async () => {
     const { state, call, add } = fixture();
     const text = "Owner chose the tern procedure";
@@ -330,21 +330,17 @@ test(
       tags,
     });
     const writes = state.counts.puttedRecords;
-    await expect(add(text, { tags, replaces: [old.id] })).rejects.toMatchObject(
-      {
-        error: {
-          code: "INPUT_INVALID",
-          message: `Note ${twin.id} says the same thing; revise it with id and expectRevision instead.`,
-        },
-      },
-    );
+    expect(await add(text, { tags, replaces: [old.id] })).toMatchObject({
+      status: "exists",
+      id: twin.id,
+    });
     expect(state.counts.puttedRecords).toBe(writes);
   },
   timeout,
 );
 
 test(
-  "an exact owner-note twin covering the requested target is refused",
+  "an exact owner-note twin covering the requested target returns its id",
   async () => {
     const { state, call, add } = fixture();
     const text = "Owner chose the swift procedure";
@@ -359,12 +355,9 @@ test(
       replaces: [first.id, second.id],
     });
     const writes = state.counts.puttedRecords;
-    await expect(
-      add(text, { tags, replaces: [first.id] }),
-    ).rejects.toMatchObject({
-      error: {
-        message: `Note ${twin.id} says the same thing; revise it with id and expectRevision instead.`,
-      },
+    expect(await add(text, { tags, replaces: [first.id] })).toMatchObject({
+      status: "exists",
+      id: twin.id,
     });
     expect(state.counts.puttedRecords).toBe(writes);
   },

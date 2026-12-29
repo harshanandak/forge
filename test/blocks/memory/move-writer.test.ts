@@ -33,6 +33,7 @@ async function fixture() {
   const project = await open("project");
   const reverse = await open("project");
   const levels = memoryState(undefined, {
+    caller: "human",
     inProject: true,
     defaultScope: "alpha",
     project: () =>

@@ -39,7 +39,7 @@
       "type": "number",
       "minimum": 0,
       "default": 1.8,
-      "description": "BM25 score above which a new note needs a replacement or coexistence link and a one-line reason for a matching note in its level and scope."
+      "description": "BM25 score above which a matching note in the same level and scope can appear as a save hint."
     },
     "levels": {
       "type": "object",
@@ -67,7 +67,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "ownerTags defaults to rule, preference and decision. The rule tag always requires typed owner confirmation at a terminal, even when omitted here. These tags require owner approval to forget, undo, restore as new notes, or remove on edit. A new note or an edit that adds one of them, or changes the text of a note that has one, is proposed and waits for the owner's memory accept. adopt defaults to owner; agent permits a reason instead."
+      "description": "ownerTags defaults to rule, preference and decision. The rule tag always requires typed owner confirmation at a terminal, even when omitted here. These tags require owner approval to forget, undo, or restore as new notes. Only rules wait for confirmation on add or edit. adopt defaults to owner; agent permits a reason instead."
     }
   },
   "additionalProperties": false
