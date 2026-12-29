@@ -41,17 +41,8 @@ export function answerPut(
       ) as Record<string, unknown>;
       const data = input.subarray(split + 1);
       if (!upload) {
-        if (
-          data.length ||
-          typeof path !== "string" ||
-          !path ||
-          path.includes("\0") ||
-          path.endsWith("/") ||
-          (process.platform === "win32" &&
-            (path.endsWith("\\") || /^[a-z]:(?![\\/]|$)/i.test(path)))
-        )
-          return Buffer.from("EINVAL");
-        const target = io.uploadTarget(meshPath(path), replace === true);
+        if (data.length) return Buffer.from("EINVAL");
+        const target = writePath(path, replace === true);
         const warnings: string[] = [];
         const output = prepare(
           target,
@@ -214,4 +205,18 @@ export function checkSharing(
     !pinned.publicKey.equals(peer.publicKey)
   )
     throw Object.assign(new Error("off"), { code: "off" });
+}
+
+export function writePath(path: unknown, replace: boolean): string {
+  const windows = process.platform === "win32";
+  if (
+    typeof path !== "string" ||
+    !path ||
+    path.includes("\0") ||
+    (windows && /^[a-z]:(?![\\/]|$)/i.test(path))
+  )
+    throw Object.assign(new Error(), { code: "EINVAL" });
+  if (path.endsWith("/") || (windows && path.endsWith("\\")))
+    throw Object.assign(new Error(), { code: "EISDIR" });
+  return io.uploadTarget(meshPath(path), replace);
 }
