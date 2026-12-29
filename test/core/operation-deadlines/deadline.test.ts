@@ -128,7 +128,7 @@ test("host acquisition is outside the handler budget, which still expires during
               run(options) {
                 runs++;
                 expect(options.timeoutMs).toBe(15000);
-                now += 15001;
+                now += 15000;
                 return options.encode("written");
               },
             },
