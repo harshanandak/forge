@@ -27,6 +27,11 @@ removes them. Add the server again before enabling it.
 sends no tool requests. Once remote use is available, enabling tools gives
 every paired device the full power of your OS account here. Forge is not a sandbox.
 
+The device that runs a command will check it with Forge’s local guard, using
+its own home folder and operating system. Owners can add stricter rules.
+The guard catches ordinary mistakes and can miss hidden commands, encoded
+commands and commands built from variables.
+
 ## Listen
 
 `forge mesh listen --port 4820` answers the devices you trust until you press
