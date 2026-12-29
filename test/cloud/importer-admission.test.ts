@@ -1,5 +1,8 @@
+import { writeFileSync } from "node:fs";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spyOn } from "bun:test";
+import * as importSource from "../../tools/import-source.ts";
+import { loadProjection } from "../../tools/import-v3.ts";
 import {
   admitSource,
   currentState,
@@ -585,7 +588,7 @@ test("projection scans admitted work records once and keeps verified numbering f
   }
 });
 
-test("projection replays over 32 MiB of admitted records and repairs the last record once", () => {
+test("projection replays over 32 MiB of admitted records and repairs the last record once", async () => {
   const comments = 512;
   const comment = { id: "work-1", body: "x".repeat(65_000) };
   const sourceActor = { ...f.actor, id: "界".repeat(200) };
@@ -601,13 +604,14 @@ test("projection replays over 32 MiB of admitted records and repairs the last re
   });
   const firstPage = "SELECT namespace,key,body FROM state_records ORDER BY";
   let scans = 0;
-  const db: typeof source.db = {
-    ...source.db,
+  const countScans = (db: typeof source.db): typeof source.db => ({
+    ...db,
     all(sql, params) {
       if (sql.startsWith(firstPage)) scans++;
-      return source.db.all(sql, params);
+      return db.all(sql, params);
     },
-  };
+  });
+  const db = countScans(source.db);
   const scratch = f.database();
   const owner = f.owner(scratch);
   owner.initialize();
@@ -635,4 +639,48 @@ test("projection replays over 32 MiB of admitted records and repairs the last re
       prefix,
       number,
     });
+
+  const backup = source.db.get("PRAGMA database_list")?.file;
+  if (typeof backup !== "string" || !backup) throw new Error("Missing backup");
+  const manifest = `${backup}.json`;
+  writeFileSync(manifest, JSON.stringify(source.manifest), { flag: "wx" });
+  scans = 0;
+  const { opened } = importSource;
+  const spy = spyOn(importSource, "opened").mockImplementation(
+    async (path, readOnly, handles, security) => {
+      const copy = await opened(path, readOnly, handles, security);
+      return readOnly ? countScans(copy) : copy;
+    },
+  );
+  try {
+    const converted = await loadProjection({ backup, manifest, limits });
+    expect(scans).toBe(4);
+    expect(converted.repaired).toEqual(projected.summary.repaired);
+    expect(converted.issues).toEqual([
+      {
+        number: 1,
+        value: { ...closed, withoutReceipt: repair },
+        updatedAt: source.manifest.at,
+        updatedBy: f.actor,
+      },
+    ]);
+    expect(converted.comments).toHaveLength(comments);
+    const ordered = converted.comments.toSorted(
+      (a, b) => a.ordinal - b.ordinal,
+    );
+    for (const [index, entry] of ordered.entries())
+      expect(entry).toEqual({
+        number: 1,
+        ordinal: index + 1,
+        body: comment.body,
+        updatedAt: source.manifest.at,
+        updatedBy: sourceActor,
+        payload: false,
+      });
+    expect(converted.issueFloor).toBe(12000);
+    expect(converted.commentFloors).toEqual(new Map([[1, 9000]]));
+    expect(converted.linkFloors).toEqual(new Map([[1, 9000]]));
+  } finally {
+    spy.mockRestore();
+  }
 });

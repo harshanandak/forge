@@ -18,3 +18,28 @@ test.each(f.cases)("$name", ({ attempts, includes }) => {
     output.split("\n").filter((line) => line.startsWith("Flake ")),
   ).toEqual(includes.filter((line) => line.startsWith("Flake ")));
 });
+test("slow files rank each path once by its longest observed duration across events", () => {
+  const attempts = [2, 4, 1].map((minutes, id) => ({
+    id,
+    head_sha: String(id),
+    run_attempt: 1,
+    event: id === 1 ? "pull_request" : "push",
+    conclusion: "success",
+    jobs: [],
+    records: [
+      {
+        ...f.record,
+        run_id: String(id),
+        head_sha: String(id),
+        run_attempt: 1,
+        files: {
+          "a.test.ts": { status: "pass", durationMs: minutes * 60000 },
+          "b.test.ts": { status: "pass", durationMs: id ? null : 180000 },
+        },
+      },
+    ],
+  }));
+  expect(report(attempts)).toContain(
+    'Slow files (minutes): [["a.test.ts",4],["b.test.ts",3]]',
+  );
+});

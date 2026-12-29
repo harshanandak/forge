@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "required": ["id", "output"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "output": { "type": "string", "minLength": 1, "maxLength": 4096 }
+  },
+  "additionalProperties": false
+}
