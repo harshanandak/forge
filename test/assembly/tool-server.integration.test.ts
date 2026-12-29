@@ -313,3 +313,234 @@ test("names and argument byte counts are checked before writing", () =>
     ).rejects.toThrow("256 KiB");
     expect((await call("count")).count).toBe(1);
   }));
+
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { agentSession } from "../../src/assembly/identity.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import { answerTools } from "../../src/assembly/mesh-tools.ts";
+import { toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
+import {
+  writeMeshNodeConfig,
+  writeMeshTools,
+} from "../../src/assembly/mesh-config.ts";
+
+function answering(mode = "fixture", name = "fixture", clock?: () => number) {
+  const folder = join(root, randomUUID());
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const peer = { nodeId: "caller", role: "worker" as const, publicKey };
+  const entry = {
+    nodeId: "caller",
+    role: "worker",
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }),
+  };
+  const config = {
+    v: 1,
+    enabled: true,
+    nodeId: "desk",
+    role: "hub",
+    peers: [entry],
+  };
+  writeMeshNodeConfig(folder, config);
+  const settings = {
+    program,
+    name,
+    args: [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
+  };
+  const server = answerTools(folder, clock);
+  const access = (on: boolean) => writeMeshTools(folder, settings, on);
+  async function ask(tool?: string, args: object = {}, caller = peer) {
+    const id = randomUUID();
+    const bytes = Buffer.from(
+      toolsPrefix + JSON.stringify({ id, tool, arguments: args }),
+    );
+    const reply = JSON.parse(
+      Buffer.from(
+        await server.handle(bytes, caller, new AbortController().signal),
+      ).toString(),
+    ) as {
+      id: string;
+      result?: Record<string, unknown>;
+      error?: string;
+      code?: string;
+    };
+    expect(reply.id).toBe(id);
+    return reply;
+  }
+  return { folder, ask, access, config, peer, close: () => server.close() };
+}
+test("mesh calls require live pairing and opt-in, share state and record only metadata", async () => {
+  const d = answering();
+  try {
+    expect((await d.ask()).error).toContain("off");
+    d.access(true);
+    expect(
+      (await d.ask("count", {}, { ...d.peer, nodeId: "stranger" })).error,
+    ).toContain("unpaired");
+    expect((await d.ask()).result?.tools).toHaveLength(2);
+    expect((await d.ask("context")).result).toMatchObject({
+      agent: "1",
+      device: false,
+      ssh: false,
+      cwd: homedir(),
+    });
+    expect(
+      agentSession({
+        FORGE_AGENT: String((await d.ask("context")).result?.agent),
+      }),
+    ).toBe(true);
+    const first = await d.ask("count", { body: "private-input" });
+    expect(first.result?.count).toBe(1);
+    expect((await d.ask("count")).result?.count).toBe(2);
+    const log = readFileSync(join(d.folder, "mesh-tools.jsonl"), "utf8");
+    expect(log.trim().split("\n")).toHaveLength(8);
+    expect(log.split(first.id)).toHaveLength(3);
+    expect(log).not.toMatch(/private-input|pid|cancellations/);
+  } finally {
+    await d.close();
+  }
+});
+for (const mode of ["off", "revoke", "broken", "disabled"])
+  test(mode + " stops an active tool server", async () => {
+    const d = answering();
+    try {
+      d.access(true);
+      const pid = (await d.ask("count")).result?.pid as number;
+      const held = d.ask("hold");
+      await Bun.sleep(50);
+      if (mode === "off") d.access(false);
+      if (mode === "broken")
+        writeFileSync(join(d.folder, "mesh-tools.json"), "{");
+      if (mode === "revoke")
+        writeMeshNodeConfig(d.folder, { ...d.config, peers: [] });
+      if (mode === "disabled")
+        writeMeshNodeConfig(d.folder, { ...d.config, enabled: false });
+      expect((await held).code).toBe("INVOCATION_CANCELLED");
+      expect(await waitUntilGone([pid])).toBe(true);
+      expect((await d.ask()).error).toBeDefined();
+    } finally {
+      await d.close();
+    }
+  });
+for (const reported of [true, false])
+  test(
+    "desktop guard applies by " +
+      (reported ? "reported" : "configured") +
+      " name",
+    async () => {
+      const dc = "desktop-commander";
+      const d = answering(reported ? dc : "fixture", reported ? "alias" : dc);
+      try {
+        d.access(true);
+        for (const [tool, fields] of [
+          ["set_config_value", {}],
+          ["start_process", { command: 1 }],
+          ["read_file", { path: join(d.folder, "file") }],
+        ] as const)
+          expect((await d.ask(tool, fields)).error).toContain("block");
+      } finally {
+        await d.close();
+      }
+    },
+  );
+
+test("unflushed input stays bounded even when replies release pending slots", async () => {
+  const server = await start({
+    ...port,
+    run(program, args, options) {
+      const converse = options.converse!;
+      return port.run(program, args, {
+        ...options,
+        converse(input) {
+          converse({
+            write(text) {
+              input.write(text);
+            },
+            end() {
+              input.end();
+            },
+          });
+        },
+      });
+    },
+  });
+  try {
+    const send = () =>
+      server.call(
+        "count",
+        { text: "x".repeat(260000) },
+        new AbortController().signal,
+      );
+    for (let i = 0; i < 8; i++) expect((await send()).count).toBe(i + 1);
+    await expect(send()).rejects.toThrow("queue full");
+  } finally {
+    await server.close();
+  }
+});
+test("local rules refuse approval and malformed rules before a tool sees input", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const path = join(d.folder, "mesh-guard.json");
+    writeFileSync(
+      path,
+      JSON.stringify([
+        {
+          field: "any",
+          words: ["hold"],
+          result: "require_approval",
+          message: "ask first",
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    expect((await d.ask("count", { text: "hold" })).error).toContain(
+      "require_approval",
+    );
+    writeFileSync(path, "{");
+    expect((await d.ask("count")).error).toContain("mesh-guard.json");
+    writeFileSync(path, "[]");
+    expect((await d.ask("count")).result?.count).toBe(1);
+  } finally {
+    await d.close();
+  }
+});
+
+test.if(process.platform === "linux")(
+  "Bun launcher ignores the working directory environment file",
+  async () => {
+    const cwd = join(root, randomUUID());
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, ".env"), "FORGE_TEST_PRIVATE_MARKER=present\n");
+    const server = await start({
+      ...port,
+      run(program, args, options) {
+        return port.run(program, args, { ...options, cwd });
+      },
+    });
+    try {
+      expect(
+        await server.call("environment", {}, new AbortController().signal),
+      ).toEqual({ inherited: false });
+    } finally {
+      await server.close();
+    }
+  },
+);
+
+test("the 55 second start_process deadline includes startup and names list_sessions", async () => {
+  let ticks = 0;
+  const d = answering("fixture", "fixture", () => (ticks++ === 0 ? 0 : 55000));
+  try {
+    d.access(true);
+    expect(
+      await d.ask("start_process", { command: "echo hello" }),
+    ).toMatchObject({
+      code: "INVOCATION_TIMEOUT",
+      error: expect.stringContaining("list_sessions") as string,
+    });
+  } finally {
+    await d.close();
+  }
+});
