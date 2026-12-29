@@ -43,6 +43,34 @@ import { until } from "./remote-ssh-host.fixture.ts";
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const project = "loopback";
 
+async function settleClients<T extends readonly unknown[]>(
+  tasks: readonly [...T],
+) {
+  try {
+    return await Promise.all(tasks);
+  } catch (first) {
+    await Promise.allSettled(tasks);
+    throw first;
+  }
+}
+
+test("client failure waits for the sibling and preserves the first error", async () => {
+  const sibling = Promise.withResolvers<void>();
+  const first = new Error("first client failed");
+  const events: string[] = [];
+  const result = settleClients([
+    sibling.promise.finally(() => events.push("sibling")),
+    Promise.reject(first),
+  ]).catch((error: unknown) => {
+    events.push("teardown");
+    return error;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  sibling.reject(new Error("second client failed"));
+  expect(await result).toBe(first);
+  expect(events).toEqual(["sibling", "teardown"]);
+}, 1000);
+
 function profile(dir: string, name: string, blocks: string[]) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
@@ -78,6 +106,7 @@ function profile(dir: string, name: string, blocks: string[]) {
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
+      timeout: 10_000,
       ...(input === undefined ? {} : { input }),
     });
     return commandReply(args, out);
@@ -423,7 +452,10 @@ test("two isolated CLI clients share issues and project memory through a restart
       );
       expect(await reader.issue("show", { id })).toMatchObject({ id, title });
     }
-    await Promise.all([received(b, id, "Amber"), received(a, other, "Indigo")]);
+    await settleClients([
+      received(b, id, "Amber"),
+      received(a, other, "Indigo"),
+    ]);
     const body = "Shared observation";
     await b.issue("comment", { id, body });
     const comments = async () =>
@@ -432,7 +464,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       ]);
     await comments();
     const claim = ["issue", "claim", "--id", id];
-    const replies = await Promise.all([a.run(claim), b.run(claim)]);
+    const replies = await settleClients([a.run(claim), b.run(claim)]);
     expect(replies.map((r) => (r.ok ? "winner" : r.error.code)).sort()).toEqual(
       ["LEASE_HELD", "winner"],
     );
@@ -471,7 +503,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       "--input",
       JSON.stringify({ level: "device", text: local }),
     ]);
-    const [ownDevice, otherDevice] = await Promise.all([
+    const [ownDevice, otherDevice] = await settleClients([
       search(a, "device", local),
       search(b, "device", local),
     ]);
@@ -496,7 +528,7 @@ test("two isolated CLI clients share issues and project memory through a restart
         [away, "Sapphire"],
       ].sort(),
     );
-    const [, restored] = await Promise.all([
+    const [, restored] = await settleClients([
       comments(),
       search(b, "project", shared),
     ]);
