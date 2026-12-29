@@ -1,6 +1,4 @@
-import { meshIdentity } from "./mesh-identity.ts";
 import * as crypto from "node:crypto";
-import { defaultCloudFetch, readBody } from "../adapters/http/index.ts";
 import type { CloudFetch } from "../ports/cloud-http.ts";
 import { processStartTime } from "../adapters/process/index.ts";
 import { type PrivateLocation } from "../adapters/fs/private-location.ts";
@@ -936,7 +934,8 @@ export function credentialStore(
     removed: readonly string[] = [],
   ): Promise<void> {
     try {
-      if (removed.length) writeRenewal(loadAll(), removed[0]!);
+      if (removed.length && files.read(side) !== undefined)
+        writeRenewal(loadAll(), removed[0]!);
     } catch {
       warn("Could not clear device renewal state.");
     }
@@ -1069,6 +1068,7 @@ export function credentialStore(
         const old = await resolveStoredCredential(entry, handles);
         if (now >= Date.parse(entry.expiresAt!)) return;
         const newHash = digest(token);
+        const { meshIdentity } = await import("./mesh-identity.ts");
         const key = opts.key?.() ?? meshIdentity(opts.root).read()?.privateKey;
         if (!key) throw Error();
         const domain = "forge/serve/token-renew/v1";
@@ -1082,10 +1082,10 @@ export function credentialStore(
           pending = staged?.[name]?.token ?? token;
         }
         save({ since: r.since, pending, sent: now });
-        const post = opts.fetch ?? defaultCloudFetch;
+        const http = await import("../adapters/http/index.ts");
         const url = origin + "/p/" + project + "/token/renew";
         const authorization = "Bearer " + old.token;
-        const response = await post(url, {
+        const response = await (opts.fetch ?? http.defaultCloudFetch)(url, {
           method: "POST",
           redirect: "manual",
           signal,
@@ -1095,9 +1095,8 @@ export function credentialStore(
         const { status } = response;
         if (status >= 500 || status === 404) await response.body?.cancel();
         else {
-          const body = record(
-            JSON.parse(await readBody(response, 4096, signal)),
-          );
+          const text = await http.readBody(response, 4096, signal);
+          const body = record(JSON.parse(text));
           const value = record(body?.value),
             end = value?.expiresAt;
           if (
