@@ -67,8 +67,6 @@ export interface CredentialSnapshotEntry {
   readonly key: string;
   readonly token: string;
   readonly resolved?: string;
-  readonly pending?: string;
-  readonly sent?: number;
 }
 export type CredentialSnapshot = readonly CredentialSnapshotEntry[];
 export interface DeviceCredential {
@@ -994,28 +992,35 @@ export function credentialStore(
       warn("Could not clear device renewal state.");
     }
     if (handleStore === undefined) return;
-    const steps = [
-      () => Promise.resolve().then(() => dropPlaintextBackup(removed)),
-      ...names.map((name) => () => handleStore.delete(name)),
-    ];
-    for (const step of steps) {
-      try {
-        await step();
-      } catch {
-        continue;
-      }
+    try {
+      dropPlaintextBackup(removed);
+    } catch {
+      warn("Could not remove plaintext credential backup.");
     }
+    await dropStaged(names);
   }
 
   async function dropStaged(names: readonly string[]): Promise<void> {
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
-      used = refHandles(loadAll());
+      const all = loadAll();
+      const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+      const projects =
+        projectsText === undefined ? {} : parseProjectFile(projectsText);
+      const states = renewals(all, true);
+      used = new Set([...refHandles(all), ...refHandles(projects)]);
+      for (const [name, state] of Object.entries(states)) {
+        const handle =
+          state.pending === undefined
+            ? undefined
+            : credentialTokenHandle(state.pending, all[name]!.id);
+        if (handle !== undefined) used.add(handle);
+      }
     } catch {
       return;
     }
-    for (const name of names) {
+    for (const name of new Set(names)) {
       if (used.has(name)) continue;
       try {
         await handleStore.delete(name);
@@ -1128,6 +1133,8 @@ export function credentialStore(
             await dropStaged(made);
             throw error;
           }
+          const keptRefs = new Set(refsOf((k) => refs[k]!));
+          replaced = replaced.filter((h) => !keptRefs.has(h));
           return refs;
         };
         const promote = async (
@@ -1251,7 +1258,6 @@ export function credentialStore(
     },
     async snapshot(key, device, id) {
       const all = load();
-      const states = renewals(all);
       const { resolveStoredCredential } = await import("./cloud-credential.ts");
       const entries: CredentialSnapshotEntry[] = [];
       for (const [name, entry] of matching(all, {
@@ -1267,14 +1273,10 @@ export function credentialStore(
         } catch {
           resolved = undefined;
         }
-        const r = states[name];
         entries.push({
           key: name,
           token: entry.token,
           ...(resolved === undefined ? {} : { resolved }),
-          ...(r?.pending !== undefined && r.sent !== undefined
-            ? { pending: r.pending, sent: r.sent }
-            : {}),
         });
       }
       return entries;
@@ -1549,7 +1551,9 @@ export function credentialStore(
           )
             throw conflict(
               "The device token was renewed meanwhile. Nothing was changed.",
-              "Run forge remote connect again.",
+              resolved !== undefined && Object.hasOwn(saved, keyOf(entry))
+                ? "The saved connection for this checkout still works."
+                : "A new token is needed from the home; mint one and run forge remote connect again.",
             );
         }
       }

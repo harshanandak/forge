@@ -2,6 +2,8 @@ import { createRemote } from "../../src/assembly/remote-connect.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
 
 import { expect, test, setDefaultTimeout } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   credentialStore,
@@ -18,6 +20,7 @@ import {
   sandbox,
   DAY,
   OTHER_PROJECT_ID,
+  PROJECT_ID,
   tokenFor,
 } from "./cloud-fixture.ts";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
@@ -1934,3 +1937,224 @@ for (const mode of ["file", "handles"]) {
     },
   );
 }
+
+test("disconnect in B keeps a shared promoted handle that A still uses", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const handles = {
+      backend: "memory" as const,
+      get: (name: string) => Promise.resolve(secrets.get(name)),
+      set: (name: string, value: string) => {
+        secrets.set(name, value);
+        return Promise.resolve(true as const);
+      },
+      delete: (name: string) => {
+        secrets.delete(name);
+        return Promise.resolve(true as const);
+      },
+    };
+    const rootB = join(dirname(f.root), "checkout-b");
+    mkdirSync(join(rootB, ".forge"), { recursive: true });
+    writeFileSync(
+      join(rootB, ".forge", "project.json"),
+      `${JSON.stringify({ schema: 1, id: PROJECT_ID })}\n`,
+    );
+    const remoteFor = (root: string) =>
+      createRemote({
+        root,
+        home: f.home,
+        deviceRoot: f.deviceRoot,
+        env: { FORGE_DEVICE_ID: f.initial.device },
+        signal: new AbortController().signal,
+        now: () => f.state.time,
+        healthCheck: () => Promise.resolve(true),
+        readStdin: () => Promise.resolve(`${f.initial.token}\n`),
+        handles,
+        fetch: f.fetch,
+      });
+    f.state.fault = "before send";
+    await f.resolve();
+    f.state.fault = "";
+    const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    await remoteFor(rootB).connect({
+      url: second.origin,
+      project: second.project,
+      tokenStdin: true,
+    });
+    const renewed = await f.resolve();
+    const tokenA = f.store().lookup(f.initial, half)!.token;
+    const tokenB = f.store().lookup(second, half)!.token;
+    expect(tokenA).toBe(tokenB);
+    expect(tokenA.startsWith("forge-handle/1/")).toBe(true);
+    const handleName = tokenA.slice("forge-handle/1/".length);
+    await remoteFor(rootB).disconnect({});
+    expect(secrets.has(handleName)).toBe(true);
+    const fromA = await resolveCredential(f.store(), f.initial, half);
+    expect(fromA.token).toBe(renewed.token);
+    expect(hash(fromA.token)).toBe(f.state.live);
+  } finally {
+    f.close();
+  }
+});
+
+test("disconnect from an unbound checkout keeps a shared handle used by a moved checkout", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    const handles = {
+      backend: "memory" as const,
+      get: (name: string) => Promise.resolve(secrets.get(name)),
+      set: (name: string, value: string) => {
+        secrets.set(name, value);
+        return Promise.resolve(true as const);
+      },
+      delete: (name: string) => {
+        secrets.delete(name);
+        return Promise.resolve(true as const);
+      },
+    };
+    const rootUnbound = join(dirname(f.root), "checkout-unbound");
+    mkdirSync(join(rootUnbound, ".forge"), { recursive: true });
+    writeFileSync(
+      join(rootUnbound, ".forge", "project.json"),
+      `${JSON.stringify({ schema: 1, id: PROJECT_ID })}\n`,
+    );
+    const remoteFor = (root: string) =>
+      createRemote({
+        root,
+        home: f.home,
+        deviceRoot: f.deviceRoot,
+        env: { FORGE_DEVICE_ID: f.initial.device },
+        signal: new AbortController().signal,
+        now: () => f.state.time,
+        healthCheck: () => Promise.resolve(true),
+        readStdin: () => Promise.resolve(`${f.initial.token}\n`),
+        handles,
+        fetch: f.fetch,
+      });
+    await remoteFor(f.root).connect({
+      url: f.initial.origin,
+      project: f.initial.project,
+      tokenStdin: true,
+    });
+    await f.store().save(f.initial);
+    f.state.fault = "before send";
+    await f.resolve();
+    f.state.fault = "";
+    const moved = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    await remoteFor(f.root).connect({
+      url: moved.origin,
+      project: moved.project,
+      tokenStdin: true,
+    });
+    const renewed = await resolveCredential(f.store(), moved, half);
+    const tokenOld = f.store().lookup(f.initial, half)!.token;
+    const tokenMoved = f.store().lookup(moved, half)!.token;
+    expect(tokenOld).toBe(tokenMoved);
+    expect(tokenMoved.startsWith("forge-handle/1/")).toBe(true);
+    const handleName = tokenMoved.slice("forge-handle/1/".length);
+    await remoteFor(rootUnbound).disconnect({});
+    expect(f.store().lookup(f.initial, half)).toBeUndefined();
+    expect(secrets.has(handleName)).toBe(true);
+    const fromMoved = await resolveCredential(f.store(), moved, half);
+    expect(fromMoved.token).toBe(renewed.token);
+    expect(hash(fromMoved.token)).toBe(f.state.live);
+  } finally {
+    f.close();
+  }
+});
+
+test("renewal keeps a shared pending handle when a sibling was saved inline while the handle store was locked", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    f.state.fault = "before send";
+    await f.resolve();
+    f.state.fault = "";
+    const pendingBefore = f.store().lookup(f.initial, half)!.renewal!.pending!;
+    const handleName = pendingBefore.slice("forge-handle/1/".length);
+    const pendingToken = secrets.get(handleName)!;
+    const lockedStore = credentialStore(f.files, {
+      handles: {
+        backend: "memory" as const,
+        get: (name: string) => Promise.resolve(secrets.get(name)),
+        set: () =>
+          Promise.resolve({
+            kind: "unavailable" as const,
+            reason: "locked",
+            remedy: "unlock",
+          }),
+        delete: (name: string) => {
+          secrets.delete(name);
+          return Promise.resolve(true as const);
+        },
+      },
+      renewal: {
+        root: f.deviceRoot,
+        mayWrite: true,
+        key: () => pair.privateKey,
+        fetch: f.fetch,
+        warn: (message) => f.warnings.push(message),
+      },
+    });
+    const { renewal: _r, ...secondPlain } = {
+      ...f.initial,
+      origin: "http://127.0.0.1:4202",
+    };
+    const snapshot = await lockedStore.snapshot!(
+      secondPlain,
+      secondPlain.device,
+      secondPlain.id,
+    );
+    await lockedStore.save(
+      secondPlain,
+      () => "created",
+      undefined,
+      () => false,
+      undefined,
+      false,
+      undefined,
+      false,
+      snapshot,
+    );
+    expect(f.store().lookup(f.initial, half)!.token).toMatch(
+      /^forge-handle\/1\//,
+    );
+    expect(f.store().lookup(secondPlain, half)!.token).toBe(f.initial.token);
+    expect(f.store().lookup(secondPlain, half)!.renewal?.pending).toBe(
+      pendingBefore,
+    );
+    f.state.fault = "lost";
+    await f.resolve();
+    f.state.fault = "";
+    expect(secrets.get(handleName)).toBe(pendingToken);
+    const recovered = await f.resolve();
+    expect(recovered.token).toBe(pendingToken);
+    expect(hash(recovered.token)).toBe(f.state.live);
+  } finally {
+    f.close();
+  }
+});
+
+test("snapshot omits pending and sent renewal fields", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+  try {
+    f.state.fault = "before send";
+    await f.resolve();
+    f.state.fault = "";
+    expect(f.saved().renewal?.pending).toBeDefined();
+    expect(f.saved().renewal?.sent).toBeDefined();
+    const snap = await f.store().snapshot!(
+      f.initial,
+      f.initial.device,
+      f.initial.id,
+    );
+    expect(snap).toHaveLength(1);
+    expect("pending" in snap[0]!).toBe(false);
+    expect("sent" in snap[0]!).toBe(false);
+  } finally {
+    f.close();
+  }
+});

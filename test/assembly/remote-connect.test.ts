@@ -2157,7 +2157,8 @@ for (const mode of ["file", "handles"] as const)
       expect(refused.error.code).toBe("INPUT_CONFLICT");
       expect(refused.error.message).toContain("renewed meanwhile");
       expect(refused.error.message).toContain("Nothing was changed");
-      expect(refused.error.repair).toContain("forge remote connect again");
+      expect(refused.error.repair).toContain("still works");
+      expect(refused.error.repair).not.toContain("connect again");
       expectNoToken(JSON.stringify(refused.error));
       expect(JSON.stringify(refused.error)).not.toContain(renewed);
       const store = credentialStore(openCloudFiles(r.sb.home), {
@@ -2358,7 +2359,8 @@ test("reconnect with a handle store refuses when the new handle cannot be resolv
     );
     expect(refused.error.code).toBe("INPUT_CONFLICT");
     expect(refused.error.message).toContain("Nothing was changed");
-    expect(refused.error.repair).toContain("forge remote connect again");
+    expect(refused.error.repair).toContain("new token");
+    expect(refused.error.repair).toContain("home");
     expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(false);
   } finally {
     r.sb.close();
@@ -2422,6 +2424,8 @@ for (const mode of ["file", "handles"] as const)
       expect(refused.error.code).toBe("INPUT_CONFLICT");
       expect(refused.error.message).toContain("renewed meanwhile");
       expect(refused.error.message).toContain("Nothing was changed");
+      expect(refused.error.repair).toContain("still works");
+      expect(refused.error.repair).not.toContain("connect again");
       expectNoToken(JSON.stringify(refused.error));
       expect(JSON.stringify(refused.error)).not.toContain(renewed);
       expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(false);
@@ -2532,6 +2536,8 @@ for (const mode of ["file", "handles"] as const)
       expect(refused.error.code).toBe("INPUT_CONFLICT");
       expect(refused.error.message).toContain("renewed meanwhile");
       expect(refused.error.message).toContain("Nothing was changed");
+      expect(refused.error.repair).toContain("new token");
+      expect(refused.error.repair).toContain("home");
       expectNoToken(JSON.stringify(refused.error));
       expect(JSON.stringify(refused.error)).not.toContain(renewed);
       expect(r.killed).toContain(SUPERVISOR_PID + 1);
