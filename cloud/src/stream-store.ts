@@ -63,7 +63,7 @@ export function initializeStreams(db: SqlDatabase) {
 }
 
 const label = (s: string) =>
-  typeof s === "string" && s.length > 0 && s.length <= 256;
+  typeof s === "string" && s.length > 0 && s.length <= 256 && s.isWellFormed();
 
 export class StreamInputError extends Error {}
 export class StreamBehind extends Error {}
@@ -150,7 +150,7 @@ function recordRevision(
     if (Number(live?.n) >= LIVE_KEYS)
       throw new StreamInputError("Stream live key limit");
   }
-  return revision + 1;
+  return { revision: revision + 1, live: !!head && !head.deleted };
 }
 
 const count = (db: SqlDatabase, table: string) =>
@@ -190,12 +190,17 @@ function append(
   const kind = db.get("SELECT kind FROM stream_kinds WHERE stream=?", [stream]);
   if (kind && kind.kind !== item.kind)
     throw new StreamInputError("Stream kind mismatch");
-  const revision =
-    item.kind === "record" ? recordRevision(db, stream, item) : 0;
+  const { revision, live } =
+    item.kind === "record"
+      ? recordRevision(db, stream, item)
+      : { revision: 0, live: false };
   const encoded = JSON.stringify(item);
   const size = Buffer.byteLength(encoded);
   const bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
-  if (bytes + size > limits.changeBytes)
+  if (
+    !(item.kind === "record" && item.deleted && live) &&
+    bytes + size > limits.changeBytes
+  )
     throw new Error("Home stream change byte limit");
   if (!kind && count(db, "stream_kinds") >= limits.streams)
     throw new Error("Home streams limit");
@@ -205,8 +210,6 @@ function append(
     count(db, "stream_heads") >= limits.heads
   )
     throw new Error("Home stream heads limit");
-  if (count(db, "stream_requests") >= limits.requests)
-    throw new Error("Home stream requests limit");
   if (!kind)
     db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
   db.run("UPDATE stream_home SET txSeq=txSeq+1, bytes=bytes+?", [size]);
@@ -235,6 +238,8 @@ function append(
     "DELETE FROM stream_requests WHERE device=? AND sequence<(SELECT sequence FROM stream_requests WHERE device=? ORDER BY sequence DESC LIMIT 1 OFFSET ?)",
     [item.device, item.device, DEVICE_REQUESTS - 1],
   );
+  if (count(db, "stream_requests") > limits.requests)
+    throw new Error("Home stream requests limit");
   return { epoch, txSeq, revision };
 }
 

@@ -492,3 +492,171 @@ test("1100 requests from one device keep the newest 1024, retry newest succeeds 
   expect(write(item(1100))).toEqual([newest.at(-1)!]);
   expect(() => write(item(1))).toThrow("must increase");
 });
+
+test("full device continues at the requests limit while another device is refused", () => {
+  const { db, write } = fixture();
+  const open = {
+    streams: 100,
+    heads: 100,
+    changeBytes: 1_000_000,
+    requests: 1024,
+  };
+  write(record);
+  db.transaction(() => {
+    for (let s = 2; s <= 1024; s++)
+      db.run(
+        "INSERT INTO stream_requests(device,sequence,digest,txSeq,revision) VALUES (?,?,?,?,?)",
+        [record.device, s, `d${s}`, s, 1],
+      );
+  });
+  expect(db.all("SELECT sequence FROM stream_requests")).toHaveLength(1024);
+  expect(
+    appendStreams(
+      db,
+      on,
+      [{ ...record, sequence: 1025, base: 1, body: "true" }],
+      open,
+    )[0]?.revision,
+  ).toBe(2);
+  const rows = db.all(
+    "SELECT sequence FROM stream_requests WHERE device=? ORDER BY sequence",
+    [record.device],
+  );
+  expect(rows).toHaveLength(1024);
+  expect(Number(rows[0]!.sequence)).toBe(2);
+  expect(Number(rows.at(-1)!.sequence)).toBe(1025);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, device: "other", sequence: 1, key: "k2", base: 0 }],
+      open,
+    ),
+  ).toThrow("requests limit");
+  expect(db.all("SELECT sequence FROM stream_requests")).toHaveLength(1024);
+});
+
+test("labels and keys reject lone surrogates while accepting valid surrogate pairs", () => {
+  const { write } = fixture();
+  for (const bad of ["\uD800", "\uDC00", "a\uD800b"])
+    for (const field of [
+      { key: bad },
+      { device: bad },
+      { author: bad },
+      { name: bad },
+    ])
+      expect(() => write({ ...record, ...field })).toThrow("Invalid");
+  expect(
+    write({
+      ...record,
+      key: "k-🐈",
+      device: "d-🐈",
+      author: "a-🐈",
+    })[0]?.revision,
+  ).toBe(1);
+});
+
+test("byte limit permits deleting an existing live record while keeping other limits", () => {
+  const { db, write } = fixture();
+  write(
+    {
+      ...record,
+      key: "k1",
+      sequence: 1,
+      body: JSON.stringify("x".repeat(512)),
+    },
+    {
+      ...record,
+      key: "k2",
+      sequence: 2,
+      body: JSON.stringify("y".repeat(512)),
+    },
+  );
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const full = {
+    streams: 100,
+    heads: 100,
+    changeBytes: stored,
+    requests: 100,
+  };
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k1", sequence: 3, base: 1, body: "true" }],
+      full,
+    ),
+  ).toThrow("change byte limit");
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "missing",
+          sequence: 3,
+          base: 0,
+          deleted: true,
+          body: "null",
+        },
+      ],
+      full,
+    ),
+  ).toThrow("change byte limit");
+  expect(
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "k1",
+          sequence: 3,
+          base: 1,
+          deleted: true,
+          body: "null",
+        },
+      ],
+      full,
+    )[0]?.revision,
+  ).toBe(2);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "k1",
+          sequence: 4,
+          base: 2,
+          deleted: true,
+          body: "null",
+        },
+      ],
+      full,
+    ),
+  ).toThrow("change byte limit");
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "k2",
+          sequence: 4,
+          base: 1,
+          deleted: true,
+          body: "null",
+        },
+      ],
+      { ...full, requests: 3 },
+    ),
+  ).toThrow("requests limit");
+  expect(pruneStreams(db, on)).toBe(2);
+  expect(Number(db.get("SELECT bytes FROM stream_home")?.bytes)).toBeLessThan(
+    stored,
+  );
+});
