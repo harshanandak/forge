@@ -1085,6 +1085,7 @@ export function destination(
   select(name: string): void;
   write(data: Buffer): void;
   verify(size: number, digest: string): boolean;
+  published(): boolean;
   finish(check?: () => void): string;
   dispose(): void;
 } {
@@ -1125,6 +1126,7 @@ export function destination(
       cleanup(temp);
     }
   }
+  let saved = false;
   function publish(to: string, check?: () => void) {
     try {
       retry(() => {
@@ -1173,6 +1175,7 @@ export function destination(
     },
     write: (data: Buffer) => writeAllSync(fd, data),
     verify: (size, digest) => matchesContents(fd, size, digest),
+    published: () => saved,
     finish(check) {
       fsyncSync(fd);
       closed = true;
@@ -1184,10 +1187,9 @@ export function destination(
           renameSync(temp, path);
         });
         moved = true;
-      } else {
-        publish(path, check);
-        dispose();
-      }
+      } else publish(path, check);
+      saved = true;
+      dispose();
       try {
         sync(path);
       } catch {
@@ -1204,9 +1206,9 @@ export function uploadTarget(path: string, replace: boolean): string {
   };
   if (
     process.platform === "win32" &&
-    (windowsDevice(path) ||
+    (!windowsFilePath(path) ||
       path
-        .slice(/^[a-z]:/i.test(path) ? 2 : 0)
+        .replace(/^(?:[\\/]{2}\?[\\/](?:unc[\\/])?)?(?:[a-z]:)?/i, "")
         .split(/[\\/]/)
         .some((part) => part && !safeName(part, true)))
   )

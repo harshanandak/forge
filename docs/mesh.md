@@ -84,3 +84,4 @@ Without hard links the desk requires `--replace` before it accepts file data.
 Windows still requires private access lists, so FAT and exFAT are unsuitable even with `--replace`.
 If the connection drops before the final request, a retry starts from the beginning.
 If the final reply is lost, check the destination before trying again.
+If the file was saved but the folder could not be synced, the result includes the destination path and a warning. A power cut could still lose the file.

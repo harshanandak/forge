@@ -16,6 +16,8 @@ const packet = (header: object, data: Buffer = Buffer.alloc(0)) =>
 type Upload = {
   output: ReturnType<typeof io.destination>;
   bytes: number;
+  target: string;
+  warnings: string[];
   discard(): void;
 };
 export function answerPut(
@@ -57,25 +59,24 @@ export function answerPut(
           path.includes("\0") ||
           path.endsWith("/") ||
           (process.platform === "win32" &&
-            (io.windowsDevice(path) ||
-              path.endsWith("\\") ||
-              /^[a-z]:(?![\\/])/i.test(path)))
+            (path.endsWith("\\") || /^[a-z]:(?![\\/]|$)/i.test(path)))
         )
           return Buffer.from("EINVAL");
         const target = io.uploadTarget(meshPath(path), replace === true);
+        const warnings: string[] = [];
         const output = prepare(
           target,
           replace === true,
           protect,
           retryOpenFile,
-          (warning) => process.emitWarning(warning),
+          (warning) => warnings.push(warning),
         );
         function discard() {
           active.delete(signal);
           signal.removeEventListener("abort", discard);
           output.dispose();
         }
-        active.set(signal, { output, bytes: 0, discard });
+        active.set(signal, { output, target, warnings, bytes: 0, discard });
         signal.addEventListener("abort", discard, { once: true });
         output.select("");
         check();
@@ -86,8 +87,21 @@ export function answerPut(
             upload.discard();
             return Buffer.from("digest");
           }
-          upload.output.finish(check);
-          upload.discard();
+          try {
+            upload.output.finish(check);
+            upload.discard();
+          } catch (error) {
+            if (!upload.output.published()) throw error;
+            upload.warnings.push("File saved. Cleanup failed.");
+            active.delete(signal);
+          }
+          if (upload.warnings.length)
+            return Buffer.from(
+              JSON.stringify({
+                path: upload.target,
+                warning: upload.warnings.join(" "),
+              }),
+            );
         } else {
           upload.output.write(data);
           upload.bytes += data.length;
@@ -117,7 +131,7 @@ export async function putFile(
   args: Record<string, unknown>,
   pause: (ms: number) => Promise<void> = (ms) =>
     sleep(ms, undefined, { signal }),
-): Promise<{ bytes: number }> {
+): Promise<{ bytes: number; path?: string; warning?: string }> {
   let snapshot: string | undefined;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
@@ -186,6 +200,11 @@ export async function putFile(
         throw error;
       await pause(delay);
       continue;
+    }
+    if (final && failure?.startsWith("{")) {
+      const { path, warning } = JSON.parse(failure) as Record<string, unknown>;
+      if (typeof path === "string" && typeof warning === "string")
+        return { bytes, path, warning };
     }
     if (failure !== undefined) refuse("UNAVAILABLE", message(failure));
     return { bytes };
