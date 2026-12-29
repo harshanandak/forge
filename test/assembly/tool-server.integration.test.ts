@@ -234,3 +234,27 @@ test("the tool server receives only its supplied environment", async () => {
     else process.env.FORGE_TEST_PRIVATE_MARKER = previous;
   }
 });
+test("owner close cancels pending calls and rejects writes to closed input", () =>
+  usingServer(async (call, server) => {
+    const held = call("hold").catch((e: unknown) => e);
+    await server.close();
+    expect(await held).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+    expect(await call("count").catch((e: unknown) => e)).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+  }));
+test("names and argument byte counts are checked before writing", () =>
+  usingServer(async (call, server) => {
+    for (const name of ["", "x".repeat(129), "no\n", "x\u0085"])
+      await expect(call(name)).rejects.toThrow("invalid tool");
+    await expect(
+      server.call(
+        "count",
+        { value: "\u00e9".repeat(131072) },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("256 KiB");
+    expect((await call("count")).count).toBe(1);
+  }));

@@ -120,9 +120,18 @@ export async function runBunProcessTree(
     };
     try {
       options.converse({
-        write(text) {
-          void send(() => stdin.write(text));
-          void send(() => stdin.flush());
+        write(text, done) {
+          if (!done) {
+            void send(() => stdin.write(text));
+            void send(() => stdin.flush());
+            return;
+          }
+          void Promise.resolve(stdin.write(text))
+            .then(() => stdin.flush())
+            .then(
+              () => done(),
+              () => done(new Error("Input closed")),
+            );
         },
         end: () => void send(() => stdin.end()),
       });

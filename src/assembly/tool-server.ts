@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { Buffer } from "node:buffer";
 import {
   createProcessPort,
@@ -17,12 +18,18 @@ export type ServerTool = Fields & {
   readonly inputSchema: Fields;
 };
 export interface ToolServer {
+  readonly name: string;
   readonly tools: readonly ServerTool[];
   call(name: string, args: Fields, signal: AbortSignal): Promise<Fields>;
   readonly closed: Promise<void>;
   close(): Promise<void>;
 }
 
+export const validToolName = (name: unknown): name is string =>
+  typeof name === "string" &&
+  name.length > 0 &&
+  name.length <= 128 &&
+  !/\p{Cc}/u.test(name);
 const maxBytes = 2 ** 21;
 const bounds = {
   ...DEFAULT_PARSE_LIMITS,
@@ -64,13 +71,30 @@ export async function open(
     number,
     { name: string; finish(value: Fields | ForgeFailure): void }
   >();
-  let stdin: ProcessInput;
+  let stdin: ProcessInput | undefined;
+  let queued = 0;
   let id = 0;
   let requests: number[] = [];
   let discoveryBytes = 0;
   let reason: ForgeFailure | undefined;
-  const send = (message: Fields) =>
-    stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  function send(message: Fields) {
+    if (!stdin || lifetime.aborted)
+      throw failure("input closed", "INVOCATION_CANCELLED");
+    const text = JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n";
+    const bytes = Buffer.byteLength(text);
+    if (queued + bytes > maxBytes)
+      throw failure("input queue full", "LIMIT_EXCEEDED");
+    queued += bytes;
+    try {
+      stdin.write(text, (error) => {
+        queued -= bytes;
+        if (error) end(failure("input closed"));
+      });
+    } catch (error) {
+      queued -= bytes;
+      throw error;
+    }
+  }
   function end(error: ForgeFailure) {
     reason ??= error;
     for (const entry of pending.values()) entry.finish(reason);
@@ -113,8 +137,12 @@ export async function open(
       cancel.addEventListener("abort", abort, { once: true });
       try {
         send({ id: key, method, params });
-      } catch {
-        finish(failure(name + " could not be sent"));
+      } catch (error) {
+        finish(
+          error instanceof ForgeFailure
+            ? error
+            : failure(name + " could not be sent"),
+        );
       }
     });
   }
@@ -190,7 +218,7 @@ export async function open(
   let cleanupFailure: ProcessSpawnError | undefined;
   const closed = port
     .run(executable, args, {
-      cwd: ".",
+      cwd: homedir(),
       env,
       toolServer: true,
       timeoutMs: 2147483647,
@@ -215,12 +243,15 @@ export async function open(
     .then(() => {
       const error =
         reason ??
+        (signal.aborted
+          ? failure("stopped", "INVOCATION_CANCELLED")
+          : undefined) ??
         failure("tool server ended. Run the program in a terminal to see why.");
       end(error);
       started.reject(error);
     });
   async function close() {
-    end(failure("closed"));
+    end(failure("closed", "INVOCATION_CANCELLED"));
     await closed;
     if (cleanupFailure) throw cleanupFailure;
   }
@@ -229,7 +260,7 @@ export async function open(
     10000,
   );
   try {
-    const { protocolVersion } = await started.promise;
+    const { protocolVersion, serverInfo } = await started.promise;
     if (
       typeof protocolVersion !== "string" ||
       !MCP_VERSIONS.includes(protocolVersion)
@@ -249,7 +280,7 @@ export async function open(
       for (const tool of page.tools as unknown[]) {
         if (
           !object(tool) ||
-          typeof tool.name !== "string" ||
+          !validToolName(tool.name) ||
           !object(tool.inputSchema)
         )
           throw invalid();
@@ -264,11 +295,24 @@ export async function open(
     } while (cursor);
     ready = true;
     return {
+      name:
+        object(serverInfo) && typeof serverInfo.name === "string"
+          ? serverInfo.name
+          : "",
       tools,
       closed,
       close,
-      call: (name, args, signal) =>
-        request("tools/call", { name, arguments: args }, signal, name),
+      async call(name, args, signal) {
+        if (
+          !validToolName(name) ||
+          Buffer.byteLength(JSON.stringify(args)) > 262144
+        )
+          throw failure(
+            "invalid tool name or arguments over 256 KiB",
+            "INPUT_INVALID",
+          );
+        return request("tools/call", { name, arguments: args }, signal, name);
+      },
     };
   } catch (error) {
     await close();

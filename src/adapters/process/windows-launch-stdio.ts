@@ -305,7 +305,10 @@ function attach(
         socket.on("error", () => undefined);
         socket.once("finish", () => socket.destroy());
         converse({
-          write: (text) => void socket.write(text),
+          write(text, done) {
+            if (!socket.writable) throw new Error("Input closed");
+            socket.write(text, done);
+          },
           end: () => void socket.end(),
         });
       })
