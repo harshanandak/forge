@@ -1,0 +1,181 @@
+{
+  "green": {
+    "check": {
+      "__typename": "CheckRun",
+      "checkSuite": {
+        "app": { "slug": "github-actions" },
+        "workflowRun": { "workflow": { "databaseId": 386914046 } }
+      },
+      "conclusion": "SUCCESS",
+      "databaseId": 162471163408,
+      "isRequired": true,
+      "name": "CI Gate",
+      "status": "COMPLETED"
+    },
+    "job": {
+      "conclusion": "success",
+      "head_sha": "bf2ba0e6e0d161c4528256ed3adc1eae578616b9",
+      "id": 162471163408,
+      "name": "CI Gate",
+      "run_id": 52507035571
+    },
+    "run": {
+      "conclusion": "success",
+      "created_at": "2026-12-29T11:05:03Z",
+      "event": "pull_request",
+      "head_branch": "fix/memory-serving",
+      "head_repository": { "full_name": "harshanandak/forge" },
+      "head_sha": "bf2ba0e6e0d161c4528256ed3adc1eae578616b9",
+      "id": 52507035571,
+      "path": ".github/workflows/ci.yml",
+      "pull_requests": [{ "number": 2132 }],
+      "repository": { "full_name": "harshanandak/forge" },
+      "status": "completed"
+    },
+    "pull": {
+      "base": {
+        "ref": "main",
+        "repo": { "default_branch": "main", "full_name": "harshanandak/forge" }
+      },
+      "closed_at": null,
+      "created_at": "2026-12-29T11:05:00Z",
+      "head": {
+        "ref": "fix/memory-serving",
+        "repo": { "full_name": "harshanandak/forge" },
+        "sha": "bf2ba0e6e0d161c4528256ed3adc1eae578616b9"
+      },
+      "id": 6118594309,
+      "number": 2132,
+      "state": "open"
+    },
+    "events": [
+      { "event": "mentioned", "id": 41104592012 },
+      { "event": "mentioned", "id": 41104592070 },
+      { "event": "subscribed", "id": 41104592192 },
+      { "event": "subscribed", "id": 41104592253 },
+      { "event": "mentioned", "id": 41104727540 },
+      { "event": "subscribed", "id": 41104727660 }
+    ]
+  },
+  "failed": {
+    "check": {
+      "__typename": "CheckRun",
+      "checkSuite": {
+        "app": { "slug": "github-actions" },
+        "workflowRun": { "workflow": { "databaseId": 386914046 } }
+      },
+      "conclusion": "FAILURE",
+      "databaseId": 162475495727,
+      "isRequired": true,
+      "name": "CI Gate",
+      "status": "COMPLETED"
+    },
+    "job": {
+      "conclusion": "failure",
+      "head_sha": "0ea75ead1d6e3d2b7bae50972b884c4e82785130",
+      "id": 162475495727,
+      "name": "CI Gate",
+      "run_id": 52513533427
+    },
+    "run": {
+      "conclusion": "failure",
+      "created_at": "2026-12-29T11:44:51Z",
+      "event": "pull_request",
+      "head_branch": "feat/3063-mesh-get-v2",
+      "head_repository": { "full_name": "harshanandak/forge" },
+      "head_sha": "0ea75ead1d6e3d2b7bae50972b884c4e82785130",
+      "id": 52513533427,
+      "path": ".github/workflows/ci.yml",
+      "pull_requests": [{ "number": 2136 }],
+      "repository": { "full_name": "harshanandak/forge" },
+      "status": "completed"
+    },
+    "pull": {
+      "base": {
+        "ref": "main",
+        "repo": { "default_branch": "main", "full_name": "harshanandak/forge" }
+      },
+      "closed_at": null,
+      "created_at": "2026-12-29T11:44:47Z",
+      "head": {
+        "ref": "feat/3063-mesh-get-v2",
+        "repo": { "full_name": "harshanandak/forge" },
+        "sha": "9fb980a330ced7b14d91045c49b8482a747a16bc"
+      },
+      "id": 6119239795,
+      "number": 2136,
+      "state": "open"
+    },
+    "events": [
+      { "event": "mentioned", "id": 41108313842 },
+      { "event": "subscribed", "id": 41108313951 },
+      { "event": "mentioned", "id": 41108317128 },
+      { "event": "subscribed", "id": 41108317226 },
+      { "event": "mentioned", "id": 41108519001 },
+      { "event": "subscribed", "id": 41108519197 },
+      { "event": "mentioned", "id": 41110983626 },
+      { "event": "subscribed", "id": 41110983773 }
+    ]
+  },
+  "merged": {
+    "check": {
+      "__typename": "CheckRun",
+      "checkSuite": {
+        "app": { "slug": "github-actions" },
+        "workflowRun": { "workflow": { "databaseId": 386914046 } }
+      },
+      "conclusion": "SUCCESS",
+      "databaseId": 162456770556,
+      "isRequired": true,
+      "name": "CI Gate",
+      "status": "COMPLETED"
+    },
+    "job": {
+      "conclusion": "success",
+      "head_sha": "60e23ddf6a0de249f141ce41f1022bb5ac0f78fb",
+      "id": 162456770556,
+      "name": "CI Gate",
+      "run_id": 52505603619
+    },
+    "run": {
+      "conclusion": "success",
+      "created_at": "2026-12-29T10:56:16Z",
+      "event": "pull_request",
+      "head_branch": "fix/slow-secret-rules",
+      "head_repository": { "full_name": "harshanandak/forge" },
+      "head_sha": "60e23ddf6a0de249f141ce41f1022bb5ac0f78fb",
+      "id": 52505603619,
+      "path": ".github/workflows/ci.yml",
+      "pull_requests": [],
+      "repository": { "full_name": "harshanandak/forge" },
+      "status": "completed"
+    },
+    "pull": {
+      "base": {
+        "ref": "main",
+        "repo": { "default_branch": "main", "full_name": "harshanandak/forge" }
+      },
+      "closed_at": "2026-12-29T12:03:15Z",
+      "created_at": "2026-12-29T10:56:14Z",
+      "head": {
+        "ref": "fix/slow-secret-rules",
+        "repo": { "full_name": "harshanandak/forge" },
+        "sha": "60e23ddf6a0de249f141ce41f1022bb5ac0f78fb"
+      },
+      "id": 6118452939,
+      "number": 2131,
+      "state": "closed"
+    },
+    "events": [
+      { "event": "mentioned", "id": 41103737124 },
+      { "event": "subscribed", "id": 41103737263 },
+      { "event": "mentioned", "id": 41103748430 },
+      { "event": "subscribed", "id": 41103748580 },
+      { "event": "mentioned", "id": 41103903652 },
+      { "event": "subscribed", "id": 41103903764 },
+      { "event": "merged", "id": 41110031094 },
+      { "event": "closed", "id": 41110031360 },
+      { "event": "head_ref_deleted", "id": 41110035010 }
+    ]
+  }
+}
