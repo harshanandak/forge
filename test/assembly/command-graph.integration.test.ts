@@ -224,7 +224,11 @@ test("root JSON help preserves the full catalog contract apart from block code d
   }
 }, 30_000);
 
-async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function mcpTools(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  request: McpRequest = { method: "tools/list", params: {} },
+): Promise<string> {
   const child = spawn(node, [bin, "--mcp"], {
     cwd: root,
     env,
@@ -266,7 +270,7 @@ async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
         },
       },
       { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { jsonrpc: "2.0", id: 2, ...request },
     ])
       child.stdin.write(`${JSON.stringify(message)}\n`);
   });
@@ -570,6 +574,22 @@ test("the shipped MCP tool list names its inventory and stays inside its recorde
     expect(
       new TextEncoder().encode(JSON.stringify(result)).length,
     ).toBeLessThanOrEqual(SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES);
+    const { result: enabled } = JSON.parse(
+      await mcpTools(root, { ...env, FORGE_MCP_BATCH: "1" }),
+    ) as { result: typeof result };
+    expect(Buffer.byteLength(JSON.stringify(enabled))).toBeLessThanOrEqual(
+      SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES,
+    );
+    expect(enabled.tools.pop()?.name).toBe("forge_batch");
+    expect(enabled.tools).toEqual(
+      result.tools.map((item) => {
+        const { title: _title, ...rest } = item as {
+          name: string;
+          title: string;
+        };
+        return rest;
+      }),
+    );
   } finally {
     removeQuietly(root);
   }
@@ -1063,3 +1083,33 @@ test("renamed groups supply startup, moved note, guard and help commands", () =>
     removeQuietly(device);
   }
 }, 30_000);
+
+test("the shipped MCP tool list opt-in runs ordinary calls and stops at invalid input", async () => {
+  const { root, env } = project();
+  try {
+    const good = {
+      name: "catalog_describe",
+      arguments: { op: "catalog.list" },
+    };
+    const bad = { name: "catalog_describe", arguments: { op: 42 } };
+    const batch = {
+      method: "tools/call",
+      params: { name: "forge_batch", arguments: { calls: [good, bad, good] } },
+    } as const;
+    const off = JSON.parse(await mcpTools(root, env, batch)) as McpReply;
+    expect(off.error).toBeDefined();
+    const on = JSON.parse(
+      await mcpTools(root, { ...env, FORGE_MCP_BATCH: "1" }, batch),
+    ) as McpReply;
+    expect(on.result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        result: {
+          results: [{ ok: true }, { ok: false }, { status: "not_run" }],
+        },
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 45000);

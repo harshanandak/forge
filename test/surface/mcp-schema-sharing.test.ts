@@ -140,7 +140,7 @@ test("recursive definitions retain their repeated parts", () => {
   expect(shorten(schema)).toEqual(schema);
 });
 
-test("all shipped tools expand to their original contracts and accept the same sample inputs", async () => {
+test("shipped tool schemas expand to their original contracts and selected samples validate before and after sharing", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-schema-"));
   const names = ["work", "memory", "check"];
   const release = serveListed(names, join(root, "builtins"));

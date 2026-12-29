@@ -1,3 +1,4 @@
+import { withBatch } from "../../src/surface/mcp-batch.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { COMPACT_MCP_OPERATIONS } from "../../src/assembly/mcp.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -110,7 +111,7 @@ test("default and explicit legacy tool lists serialize identically", () => {
   ).toBeDefined();
 });
 
-test("compact profile pins its names and stays under a byte ceiling", () => {
+test("compact profile pins its names and stays under a byte ceiling", async () => {
   const catalog = fakeCatalog(sampleWorkEntries());
   const tools = createMcpHandlers(
     catalog,
@@ -134,7 +135,14 @@ test("compact profile pins its names and stays under a byte ceiling", () => {
   expect(
     new TextEncoder().encode(JSON.stringify({ tools })).length,
   ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);
-});
+  const enabled = withBatch(
+    { listTools: () => tools, callTool: () => Promise.resolve(undefined) },
+    new WeakMap(),
+  );
+  expect(
+    Buffer.byteLength(JSON.stringify({ tools: await enabled.listTools() })),
+  ).toBeLessThanOrEqual(COMPACT_TOOL_LIST_CEILING_BYTES);
+}, 5000);
 
 for (const expose of [undefined, ["ticket", "memory"]])
   test(`compact keeps its typed tools when a project renames the issue noun, expose ${expose === undefined ? "unset" : "set"}`, async () => {

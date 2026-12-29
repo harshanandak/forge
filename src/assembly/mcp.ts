@@ -1,4 +1,5 @@
-﻿import { createMcpHandlers } from "../surface/mcp.ts";
+﻿import { withBatch } from "../surface/mcp-batch.ts";
+import { createMcpHandlers } from "../surface/mcp.ts";
 import { delivery } from "./write-delivery.ts";
 import { dispatch, type CallOptions } from "../surface/dispatch.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -301,7 +302,13 @@ function providers(assembly: Assembly, options: McpServeOptions) {
           },
         },
       };
-      return { ok: true, value };
+      return {
+        ok: true,
+        value:
+          process.env.FORGE_MCP_BATCH === "1"
+            ? { ...value, handlers: withBatch(value.handlers, pending) }
+            : value,
+      };
     },
   };
 }

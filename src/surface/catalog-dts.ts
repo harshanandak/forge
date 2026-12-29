@@ -88,17 +88,27 @@ function schemaType(root: unknown): string {
   }
 
   function render(node: Node, depth: number): string {
-    if (
-      [
-        "allOf",
-        "not",
-        "if",
-        "prefixItems",
-        "patternProperties",
-        "$dynamicRef",
-      ].some((key) => Object.hasOwn(node, key))
-    )
-      return "unknown";
+    if ("$dynamicRef" in node) return "unknown";
+    if (node.type === "object" && node.patternProperties)
+      return objectType({ ...node, additionalProperties: true }, depth);
+    if (node.type === "array" && Array.isArray(node.prefixItems)) {
+      spend(depth, node.prefixItems.length);
+      const elements = [...(node.prefixItems as unknown[]), node.items].map(
+        (item) => visit(item, depth + 1),
+      );
+      return "Array<" + union(elements) + ">";
+    }
+    if (Array.isArray(node.allOf)) {
+      const { allOf, ...base } = node;
+      spend(depth, allOf.length);
+      const parts = [
+        render(base, depth),
+        ...allOf.map((branch) => visit(branch, depth + 1)),
+      ].filter((type) => type !== "unknown");
+      return parts.length
+        ? parts.map((type) => `(${type})`).join(" & ")
+        : "unknown";
+    }
     if ("$ref" in node) return reference(node.$ref, depth);
     if ("const" in node) return literal(node.const);
     if (Array.isArray(node.enum)) {
@@ -108,7 +118,16 @@ function schemaType(root: unknown): string {
     const branches = node.anyOf ?? node.oneOf;
     if (Array.isArray(branches)) {
       spend(depth, branches.length);
-      return union(branches.map((branch) => visit(branch, depth + 1)));
+      const alternatives = union(
+        branches.map((branch) => visit(branch, depth + 1)),
+      );
+      if (node.type === undefined) return alternatives;
+      const { anyOf: _anyOf, oneOf: _oneOf, ...base } = node;
+      const common = render(base, depth);
+      if (alternatives === "unknown") return common;
+      return common === "unknown"
+        ? alternatives
+        : "(" + common + ") & (" + alternatives + ")";
     }
     if (Array.isArray(node.type)) {
       spend(depth, node.type.length);
