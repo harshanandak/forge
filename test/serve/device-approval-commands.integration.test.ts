@@ -953,6 +953,20 @@ check(
         expect(JSON.parse(winner.text)).toEqual({ token });
         const read = await exercise(post, token);
         const id = token.split(".")[0]!.slice(4);
+        const listed = await forge.device("list", {});
+        expect(listed.ok).toBe(true);
+        const { devices } = listed.result as {
+          devices: Record<string, unknown>[];
+        };
+        expect(devices.filter((device) => device.id === id)).toEqual([
+          {
+            id,
+            name: labels.device,
+            created: null,
+            revoked: null,
+            expires: expect.any(Number) as number,
+          },
+        ]);
         expect((await forge.device("revoke", { id })).ok).toBe(true);
         expect((await read()).status).toBe(401);
         for (const secret of [token, proof.signature, proof.publicKey])

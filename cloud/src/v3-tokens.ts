@@ -14,11 +14,30 @@ import * as store from "./v3-store.ts";
 import {
   type Seal,
   signToken,
+  signRenewal,
+  verifyRenewal,
   type TokenFields,
   verifyToken,
 } from "./v3-seal.ts";
 
 const { fail, readV3Root, V3_TOKENS } = store;
+const RENEWALS = "serve_renewals";
+export function renewal(db: SqlDatabase, seal: Seal, id: string) {
+  const row =
+    db.get(TABLE_PROBE, [RENEWALS]) &&
+    db.get(
+      `SELECT body,mac FROM ${RENEWALS} WHERE id=? AND length(CAST(body AS BLOB))<=512 AND length(mac)=81`,
+      [id],
+    );
+  return typeof row?.body === "string" &&
+    verifyRenewal(seal, id, row.body, row.mac)
+    ? row.body
+    : undefined;
+}
+function forgetRenewal(db: SqlDatabase, id: string) {
+  if (db.get(TABLE_PROBE, [RENEWALS]))
+    db.run(`DELETE FROM ${RENEWALS} WHERE id=?`, [id]);
+}
 const TEXT_BYTES = 8192;
 const DEVICE_CHARS = 256;
 const LABEL_CHARS = 200;
@@ -267,6 +286,7 @@ export function purgeExpiredTokens(
         [fields.id, mac],
       );
       if (changes !== 1) throw unavailable();
+      forgetRenewal(db, fields.id);
     }
     if (due.length)
       retire?.(
@@ -383,6 +403,7 @@ export function insertV3Token(
   now: number,
   approver: string | null = null,
   retire?: RetireTokens,
+  binding?: () => string,
 ): Record<string, string> & { id: string; token: string } {
   const approverDigest = approver === null ? null : requiredApprover(approver);
   admitV3TokenInput(input);
@@ -409,6 +430,17 @@ export function insertV3Token(
       );
     purgeExpiredTokens(db, seal, now, retire);
     if (!openTokenTable(db)) db.exec(CREATE);
+    if (binding) {
+      const body = binding();
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS ${RENEWALS} (id TEXT PRIMARY KEY, body TEXT NOT NULL, mac TEXT NOT NULL) WITHOUT ROWID`,
+      );
+      db.run(`INSERT INTO ${RENEWALS} VALUES (?,?,?)`, [
+        id,
+        body,
+        signRenewal(seal, id, body),
+      ]);
+    }
     db.run(
       `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       [
@@ -500,6 +532,7 @@ export function revokeV3Token(
       );
       if (changes !== 1) throw unavailable();
     }
+    forgetRenewal(db, token.id);
     retire?.([token.hash], now);
     const value = { ...holder(token), leasesReleased: released.length > 0 };
     return released.length ? { ...value, released } : value;
@@ -550,6 +583,7 @@ export function revokeV3TokensByApprover(
         [now, signToken(seal, token), token.id],
       );
       if (changes !== 1) throw unavailable();
+      forgetRenewal(db, token.id);
     }
     if (releasing.size)
       store.revokeV3LeasesForTokens(

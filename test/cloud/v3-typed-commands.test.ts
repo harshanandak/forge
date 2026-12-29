@@ -1,3 +1,4 @@
+import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
 import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
@@ -2888,3 +2889,279 @@ for (const scenario of ["commit", "rollback", "restore", "refused"] as const)
     },
     timeout,
   );
+
+const reopenCall = {
+  op: "issue.claim",
+  requestId: "reopen",
+  input: { id: "forge-1", reopen: "  wrong issue  " },
+  context: holder,
+};
+const closeCall = {
+  ...update,
+  op: "issue.close",
+  requestId: "first-close",
+  input: { id: "forge-1", withoutReceipt: "manual", reason: "completed" },
+};
+async function closedFixture(f: Fixture, mode: Mode, release = true) {
+  await provision(f);
+  await enroll(f, mode);
+  for (const call of [
+    create,
+    { ...reopenCall, requestId: "initial", input: { id: "forge-1" } },
+    closeCall,
+    ...(release
+      ? [
+          {
+            ...update,
+            op: "issue.release",
+            requestId: "release",
+            input: { id: "forge-1" },
+          },
+        ]
+      : []),
+  ])
+    expect((await send(f, call)).status, call.op).toBe(200);
+  expect(checkStoredFormat(f.storage)).toEqual({
+    ok: true,
+    requiredVersion: 2,
+  });
+}
+
+test.each(modes)(
+  "reopen is off without a write (%s)",
+  async (mode) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    const before = frames(f);
+    const reply = await send(f, reopenCall);
+    expect(reply).toMatchObject(error(400, "INPUT_INVALID"));
+    expect(JSON.stringify(reply.body)).toContain("switched off");
+    expect(frames(f)).toEqual(before);
+    expect(checkStoredFormat(f.storage)).toEqual({
+      ok: true,
+      requiredVersion: 2,
+    });
+  },
+  timeout,
+);
+
+const reopenEnv = { ...env, FORGE_HOME_REOPEN: "1" };
+test.each(modes)(
+  "reopen history dates the last edit after closing (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode, false);
+    setSystemTime(time + 1000);
+    expect(
+      (
+        await send(f, {
+          ...update,
+          input: { ...update.input, expectRevision: 2 },
+        })
+      ).status,
+    ).toBe(200);
+    setSystemTime(time + 2000);
+    expect((await send(f, reopenCall)).status).toBe(200);
+    const history = await send(f, {
+      op: "issue.comments",
+      context: { actor },
+      input: { id: "forge-1" },
+      requestId: "edited-history",
+    });
+    expect(JSON.stringify(history.body)).toContain(
+      JSON.stringify(
+        '"lastChangedAt":"' + new Date(time + 1000).toISOString() + '"',
+      ).slice(1, -1),
+    );
+  },
+  timeout,
+);
+test.each(modes)(
+  "reopen after an interrupted claim resumes once and blocks dependent work (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    expect(
+      (
+        await send(f, {
+          ...create,
+          requestId: "dependent",
+          input: { title: "Next", dependsOn: ["forge-1"] },
+        })
+      ).status,
+    ).toBe(200);
+    f.db.run(
+      "CREATE TRIGGER stop_claim BEFORE INSERT ON cloud_v3_commits WHEN json_extract(NEW.body,'$.operation')='issue.claim' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    );
+    expect((await send(f, reopenCall).catch(() => undefined))?.status).not.toBe(
+      200,
+    );
+    expect(frames(f).at(-1)?.operation).toBe("issue.reopen");
+    f.db.run("DROP TRIGGER stop_claim");
+    f.restart();
+    const show = {
+      op: "issue.show",
+      context: { actor },
+      input: { id: "forge-1" },
+      requestId: "show",
+    };
+    const opened = await send(f, show);
+    expect(opened.body).toMatchObject({ result: { status: "open" } });
+    expect(opened.body).not.toHaveProperty("result.lease");
+    expect(checkStoredFormat(f.storage)).toEqual({
+      ok: true,
+      requiredVersion: 4,
+    });
+    expect(checkStoredFormat(f.storage, 3)).toMatchObject({
+      ok: false,
+      reason: "binary_too_old",
+    });
+    const old = new Project({ ...f.context, formatVersion: 3 }, f.env);
+    expect((await old.fetch(f.request("status"))).status).toBe(503);
+    const grant = await send(f, reopenCall);
+    expect(grant.body).toMatchObject({
+      result: { id: "forge-1", generation: 2 },
+    });
+    expect(await send(f, reopenCall)).toEqual(grant);
+    expect(
+      frames(f).filter((row) => row.operation === "issue.reopen"),
+    ).toHaveLength(1);
+    const history = await send(f, {
+      ...show,
+      op: "issue.comments",
+      requestId: "history",
+    });
+    for (const text of [
+      "wrong issue",
+      "manual",
+      "completed",
+      "lastChangedAt",
+      "closedBy",
+      "reopenedAt",
+      "fixture",
+    ])
+      expect(JSON.stringify(history.body)).toContain(text);
+    const blocked = {
+      ...reopenCall,
+      requestId: "blocked",
+      input: { id: "forge-2" },
+    };
+    expect((await send(f, blocked)).body).toMatchObject({
+      error: { code: "CLAIM_BLOCKED" },
+    });
+    expect(
+      (
+        await send(f, {
+          ...closeCall,
+          requestId: "second-close",
+          context: { ...holder, leaseGeneration: 2 },
+          input: { id: "forge-1", withoutReceipt: "fixed" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await send(f, reopenCall)).toMatchObject(
+      error(409, "REVISION_CONFLICT"),
+    );
+    expect((await send(f, { ...blocked, requestId: "ready" })).status).toBe(
+      200,
+    );
+  },
+  timeout,
+);
+
+test.each(modes)(
+  "only one device reopens and stale revisions fail recovery (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    const replies = await Promise.all(
+      ["laptop", "tablet"].map((device) => send(f, reopenCall, device)),
+    );
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
+    const rows = frames(f);
+    expect(rows.filter((row) => row.operation === "issue.reopen")).toHaveLength(
+      1,
+    );
+    const reopen = rows.find(
+      (row) => row.operation === "issue.reopen",
+    )! as unknown as Parameters<typeof verifyRecordFrame>[0];
+    const closed = rows.find((row) => row.operation === "issue.close")!;
+    const previous = (
+      closed.changes as {
+        value: { revision: number; updatedAt: string; value: unknown };
+      }[]
+    )[0]!.value;
+    const check = (revision: number) =>
+      verifyRecordFrame(
+        reopen,
+        1,
+        () => ({ ...previous, revision }),
+        () => new Error("stale reopen"),
+        (collection) => (collection === "record" ? previous.value : undefined),
+      );
+    expect(check(previous.revision).changes[0]?.value.revision).toBe(
+      previous.revision + 1,
+    );
+    expect(() => check(previous.revision + 1)).toThrow("stale reopen");
+    tamper(
+      f,
+      rows.findIndex((row) => row.operation === "issue.reopen") + 1,
+      (frame) => {
+        (frame.events as Json[])[0]!.expectRevision = 1;
+      },
+    );
+    expect(await send(f, reopenCall)).toMatchObject(error(503, "UNAVAILABLE"));
+  },
+  timeout,
+);
+
+test(
+  "reopen keeps the caller's live generation and survives portable restore",
+  async () => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, "owner", false);
+    await checkpoint(f);
+    expect((await send(f, reopenCall)).body).toMatchObject({
+      result: { generation: 1 },
+    });
+    const history = async (project: Fixture) => {
+      const reply = await send(project, {
+        op: "issue.comments",
+        context: { actor },
+        input: { id: "forge-1" },
+        requestId: "history",
+      });
+      expect(reply.status).toBe(200);
+      return JSON.stringify(reply.body);
+    };
+    const bytes = await history(f);
+    expect(bytes).toContain("closedBy");
+    expect(bytes).toContain("completed");
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    f.restart();
+    expect(await history(f)).toBe(bytes);
+    const portable = portableOf(f);
+    const target = guardFixture(reopenEnv);
+    using _target = target.db;
+    const upload = portableUpload(target, portable);
+    for (const page of portable.pages.keys())
+      expect((await upload(page)).status).toBe(200);
+    expect(checkStoredFormat(target.storage)).toEqual({
+      ok: true,
+      requiredVersion: 4,
+    });
+    target.restart();
+    expect(await history(target)).toBe(bytes);
+  },
+  timeout,
+);

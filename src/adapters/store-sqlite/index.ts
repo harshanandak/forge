@@ -1,5 +1,11 @@
 import { envValue } from "../../contract/env-value.ts";
-import { storeRoot, storeEnvironment, storeTemp } from "./caller.ts";
+import {
+  storeTimeout,
+  recordContention,
+  storeRoot,
+  storeEnvironment,
+  storeTemp,
+} from "./caller.ts";
 import {
   prepareWindowsDevicePath,
   UnsafeDeviceAncestor,
@@ -972,7 +978,7 @@ function inspectExisting(
   const inspect = (name: string, readOnly: boolean): void => {
     const db = connect(name, readOnly);
     try {
-      db.exec("PRAGMA busy_timeout=5000");
+      db.exec(`PRAGMA busy_timeout=${storeTimeout()}`);
       verify(wrap(db));
     } finally {
       db.close();
@@ -1343,7 +1349,7 @@ export function createSqliteStore(
         )
           throw new Error("Busy timeout must be a non-negative safe integer");
         binding.exec(
-          `PRAGMA busy_timeout=${options.busyTimeoutMs ?? 5000}; PRAGMA foreign_keys=ON;`,
+          `PRAGMA busy_timeout=${storeTimeout(options.busyTimeoutMs)}; PRAGMA foreign_keys=ON;`,
         );
         if (!options.readOnly) applyDurability(binding, path);
         let db = binding;
@@ -1388,6 +1394,7 @@ export function createSqliteStore(
           }
         };
         const storeError = (error: unknown): unknown => {
+          recordContention(error);
           let changed = false;
           if (identity) {
             try {
@@ -1916,6 +1923,7 @@ export function createSqliteStore(
           },
         };
       } catch (error) {
+        recordContention(error);
         release();
         if (pinned !== undefined) releaseFile(pinned);
         binding?.close();

@@ -51,6 +51,13 @@
         }
       ]
     },
+    "serve.device-list": {
+      "title": "List serve devices",
+      "summary": "Show device names, ids and access dates for a registered project.",
+      "examples": [
+        { "input": { "dataDir": "/tmp/forge-serve", "project": "my-project" } }
+      ]
+    },
     "serve.device-requests": {
       "title": "List waiting serve device requests",
       "summary": "List the device requests waiting for a decision in a registered project. Read only.",

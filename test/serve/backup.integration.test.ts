@@ -56,6 +56,7 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
+  "serve.device-list": requestsInput,
   "serve.device-requests": requestsInput,
   "serve.device-approve": approveInput,
   "serve.device-deny": denyInput,
@@ -684,6 +685,7 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
         ttlMs: 60_000,
       },
       "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.device-list": { dataDir, project },
       "serve.device-requests": { dataDir, project },
       "serve.device-approve": {
         dataDir,
@@ -839,6 +841,7 @@ syncBuiltinESMExports();
           { project: "proj", device: "laptop", session: "s3", ttlMs: 3600000 },
         ],
         ["serve.device-revoke", { project: "proj", id: "one" }],
+        ["serve.device-list", { project: "proj" }],
         ["serve.device-requests", { project: "proj" }],
         [
           "serve.device-approve",

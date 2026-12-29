@@ -507,6 +507,9 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           session: stringArg(args, "session"),
           agent: typeof args.agent === "string" ? args.agent : null,
           harness: typeof args.harness === "string" ? args.harness : null,
+          ...(typeof args.publicKey === "string"
+            ? { publicKey: args.publicKey }
+            : {}),
           ttlMs: Number(args.ttlMs),
         },
         Date.now(),
@@ -526,6 +529,26 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const id = stringArg(args, "id");
       return { revoked: tokens.revoke(db, seal, id, Date.now()).id };
     }),
+  ],
+  [
+    "serve.device-list",
+    handler(async (meta, args) => {
+      const { projectId, path } = registeredProject(meta, args);
+      const file = path || join(meta.dataDir, `${projectId}.sqlite`);
+      if (!pathExists(file)) return { devices: [] };
+      const db = await openDatabaseAt(file);
+      try {
+        db.exec("PRAGMA query_only=ON");
+        return {
+          devices: (await serveBridge()).listDevices(
+            db,
+            meta.registry.sealFor(projectId),
+          ),
+        };
+      } finally {
+        db.close();
+      }
+    }, true),
   ],
   [
     "serve.device-requests",
