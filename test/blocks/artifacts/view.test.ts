@@ -611,8 +611,8 @@ test("replacement markers distinguish missing content from an empty cell", () =>
 }, 5000);
 test("terminal escaping preserves supplementary characters and checks decoded secrets first", async () => {
   const controls = "\x1b".repeat(60_000);
-  const result = await fixture("\x1bðŸ˜€\u{E0041}").run();
-  expect(result).toContain("\\u001bðŸ˜€\\udb40\\udc41");
+  const result = await fixture("\x1b\u{1F600}\u{E0041}").run();
+  expect(result).toContain("\\u001b\u{1F600}\\udb40\\udc41");
   await expect(
     fixture(controls + "<p>gh&#112;" + token.slice(3) + "</p>").run(),
   ).rejects.toMatchObject({ error: { code: "SECRET_FOUND" } });
@@ -640,15 +640,21 @@ test("markers and table cells separate adjacent words", () => {
 
 const header = "Simplified HTML view\n| ";
 const footer = "\nElements left out: 0";
+const omittedNotice =
+  "\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.";
 const room = 262144 - header.length - footer.length;
-test("an attended runtime returns the complete view one character below the limit", async () => {
-  const body = "x".repeat(room - 1);
+test("an attended runtime returns the complete view at the limit", async () => {
+  const body = "x".repeat(room);
   const { result, scopes } = await invoke(body);
   expect(scopes.map((scope) => scope.attended)).toEqual([true]);
   expect(result).toMatchObject({ ok: true, result: header + body + footer });
 }, 30000);
 
 for (const [reason, body] of [
+  [
+    "notices",
+    "x".repeat(room + 1 - omittedNotice.length) + "<script></script>",
+  ],
   ["line prefixes", "x\n".repeat(100) + "y".repeat(room + 1 - 400)],
   ["terminal escapes", "\x1b".repeat(40000) + "y".repeat(room + 1 - 240000)],
   ["tabs", "\t".repeat(65000) + "y".repeat(room + 1 - 260000)],
