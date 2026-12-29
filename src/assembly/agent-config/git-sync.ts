@@ -39,8 +39,10 @@ export function gitRunner(
   root: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  offlineObjects = false,
 ): GitRunner {
   const env = userEnvironment();
+  if (offlineObjects) env.GIT_NO_LAZY_FETCH = "1";
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
   if (git.kind !== "resolved")
@@ -71,6 +73,43 @@ export function gitRunner(
   };
 }
 
+export async function readGit(
+  root: string,
+  timeoutMs: number,
+  options: string[],
+  signal?: AbortSignal,
+): Promise<GitRunner> {
+  const runner = gitRunner(root, timeoutMs, signal, true);
+  options.push("--no-optional-locks", "-c", "core.fsmonitor=false");
+  const git: GitRunner = {
+    run: (step, args, input) => runner.run(step, [...options, ...args], input),
+  };
+  const partial = await git.run("check partial clone", [
+    "config",
+    "--name-only",
+    "--get-regexp",
+    "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$",
+  ]);
+  if (
+    partial.timedOut ||
+    partial.truncated ||
+    ![0, 1].includes(partial.exitCode ?? -1)
+  )
+    stepFailure("check partial clone", partial);
+  if (partial.exitCode === 0) {
+    const probe = await git.run("check lazy fetch support", [
+      "--no-lazy-fetch",
+      "--version",
+    ]);
+    if (probe.timedOut || probe.exitCode !== 0)
+      refuse(
+        "UNAVAILABLE",
+        "Upgrade to Git 2.45 or later or use a full clone to read settings without fetching missing objects.",
+      );
+  }
+  return git;
+}
+
 export async function syncStatus(
   root: string,
   applied: boolean,
@@ -78,15 +117,9 @@ export async function syncStatus(
 ): Promise<string[]> {
   const unavailable = ["unavailable"];
   try {
-    const git = gitRunner(root, 3000, signal);
-    const options = [
-      "--no-lazy-fetch",
-      "--no-optional-locks",
-      "-c",
-      "core.fsmonitor=false",
-    ];
+    const options: string[] = [];
+    const git = await readGit(root, 3000, options, signal);
     const filters = await git.run("list filter names", [
-      ...options,
       "config",
       "--null",
       "--name-only",
@@ -105,7 +138,6 @@ export async function syncStatus(
       options.push("-c", key + (key.endsWith(".required") ? "=false" : "="));
     }
     const result = await git.run("status", [
-      ...options,
       "status",
       "--porcelain=v2",
       "--branch",

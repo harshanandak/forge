@@ -1,3 +1,4 @@
+import { olderGit } from "./older-git.ts";
 import { expect, test } from "bun:test";
 import {
   chmodSync,
@@ -388,6 +389,23 @@ test("setup check reports missing host commands without printing alternatives", 
     },
   });
   expect(text).not.toContain("private-command");
+}, 60_000);
+
+test("older Git reads normal settings but never runs status for a partial clone", async () => {
+  using f = fixture();
+  const git = (...args: string[]) => {
+    expect(
+      Bun.spawnSync(["git", ...args], { cwd: f.root, windowsHide: true })
+        .exitCode,
+    ).toBe(0);
+  };
+  git("init");
+  using old = olderGit();
+  expect(await syncStatus(f.root, true)).toContain("no upstream");
+  git("config", "remote.origin.promisor", "true");
+  old.calls.length = 0;
+  expect(await syncStatus(f.root, true)).toEqual(["unavailable"]);
+  expect(old.calls.some((args) => args.includes("status"))).toBe(false);
 }, 60_000);
 
 test("setup sync status compares only fetched commits and leaves the index untouched", async () => {
