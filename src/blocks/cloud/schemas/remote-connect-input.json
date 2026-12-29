@@ -6,6 +6,9 @@
     "project": {
       "description": "Project name registered on the remote serve host. Required for the first connect."
     },
+    "expiresAt": {
+      "description": "ISO expiry from a mint bound to this device's mesh key. Enables renewal."
+    },
     "tokenStdin": {
       "x-cli-switch": true,
       "description": "Read the device token from stdin. Exactly one of --token-stdin or --token-file is required; a token is never accepted on the command line."

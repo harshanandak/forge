@@ -277,11 +277,16 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     return readMeshNodeConfig(deviceRoot);
   });
   const text = keyText(key);
+  const publicKey = (await import("node:crypto"))
+    .createPublicKey(key.privateKey)
+    .export({ format: "jwk" }).x!;
   return {
     name: config.nodeId,
     role: config.role,
     key: text,
     files: config.files === true,
+    publicKey,
+    mintCommand: `forge serve device mint --data-dir /srv/forge-serve --project my-project --device ${config.nodeId} --session main --ttl-ms 604800000 --public-key ${publicKey}`,
     tools: keyTools(deviceRoot),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };

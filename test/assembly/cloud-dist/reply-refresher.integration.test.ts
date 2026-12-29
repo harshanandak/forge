@@ -180,7 +180,7 @@ test("measurements: one hundred warm agent reads while the hidden refresher keep
         },
         operation: {
           declaredOp: request.op,
-          declaration: { output: "schemas/TrackerItem.json" },
+          declaration: { output: "schemas/TrackerItem.json", effects: [] },
         },
       }),
     };

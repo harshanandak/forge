@@ -81,7 +81,10 @@ const flight = (request: InvocationRequest) => ({
   },
   operation: {
     declaredOp: request.op,
-    declaration: { output: "schemas/TrackerItem.json" },
+    declaration: {
+      output: "schemas/TrackerItem.json",
+      effects: request.op === "issue.update" ? ["issue:write"] : [],
+    },
   },
 });
 const runtime = {
