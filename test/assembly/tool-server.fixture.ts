@@ -82,6 +82,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(id, { data: "x".repeat(300000) });
         reply(held, { first: true });
         break;
+      case "deep": {
+        let data: unknown = 0;
+        for (let i = 0; i < 65; i++) data = [data];
+        reply(id, { data });
+        break;
+      }
+      case "nodes":
+        reply(id, { data: Array(2 ** 21).fill(0) });
+        break;
+      case "unidentified":
+        send({ result: { id: held, data: "x".repeat(2 ** 24) }, id });
+        break;
       case "maximum":
       case "overflow": {
         const overhead = JSON.stringify({

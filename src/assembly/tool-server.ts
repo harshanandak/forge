@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { toolAnswer } from "./tool-answer.ts";
 import { ToolLine } from "./tool-line.ts";
 import { daemonDeviceRoot } from "./daemon-protocol.ts";
@@ -133,6 +134,8 @@ export async function open(
     failure("sent an invalid MCP message", "OUTPUT_INVALID");
   function receive(line: Uint8Array) {
     const parsed = parseUntrustedJson(line, ready ? answerBounds : bounds);
+    if (!parsed.ok && parsed.error.code === "LIMIT_EXCEEDED")
+      return end(failure(parsed.error.message, "LIMIT_EXCEEDED"));
     if (!parsed.ok || !object(parsed.value) || parsed.value.jsonrpc !== "2.0")
       throw invalid();
     const { id, method, error, result } = parsed.value;
@@ -175,15 +178,33 @@ export async function open(
           start,
           newline < 0 ? chunk.length : newline,
         );
-        if (!line.append(part, ready ? answerBytes : maxBytes))
+        if (!line.append(part, ready ? answerBytes : maxBytes)) {
+          if (!ready)
+            return end(failure("message exceeds 2 MiB", "LIMIT_EXCEEDED"));
+          const head = line.take().subarray(0, 256);
+          const prefix =
+            head.toString("latin1") +
+            Buffer.from(part.subarray(0, 256 - head.length)).toString("latin1");
+          const match =
+            /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"result"\s*:/.exec(
+              prefix,
+            );
+          if (match)
+            pending
+              .get(Number(match[1]))
+              ?.finish(
+                failure(
+                  "tool did run but its answer exceeds 16 MiB",
+                  "LIMIT_EXCEEDED",
+                ),
+              );
           return end(
             failure(
-              ready
-                ? "tool did run but its answer exceeds 16 MiB"
-                : "message exceeds 2 MiB",
+              "answer exceeds 16 MiB; call outcome unknown, do not retry blindly",
               "LIMIT_EXCEEDED",
             ),
           );
+        }
         if (newline < 0) break;
         receive(line.take());
         if (lifetime.aborted) return;

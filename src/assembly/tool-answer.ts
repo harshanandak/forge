@@ -6,6 +6,7 @@ import {
   inspect,
   privateNames,
   removeSameEntry,
+  removePrivateDirectory,
   writePrivateTextAtomic,
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
@@ -16,19 +17,66 @@ import {
 import { prepareWindowsDevicePath } from "../adapters/store-sqlite/windows-device-path.ts";
 import { writeToken } from "./private-token.ts";
 
-const pattern =
-  /^answer-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/;
-function makeRoom(folder: string, bytes: number) {
+const uuid =
+  "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const answer = "^answer-" + uuid + "\\.json";
+const pattern = new RegExp(answer + "$");
+const temporary = new RegExp(answer + "\\." + uuid + "\\.tmp$");
+type Guard = ReturnType<typeof privateFileGuard>;
+function cleanStage(path: string, cutoff: bigint, guard: Guard) {
+  const stage = inspect(path);
+  if (!stage?.isDirectory() || stage.mtimeMs >= cutoff || !guard.holdDirectory)
+    return;
+  const release = guard.holdDirectory(path);
+  try {
+    const current = inspect(path);
+    if (
+      !current?.isDirectory() ||
+      current.ino !== stage.ino ||
+      current.dev !== stage.dev
+    )
+      return;
+    const names = privateNames(path);
+    if (names.length) {
+      if (names.length !== 1 || names[0] !== "entry") return;
+      const entry = join(path, "entry");
+      const info = inspect(entry);
+      if (
+        !info?.isFile() ||
+        info.mtimeMs >= cutoff ||
+        !removeSameEntry(entry, info)
+      )
+        return;
+    }
+  } finally {
+    release();
+  }
+  const current = inspect(path);
+  if (
+    current?.isDirectory() &&
+    current.ino === stage.ino &&
+    current.dev === stage.dev
+  )
+    removePrivateDirectory(path);
+}
+function makeRoom(folder: string, bytes: number, guard?: Guard) {
+  const cutoff = BigInt(Date.now() - 86400000);
   const files = privateNames(folder)
     .flatMap((name) => {
-      if (!pattern.test(name)) return [];
       const path = join(folder, name);
+      if (guard && /^\.private-[a-zA-Z0-9]{6}$/.test(name))
+        cleanStage(path, cutoff, guard);
+      if (!guard && temporary.test(name)) {
+        const info = inspect(path);
+        if (info?.isFile() && info.mtimeMs < cutoff)
+          removeSameEntry(path, info);
+      }
+      if (!pattern.test(name)) return [];
       const info = inspect(path);
       return info?.isFile() && info.nlink === 1n ? [{ path, info }] : [];
     })
     .sort((a, b) => Number(a.info.mtimeNs - b.info.mtimeNs));
   let total = files.reduce((sum, file) => sum + file.info.size, BigInt(bytes));
-  const cutoff = BigInt(Date.now() - 86400000);
   for (const { path, info } of files) {
     if (info.mtimeMs >= cutoff && total <= 67108864n) break;
     if (!removeSameEntry(path, info)) throw new Error("Answer changed");
@@ -60,7 +108,7 @@ function save(root: string, json: string, bytes: number) {
       if (!privateEntry(directory, true)) createPrivateDirectory(directory);
       if (!privateEntry(directory, true)) throw new Error("Missing folder");
     }
-    makeRoom(directory, bytes);
+    makeRoom(directory, bytes, guard);
     const path = join(directory, "answer-" + randomUUID() + ".json");
     if (guard) writeToken(directory, path, Buffer.from(json)).release();
     else writePrivateTextAtomic(path, json, undefined, "exclusive");

@@ -2,6 +2,7 @@ import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdtempSync,
+  mkdirSync,
   realpathSync,
   readFileSync,
   writeFileSync,
@@ -118,4 +119,45 @@ test("expired answers are removed and unrelated files and links survive", () => 
   expect(existsSync(old)).toBe(false);
   expect(readFileSync(other, "utf8")).toBe("mine");
   expect(existsSync(link)).toBe(true);
+});
+
+test("only expired private save remnants in the answer folder are removed", () => {
+  const root = device();
+  const original = saved(root).path;
+  const folder = join(root, "tool-answers");
+  const windows = process.platform === "win32";
+  const name = () =>
+    windows
+      ? ".private-" + randomUUID().slice(0, 6)
+      : "answer-" + randomUUID() + ".json." + randomUUID() + ".tmp";
+  function remnant(path: string, expired = true) {
+    if (windows) mkdirSync(path);
+    const entry = windows ? join(path, "entry") : path;
+    writeFileSync(entry, "mine");
+    if (expired) {
+      utimesSync(entry, 1, 1);
+      utimesSync(path, 1, 1);
+    }
+    return path;
+  }
+  const stale = remnant(join(folder, name()));
+  const fresh = remnant(join(folder, name()), false);
+  const unrelated = remnant(join(folder, name() + "x"));
+  const outside = remnant(join(root, name()));
+  const link = join(folder, name());
+  symlinkSync(windows ? outside : root, link, windows ? "junction" : "dir");
+  if (windows) {
+    const empty = join(folder, name());
+    mkdirSync(empty);
+    utimesSync(empty, 1, 1);
+    expect(existsSync(saved(root).path)).toBe(true);
+    expect(existsSync(empty)).toBe(false);
+  }
+  expect(existsSync(saved(root).path)).toBe(true);
+  expect(existsSync(stale)).toBe(false);
+  for (const path of [fresh, unrelated, outside, link, original])
+    expect(existsSync(path)).toBe(true);
+  expect(readFileSync(windows ? join(outside, "entry") : outside, "utf8")).toBe(
+    "mine",
+  );
 });

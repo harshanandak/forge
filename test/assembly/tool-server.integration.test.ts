@@ -130,14 +130,36 @@ test("a noisy server drains stderr before answering", () =>
   usingServer(async (call) => {
     expect(await call("stderr")).toEqual({ done: true });
   }));
+for (const [name, limit] of [
+  ["deep", "maxDepth"],
+  ["nodes", "maxNodes"],
+] as const)
+  test(name + " answer reports the parse limit", () =>
+    usingServer(async (call) => {
+      const result = call(name);
+      await Promise.allSettled([result]);
+      await expect(result).rejects.toMatchObject({
+        error: { code: "LIMIT_EXCEEDED" },
+      });
+      await expect(result).rejects.toThrow(limit);
+    }),
+  );
 for (const name of ["crash", "overflow"])
   test(name + " fails all requests and closes", () =>
     usingServer(async (call, server) => {
       const results = await Promise.allSettled([call("hold"), call(name)]);
-      for (const result of results) {
+      for (const [index, result] of results.entries()) {
         expect(result.status).toBe("rejected");
         if (result.status === "rejected") {
           expect(String(result.reason)).toContain(basename(program));
+          if (name === "overflow") {
+            expect(String(result.reason)).toContain(
+              index === 1
+                ? "tool did run"
+                : "outcome unknown, do not retry blindly",
+            );
+            if (!index) expect(String(result.reason)).not.toContain("did run");
+          }
           expect(String(result.reason)).toContain(
             name === "overflow" ? "16 MiB" : "tool server ended",
           );
@@ -257,4 +279,12 @@ test("a full 16 MiB message leaves the connection usable", () =>
     const info = (await call("maximum")).structuredContent as { path: string };
     expect(typeof info.path).toBe("string");
     expect((await call("count")).count).toBe(1);
+  }));
+
+test("an oversized result with only a nested id leaves both outcomes unknown", () =>
+  usingServer(async (call) => {
+    const calls = [call("hold"), call("unidentified")];
+    await Promise.allSettled(calls);
+    for (const pending of calls)
+      await expect(pending).rejects.toThrow("outcome unknown");
   }));
