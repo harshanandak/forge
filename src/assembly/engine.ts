@@ -262,7 +262,9 @@ export function createForgeEngine(
     return storeCaller.run({ cwd, env: caller, temp }, () =>
       withCallerResolution(home, temp, env.SYSTEMROOT, async () => {
         const assembly = await workspace(cwd, deviceRoot, caller);
-        return await assembly.warmCall(() => command(assembly));
+        return await assembly.warmCall(() =>
+          command(assembly).finally(() => assembly.reportCapture.drain()),
+        );
       }),
     );
   }

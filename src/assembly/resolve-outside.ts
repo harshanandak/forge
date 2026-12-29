@@ -42,9 +42,12 @@ export function resolveOutside(
   const pathKey =
     Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
   let reason = "No eligible absolute PATH entry for Git";
+  let skipped = 0;
   const none = (): ReturnType<ProcessPort["resolve"]> => ({
     kind: "unavailable",
-    reason,
+    reason: skipped
+      ? `Git is unavailable (${skipped} skipped PATH entries inside a scoped root, temporary directory or node_modules/.bin).`
+      : reason,
     remedy:
       "Install Git outside any repository and add its absolute directory to PATH.",
   });
@@ -86,8 +89,7 @@ export function resolveOutside(
           /[\\/]node_modules[\\/]\.bin(?:[\\/]|$)/i.test(candidate),
       )
     ) {
-      reason =
-        "Rejected Git PATH entry: inside a scoped root, temporary directory or node_modules/.bin";
+      skipped++;
       continue;
     }
     const found = executor.resolve(name, { ...env, [pathKey]: directory });
@@ -113,8 +115,7 @@ export function resolveOutside(
           /[\\/]node_modules[\\/]\.bin[\\/]/i.test(candidate),
       )
     ) {
-      reason =
-        "Rejected Git candidate: inside a scoped root, temporary directory or node_modules/.bin";
+      skipped++;
       continue;
     }
     options?.selected?.(found.path);

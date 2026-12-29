@@ -838,6 +838,11 @@ async function assemble(
       pendingIngests.add(run);
       return run;
     },
+    async drain() {
+      await captureQueue;
+      await Promise.allSettled([...pendingIngests]);
+      await loadedCapture?.drain();
+    },
     async close() {
       captureClosed = true;
       await captureQueue.catch(() => undefined);
