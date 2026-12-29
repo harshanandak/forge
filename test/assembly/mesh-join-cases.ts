@@ -1,4 +1,6 @@
-import { createServer as createTlsServer } from "node:tls";
+import { mock } from "node:test";
+import timers from "node:timers/promises";
+import { TLSSocket, createServer as createTlsServer } from "node:tls";
 import { meshCertificate } from "../../src/assembly/mesh-certificate.ts";
 import assert from "node:assert/strict";
 import {
@@ -475,5 +477,189 @@ await check(
     } finally {
       proxy.close();
     }
+  },
+);
+
+function intercept(transform: (frame: Buffer, args: unknown[]) => void) {
+  const write = Reflect.get(TLSSocket.prototype, "write");
+  return mock.method(
+    TLSSocket.prototype,
+    "write",
+    function (this: TLSSocket, ...args: unknown[]) {
+      const frame = args[0];
+      if (Buffer.isBuffer(frame)) transform(frame, args);
+      return Reflect.apply(write, this, args) as boolean;
+    },
+  );
+}
+for (const change of [
+  { nodeId: "changed" },
+  { role: "worker" },
+  { publicKeyPem: other.own.publicKeyPem },
+  { role: "invalid" },
+]) {
+  await check(
+    "done binds " + Object.keys(change).join(),
+    async ({ client, codes, sockets, advance }) => {
+      const hook = intercept((frame, args) => {
+        if (!frame.subarray(4).equals(encode({ status: "done", peer: i.own })))
+          return;
+        const bytes = encode({ status: "done", peer: { ...i.own, ...change } });
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(bytes.length);
+        args[0] = Buffer.concat([head, bytes]);
+      });
+      try {
+        await assert.rejects(
+          join({
+            ...client,
+            connect: async () => {
+              if (sockets.length) advance(300000);
+              return client.connect();
+            },
+          }),
+          { message: "invalid" },
+        );
+        assert.equal(sockets.length, 1);
+        assert.equal(codes.length, 1);
+      } finally {
+        hook.mock.restore();
+      }
+    },
+  );
+}
+const failures: unknown[] = [];
+await check("confirm during pending send", async ({ client, invite }) => {
+  const watch = (reason: unknown) => failures.push(reason);
+  process.on("unhandledRejection", watch);
+  let sent: (() => void) | undefined;
+  const hook = intercept((frame, args) => {
+    if (frame.subarray(4).equals(encode({ status: "pending" }))) {
+      sent = args[1] as () => void;
+      args[1] = () => undefined;
+    }
+  });
+  try {
+    assert.deepEqual(
+      await join({
+        ...client,
+        showCode(value) {
+          invite.confirm(value);
+          assert(sent);
+          sent();
+        },
+      }),
+      i.own,
+    );
+    await timers.setImmediate();
+    await timers.setImmediate();
+    assert.deepEqual(failures, []);
+  } finally {
+    hook.mock.restore();
+    process.off("unhandledRejection", watch);
+  }
+});
+await check(
+  "recover after failed connects and handshake",
+  async ({ client, invite, codes, sockets, replace }) => {
+    let calls = 0;
+    const peer = await join({
+      ...client,
+      connect: async () => {
+        calls++;
+        if (calls === 2 || calls === 3) throw new Error("private");
+        if (calls === 4)
+          replace((raw) => {
+            raw.destroy();
+            return Promise.resolve();
+          });
+        if (calls === 5) {
+          replace(invite.answer);
+          invite.confirm(codes[0]!);
+        }
+        return client.connect();
+      },
+      showCode(value) {
+        codes.push(value);
+        sockets[0]!.destroy();
+      },
+    });
+    assert.deepEqual(peer, i.own);
+    assert.equal(calls, 5);
+    assert.equal(codes.length, 1);
+  },
+);
+for (const reason of ["expired", "invalid"]) {
+  await check("retry wait " + reason, async ({ client, advance, sockets }) => {
+    const stop = new AbortController();
+    let waits = 0;
+    const delay = timers.setTimeout;
+    const hook = mock.method(
+      timers,
+      "setTimeout",
+      (ms: number, _: unknown, opts: { signal: AbortSignal }) => {
+        waits++;
+        assert(ms > 0 && ms <= 1000);
+        assert.equal(opts.signal, stop.signal);
+        if (reason === "expired") {
+          advance(300000);
+          return Promise.resolve();
+        }
+        const waiting = delay(0, undefined, opts);
+        stop.abort();
+        return waiting;
+      },
+    );
+    try {
+      await assert.rejects(
+        join({
+          ...client,
+          signal: stop.signal,
+          connect: async () => {
+            if (sockets.length) throw new Error("unexpected dial");
+            return client.connect();
+          },
+          showCode() {
+            sockets[0]!.destroy();
+          },
+        }),
+        { message: reason },
+      );
+      assert.equal(waits, 1);
+    } finally {
+      hook.mock.restore();
+    }
+  });
+}
+await check(
+  "wrong inviter on reconnect",
+  async ({ client, sockets, replace, advance }) => {
+    let attempts = 0;
+    await assert.rejects(
+      join({
+        ...client,
+        connect: async () => {
+          if (++attempts > 2) advance(300000);
+          return client.connect();
+        },
+        showCode() {
+          replace((raw) =>
+            acceptMeshExchange(
+              raw,
+              {
+                ...other.identity,
+                lookup: () => undefined,
+                handle: () => Buffer.alloc(0),
+              },
+              signal,
+              2000,
+            ).catch(() => undefined),
+          );
+          sockets[0]!.destroy();
+        },
+      }),
+      { message: "invalid" },
+    );
+    assert.equal(attempts, 2);
   },
 );
