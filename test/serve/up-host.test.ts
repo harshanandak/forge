@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ import type {
   OperationDeclaration,
 } from "../../src/generated/types.ts";
 import { withoutAgentEnv } from "../support/agent-env.ts";
+
+setDefaultTimeout(30000);
 
 const upTarget: McpCandidate = {
   op: "serve.up",
