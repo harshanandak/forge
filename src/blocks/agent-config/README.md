@@ -115,7 +115,7 @@ For this example, save the following policy in `routing/policy.json` before trus
 
 Before changing a target, apply copies every file it will replace into `<FORGE_DEVICE_ROOT>/agent-config-backups/<backupId>/` with owner-only permissions and records the backup id, patched keys and digests in the same apply journal. The backup folder is device state, never the synchronized configuration folder.
 
-`forge setup rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback never touches git history.
+`forge setup rollback` requires attended owner approval and undoes the latest journaled apply. JSON and YAML settings are restored key by key so unrelated keys added after apply survive; whole files restore byte-for-byte from their backup, and files created by that apply are removed. If Forge-owned content changed after apply, that entry is refused and the command exits nonzero unless `--force` is explicit. A pending journal from an interrupted apply is unwound before apply or rollback continues. Rollback leaves the folder commit and trust approval in place.
 
 `forge setup backup-delete --backup-id <id>` requires attended owner approval and permanently purges one private backup directory. Unknown ids and ids outside the backups root are refused.
 
@@ -146,7 +146,9 @@ Every other harness and flag pair writes nothing and returns a `notices` entry w
 
 Keep the folder in a private git repository to sync it between devices. Both sync operations run `git` through the process port (the `process` slot, `external:process`), resolve `git` from your `PATH`, and pass your environment through untouched, so your existing SSH agent, credential helper and `GIT_SSH_COMMAND` keep working. Forge never stores keys.
 
-`forge setup pull` fetches the configured remote branch, checks the manifest at the commit resolved from `FETCH_HEAD` and runs `git merge --ff-only` with that commit. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
+Use `forge setup pull --apply` to preview, fast-forward and apply with one typed confirmation. An owner key requires a valid signed pin. Otherwise confirmation approves the exact digest locally. After rollback, run the command again to reapply.
+
+`forge setup pull` fetches the configured remote branch, checks the manifest at the commit resolved from `FETCH_HEAD` and runs `git merge --ff-only` with that commit. Without flags it only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
 
 `forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json` and the file named by `blocks`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
 

@@ -811,11 +811,14 @@ async function apply(
   approve: AttendedApproval,
   signal: AbortSignal | undefined,
   openBlockTrust: OpenBlockTrust | undefined,
+  approvedUnderLock?: string,
 ): Promise<object> {
-  return withAgentConfigLock(deviceRoot, async () => {
+  const execute = async () => {
     const nonInteractive = args.nonInteractive === true;
     const prepare = (recoverPending: boolean) => {
       const { files, bundle, instructions, mcp } = loadAndRender(root);
+      if (approvedUnderLock && bundle.bundleDigest !== approvedUnderLock)
+        refuse("INPUT_CONFLICT", "Configuration changed before apply. Retry.");
       const profile = bundle.manifest.profile.name;
       if (typeof args.profile === "string" && args.profile !== profile)
         refuse(
@@ -1065,7 +1068,10 @@ async function apply(
       ...(writtenBackupId !== undefined ? { backupId: writtenBackupId } : {}),
       notices: [...plan.notices, ...listed.notices],
     };
-  });
+  };
+  return approvedUnderLock
+    ? execute()
+    : withAgentConfigLock(deviceRoot, execute);
 }
 
 async function rollback(
@@ -1081,7 +1087,7 @@ async function rollback(
       refuse("CONTEXT_MISSING", "No rollback backup exists on this device.");
     await requireApproval(
       approve,
-      `Roll back agent-config backup ${selected.backupId} on this device.`,
+      `Roll back agent-config backup ${selected.backupId} on this device. The folder commit and trust approval remain in place.`,
       "forge setup rollback",
     );
     signal?.throwIfAborted();
@@ -1213,7 +1219,8 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
   };
   const conflict = (message: string) => refuse("INPUT_CONFLICT", message);
   const before = await commitSha(git);
-  if (!(await read("branch", "--show-current")).trim())
+  const localBranch = (await read("branch", "--show-current")).trim();
+  if (!localBranch)
     conflict("Detached HEAD. Switch to a tracking branch with git switch.");
   const location = async (flag: string) =>
     (await read("rev-parse", flag)).replace(/\r?\n$/, "");
@@ -1254,7 +1261,12 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     (await read("ls-files", "--others", "--exclude-standard", "-z"))
   )
     conflict("Commit or stash local changes before preview.");
-  const { target } = await fetchUpstream(git, root, device, "preview");
+  const { target, acceptLocked, remote, branch } = await fetchUpstream(
+    git,
+    root,
+    device,
+    "preview",
+  );
   if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
   if (!(await clean("merge-base", "--is-ancestor", before, target)))
     conflict(
@@ -1292,13 +1304,32 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     for (const [path, text] of files)
       output.write(path, Buffer.from(text), undefined);
     const rendered = loadAndRender(temp);
-    return { before, target, rendered, prefix, paths, local, incoming };
+    return {
+      before,
+      target,
+      rendered,
+      prefix,
+      paths,
+      local,
+      incoming,
+      git,
+      read,
+      acceptLocked,
+      localBranch,
+      remote,
+      branch,
+    };
   } finally {
     removePrivateTreeNow(temp);
   }
 }
 
-async function previewPull(root: string, device: string, signal?: AbortSignal) {
+async function previewPull(
+  root: string,
+  device: string,
+  signal?: AbortSignal,
+  applying = false,
+) {
   const tree = await previewTree(root, device, signal);
   const { before, target, rendered, prefix, paths } = tree;
   const { bundle: local, files: checkout } = loadAndRender(root);
@@ -1334,7 +1365,9 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
   const { bundle, instructions, mcp, files } = rendered;
   const profile = bundle.manifest.profile.name;
   requireBoundProfile(profile, device);
-  const previous = readAppliedState(device);
+  const journal = applying ? readApplyJournal(device) : undefined;
+  const pending = journal?.status === "pending" ? journal : undefined;
+  const previous = pending ? pending.previousApplied : readAppliedState(device);
   if (
     local.manifest.profile.name !== profile ||
     (previous && previous.profile !== profile)
@@ -1367,6 +1400,21 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     ]),
   );
   const existing = new Map<string, Uint8Array | "unreadable">();
+  const projected = new Map<string, Uint8Array | undefined>();
+  if (
+    pending &&
+    restoreApplyJournal({
+      deviceRoot: device,
+      home,
+      journal: pending,
+      linkedClaudeSkills,
+      projected,
+    }).length
+  )
+    refuse(
+      "INPUT_CONFLICT",
+      "Resolve unfinished apply with forge setup rollback.",
+    );
   const targets = nodeConfigFiles(home, { strict: true });
   for (const path of planTargetPaths(
     bundle,
@@ -1376,7 +1424,9 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     linkedClaudeSkills,
   )) {
     try {
-      const bytes = targets.read(path, INSTALLED_BYTES);
+      const bytes = projected.has(path)
+        ? projected.get(path)
+        : targets.read(path, INSTALLED_BYTES);
       if (bytes) existing.set(path, bytes);
     } catch {
       existing.set(path, "unreadable");
@@ -1409,6 +1459,8 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     preview.push(
       `Device digest ${previous?.bundleDigest ?? "none"}. Comparing checkout with upstream in full.`,
     );
+  for (const path of projected.keys())
+    preview.push("recover target " + visible(path));
   const covered = sources(bundle);
   const snapshot = (value: typeof bundle) =>
     Object.fromEntries(
@@ -1446,7 +1498,120 @@ async function previewPull(root: string, device: string, signal?: AbortSignal) {
     digest,
     preview,
   };
-  return { result, warnings: [] };
+  return { result, warnings: [], tree, trust, previous };
+}
+
+async function pullApply(
+  root: string,
+  device: string,
+  approve: AttendedApproval,
+  signal: AbortSignal | undefined,
+  blocks: OpenBlockTrust | undefined,
+) {
+  const shown = await previewPull(root, device, signal, true);
+  const { before, commit, digest, preview } = shown.result;
+  const ask = `Pull and apply ${before} -> ${commit} with digest ${digest}.`;
+  await requireApproval(
+    (binding) => approve(binding, [binding, ...preview].join("\n")),
+    ask,
+    "forge setup pull --apply",
+  );
+  signal?.throwIfAborted();
+  return withAgentConfigLock(device, async () => {
+    const current = await previewPull(root, device, signal, true);
+    const { tree, trust, previous } = current;
+    if (
+      !trust ||
+      JSON.stringify(current.result) !== JSON.stringify(shown.result) ||
+      JSON.stringify(trust) !== JSON.stringify(shown.trust) ||
+      tree.localBranch !== shown.tree.localBranch ||
+      tree.remote !== shown.tree.remote ||
+      tree.branch !== shown.tree.branch
+    )
+      refuse(
+        "INPUT_CONFLICT",
+        "Settings or upstream changed during approval. Retry.",
+      );
+    signal?.throwIfAborted();
+    const checkout = nodeConfigFiles(root, { strict: true });
+    for (const [path, entry] of tree.local) {
+      if (!path.startsWith(tree.prefix) || entry.size > 65536) continue;
+      const relative = path.slice(tree.prefix.length);
+      const bytes = checkout.read(relative, 131072);
+      if (!bytes?.includes(13)) continue;
+      const original = Buffer.from(
+        await tree.read("cat-file", "blob", entry.id),
+      );
+      if (
+        !original.equals(bytes) &&
+        original.equals(
+          Buffer.from(Buffer.from(bytes).toString().replace(/\r\n/g, "\n")),
+        )
+      )
+        checkout.write(relative, original, bytes);
+    }
+    if (
+      (await commitSha(tree.git)) !== before ||
+      (await commitSha(tree.git, "@{upstream}")) !== commit
+    )
+      refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
+    if (before !== commit)
+      await fastForward(tree.git, probeGit(root), before, commit, signal);
+    if ((await commitSha(tree.git)) !== commit)
+      refuse("INPUT_CONFLICT", "Checkout changed during pull. Retry.");
+    signal?.throwIfAborted();
+    const { bundle, files } = loadAndRender(root);
+    const profile = bundle.manifest.profile.name;
+    if (bundle.bundleDigest !== digest || profile !== trust.profile)
+      refuse(
+        "INPUT_CONFLICT",
+        "Checkout does not match the approved digest. Retry.",
+      );
+    const floor = Math.max(trust.revision, previous?.revision ?? 0);
+    let revision =
+      trust.pinnedDigest === digest && trust.revision >= floor
+        ? trust.revision
+        : floor + 1;
+    if (trust.publicKey) {
+      const verified = verifyBundleTrust({
+        trust,
+        profile,
+        bundleDigest: digest,
+        pinBytes: files.get(PIN_PATH),
+        appliedRevision: floor,
+      });
+      if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+      revision = verified.revision;
+    }
+    if (revision > MAX_TRUST_REVISION)
+      refuse(
+        "INPUT_CONFLICT",
+        "Trust revision exceeds the maximum allowed revision.",
+      );
+    if (trust.pinnedDigest !== digest || revision !== trust.revision)
+      writeDeviceTrust(device, {
+        ...trust,
+        revision,
+        pinnedDigest: digest,
+        updatedAt: new Date().toISOString(),
+      });
+    signal?.throwIfAborted();
+    tree.acceptLocked(commit);
+    signal?.throwIfAborted();
+    await apply(
+      root,
+      device,
+      { nonInteractive: true },
+      approve,
+      signal,
+      blocks,
+      digest,
+    );
+    return {
+      result: { ...shown.result, after: commit, changed: before !== commit },
+      warnings: [],
+    };
+  });
 }
 
 async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
@@ -1493,6 +1658,22 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
     "pulling",
     target,
   );
+  const after = await fastForward(git, probe, before, target, signal);
+  return completeSync(
+    "pull",
+    { before, after, changed: before !== after },
+    accept,
+    target,
+  );
+}
+
+async function fastForward(
+  git: ReturnType<typeof gitRunner>,
+  probe: ReturnType<typeof probeGit>,
+  before: string,
+  target: string,
+  signal?: AbortSignal,
+) {
   const settle: Settle = {
     step: "merge --ff-only",
     before,
@@ -1511,12 +1692,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
     );
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
-  return completeSync(
-    "pull",
-    { before, after, changed: before !== after },
-    accept,
-    target,
-  );
+  return after;
 }
 
 async function push(
@@ -1650,7 +1826,7 @@ const handler =
       warnings: { code: string; message: string }[];
     },
   ): ForegroundHandler =>
-  async ({ op, input, context, dryRun }, target, paths, signal) => {
+  async ({ op, input, context, dryRun, caller }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
     if (
@@ -1663,6 +1839,15 @@ const handler =
     if (validateWithSchema(target.inputSchema, input, "redacted").length)
       refuse("INPUT_INVALID", "Invalid agent-config arguments.");
     signal?.throwIfAborted();
+    if (
+      op === "setup.pull" &&
+      caller !== "human" &&
+      (input as Record<string, unknown>).apply
+    )
+      refuse(
+        "APPROVAL_REQUIRED",
+        "Only the owner can run forge setup pull --apply.",
+      );
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
     const value = await execute(
@@ -1723,10 +1908,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   [
     "setup.pull",
     handler(
-      (root, deviceRoot, args, _approve, signal) =>
-        args.preview
-          ? previewPull(root, deviceRoot, signal)
-          : pull(root, deviceRoot, signal),
+      async (root, deviceRoot, args, approve, signal, blocks) => {
+        if (args.apply && args.preview)
+          refuse("INPUT_INVALID", "Choose --preview or --apply.");
+        if (args.apply)
+          return pullApply(root, deviceRoot, approve, signal, blocks);
+        if (!args.preview) return pull(root, deviceRoot, signal);
+        const { result, warnings } = await previewPull(
+          root,
+          deviceRoot,
+          signal,
+        );
+        return { result, warnings };
+      },
       undefined,
       (value) => value,
     ),

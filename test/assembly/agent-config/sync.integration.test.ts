@@ -1,6 +1,15 @@
+import { generateKeyPairSync } from "node:crypto";
+import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
+import rollbackInput from "../../../src/blocks/agent-config/schemas/rollback-input.json" with { type: "json" };
 import * as os from "node:os";
 import { olderGit } from "./older-git.ts";
-import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
+import {
+  readAppliedState,
+  readDeviceTrust,
+  readApplyJournal,
+  writeApplyJournal,
+  withAgentConfigLock,
+} from "../../../src/assembly/agent-config/trust-store.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
@@ -36,6 +45,7 @@ setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.rollback": rollbackInput,
   "setup.init": initInput,
   "setup.trust": trustInput,
   "setup.pull": pullInput,
@@ -136,9 +146,13 @@ function world(subdirectory = "", source = false) {
     const run = async (
       op: string,
       input: Record<string, unknown> = {},
-      approval?: () => Promise<OwnerApproval | undefined>,
+      approval?: (
+        ask: string,
+        display?: string,
+      ) => Promise<OwnerApproval | undefined>,
       signal?: AbortSignal,
       configRoot = root,
+      caller: InvocationRequest["caller"] = "human",
     ): Promise<ResultEnvelope> => {
       const { foreground } = (
         source
@@ -164,7 +178,7 @@ function world(subdirectory = "", source = false) {
         requestId: `req-${op}`,
         op,
         input,
-        caller: "human",
+        caller,
         context: {
           actor: { kind: "human", id: "owner" },
           device: { id: deviceRoot },
@@ -1408,7 +1422,7 @@ function previewWorld(folder = "", source = false) {
     expect(state()).toEqual(before);
     return envelope;
   };
-  return { ...w, a, b, publish, preview, runGit };
+  return { ...w, a, b, publish, preview, runGit, snapshot };
 }
 
 for (const count of [0, 1, 7]) {
@@ -1619,3 +1633,274 @@ for (const [kind, reason] of [
     expect(JSON.stringify(result)).toContain(reason);
   }, 60000);
 }
+
+const behavior = "instructions/shared/behavior.md";
+const receive = { apply: true };
+
+test("pull apply binds one prompt to preview, repairs an interrupted apply and reapplies after rollback", async () => {
+  using w = previewWorld("settings", true);
+  const { a, b } = w;
+  using home = spyOn(os, "homedir").mockReturnValue(a.home);
+  a.writeConfig(behavior, "Second version.\n");
+  w.publish();
+  expect(await a.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  expect(await a.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+  });
+  const digest = readAppliedState(a.deviceRoot)!.bundleDigest;
+  home.mockReturnValue(b.home);
+  git(b.root, w.gitHome, ["config", "core.autocrlf", "true"]);
+  b.writeConfig("agent-config.yaml", MANIFEST.replaceAll("\n", "\r\n"));
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  const listed = await b.run("setup.pull", { preview: true });
+  expect(listed).toMatchObject({ ok: true });
+  const prompts: string[] = [];
+  const result = await b.run("setup.pull", receive, (ask, display) => {
+    expect(ask).toContain(digest);
+    expect(ask).toContain(a.head());
+    expect(ask).not.toContain("Second version.");
+    prompts.push(display!);
+    return approve();
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    result: { after: a.head(), digest, changed: true },
+  });
+  expect(prompts).toHaveLength(1);
+  for (const text of [
+    a.head(),
+    digest,
+    ...(listed.result as { preview: string[] }).preview,
+  ])
+    expect(prompts[0]).toContain(text);
+  expect(readFileSync(join(b.root, "agent-config.yaml"), "utf8")).toBe(
+    MANIFEST,
+  );
+  const trust = readDeviceTrust(b.deviceRoot);
+  const journal = readApplyJournal(b.deviceRoot)!;
+  writeApplyJournal(b.deviceRoot, { ...journal, status: "pending" });
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+  });
+  expect(readApplyJournal(b.deviceRoot)?.status).toBe("committed");
+  expect(await b.run("setup.rollback", {}, approve)).toMatchObject({
+    ok: true,
+  });
+  expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+  expect(b.head()).toBe(a.head());
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+    result: { changed: false },
+  });
+  expect(readAppliedState(b.deviceRoot)?.bundleDigest).toBe(digest);
+  expect(readDeviceTrust(b.deviceRoot)).toEqual(trust);
+  expect(
+    readdirSync(b.deviceRoot).filter((name) =>
+      name.startsWith("agent-config-upstream-"),
+    ),
+  ).toHaveLength(1);
+});
+
+test("pull apply refuses unattended, agent, declined, locked and changed settings before mutation", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig(behavior, "New version.\n");
+  w.publish();
+  const state = () => [
+    b.head(),
+    w.snapshot(b.home),
+    w.snapshot(b.root),
+    w.snapshot(b.deviceRoot),
+  ];
+  const before = state();
+  expect(await b.run("setup.pull", receive)).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", receive, () => Promise.resolve(undefined)),
+  ).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", receive, approve, undefined, b.root, "agent"),
+  ).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", { ...receive, preview: true }, approve),
+  ).toMatchObject({ ok: false });
+  await withAgentConfigLock(b.deviceRoot, async () => {
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: false,
+    });
+  });
+  expect(
+    await b.run("setup.pull", receive, () => {
+      a.writeConfig(behavior, "Moved.\n");
+      w.publish();
+      return approve();
+    }),
+  ).toMatchObject({ ok: false });
+  expect(state()).toEqual(before);
+  expect(
+    await b.run("setup.pull", receive, () => {
+      b.writeConfig(behavior, "Local edit.\n");
+      return approve();
+    }),
+  ).toMatchObject({ ok: false });
+  expect(readFileSync(join(b.root, behavior), "utf8")).toBe("Local edit.\n");
+  b.writeConfig(behavior, "Be direct.\n");
+  expect(state()).toEqual(before);
+});
+
+test("pull apply requires the exact owner signature, preserves its revision and refuses a rewind", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey
+    .export({ type: "spki", format: "pem" })
+    .toString();
+  const privateKey = keys.privateKey
+    .export({ type: "pkcs8", format: "pem" })
+    .toString();
+  const other = generateKeyPairSync("ed25519")
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString();
+  expect(await a.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  expect(await b.run("setup.init", { publicKey }, approve)).toMatchObject({
+    ok: true,
+  });
+  const digest = (await a.run("setup.pull", { preview: true })).result as {
+    digest: string;
+  };
+  const pin = (revision: number, value = digest.digest, key = privateKey) => {
+    a.writeConfig(
+      "bundle.pin.json",
+      JSON.stringify(signBundlePin("personal", revision, value, key)),
+    );
+    w.publish();
+  };
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  pin(2, digest.digest, other);
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  pin(2, "sha256:" + "a".repeat(64));
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  expect(b.head()).toBe(w.seedSha);
+  pin(2);
+  for (const _attempt of [1, 2]) {
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: true,
+    });
+    expect(readDeviceTrust(b.deviceRoot)?.revision).toBe(2);
+    expect(readAppliedState(b.deviceRoot)?.revision).toBe(2);
+  }
+  pin(1);
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  w.runGit("rm", "bundle.pin.json");
+  w.publish();
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  w.runGit("push", "--force", "origin", w.seedSha + ":main");
+  expect(JSON.stringify(await b.run("setup.pull", receive, approve))).toContain(
+    "ancestry",
+  );
+});
+
+test("pull apply retries missing variables and interruptions after fast-forward, trust and upstream persistence", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const variable = "FORGE_TEST_PULL_1452";
+  const original = process.env[variable];
+  try {
+    delete process.env[variable];
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    a.writeConfig("agent-config.yaml", MANIFEST + "  mcp: mcp/servers.json\n");
+    a.writeConfig(
+      "mcp/servers.json",
+      JSON.stringify({
+        mcpServers: {
+          docs: {
+            url: "https://docs.example.test/mcp",
+            headers: { Authorization: "Bearer secret://personal/docs" },
+          },
+        },
+      }),
+    );
+    a.writeConfig(
+      "secrets/schema.json",
+      JSON.stringify({ variables: { [variable]: "secret://personal/docs" } }),
+    );
+    w.publish();
+    expect(
+      JSON.stringify(await b.run("setup.pull", receive, approve)),
+    ).toContain(variable);
+    expect(b.head()).toBe(w.seedSha);
+    process.env[variable] = "present";
+    const accepted = () =>
+      readdirSync(b.deviceRoot).some((name) =>
+        name.startsWith("agent-config-upstream-"),
+      );
+    for (const reached of [
+      () => b.head() === a.head(),
+      () => !!readDeviceTrust(b.deviceRoot)?.pinnedDigest,
+      accepted,
+    ]) {
+      expect(reached()).toBe(false);
+      const signal = new AbortController().signal;
+      Object.defineProperty(signal, "throwIfAborted", {
+        value: () => {
+          if (reached()) throw new Error("interrupted");
+        },
+      });
+      await expect(
+        b.run("setup.pull", receive, approve, signal),
+      ).rejects.toThrow("interrupted");
+      expect(reached()).toBe(true);
+      expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+    }
+    const digest = readDeviceTrust(b.deviceRoot)!.pinnedDigest;
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: true,
+      result: { digest },
+    });
+    expect(readAppliedState(b.deviceRoot)?.bundleDigest).toBe(digest);
+    expect(
+      readdirSync(b.deviceRoot, { recursive: true, encoding: "utf8" }).filter(
+        (path) => path.endsWith(".tmp") || path.endsWith(".lock"),
+      ),
+    ).toEqual([]);
+  } finally {
+    if (original === undefined) delete process.env[variable];
+    else process.env[variable] = original;
+  }
+});
+
+test("pull apply refuses a different compiled digest after fast-forward before trusting it", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  const trust = readDeviceTrust(b.deviceRoot);
+  a.writeConfig(behavior, "Approved version.\n");
+  w.publish();
+  const commit = a.head();
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      if (b.head() === commit) b.writeConfig(behavior, "Unapproved version.\n");
+    },
+  });
+  const result = await b.run("setup.pull", receive, approve, signal);
+  expect(result).toMatchObject({ ok: false });
+  expect(JSON.stringify(result)).toContain("approved digest");
+  expect(readDeviceTrust(b.deviceRoot)).toEqual(trust);
+  expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+  expect(readdirSync(b.home)).toEqual([]);
+});
