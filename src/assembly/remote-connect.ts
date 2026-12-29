@@ -4,7 +4,7 @@ import {
   privateLocation,
   privateRoot,
 } from "../adapters/fs/private-location.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -24,6 +24,7 @@ import {
   processCommandLine,
   processStartTime,
 } from "../adapters/process/index.ts";
+import { createCloudHttp } from "../adapters/http/index.ts";
 import {
   isPrivateOriginHost,
   validateProject,
@@ -62,10 +63,13 @@ import {
   removeBinding,
   resolveTarget,
   writeTunnelBinding,
+  type CredentialKey,
+  type DeviceCredential,
 } from "./cloud-profile.ts";
 import { attendedSession, type TerminalSession } from "./approval.ts";
 import { recordCheckout, usedByOtherCheckout } from "./connected-checkouts.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
+import { createCloudLeaseClient } from "./cloud-state-client.ts";
 import { migrateCloudToServe } from "./remote-migrate.ts";
 import { migrationLocalSwitchFailure } from "./remote-migrate-local.ts";
 import {
@@ -97,7 +101,8 @@ const TUNNEL_SUPERVISION = {
 const END_TUNNEL_YOURSELF =
   "Check that process, end it yourself if it is a Forge tunnel, then run forge remote disconnect again.";
 const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
-const DAY_MS = 86_400_000;
+const STATUS_NOT_CHECKED =
+  "This shows what is saved on this device. Forge did not contact the server. To check the connection, run forge issue list.";
 const DEFAULT_SERVE_PORT = 8787;
 const UNOPENED_QUICK_TUNNEL = "https://unopened.trycloudflare.com";
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/;
@@ -1405,6 +1410,50 @@ export function readSecretFile(
   return token;
 }
 
+async function proveToken(
+  deps: RemoteDeps,
+  key: CredentialKey,
+  credential: DeviceCredential,
+): Promise<void> {
+  const client = createCloudLeaseClient({
+    key,
+    credentials: { lookup: () => credential },
+    now: deps.now ?? Date.now,
+    http: createCloudHttp({
+      origin: key.origin,
+      project: key.project,
+      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    }),
+    signal: deps.signal,
+  });
+  try {
+    await client.command(
+      {
+        requestId: randomUUID(),
+        op: "issue.list",
+        input: { limit: 1 },
+        context: {
+          actor: { kind: "human", id: "remote-connect" },
+          device: { id: credential.device },
+        },
+      },
+      (result) =>
+        typeof result === "object" &&
+        result !== null &&
+        "items" in result &&
+        Array.isArray(result.items),
+    );
+  } catch (error) {
+    if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_"))
+      throw new ForgeFailure({
+        ...error.error,
+        repair:
+          "Nothing was saved. Mint a token for this project and device with forge serve device mint, then connect again.",
+      });
+    throw error;
+  }
+}
+
 export function createRemote(deps: RemoteDeps): RemoteService {
   const now = deps.now ?? Date.now;
   const healthCheck = deps.healthCheck ?? defaultRemoteHealthCheck;
@@ -1525,7 +1574,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           );
       }
     }
-    const expiresAt = new Date(now() + 90 * DAY_MS).toISOString();
     const earlier = bindingBefore?.origin;
     const openedEarlier = connectionTunnels(deps, earlier).some(
       ({ origin, transport }) =>
@@ -1569,20 +1617,15 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         bindingFor(deps.root, origin),
         store.associations(manifest.id),
       );
+      const key = { ...target, identity: manifest.id };
+      const credential = { id: tokenId, token, device: wireDeviceId(local) };
+      await proveToken(deps, key, credential);
       const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);
       let saved: "created" | "unchanged";
       try {
         saved = await store.save(
-          {
-            ...target,
-            identity: manifest.id,
-            localDevice: local,
-            id: tokenId,
-            token,
-            device: wireDeviceId(local),
-            expiresAt,
-          },
+          { ...key, localDevice: local, ...credential },
           () => {
             recordCheckout(files, deps.root);
             return writeTunnelBinding(deps.root, {
@@ -1620,9 +1663,8 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       return {
         origin: target.origin,
         project: target.project,
-        device: wireDeviceId(local),
+        device: credential.device,
         tokenId,
-        expiresAt,
         binding: saved,
         transport: resolved.transport,
         ...(supervisorPid === undefined ? {} : { supervisorPid }),
@@ -1680,13 +1722,19 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           : undefined
         : undefined;
     return {
-      status: "connected",
+      status: "configured",
+      message: STATUS_NOT_CHECKED,
       origin: binding.origin,
       project: binding.project,
       ...(device === undefined ? {} : { device }),
       ...(credential === undefined
         ? {}
-        : { tokenId: credential.id, expiresAt: credential.expiresAt }),
+        : {
+            tokenId: credential.id,
+            ...(credential.expiresAt === undefined
+              ? {}
+              : { expiresAt: credential.expiresAt }),
+          }),
       ...(transport === undefined ? {} : { transport }),
       ...(alive && state !== undefined
         ? {

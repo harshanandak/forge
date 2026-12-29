@@ -32,6 +32,7 @@ import {
   OTHER_PROJECT_ID,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
 } from "./cloud-fixture.ts";
 
 setDefaultTimeout(60_000);
@@ -91,6 +92,7 @@ function device(committed?: CloudBinding) {
   const location = privateLocation(env, home);
   const service = (from = root) =>
     createCloudLogin({
+      fetch: readEmptyProject,
       root: from,
       home,
       deviceRoot: env.FORGE_DEVICE_ROOT,
@@ -324,7 +326,7 @@ test("a linked worktree shares its main checkout's address and disconnects it", 
   await d.connect(LAN);
   expect(d.bound(linked)).toMatchObject({ kind: "bound", origin: LAN });
   expect(await d.service(linked).remoteStatus({})).toMatchObject({
-    status: "connected",
+    status: "configured",
     origin: LAN,
   });
   writeFileSync(join(linked, ".forge/cloud.json"), text(bindingFor()));

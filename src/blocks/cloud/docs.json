@@ -24,7 +24,7 @@
     },
     "cloud.remote-connect": {
       "title": "Connect to a remote forge serve",
-      "summary": "Store a remote base URL and a device credential minted by forge serve device mint in the same private credential file and binding as forge auth login, so the sync client talks to forge serve as it talks to Forge Cloud. The token is read only from stdin or a file and is never printed.",
+      "summary": "Connect this checkout to forge serve with a token from forge serve device mint. Connect first reads the project once with the token and saves nothing if the server refuses it. The token is kept in the private credential file, read only from stdin or a file and never printed.",
       "description": "Transports: a direct http(s) URL (plain HTTP only to loopback, private, local or ts.net hosts unless --insecure), ssh://user@host for a managed SSH tunnel with health checks and reconnect, cloudflared://<serve-port> for a Cloudflare quick tunnel, or tailscale://<machine> resolved through the tailscale CLI. The token is never accepted on the command line.",
       "examples": [
         {
@@ -43,7 +43,7 @@
     },
     "cloud.remote-status": {
       "title": "Show the remote serve connection",
-      "summary": "Show local or hosted status. With an origin and admin credential, report project initialization and capacity or v3 state. Without arguments, show the checkout binding, origin, project, device, token id and tunnel supervisor. Never prints the token and writes nothing.",
+      "summary": "With an origin and admin credential, read the project state from the server. Without arguments, show the connection saved on this device without contacting the server; run forge issue list to check it. Never prints the token and writes nothing.",
       "examples": [
         {
           "command": "forge remote status https://host.example --project my-project --admin-token-file admin.txt"

@@ -121,7 +121,9 @@ export async function pendingWrite(
           retainUnknown,
           expires: Math.min(
             now + REPLAY_WINDOW_MS,
-            Date.parse(credential.expiresAt),
+            credential.expiresAt === undefined
+              ? Infinity
+              : Date.parse(credential.expiresAt),
           ),
         });
         files.write(file, JSON.stringify(entries));

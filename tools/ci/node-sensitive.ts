@@ -47,6 +47,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Checks POSIX lock retention with competing writers on Bun and Node.",
   "test/assembly/private-store.integration.test.ts":
     "Launches Node to interrupt or pause a project store publisher.",
+  "test/assembly/remote-connect-token.integration.test.ts":
+    "Connects the built CLI to a loopback serve host in separate Node processes.",
   "test/assembly/standalone-admin.integration.test.ts":
     "Runs the standalone server and device administration CLI in separate Node processes.",
   "test/assembly/mirror-source.integration.test.ts":

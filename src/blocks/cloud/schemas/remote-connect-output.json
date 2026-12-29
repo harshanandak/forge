@@ -7,7 +7,6 @@
     "project",
     "device",
     "tokenId",
-    "expiresAt",
     "binding",
     "transport"
   ],
@@ -16,7 +15,6 @@
     "project": { "type": "string" },
     "device": { "type": "string" },
     "tokenId": { "type": "string" },
-    "expiresAt": { "type": "string" },
     "binding": { "enum": ["created", "unchanged"] },
     "transport": {
       "enum": ["direct", "ssh", "cloudflared", "tailscale"]
