@@ -274,33 +274,44 @@ export function createForgeEngine(
     const running = slot.tail
       .then(() =>
         storeCaller.run(context, () =>
-          withCallerResolution(home, temp, env.SYSTEMROOT, async () => {
-            if (wait.aborted || call.signal?.aborted) return busy;
-            slot.assembly ??= await open({
-              root: cwd,
-              deviceRoot,
-              providers: { env: caller },
-              singleFlight: true,
-            });
-            if (wait.aborted || call.signal?.aborted || context.busy)
-              return busy;
-            detach();
-            started = true;
-            const assembly = slot.assembly;
-            const reply = await assembly.warmCall(() => command(assembly));
-            return context.busy && reply.kind === "done" && reply.exitCode !== 0
-              ? busy
-              : reply;
-          }),
+          withCallerResolution(
+            context,
+            home,
+            temp,
+            env.SYSTEMROOT,
+            async () => {
+              if (wait.aborted || call.signal?.aborted) return busy;
+              slot.assembly ??= await open({
+                root: cwd,
+                deviceRoot,
+                providers: { env: caller },
+                singleFlight: true,
+              });
+              if (wait.aborted || call.signal?.aborted || context.busy)
+                return busy;
+              detach();
+              started = true;
+              const assembly = slot.assembly;
+              const reply = await assembly.warmCall(() => command(assembly));
+              return context.busy ? busy : reply;
+            },
+          ),
         ),
       )
       .catch((): EngineReply =>
-        started && !context.busy
-          ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
-          : { v: 1, kind: "decline", reason: "error" },
+        context.busy
+          ? busy
+          : started
+            ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
+            : { v: 1, kind: "decline", reason: "error" },
       )
-      .finally(() => {
+      .finally(async () => {
         detach();
+        if (context.busy && slot.assembly) {
+          const stale = slot.assembly;
+          delete slot.assembly;
+          await stale.close().catch(() => undefined);
+        }
         slot.users--;
       });
     slot.tail = running.then(result.resolve);

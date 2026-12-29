@@ -244,6 +244,7 @@ const callerResolution = new AsyncLocalStorage<{
   home: string;
   temp: string;
   systemRoot: string | undefined;
+  contention: { busy: boolean };
   paths: typeof gitPaths;
 }>();
 export const resolutionTemp = (): string =>
@@ -252,14 +253,19 @@ export function resolutionSystemRoot(): string | undefined {
   const caller = callerResolution.getStore();
   return caller ? caller.systemRoot : process.env.SystemRoot;
 }
+export function recordProcessLimit(): void {
+  const caller = callerResolution.getStore();
+  if (caller) caller.contention.busy = true;
+}
 export function withCallerResolution<T>(
+  contention: { busy: boolean },
   home: string,
   temp: string,
   systemRoot: string | undefined,
   run: () => T,
 ): T {
   return callerResolution.run(
-    { home, temp, systemRoot, paths: new WeakMap() },
+    { contention, home, temp, systemRoot, paths: new WeakMap() },
     run,
   );
 }

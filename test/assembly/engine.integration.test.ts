@@ -268,24 +268,73 @@ test("integration: a warm engine sees config edited between calls", async () => 
   expect(await list()).toMatchObject({ kind: "done", exitCode: 0 });
 }, 120_000);
 
+const git = (cwd: string, args: readonly string[]) => {
+  const result = spawnSync(
+    "git",
+    [
+      ...NO_BACKGROUND_WORKTREE_PRUNE,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.invalid",
+      ...args,
+    ],
+    { cwd, encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+};
+
+test("integration: overlapping why calls trace HEAD or decline across projects and environments", async () => {
+  const { root, device, project, call } = fixture();
+  const env = {
+    ...process.env,
+    HOME: root,
+    USERPROFILE: root,
+    FORGE_DEVICE_ROOT: device,
+  } as Record<string, string>;
+  const trace = (cwd: string, session: string) =>
+    call(cwd, ["why", "tracked.txt:1", "--json"], {
+      ...env,
+      FORGE_SESSION: session,
+    });
+  const setup = async (name: string) => {
+    const cwd = await project(name, []);
+    git(cwd, ["init", "-q"]);
+    writeFileSync(join(cwd, "tracked.txt"), name);
+    git(cwd, ["add", "tracked.txt"]);
+    git(cwd, ["commit", "-qm", name]);
+    return cwd;
+  };
+  const first = await setup("first");
+  const second = await setup("second");
+  const complete = (
+    reply: Awaited<ReturnType<typeof trace>>,
+    subject: string,
+  ) => {
+    if (reply.kind !== "done") throw new Error(reply.reason);
+    expect(reply.exitCode).toBe(0);
+    expect(JSON.parse(reply.stdout)).toMatchObject({
+      ok: true,
+      result: { commit: { status: "found", subject: { text: subject } } },
+    });
+  };
+  for (const other of [second, first]) {
+    const pair = [first, other];
+    const read = (cwd: string, index: number) => trace(cwd, String(index));
+    for (const [index, cwd] of pair.entries())
+      complete(await read(cwd, index), cwd === first ? "first" : "second");
+    const replies = await Promise.all(pair.map(read));
+    expect(replies.some((reply) => reply.kind === "done")).toBe(true);
+    for (const [index, reply] of replies.entries()) {
+      if (reply.kind === "decline") expect(reply.reason).toBe("busy");
+      else complete(reply, pair[index] === first ? "first" : "second");
+    }
+  }
+}, 120_000);
+
 test("integration: a folder that becomes a linked worktree is read from the shared store", async () => {
   const { root, project, call, matches } = fixture();
   const main = await project("main", ["shared"]);
-  const git = (cwd: string, args: readonly string[]) => {
-    const result = spawnSync(
-      "git",
-      [
-        ...NO_BACKGROUND_WORKTREE_PRUNE,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        ...args,
-      ],
-      { cwd, encoding: "utf8" },
-    );
-    expect(result.status, result.stderr).toBe(0);
-  };
   git(main, ["init", "-q", "-b", "main"]);
   git(main, ["add", ".forge/config.yaml"]);
   git(main, ["commit", "-q", "-m", "config"]);
@@ -854,7 +903,7 @@ test("integration: Git pins stay inside one caller even with the same filesystem
   const resolve = (path: string) =>
     resolveExecutable("git", { PATH: path }, "linux", probe);
   for (const path of ["/one", "/two", "/one"]) {
-    withCallerResolution("/home", "/tmp", undefined, () => {
+    withCallerResolution({ busy: false }, "/home", "/tmp", undefined, () => {
       const expected = { kind: "resolved" as const, path: `${path}/git` };
       expect(resolve(path)).toEqual(expected);
       expect(resolve("/other")).toEqual(expected);
@@ -875,7 +924,7 @@ const callerModule = (await import(
     .href
 )) as typeof import("../../src/adapters/store-sqlite/caller.ts");
 
-function controlledEngine(limit = 12) {
+function controlledEngine(limit = 12, beforeRead?: () => void) {
   const { root, device, configured } = fixture();
   const gates = new Map<string, Promise<void>>();
   const entered = new Map<
@@ -899,6 +948,7 @@ function controlledEngine(limit = 12) {
         catalog: {
           ...assembly.catalog,
           async invoke(...args) {
+            beforeRead?.();
             starts.push(name);
             entered.get(name)?.resolve();
             await gates.get(name);
@@ -1043,6 +1093,20 @@ test("integration: twelve active projects keep their slots and the thirteenth ru
   expect(f.closed).toEqual([]);
   for (const gate of gates) gate.release();
   await Promise.all(calls);
+}, 30000);
+
+test("integration: swallowed SQLite contention discards a successful read and its assembly", async () => {
+  let locked = true;
+  function simulateLockedRead() {
+    if (locked) callerModule.recordContention({ code: "SQLITE_LOCKED" });
+    locked = false;
+  }
+  const f = controlledEngine(1, simulateLockedRead);
+  const first = f.run("same");
+  const next = f.run("same");
+  expect(await first).toMatchObject({ kind: "decline", reason: "busy" });
+  expect(f.closed).toEqual(["same"]);
+  expect(await next).toMatchObject({ kind: "done", exitCode: 0 });
 }, 30000);
 
 test("integration: a locked project declines a warm read with the shorter SQLite wait", async () => {
