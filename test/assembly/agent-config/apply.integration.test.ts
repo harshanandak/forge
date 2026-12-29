@@ -1,6 +1,6 @@
-import { createAssemblyProviders } from "../../../src/assembly/providers.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -1908,32 +1908,31 @@ test("setup route verifies the whole bundle before choosing independent project 
 }, 60_000);
 
 function recordingBlock(f: ReturnType<typeof fixture>) {
-  const service = createAssemblyProviders(f.root, { deviceRoot: f.deviceRoot })
-    .routingSource!({
-    op: "stub.record",
-    effects: ["files:read"],
-    deadline: Date.now() + 60_000,
-    signal: new AbortController().signal,
-    processContainment: "strict",
-  });
+  const node = Bun.which("node");
+  if (!node) throw new Error("Node is required");
+  const driver = resolve(import.meta.dirname, "routing-source-driver.mjs");
   const recorded: unknown[] = [];
   return {
     recorded,
     async read(project?: string) {
-      const previous = {
-        HOME: process.env.HOME,
-        USERPROFILE: process.env.USERPROFILE,
-      };
-      try {
-        process.env.HOME = process.env.USERPROFILE = f.home;
-        const raw = await service.read(project);
-        recorded.push(raw);
-        return raw;
-      } finally {
-        for (const [key, value] of Object.entries(previous))
-          if (value === undefined) delete process.env[key];
-          else process.env[key] = value;
-      }
+      const { stdout } = await promisify(execFile)(
+        node,
+        [
+          driver,
+          JSON.stringify({ root: f.root, deviceRoot: f.deviceRoot, project }),
+        ],
+        {
+          cwd: f.root,
+          env: { ...process.env, HOME: f.home, USERPROFILE: f.home },
+          encoding: "utf8",
+          windowsHide: true,
+        },
+      );
+      const raw = JSON.parse(stdout) as ReturnType<
+        typeof import("../../../src/assembly/agent-config/commands.ts").routingSource
+      >;
+      recorded.push(raw);
+      return raw;
     },
   };
 }
