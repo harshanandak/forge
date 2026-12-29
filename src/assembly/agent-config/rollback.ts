@@ -117,6 +117,7 @@ function keyStates(
 interface RestoreContext {
   readonly deviceRoot: string;
   readonly home: string;
+  readonly projected?: Map<string, Uint8Array | undefined>;
   readonly homeFiles: ReturnType<typeof nodeConfigFiles>;
   readonly backupId: string;
   readonly force: boolean;
@@ -144,6 +145,10 @@ function writeRestored(
   bytes: Uint8Array,
   current: Uint8Array | undefined,
 ): void {
+  if (context.projected) {
+    context.projected.set(entry.path, bytes);
+    return;
+  }
   writeDurableIfExpected(context.home, entry.path, bytes, current, {
     strict: true,
   });
@@ -403,6 +408,7 @@ function sharedSkillRestored(
 }
 
 export function restoreApplyJournal(options: {
+  readonly projected?: Map<string, Uint8Array | undefined>;
   readonly deviceRoot: string;
   readonly home: string;
   readonly journal: ApplyJournalRecord;
@@ -412,10 +418,22 @@ export function restoreApplyJournal(options: {
   const backupId = options.journal.backupId;
   if (backupId === undefined)
     refuse("INPUT_CONFLICT", "Journal predates backups and cannot roll back.");
+  const files = nodeConfigFiles(options.home, { strict: true });
+  const projected = options.projected;
   const context: RestoreContext = {
+    ...(projected ? { projected } : {}),
     deviceRoot: options.deviceRoot,
     home: options.home,
-    homeFiles: nodeConfigFiles(options.home, { strict: true }),
+    homeFiles: projected
+      ? {
+          ...files,
+          read: (path, limit) =>
+            projected.has(path) ? projected.get(path) : files.read(path, limit),
+          remove: (path) => {
+            projected.set(path, undefined);
+          },
+        }
+      : files,
     backupId,
     force: options.force === true,
     journal: options.journal,

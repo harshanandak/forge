@@ -1,6 +1,15 @@
+import { generateKeyPairSync } from "node:crypto";
+import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
+import rollbackInput from "../../../src/blocks/agent-config/schemas/rollback-input.json" with { type: "json" };
 import * as os from "node:os";
 import { olderGit } from "./older-git.ts";
-import { withAgentConfigLock } from "../../../src/assembly/agent-config/trust-store.ts";
+import {
+  readAppliedState,
+  readDeviceTrust,
+  readApplyJournal,
+  writeApplyJournal,
+  withAgentConfigLock,
+} from "../../../src/assembly/agent-config/trust-store.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
@@ -36,6 +45,7 @@ setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const schemas: Readonly<Record<string, SchemaObject>> = {
+  "setup.rollback": rollbackInput,
   "setup.init": initInput,
   "setup.trust": trustInput,
   "setup.pull": pullInput,
@@ -90,7 +100,7 @@ function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
   return signal;
 }
 
-function world(subdirectory = "", source = false) {
+function world(subdirectory = "", source = false, endings = "") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
   );
@@ -112,6 +122,9 @@ function world(subdirectory = "", source = false) {
   );
   writeText(join(config, "agent-config.yaml"), MANIFEST);
   writeText(join(config, "instructions/shared/behavior.md"), "Be direct.\n");
+  if (endings === "attributes")
+    writeText(join(seed, ".gitattributes"), "* text=auto eol=crlf\n");
+  if (endings && subdirectory) writeText(join(seed, "outside.md"), "first\n");
   git(seed, gitHome, ["init", "-b", "main"]);
   git(seed, gitHome, ["config", "user.name", "Seed"]);
   git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
@@ -128,7 +141,12 @@ function world(subdirectory = "", source = false) {
     const home = join(work, name, "home");
     const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
-    git(work, gitHome, ["clone", bare, checkout]);
+    git(work, gitHome, [
+      "clone",
+      ...(endings === "auto" ? ["-c", "core.autocrlf=true"] : []),
+      bare,
+      checkout,
+    ]);
     git(root, gitHome, ["config", "user.name", name]);
     git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
     git(root, gitHome, ["config", "commit.gpgsign", "false"]);
@@ -136,9 +154,13 @@ function world(subdirectory = "", source = false) {
     const run = async (
       op: string,
       input: Record<string, unknown> = {},
-      approval?: () => Promise<OwnerApproval | undefined>,
+      approval?: (
+        ask: string,
+        display?: string,
+      ) => Promise<OwnerApproval | undefined>,
       signal?: AbortSignal,
       configRoot = root,
+      caller: InvocationRequest["caller"] = "human",
     ): Promise<ResultEnvelope> => {
       const { foreground } = (
         source
@@ -164,7 +186,7 @@ function world(subdirectory = "", source = false) {
         requestId: `req-${op}`,
         op,
         input,
-        caller: "human",
+        caller,
         context: {
           actor: { kind: "human", id: "owner" },
           device: { id: deviceRoot },
@@ -1370,8 +1392,8 @@ test.skipIf(process.platform !== "win32")(
   60_000,
 );
 
-function previewWorld(folder = "", source = false) {
-  const w = world(folder, source);
+function previewWorld(folder = "", source = false, endings = "") {
+  const w = world(folder, source, endings);
   const a = w.laptop("sender"),
     b = w.laptop("receiver");
   const runGit = (...args: string[]) => git(a.root, w.gitHome, args);
@@ -1408,7 +1430,7 @@ function previewWorld(folder = "", source = false) {
     expect(state()).toEqual(before);
     return envelope;
   };
-  return { ...w, a, b, publish, preview, runGit };
+  return { ...w, a, b, publish, preview, runGit, snapshot };
 }
 
 for (const count of [0, 1, 7]) {
@@ -1514,7 +1536,6 @@ for (const field of ["args", "url", "env", "headers", "provider"]) {
     const next = settings(true);
     w.a.writeConfig("notes/todo.md", "later");
     w.publish();
-    w.b.writeConfig("instructions/shared/behavior.md", "Be direct.\r\n");
     const result = w.preview();
     expect(result).toMatchObject({
       ok: true,
@@ -1619,3 +1640,648 @@ for (const [kind, reason] of [
     expect(JSON.stringify(result)).toContain(reason);
   }, 60000);
 }
+
+const behavior = "instructions/shared/behavior.md";
+const receive = { apply: true };
+
+test("pull apply reports the moved folder on interruption and returns manual steps on retry", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig("agent-config.yaml", MANIFEST + "  skills: [skills/*]\n");
+  a.writeConfig(
+    "skills/external.json",
+    JSON.stringify({ skills: ["ext-alpha"] }),
+  );
+  w.publish();
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      if (readDeviceTrust(b.deviceRoot)?.pinnedDigest)
+        throw new Error("interrupted");
+    },
+  });
+  const failed = await b.run("setup.pull", receive, approve, signal);
+  expect(failed).toMatchObject({
+    ok: false,
+    error: {
+      message: `Setup pull moved the folder from ${w.seedSha} to ${a.head()}, but saving the accepted commit failed. Run forge setup pull --apply again to finish.`,
+    },
+  });
+  expect(b.head()).toBe(a.head());
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+    result: { notices: [{ code: "MANUAL_STEP", flag: "externalSkills" }] },
+  });
+});
+
+test("pull apply binds one prompt to preview, repairs an interrupted apply and reapplies after rollback", async () => {
+  using w = previewWorld("settings", true);
+  const { a, b } = w;
+  using home = spyOn(os, "homedir").mockReturnValue(a.home);
+  a.writeConfig(behavior, "Second version.\n");
+  w.publish();
+  expect(await a.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  expect(await a.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+  });
+  const digest = readAppliedState(a.deviceRoot)!.bundleDigest;
+  home.mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  const listed = await b.run("setup.pull", { preview: true });
+  expect(listed).toMatchObject({ ok: true });
+  const prompts: string[] = [];
+  const result = await b.run("setup.pull", receive, (ask, display) => {
+    expect(ask).toContain(digest);
+    expect(ask).toContain(a.head());
+    expect(ask).not.toContain("Second version.");
+    prompts.push(display!);
+    return approve();
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    result: { after: a.head(), digest, changed: true },
+  });
+  expect(prompts).toHaveLength(1);
+  for (const text of [
+    a.head(),
+    digest,
+    ...(listed.result as { preview: string[] }).preview,
+  ])
+    expect(prompts[0]).toContain(text);
+  expect(readFileSync(join(b.root, "agent-config.yaml"), "utf8")).toBe(
+    MANIFEST,
+  );
+  const trust = readDeviceTrust(b.deviceRoot);
+  const journal = readApplyJournal(b.deviceRoot)!;
+  writeApplyJournal(b.deviceRoot, { ...journal, status: "pending" });
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+  });
+  expect(readApplyJournal(b.deviceRoot)?.status).toBe("committed");
+  expect(await b.run("setup.rollback", {}, approve)).toMatchObject({
+    ok: true,
+  });
+  expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+  expect(b.head()).toBe(a.head());
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+    result: { changed: false },
+  });
+  expect(readAppliedState(b.deviceRoot)?.bundleDigest).toBe(digest);
+  expect(readDeviceTrust(b.deviceRoot)).toEqual(trust);
+  expect(
+    readdirSync(b.deviceRoot).filter((name) =>
+      name.startsWith("agent-config-upstream-"),
+    ),
+  ).toHaveLength(1);
+});
+
+test("pull apply refuses unattended, agent, declined, locked and changed settings before mutation", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig(behavior, "New version.\n");
+  w.publish();
+  const state = () => [
+    b.head(),
+    w.snapshot(b.home),
+    w.snapshot(b.root),
+    w.snapshot(b.deviceRoot),
+  ];
+  const before = state();
+  expect(await b.run("setup.pull", receive)).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", receive, () => Promise.resolve(undefined)),
+  ).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", receive, approve, undefined, b.root, "agent"),
+  ).toMatchObject({ ok: false });
+  expect(
+    await b.run("setup.pull", { ...receive, preview: true }, approve),
+  ).toMatchObject({ ok: false });
+  await withAgentConfigLock(b.deviceRoot, async () => {
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: false,
+    });
+  });
+  expect(
+    await b.run("setup.pull", receive, () => {
+      a.writeConfig(behavior, "Moved.\n");
+      w.publish();
+      return approve();
+    }),
+  ).toMatchObject({ ok: false });
+  expect(state()).toEqual(before);
+  expect(
+    await b.run("setup.pull", receive, () => {
+      b.writeConfig(behavior, "Local edit.\n");
+      return approve();
+    }),
+  ).toMatchObject({ ok: false });
+  expect(readFileSync(join(b.root, behavior), "utf8")).toBe("Local edit.\n");
+  b.writeConfig(behavior, "Be direct.\n");
+  expect(state()).toEqual(before);
+});
+
+test("pull apply requires the exact owner signature, preserves its revision and refuses a rewind", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey
+    .export({ type: "spki", format: "pem" })
+    .toString();
+  const privateKey = keys.privateKey
+    .export({ type: "pkcs8", format: "pem" })
+    .toString();
+  const other = generateKeyPairSync("ed25519")
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString();
+  expect(await a.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  expect(await b.run("setup.init", { publicKey }, approve)).toMatchObject({
+    ok: true,
+  });
+  const digest = (await a.run("setup.pull", { preview: true })).result as {
+    digest: string;
+  };
+  const pin = (revision: number, value = digest.digest, key = privateKey) => {
+    a.writeConfig(
+      "bundle.pin.json",
+      JSON.stringify(signBundlePin("personal", revision, value, key)),
+    );
+    w.publish();
+  };
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  pin(2, digest.digest, other);
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  pin(2, "sha256:" + "a".repeat(64));
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  expect(b.head()).toBe(w.seedSha);
+  pin(2);
+  for (const _attempt of [1, 2]) {
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: true,
+    });
+    expect(readDeviceTrust(b.deviceRoot)?.revision).toBe(2);
+    expect(readAppliedState(b.deviceRoot)?.revision).toBe(2);
+  }
+  pin(1);
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  w.runGit("rm", "bundle.pin.json");
+  w.publish();
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: false,
+  });
+  w.runGit("push", "--force", "origin", w.seedSha + ":main");
+  expect(JSON.stringify(await b.run("setup.pull", receive, approve))).toContain(
+    "ancestry",
+  );
+});
+
+test("pull apply retries missing variables and interruptions after fast-forward, trust and upstream persistence", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const variable = "FORGE_TEST_PULL_1452";
+  const original = process.env[variable];
+  try {
+    delete process.env[variable];
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    a.writeConfig("agent-config.yaml", MANIFEST + "  mcp: mcp/servers.json\n");
+    a.writeConfig(
+      "mcp/servers.json",
+      JSON.stringify({
+        mcpServers: {
+          docs: {
+            url: "https://docs.example.test/mcp",
+            headers: { Authorization: "Bearer secret://personal/docs" },
+          },
+        },
+      }),
+    );
+    a.writeConfig(
+      "secrets/schema.json",
+      JSON.stringify({ variables: { [variable]: "secret://personal/docs" } }),
+    );
+    w.publish();
+    expect(
+      JSON.stringify(await b.run("setup.pull", receive, approve)),
+    ).toContain(variable);
+    expect(b.head()).toBe(w.seedSha);
+    process.env[variable] = "present";
+    const accepted = () =>
+      readdirSync(b.deviceRoot).some((name) =>
+        name.startsWith("agent-config-upstream-"),
+      );
+    for (const [index, reached] of [
+      () => b.head() === a.head(),
+      () => !!readDeviceTrust(b.deviceRoot)?.pinnedDigest,
+      accepted,
+    ].entries()) {
+      expect(reached()).toBe(false);
+      const signal = new AbortController().signal;
+      Object.defineProperty(signal, "throwIfAborted", {
+        value: () => {
+          if (reached()) throw new Error("interrupted");
+        },
+      });
+      if (index === 0) {
+        const stopped = await b.run("setup.pull", receive, approve, signal);
+        expect(stopped).toMatchObject({ ok: false });
+        expect(JSON.stringify(stopped)).toContain("moved the folder");
+        expect(JSON.stringify(stopped)).toContain(w.seedSha);
+        expect(JSON.stringify(stopped)).toContain(a.head());
+      } else {
+        await expect(
+          b.run("setup.pull", receive, approve, signal),
+        ).rejects.toThrow("interrupted");
+      }
+      expect(reached()).toBe(true);
+      expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+    }
+    const digest = readDeviceTrust(b.deviceRoot)!.pinnedDigest;
+    expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+      ok: true,
+      result: { digest },
+    });
+    expect(readAppliedState(b.deviceRoot)?.bundleDigest).toBe(digest);
+    expect(
+      readdirSync(b.deviceRoot, { recursive: true, encoding: "utf8" }).filter(
+        (path) => path.endsWith(".tmp") || path.endsWith(".lock"),
+      ),
+    ).toEqual([]);
+  } finally {
+    if (original === undefined) delete process.env[variable];
+    else process.env[variable] = original;
+  }
+});
+
+test("pull apply refuses a different compiled digest after fast-forward before trusting it", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  const trust = readDeviceTrust(b.deviceRoot);
+  a.writeConfig(behavior, "Approved version.\n");
+  w.publish();
+  const commit = a.head();
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      if (b.head() === commit) b.writeConfig(behavior, "Unapproved version.\n");
+    },
+  });
+  const result = await b.run("setup.pull", receive, approve, signal);
+  expect(result).toMatchObject({ ok: false });
+  expect(JSON.stringify(result)).toContain("approved digest");
+  expect(JSON.stringify(result)).toContain(w.seedSha);
+  expect(JSON.stringify(result)).toContain(commit);
+  expect(JSON.stringify(result)).toContain("moved the folder");
+  expect(readDeviceTrust(b.deviceRoot)).toEqual(trust);
+  expect(readAppliedState(b.deviceRoot)).toBeUndefined();
+  expect(readdirSync(b.home)).toEqual([]);
+});
+
+for (const dirty of [false, true]) {
+  test(`pull apply with a ${dirty ? "locally edited" : "clean"} binary outside settings`, async () => {
+    using w = previewWorld("settings", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    const sender = join(a.root, "../image.png");
+    const receiver = join(b.root, "../image.png");
+    const png = (version: number) =>
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, version]);
+    a.writeConfig("../.gitattributes", "*.png binary\n");
+    writeFileSync(sender, png(1));
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+    a.writeConfig(behavior, "Second version.\n");
+    writeFileSync(sender, png(2));
+    w.publish();
+    if (dirty) writeFileSync(receiver, png(3));
+    const result = await b.run("setup.pull", receive, approve);
+    if (dirty) {
+      expect(result.ok).toBe(false);
+      expect(readFileSync(receiver)).toEqual(png(3));
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+      expect(readFileSync(receiver)).toEqual(png(2));
+      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+    }
+  });
+}
+
+for (const folder of ["", "settings"] as const) {
+  test(`pull apply refuses a CRLF clone${folder ? " with settings in a subdirectory" : ""} and its printed commands fix it`, async () => {
+    using w = previewWorld(folder, true, "auto");
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    const path = folder ? "../outside.md" : behavior;
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    await Bun.sleep(1100);
+    const crlf = readFileSync(join(b.root, path), "utf8")
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\n", "\r\n");
+    b.writeConfig(path, crlf);
+    a.writeConfig(behavior, "Second version.\n");
+    if (folder) a.writeConfig(path, "second\n");
+    w.publish();
+    const beforeHead = b.head();
+    const beforeTree = git(b.root, w.gitHome, ["write-tree"]);
+    const top = git(b.root, w.gitHome, ["rev-parse", "--show-toplevel"]).trim();
+    let asked = false;
+    const refused = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    expect(asked).toBe(false);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    if (refused.ok) return;
+    const message = refused.error.message;
+    expect(message).toContain("line endings");
+    expect(message).toContain("git status");
+    expect(message).toContain("top folder of the settings repository");
+    expect(message).not.toContain("-C");
+    expect(message).not.toContain(top);
+    expect(message).not.toContain(w.work);
+    expect(message).not.toContain(b.home);
+    const commands = message
+      .split("\n")
+      .filter((line) => line.startsWith("git "));
+    expect(commands).toHaveLength(3);
+    expect(b.head()).toBe(beforeHead);
+    expect(git(b.root, w.gitHome, ["write-tree"])).toBe(beforeTree);
+    expect(readFileSync(join(b.root, path), "utf8")).toBe(crlf);
+    for (const command of commands)
+      git(top, w.gitHome, command.split(" ").slice(1));
+    const applied = await b.run("setup.pull", receive, approve);
+    expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+    expect(readFileSync(join(b.root, behavior), "utf8")).toBe(
+      "Second version.\n",
+    );
+    expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+  }, 60000);
+}
+
+for (const staged of [false, true] as const) {
+  test(`pull apply keeps a real ${staged ? "staged" : "unstaged"} CRLF edit with the ordinary refusal`, async () => {
+    using w = previewWorld("", true, "auto");
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    await Bun.sleep(1100);
+    b.writeConfig(behavior, "My local edit.\r\n");
+    if (staged) git(b.root, w.gitHome, ["add", "--", behavior]);
+    a.writeConfig(behavior, "Upstream edit.\n");
+    w.publish();
+    const beforeHead = b.head();
+    let asked = false;
+    const refused = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    expect(asked).toBe(false);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        message: "Commit or stash local changes before preview.",
+      },
+    });
+    expect(JSON.stringify(refused)).not.toContain("reset");
+    expect(JSON.stringify(refused)).not.toContain("autocrlf");
+    expect(b.head()).toBe(beforeHead);
+    expect(readFileSync(join(b.root, behavior), "utf8")).toBe(
+      "My local edit.\r\n",
+    );
+  }, 60000);
+}
+
+test("pull apply handles a mode-only change upstream on a clean LF clone", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const script = "scripts/run.sh";
+  a.writeConfig(script, "#!/bin/sh\necho ok\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  w.runGit("update-index", "--chmod=+x", script);
+  w.runGit("commit", "-m", "make executable");
+  w.runGit("push");
+  const applied = await b.run("setup.pull", receive, approve);
+  expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+  expect(git(b.root, w.gitHome, ["ls-files", "-s", script])).toStartWith(
+    "100755 ",
+  );
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60000);
+
+for (const kind of ["file", "folder", "parent", "case"] as const) {
+  const runner =
+    kind === "case"
+      ? test.skipIf(
+          process.platform !== "win32" && process.platform !== "darwin",
+        )
+      : test;
+  runner(
+    `pull apply refuses to overwrite an ignored local ${kind} before approval`,
+    async () => {
+      using w = previewWorld("settings", true);
+      const { a, b } = w;
+      using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+      a.writeConfig("../.gitignore", "notes.md\nlocal/\nlocal\n");
+      w.publish();
+      git(b.root, w.gitHome, ["pull", "--ff-only"]);
+      expect(await b.run("setup.init", {}, approve)).toMatchObject({
+        ok: true,
+      });
+      const localPath =
+        kind === "file"
+          ? "../notes.md"
+          : kind === "folder"
+            ? "../local/keep.txt"
+            : kind === "parent"
+              ? "../local"
+              : "../Notes.md";
+      const upstreamPath =
+        kind === "file" || kind === "case"
+          ? "../notes.md"
+          : kind === "folder"
+            ? "../local"
+            : "../local/notes.md";
+      const expected =
+        kind === "file" || kind === "case" ? "../notes.md" : "../local";
+      b.writeConfig(localPath, "mine\n");
+      a.writeConfig(upstreamPath, "upstream\n");
+      w.runGit("add", "-f", "--", upstreamPath);
+      w.runGit("commit", "-m", "add ignored path");
+      w.runGit("push");
+      const beforeHead = b.head();
+      let asked = false;
+      const refused = await b.run("setup.pull", receive, () => {
+        asked = true;
+        return approve();
+      });
+      expect(asked).toBe(false);
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (refused.ok) return;
+      expect(refused.error.message).toContain(expected);
+      expect(refused.error.message).not.toContain(w.work);
+      expect(refused.error.message).not.toContain(w.work.replaceAll("\\", "/"));
+      expect(b.head()).toBe(beforeHead);
+      expect(readFileSync(join(b.root, localPath), "utf8")).toBe("mine\n");
+    },
+    60000,
+  );
+}
+
+test("pull apply keeps an ignored file created during approval and after re-preview", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  a.writeConfig(".gitignore", "notes.md\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig("notes.md", "upstream\n");
+  w.runGit("add", "-f", "--", "notes.md");
+  w.runGit("commit", "-m", "add notes");
+  w.runGit("push");
+  const beforeHead = b.head();
+  const duringApprove = await b.run("setup.pull", receive, () => {
+    b.writeConfig("notes.md", "mine during approve\n");
+    return approve();
+  });
+  expect(duringApprove).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(beforeHead);
+  expect(readFileSync(join(b.root, "notes.md"), "utf8")).toBe(
+    "mine during approve\n",
+  );
+  rmSync(join(b.root, "notes.md"));
+  let previewCalls = 0;
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      previewCalls += 1;
+      if (previewCalls === 2) b.writeConfig("notes.md", "mine after preview\n");
+    },
+  });
+  const afterPreview = await b.run("setup.pull", receive, approve, signal);
+  expect(afterPreview).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(beforeHead);
+  expect(readFileSync(join(b.root, "notes.md"), "utf8")).toBe(
+    "mine after preview\n",
+  );
+}, 60000);
+
+test.skipIf(process.platform !== "win32" && process.platform !== "darwin")(
+  "pull apply allows case-only renames of tracked files and folders",
+  async () => {
+    using w = previewWorld("", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    a.writeConfig("Notes.md", "tracked\n");
+    a.writeConfig("Docs/item.md", "folder tracked\n");
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    w.runGit("mv", "Notes.md", "notes.md");
+    w.runGit("mv", "Docs", "docs_tmp");
+    w.runGit("mv", "docs_tmp", "docs");
+    w.runGit("commit", "-m", "case rename");
+    w.runGit("push");
+    const applied = await b.run("setup.pull", receive, approve);
+    expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+    const tracked = git(b.root, w.gitHome, ["ls-files"]).trim().split(/\r?\n/);
+    expect(tracked).toContain("notes.md");
+    expect(tracked).toContain("docs/item.md");
+    expect(tracked).not.toContain("Notes.md");
+    expect(tracked).not.toContain("Docs/item.md");
+    expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+  },
+  60000,
+);
+
+for (const withIgnored of [false, true] as const) {
+  test(`pull apply ${withIgnored ? "refuses" : "allows"} replacing a tracked folder with a file${withIgnored ? " when an ignored file is inside" : ""}`, async () => {
+    using w = previewWorld("", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    a.writeConfig(".gitignore", "*.ign\n");
+    a.writeConfig("docs/readme.md", "doc\n");
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    if (withIgnored) b.writeConfig("docs/keep.ign", "mine\n");
+    rmSync(join(a.root, "docs"), { recursive: true });
+    a.writeConfig("docs", "now a file\n");
+    w.publish();
+    const beforeHead = b.head();
+    let asked = false;
+    const result = await b.run("setup.pull", receive, () => {
+      asked = true;
+      return approve();
+    });
+    if (withIgnored) {
+      expect(asked).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (!result.ok) expect(result.error.message).toContain("docs/keep.ign");
+      expect(b.head()).toBe(beforeHead);
+      expect(readFileSync(join(b.root, "docs/keep.ign"), "utf8")).toBe(
+        "mine\n",
+      );
+    } else {
+      expect(asked).toBe(true);
+      expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+      expect(readFileSync(join(b.root, "docs"), "utf8")).toBe("now a file\n");
+      expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+    }
+  }, 60000);
+}
+
+test("pull apply allows replacing a tracked file with a folder", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  a.writeConfig("item", "file\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  rmSync(join(a.root, "item"));
+  a.writeConfig("item/child.md", "now a folder\n");
+  w.publish();
+  const result = await b.run("setup.pull", receive, approve);
+  expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+  expect(readFileSync(join(b.root, "item/child.md"), "utf8")).toBe(
+    "now a folder\n",
+  );
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60000);

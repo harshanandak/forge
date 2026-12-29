@@ -3,6 +3,7 @@
   "additionalProperties": false,
   "required": ["before", "after", "changed"],
   "properties": {
+    "notices": { "type": "array", "items": { "type": "object" } },
     "preview": { "type": "array", "items": { "type": "string" } },
     "digest": { "type": "string" },
     "commit": { "type": "string" },
