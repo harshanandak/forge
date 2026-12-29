@@ -1,26 +1,28 @@
 import { Parser } from "htmlparser2";
 import type { HtmlTextPort } from "../../ports/html-text.ts";
 
-const original =
-  /^(h[1-6]|p|strong|em|i|b|ul|ol|li|pre|code|html|body|main|article|section|div|span|a|header|footer|blockquote|br|table|caption|thead|tbody|tfoot|tr|th|td)$/;
-const inline =
-  /^(mark|small|kbd|samp|var|sub|sup|u|abbr|cite|q|time|label|ins|dfn|bdi|bdo|data|wbr|ruby|rt|rp|rb|rtc|del|s|strike|big|font|tt|nobr|output)$/;
-const extraBlock =
-  /^(details|summary|dl|dt|dd|figure|figcaption|aside|nav|address|hgroup|search|menu|center|hr)$/;
-const excluded =
-  /^(head|title|base|meta|link|script|noscript|style|template|form|input|select|option|optgroup|textarea|button|fieldset|legend|datalist|img|picture|source|audio|video|track|iframe|frame|frameset|object|embed|canvas|svg|math|map|area|param|portal|noembed|noframes)$/;
+const silent =
+  /^(head|title|base|meta|link|script|noscript|style|template|colgroup|col)$/;
+const replaced =
+  /^(form|input|select|option|optgroup|textarea|button|fieldset|legend|datalist|img|picture|source|audio|video|track|iframe|frame|frameset|object|embed|canvas|svg|math|map|area|param|portal|noembed|noframes)$/;
 const struck = /^(del|s|strike)$/;
 const block =
-  /^(h[1-6]|p|li|pre|ul|ol|main|article|section|div|header|footer|blockquote|br|table|caption|tr)$/;
+  /^(h[1-6]|p|li|pre|ul|ol|main|article|section|div|header|footer|blockquote|br|table|caption|tr|details|summary|dl|dt|dd|figure|figcaption|aside|nav|address|hgroup|search|menu|center|hr)$/;
 
-function parse(html: string, mode: "view" | "original" | "plain") {
-  const markers = mode === "view";
+export const htmlText: HtmlTextPort = (html) => {
+  const decoded: string[] = [];
+  const retained: string[] = [];
   const chunks: string[] = [];
-  const stack: { skip: boolean; literal: boolean; start: number }[] = [];
+  const stack: {
+    skip: boolean;
+    deleted: boolean;
+    literal: boolean;
+    start: number;
+  }[] = [];
   let line = false;
   let space = false;
   let omitted = 0;
-  const notices: { stylesIgnored?: boolean } = {};
+  const notices: { stylesIgnored?: boolean; merged?: boolean } = {};
   let nodes = 0;
   function count() {
     if (++nodes > 8192) throw new RangeError("HTML node limit");
@@ -37,7 +39,7 @@ function parse(html: string, mode: "view" | "original" | "plain") {
     line = false;
     space = false;
   }
-  const parser = new Parser({
+  new Parser({
     onattribute: count,
     onopentag(name, attrs) {
       count();
@@ -50,29 +52,31 @@ function parse(html: string, mode: "view" | "original" | "plain") {
       )
         notices.stylesIgnored = true;
       const parent = stack.at(-1);
-      const hidden =
-        !!parent?.skip ||
-        Object.hasOwn(attrs, "hidden") ||
-        /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i.test(
+      const cell = name === "td" || name === "th";
+      if (cell && (Number(attrs.colspan) > 1 || Number(attrs.rowspan) > 1))
+        notices.merged = true;
+      const hiding =
+        /(?:^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i.exec(
           attrs.style ?? "",
-        ) ||
-        attrs["aria-hidden"]?.trim().toLowerCase() === "true" ||
-        Object.hasOwn(attrs, "inert");
-      const supported =
-        original.test(name) ||
-        (mode !== "original" && (inline.test(name) || extraBlock.test(name)));
-      const skip = hidden || !supported;
-      if (markers && !hidden && !supported && !excluded.test(name))
-        append("[left out]");
+        );
+      const hidden = Object.hasOwn(attrs, "hidden") || !!hiding;
+      const hiddenCell = cell && /^visibility/i.test(hiding?.[1] ?? "");
+      const marker =
+        replaced.test(name) || (name === "bdo" && Object.hasOwn(attrs, "dir"));
+      const skip = !!parent?.skip || hidden || marker || silent.test(name);
+      if (!parent?.skip && cell) space = true;
+      if (skip && !parent?.skip) {
+        omitted++;
+        if ((!hidden && marker) || hiddenCell) append("[left out]");
+      }
       stack.push({
+        deleted: !!parent?.deleted || struck.test(name),
         start: chunks.length,
         skip,
         literal: name === "pre" || name === "code" || !!parent?.literal,
       });
-      if (skip && !parent?.skip) omitted++;
-      if (!skip && (name === "td" || name === "th")) space = true;
-      if (!skip && markers && struck.test(name)) append("[deleted: ");
-      if (!skip && (block.test(name) || extraBlock.test(name))) {
+      if (!skip && struck.test(name)) append("[deleted: ");
+      if (!skip && block.test(name)) {
         newline();
         if (name === "li") append("- ");
       }
@@ -80,41 +84,32 @@ function parse(html: string, mode: "view" | "original" | "plain") {
     onclosetag(name) {
       const frame = stack.pop();
       if (!frame || frame.skip) return;
-      if (markers && struck.test(name)) append("]");
-      if (
-        markers &&
-        (name === "td" || name === "th") &&
-        chunks.length === frame.start
-      )
+      if (struck.test(name)) append("]");
+      if ((name === "td" || name === "th") && chunks.length === frame.start)
         append("[empty]");
-      if (block.test(name) || extraBlock.test(name)) newline();
+      if (block.test(name)) newline();
     },
     ontext(text) {
       count();
-      const frame = stack.at(-1) ?? { skip: false, literal: false };
-      if (frame.skip) return;
-      const value = frame.literal ? text : text.replace(/[ \t\r\n\f]+/g, " ");
-      if (!frame.literal && value.startsWith(" ")) space = true;
-      const content = frame.literal ? value : value.replace(/^ | $/g, "");
+      const { deleted, skip, literal } = stack.at(-1) ?? {};
+      decoded.push(text);
+      if (!deleted) retained.push(text);
+      if (skip) return;
+      const value = literal ? text : text.replace(/[ \t\r\n\f]+/g, " ");
+      if (!literal && value.startsWith(" ")) space = true;
+      const content = literal ? value : value.replace(/^ | $/g, "");
       if (!content) return;
       append(content);
-      space = !frame.literal && value.endsWith(" ");
+      space = !literal && value.endsWith(" ");
     },
     oncomment: count,
     onprocessinginstruction: count,
-  });
-  parser.end(html);
+  }).end(html);
+  const text = chunks.join("");
   return {
-    text: chunks.join(""),
+    text,
     omitted,
     ...notices,
+    scanTexts: new Set([html, decoded.join(""), retained.join(""), text]),
   };
-}
-export const htmlText: HtmlTextPort = (html) => parse(html, "view");
-export function scanTexts(html: string, text: string): Set<string> {
-  return new Set([
-    text,
-    parse(html, "plain").text,
-    parse(html, "original").text,
-  ]);
-}
+};

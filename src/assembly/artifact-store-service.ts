@@ -170,6 +170,9 @@ export async function refuseSecrets(
 ): Promise<{ scanned: boolean; personalData: boolean }> {
   const text = utf8Text(bytes);
   if (text === undefined) return { scanned: false, personalData: false };
+  return scanText(text, checkActive, action);
+}
+async function scanText(text: string, checkActive: () => void, action: string) {
   let personalData = false;
   const windows: string[] = [];
   scanLong(text, (window) => windows.push(window));
@@ -316,30 +319,27 @@ export function createArtifactStoreService(
         })
         .catch(translate);
       checkActive();
-      const checked = await refuseSecrets(body, checkActive, "shown");
       const html = utf8Text(body);
-      if (!checked.scanned || html === undefined)
+      if (html === undefined)
         refuse("INPUT_INVALID", "Viewing requires UTF-8 text");
-      const { htmlText, scanTexts } =
-        await import("../adapters/html-text/index.ts");
+      const { htmlText } = await import("../adapters/html-text/index.ts");
       checkActive();
       try {
-        const { text, omitted, stylesIgnored } = htmlText(html);
-        for (const value of scanTexts(html, text)) {
-          const shown = await refuseSecrets(
-            new TextEncoder().encode(value),
-            checkActive,
-            "shown",
-          );
+        const { text, omitted, stylesIgnored, merged, scanTexts } =
+          htmlText(html);
+        for (const value of scanTexts) {
+          const shown = await scanText(value, checkActive, "shown");
           personalData ||= shown.personalData;
         }
         const lines = ["Simplified HTML view"];
-        if (personalData || checked.personalData)
+        if (personalData)
           lines.push("Notice: this artifact contains personal data.");
         if (stylesIgnored)
           lines.push(
             "Styles are ignored except for inline hiding rules. Hidden text may be shown.",
           );
+        if (merged)
+          lines.push("Some table cells are merged. Columns may not line up.");
         const position = lines.length;
         lines.push("", "Elements left out: " + omitted);
         if (omitted)
@@ -351,11 +351,14 @@ export function createArtifactStoreService(
         const available =
           DEFAULT_PARSE_LIMITS.maxStringLength - lines.join("\n").length;
         const notice = `\nView truncated. Get the full file with forge artifact get ${id} <output>.`;
-        let escaped = escapeDisplayText(expanded);
+        let escaped =
+          "| " + escapeDisplayText(expanded).replaceAll("\n", "\n| ");
         if (escaped.length > available) {
-          let end = 0;
+          let end = 2;
           for (const character of expanded) {
-            const next = end + escapeDisplayText(character).length;
+            const next =
+              end +
+              (character === "\n" ? 3 : escapeDisplayText(character).length);
             if (next > available - notice.length) break;
             end = next;
           }

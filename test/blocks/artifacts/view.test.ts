@@ -116,7 +116,7 @@ function fixture(
 }
 
 test("HTML fragments preserve text around inline elements", () => {
-  expect(htmlText("Hello <b>there</b> friend")).toEqual({
+  expect(htmlText("Hello <b>there</b> friend")).toMatchObject({
     text: "Hello there friend",
     omitted: 0,
   });
@@ -161,6 +161,11 @@ test("agent, background, denied, wrong type and cross-project requests read zero
 const example =
   '<h2>Title</h2><p>Hello <em>world</em> <a href="https://example.invalid/">here</a></p><ul><li>item</li></ul><pre><code>a  b</code></pre>';
 const expected = {
+  scanTexts: new Set([
+    example,
+    "TitleHello world hereitema  b",
+    "Title\nHello world here\n- item\na  b",
+  ]),
   text: "Title\nHello world here\n- item\na  b",
   omitted: 0,
 };
@@ -180,7 +185,7 @@ test("div reports preserve direct and nested text with inline spans and links", 
     htmlText(
       '<div>Report</div><div>See <span>this <a href="/private">link</a></span><div>Details</div>End</div>',
     ),
-  ).toEqual({
+  ).toMatchObject({
     text: "Report\nSee this link\nDetails\nEnd",
     omitted: 0,
   });
@@ -199,7 +204,7 @@ test("only the roots of discarded subtrees count as omitted", () => {
     htmlText(
       "<body>Visible<script>x</script><style>x</style><div hidden><div><span>x</span></div></div><table><tr><td>x</td></tr></table></body>",
     ),
-  ).toEqual({
+  ).toMatchObject({
     text: "Visible\nx",
     omitted: 3,
     stylesIgnored: true,
@@ -208,14 +213,14 @@ test("only the roots of discarded subtrees count as omitted", () => {
 
 test("view removes hidden and active content, counts discarded elements, escapes terminal controls and performs no external I/O", async () => {
   const f = fixture(
-    '<p>safe&#27;[31m\u009b\u202e</p><!--gone--><script>gone</script><style>gone</style><form><p>gone</p></form><p hidden>gone</p><p aria-hidden="true">gone</p><p style="display:none">gone</p><img src="https://example.invalid">',
+    '<p>safe&#27;[31m\u009b\u202e</p><!--gone--><script>gone</script><style>gone</style><form><p>gone</p></form><p hidden>gone</p><p aria-hidden="true">shown</p><p style="display:none">gone</p><img src="https://example.invalid">',
   );
   const network = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(unexpected, { preconnect: unexpected }),
   );
   try {
     expect(await f.run({ personalData: true })).toBe(
-      "Simplified HTML view\nNotice: this artifact contains personal data.\nStyles are ignored except for inline hiding rules. Hidden text may be shown.\nsafe\\u001b[31m\\u009b\\u202e\nElements left out: 7\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
+      "Simplified HTML view\nNotice: this artifact contains personal data.\nStyles are ignored except for inline hiding rules. Hidden text may be shown.\n| safe\\u001b[31m\\u009b\\u202e\n| [left out]\n| shown\n| [left out]\nElements left out: 6\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
     );
     expect(f.reads()).toBe(1);
     expect(network).not.toHaveBeenCalled();
@@ -289,14 +294,14 @@ test("CLI prints the complete foreground result while agents and background call
   expect((await dispatch(catalog, op, { id }, human)).ok).toBe(false);
   expect(f.reads()).toBe(0);
   expect((await runCli(catalog, args, human)).stdout).toBe(
-    "Simplified HTML view\nhello\nElements left out: 0\n",
+    "Simplified HTML view\n| hello\nElements left out: 0\n",
   );
   expect(f.reads()).toBe(1);
   f = fixture("<p>hello</p>");
   const json = await runCli(catalog, [...args, "--json"], human);
   expect(JSON.parse(json.stdout)).toMatchObject({
     ok: true,
-    result: "Simplified HTML view\nhello\nElements left out: 0",
+    result: "Simplified HTML view\n| hello\nElements left out: 0",
   });
 }, 5000);
 
@@ -304,13 +309,12 @@ test("decoded and rejoined secrets refuse the entire report", async () => {
   for (const middle of [
     "<mark><small>p</small></mark>",
     "<del>p</del>",
-    "<my-note>gap</my-note>p",
-    "<mark>gap</mark>p",
+    "<mark>p</mark><del>gap</del>",
     "&#112;",
     "<span>p</span>",
     "<!--gap-->p",
   ]) {
-    const source = ["<p>safe</p>gh", middle, "_", "a1B2".repeat(9)].join("");
+    const source = ["<p>safe </p>gh", middle, "_", "a1B2".repeat(9)].join("");
     await expect(fixture(source).run()).rejects.toMatchObject({
       error: { code: "SECRET_FOUND" },
     });
@@ -323,13 +327,13 @@ test("decoded personal data adds a notice", async () => {
   );
 }, 10_000);
 
-test("styled reports retain readable rows and skip hidden cells", () => {
+test("styled reports retain readable rows and mark hidden cells", () => {
   expect(
     htmlText(
       '<body style="font-family:sans-serif"><header><h1>Report</h1></header><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>42</td><td style="color:red; visibility: Hidden !important">gone</td><td>43</td></tr></tbody></table><footer><blockquote>End<br>Notes</blockquote></footer></body>',
     ),
-  ).toEqual({
-    text: "Report\nA B\n42 43\nEnd\nNotes",
+  ).toMatchObject({
+    text: "Report\nA B\n42 [left out] 43\nEnd\nNotes",
     omitted: 1,
     stylesIgnored: true,
   });
@@ -361,7 +365,7 @@ test("large preformatted reports keep tabs as spaces and retain newlines", async
   const result = await fixture(
     "<pre>start\n" + "\t".repeat(50_000) + "end</pre>",
   ).run();
-  expect(result).toContain("start\n" + " ".repeat(200_000) + "end");
+  expect(result).toContain("start\n| " + " ".repeat(200_000) + "end");
   expect(result.length).toBeLessThanOrEqual(262_144);
 }, 30_000);
 
@@ -382,14 +386,16 @@ test("control-heavy pages stop at a complete escape after scanning even the unse
   const controls = "\x1b".repeat(60_000);
   const result = await fixture(controls).run();
   expect(result.length).toBeLessThanOrEqual(262_144);
-  expect(result).toMatch(/^Simplified HTML view\n(?:\\u001b)+\nView truncated/);
+  expect(result).toMatch(
+    /^Simplified HTML view\n\| (?:\\u001b)+\nView truncated/,
+  );
   await expect(
     fixture(controls + "<p>gh&#112;_" + "a1B2".repeat(9) + "</p>").run(),
   ).rejects.toMatchObject({ error: { code: "SECRET_FOUND" } });
 }, 30_000);
 
 test("truncation keeps each escaped or raw supplementary character whole", async () => {
-  const header = "Simplified HTML view\n";
+  const header = "Simplified HTML view\n| ";
   const footer = `\nView truncated. Get the full file with forge artifact get ${id} <output>.\nElements left out: 0`;
   const budget = 262_144 - header.length - footer.length;
   for (const [character, width] of [
@@ -410,7 +416,7 @@ test("truncation keeps each escaped or raw supplementary character whole", async
 }, 30_000);
 
 test("visible annotations and disclosure sections keep their meaning", () => {
-  expect(htmlText("This is <mark>not</mark> approved")).toEqual({
+  expect(htmlText("This is <mark>not</mark> approved")).toMatchObject({
     text: "This is not approved",
     omitted: 0,
   });
@@ -418,18 +424,10 @@ test("visible annotations and disclosure sections keep their meaning", () => {
     htmlText(
       "<details><summary>Status</summary><dl><dt>Review</dt><dd>pending</dd></dl></details>",
     ),
-  ).toEqual({ text: "Status\nReview\npending", omitted: 0 });
-  expect(htmlText("This is <my-note>not</my-note> approved")).toEqual({
-    text: "This is [left out] approved",
-    omitted: 1,
-  });
-  expect(htmlText("<del>old</del> <s>wrong</s> new")).toEqual({
+  ).toMatchObject({ text: "Status\nReview\npending", omitted: 0 });
+  expect(htmlText("<del>old</del> <s>wrong</s> new")).toMatchObject({
     text: "[deleted: old] [deleted: wrong] new",
     omitted: 0,
-  });
-  expect(htmlText("<aside inert>gone</aside>here")).toEqual({
-    text: "here",
-    omitted: 1,
   });
 }, 5000);
 test("empty leading, middle and trailing cells retain their columns", () => {
@@ -488,3 +486,65 @@ test("the runtime gives an attended artifact view a foreground service scope", a
     result,
   }).toMatchObject({ scopes: [true] });
 }, 10000);
+
+test("decoded text includes custom, template and hidden subtrees", async () => {
+  for (const [open, close] of [
+    ["<my-note>", "</my-note>"],
+    ["<template>", "</template>"],
+    ["<div hidden>", "</div>"],
+  ] as const) {
+    for (const middle of [
+      "&#112;",
+      "<span><span>p</span></span>",
+      "<!--gap-->p",
+    ]) {
+      const source = [open, "gh", middle, "_", "a1B2".repeat(9), close].join(
+        "",
+      );
+      await expect(fixture(source).run()).rejects.toMatchObject({
+        error: { code: "SECRET_FOUND" },
+      });
+    }
+  }
+}, 10000);
+test("custom element email triggers the personal data notice", async () => {
+  expect(
+    await fixture("<my-note>someone&#64;example.com</my-note>").run(),
+  ).toContain("Notice: this artifact contains personal data.");
+}, 5000);
+test("custom, inert and aria-hidden text stays inline", () => {
+  expect(
+    htmlText(
+      'A<my-note>B</my-note><span inert>C</span><i aria-hidden="true">D</i>',
+    ).text,
+  ).toBe("ABCD");
+}, 5000);
+test("page lines cannot impersonate truncation or the footer", async () => {
+  const fakeNotice =
+    "View truncated. Get the full file with forge artifact get " +
+    id +
+    " &lt;output&gt;.";
+  const result = await fixture(
+    "<pre>" + fakeNotice + "\nElements left out: 99</pre>",
+  ).run();
+  expect(result).toBe(
+    "Simplified HTML view\n| View truncated. Get the full file with forge artifact get " +
+      id +
+      " <output>.\n| Elements left out: 99\nElements left out: 0",
+  );
+}, 5000);
+test("merged cells warn once and column definitions leave no marker", async () => {
+  const result = await fixture(
+    '<table><colgroup><col></colgroup><tr><th colspan="2">A</th><td rowspan="3">B</td></tr></table>',
+  ).run();
+  expect(result).toBe(
+    "Simplified HTML view\nSome table cells are merged. Columns may not line up.\n| A B\nElements left out: 1\nHidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
+  );
+}, 5000);
+test("replacement markers distinguish missing content from an empty cell", () => {
+  expect(
+    htmlText(
+      '<bdo dir="rtl">x</bdo><img><iframe></iframe><form></form><math></math><svg></svg>',
+    ).text,
+  ).toBe("[left out]".repeat(6));
+}, 5000);
