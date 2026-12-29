@@ -131,6 +131,7 @@ test("setup check reports what each agent would get and writes nothing", () => {
       unsupported: ["t3"],
     },
   });
+  expect(envelope.result).not.toHaveProperty("excluded");
   expect(states(envelope)).toEqual({
     ".claude/AGENTS.md": "missing",
     ".claude/CLAUDE.md": "missing",
@@ -330,4 +331,60 @@ test("setup check fails when an instruction file is unreadable even with no devi
       },
     },
   });
+}, 60_000);
+
+test("setup check names exclusions and selects commands for this host", () => {
+  using f = fixture();
+  f.config(
+    "mcp/servers.json",
+    JSON.stringify({
+      mcpServers: {
+        docs: { ...SERVERS.mcpServers.docs, harnesses: ["codex"] },
+        local: {
+          command: { [process.platform]: "run" },
+          harnesses: ["hermes"],
+        },
+      },
+    }),
+  );
+  const { exitCode, envelope } = f.check();
+  expect(exitCode).toBe(0);
+  expect(envelope.result).toMatchObject({
+    excluded: ["docs"],
+    variables: [],
+    unsupported: [],
+    servers: [
+      { agent: "hermes", path: ".hermes/config.yaml", names: ["local"] },
+    ],
+  });
+}, 60_000);
+
+test("setup check reports missing host commands without printing alternatives", () => {
+  using f = fixture();
+  const other = process.platform === "linux" ? "darwin" : "linux";
+  f.config(
+    "mcp/servers.json",
+    JSON.stringify({
+      mcpServers: { local: { command: { [other]: "private-command" } } },
+    }),
+  );
+  const { exitCode, text, envelope } = f.check();
+  expect(exitCode).not.toBe(0);
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      retry: "never",
+      observed: {
+        problems: [
+          {
+            code: "MCP_COMMAND_MISSING",
+            path: "mcp/servers.json",
+            at: `/mcpServers/local/command/${process.platform}`,
+          },
+        ],
+      },
+    },
+  });
+  expect(text).not.toContain("private-command");
 }, 60_000);
