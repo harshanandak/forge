@@ -346,6 +346,21 @@ export async function doctor(
   return combined;
 }
 
+export function doctorShareFailureMessage(platform: NodeJS.Platform): string {
+  const warning =
+    "Could not finish saving a private report. If the file is there, check it before sharing";
+  if (platform !== "win32")
+    return warning + "; otherwise choose a new file in a private folder.";
+  return (
+    warning +
+    ". To retry on Windows, choose an unused filename on a local drive. Avoid '..' in the path. " +
+    "Create a new folder outside Git, such as ForgeReports in your home folder. " +
+    "Only on the new folder, open Properties > Security > Advanced, disable inheritance and keep just one permission entry for your account with Full control for this folder, subfolders and files. " +
+    "Extra SYSTEM or Administrators entries prevent saving. " +
+    'PowerShell example: forge doctor --share "$HOME\\ForgeReports\\health-new.json"'
+  );
+}
+
 export function shareDoctor(
   report: ResultEnvelope,
   root: string,
@@ -386,10 +401,7 @@ export function shareDoctor(
       writeToken(root, file, Buffer.from(safe.text)).release();
     else writePrivateTextAtomic(path, safe.text, undefined, "exclusive");
   } catch {
-    refuse(
-      "DOCTOR_SHARE_FAILED",
-      "Could not finish saving a private report. If the file is there, check it before sharing; otherwise choose a new file in a private folder.",
-    );
+    refuse("DOCTOR_SHARE_FAILED", doctorShareFailureMessage(process.platform));
   }
   return {
     ...report,

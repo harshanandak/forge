@@ -15,7 +15,12 @@ import { tmpdir } from "node:os";
 
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { doctor, outcome, shareDoctor } from "../../src/assembly/doctor.ts";
+import {
+  doctor,
+  doctorShareFailureMessage,
+  outcome,
+  shareDoctor,
+} from "../../src/assembly/doctor.ts";
 import {
   POSIX_SEARCH,
   WINDOWS_SEARCH,
@@ -309,6 +314,27 @@ for (const [status, code] of [
       }),
     10000,
   );
+test("only Windows explains how to prepare a new private report folder", () => {
+  const message = doctorShareFailureMessage("win32");
+  for (const detail of [
+    "check it before sharing",
+    "unused filename on a local drive",
+    "Avoid '..' in the path",
+    "new folder outside Git",
+    "Only on the new folder",
+    "Properties > Security > Advanced",
+    "disable inheritance",
+    "one permission entry for your account",
+    "Full control for this folder, subfolders and files",
+    "SYSTEM or Administrators",
+    'forge doctor --share "$HOME\\ForgeReports\\health-new.json"',
+  ])
+    expect(message).toContain(detail);
+  expect(doctorShareFailureMessage("linux")).toBe(
+    "Could not finish saving a private report. If the file is there, check it before sharing; otherwise choose a new file in a private folder.",
+  );
+}, 5000);
+
 test(
   "refused redaction creates nothing",
   () =>
