@@ -93,9 +93,15 @@ test("SQLite ages unchecked notes on days 90 and 180, preserves confirmed rules 
     const ranked = (await search()).map((hit) => hit.id);
     expect(ranked).toContain(id(4));
     expect(ranked.indexOf(id(4))).toBeLessThan(ranked.indexOf(id(2)));
+    const exported = (await call("memory.export", { level: "device" })) as {
+      notes: { id: string; history: { last_verified_at?: number } }[];
+    };
     expect(
-      JSON.stringify(await call("memory.export", { level: "device" })),
-    ).not.toContain("last_verified_at");
+      exported.notes.find((n) => n.id === id(4))?.history.last_verified_at,
+    ).toBeGreaterThanOrEqual(now);
+    expect(
+      exported.notes.find((n) => n.id === id(2))?.history,
+    ).not.toHaveProperty("last_verified_at");
     store.put(
       namespace,
       key(4),

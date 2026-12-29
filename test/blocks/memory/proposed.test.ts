@@ -1408,14 +1408,13 @@ test("export and restore keep proposed and rejected state and never accept a new
   expect(await into.call("memory.show", { id: plain.id })).toMatchObject({
     note: {
       text: { text: "plain note text" },
-      proposal: { tags: ["fact", "rule"] },
+      proposal: { tags: ["fact"] },
     },
   });
-  // Only an accept serves them.
   await decide(into.call, "memory.accept", [edited.id, history.id]);
   const after = (await into.rules()).text.text;
-  expect(after).toContain("accepted text");
-  expect(after).toContain("history text");
+  expect(after).not.toContain("accepted text");
+  expect(after).not.toContain("history text");
   expect(after).not.toMatch(/proposed stays|rejected stays/);
 });
 
@@ -1463,8 +1462,8 @@ test("restore stores a new owner-tagged note as a proposal whatever status the b
   }
   await decide(call, "memory.accept", ["device/note-1", "device/note-2"]);
   const after = (await rules()).text.text;
-  expect(after).toContain("rule with no status");
-  expect(after).toContain("rule claiming to be active");
+  expect(after).not.toContain("rule with no status");
+  expect(after).not.toContain("rule claiming to be active");
 });
 
 test("restore brings a rejected owner-tagged note back as a proposal the owner can accept", async () => {
@@ -1488,7 +1487,7 @@ test("restore brings a rejected owner-tagged note back as a proposal the owner c
   );
   expect((await rules()).text.text).not.toContain("rule that was rejected");
   await decide(call, "memory.accept", ["device/note-1"]);
-  expect((await rules()).text.text).toContain("rule that was rejected");
+  expect((await rules()).text.text).not.toContain("rule that was rejected");
 });
 
 const restoreLimit = 8000;

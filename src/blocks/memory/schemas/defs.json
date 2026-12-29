@@ -31,6 +31,31 @@
         "updatedAt"
       ]
     },
+    "ExportHistory": {
+      "type": "object",
+      "properties": {
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "createdAtApprox": { "const": true },
+        "changedAt": { "type": "string", "maxLength": 40 },
+        "textAt": { "type": "string", "maxLength": 40 },
+        "last_verified_at": { "type": "integer", "minimum": 0 },
+        "versions": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "properties": {
+              "revision": { "type": "integer", "minimum": 1 },
+              "at": { "type": "string", "maxLength": 40 }
+            },
+            "required": ["revision", "at"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["createdAt", "changedAt", "textAt", "versions"],
+      "additionalProperties": false
+    },
     "Untrusted": {
       "type": "object",
       "properties": {
