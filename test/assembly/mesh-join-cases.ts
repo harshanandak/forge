@@ -50,7 +50,10 @@ const i = device("home", "hub"),
 const digest = (t: Buffer) => createHash("sha256").update(t).digest();
 const limits = checkedLimits({}, 2000);
 const signal = AbortSignal.timeout(15000);
-const options = { signal, lookup: (_peer: JoinPeer) => false };
+const options = {
+  signal,
+  lookup: (_peer: JoinPeer): JoinPeer | undefined => undefined,
+};
 async function setup(lookup = options.lookup) {
   let now = 0;
   const clock = () => now;
@@ -62,7 +65,7 @@ async function setup(lookup = options.lookup) {
   assert(address && typeof address !== "string");
   const { port } = address;
   const config = { ...options, ...i, clock, addresses: [host], port, lookup };
-  const invite = openInvite(config);
+  const invite = openInvite({ ...config, acceptedRole: "worker" });
   handler = invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
@@ -177,8 +180,8 @@ async function check(
 }
 const invalid = { status: "refused", reason: "invalid" };
 await check("good join", async ({ invite, client, codes }) => {
-  assert.deepEqual(await join(client), i.own);
-  assert.deepEqual(await invite.result, j.own);
+  assert.deepEqual((await join(client)).peer, i.own);
+  assert.deepEqual((await invite.result).peer, j.own);
   assert.match(codes.join(""), /^[23456789A-HJ-NP-Z]{8}$/);
 });
 await check("wrong secret stays private", async ({ client, codes }) => {
@@ -202,9 +205,9 @@ await check("swapped inviter", async ({ client, codes }) => {
       ...client,
       lookup: () => {
         verified = true;
-        return false;
+        return undefined;
       },
-      line: "forge-join/1." + encode(raw).toString("base64url"),
+      line: "forge-join/2." + encode(raw).toString("base64url"),
     }),
     { message: "invalid" },
   );
@@ -276,7 +279,7 @@ await check(
     assert.equal(codes.length, 0);
     invite.confirm(value);
     await thief;
-    assert.deepEqual(await invite.result, other.own);
+    assert.deepEqual((await invite.result).peer, other.own);
     await assert.rejects(join(client), { message: "used" });
   },
 );
@@ -286,8 +289,11 @@ for (const reason of ["wrong-code", "expired"]) {
       ...client,
       showCode: (value) => {
         if (reason === "expired") advance(300000);
-        invite.confirm(reason === "expired" ? value : "00000000");
-        invite.confirm(value);
+        assert.equal(
+          invite.confirm(reason === "expired" ? value : "00000000"),
+          reason === "expired" ? "over" : "wrong code",
+        );
+        assert.equal(invite.confirm(value), "over");
       },
     });
     await assert.rejects(attempt, { message: reason });
@@ -314,14 +320,14 @@ for (const confirmed of [false, true]) {
       });
       await next.promise;
       if (!confirmed) invite.confirm(codes[0]!);
-      assert.deepEqual(await attempt, i.own);
+      assert.deepEqual((await attempt).peer, i.own);
       assert.equal(codes.length, 1);
     },
   );
 }
 await check(
   "only the first claimant can recover done",
-  async ({ wire, invite }) => {
+  async ({ wire, invite, advance }) => {
     const a = await wire();
     assert.deepEqual(await a.send(encode(a.claim)), { status: "pending" });
     a.raw.destroy();
@@ -329,7 +335,7 @@ await check(
       digest(a.t).subarray(0, 8),
       (x) => "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[x & 31],
     ).join("");
-    invite.confirm(code);
+    assert.equal(invite.confirm(code), "done");
     assert.deepEqual(
       await (await wire()).retry(a.t, other.identity.privateKey),
       invalid,
@@ -339,7 +345,13 @@ await check(
       assert.deepEqual(await (await wire()).retry(a.t), {
         status: "done",
         peer: i.own,
+        grant: (await invite.result).grant,
       });
+    advance(300000);
+    assert.deepEqual(await (await wire()).retry(a.t), {
+      status: "refused",
+      reason: "expired",
+    });
   },
 );
 for (const field of ["nodeId", "publicKeyPem"] as const) {
@@ -348,11 +360,14 @@ for (const field of ["nodeId", "publicKeyPem"] as const) {
     async ({ client }) => {
       await assert.rejects(join(client), { message: "trusted" });
     },
-    (peer) => peer[field] === j.own[field],
+    (peer) => ({ ...other.own, [field]: peer[field] }),
   );
   await check("trusted inviter " + field, async ({ client, codes }) => {
     await assert.rejects(
-      join({ ...client, lookup: (peer) => peer[field] === i.own[field] }),
+      join({
+        ...client,
+        lookup: (peer) => ({ ...other.own, [field]: peer[field] }),
+      }),
       { message: "trusted" },
     );
     assert.equal(codes.length, 0);
@@ -374,7 +389,11 @@ await check("pending on second socket", async ({ wire, invite, advance }) => {
       (x) => "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[x & 31],
     ).join(""),
   );
-  assert.deepEqual(readJoinReply(await done), { status: "done", peer: i.own });
+  assert.deepEqual(readJoinReply(await done), {
+    status: "done",
+    peer: i.own,
+    grant: (await invite.result).grant,
+  });
 });
 await check("ordinary request", async ({ wire, client }) => {
   assert.deepEqual(
@@ -502,9 +521,12 @@ for (const change of [
     "done binds " + Object.keys(change).join(),
     async ({ client, codes, sockets, advance }) => {
       const hook = intercept((frame, args) => {
-        if (!frame.subarray(4).equals(encode({ status: "done", peer: i.own })))
+        if (!frame.subarray(4).toString().startsWith('{"status":"done"'))
           return;
-        const bytes = encode({ status: "done", peer: { ...i.own, ...change } });
+        const bytes = encode({
+          ...readJoinReply(frame.subarray(4)),
+          peer: { ...i.own, ...change },
+        });
         const head = Buffer.alloc(4);
         head.writeUInt32BE(bytes.length);
         args[0] = Buffer.concat([head, bytes]);
@@ -541,14 +563,16 @@ await check("confirm during pending send", async ({ client, invite }) => {
   });
   try {
     assert.deepEqual(
-      await join({
-        ...client,
-        showCode(value) {
-          invite.confirm(value);
-          assert(sent);
-          sent();
-        },
-      }),
+      (
+        await join({
+          ...client,
+          showCode(value) {
+            invite.confirm(value);
+            assert(sent);
+            sent();
+          },
+        })
+      ).peer,
       i.own,
     );
     await timers.setImmediate();
@@ -584,7 +608,7 @@ await check(
         sockets[0]!.destroy();
       },
     });
-    assert.deepEqual(peer, i.own);
+    assert.deepEqual(peer.peer, i.own);
     assert.equal(calls, 5);
     assert.equal(codes.length, 1);
   },
@@ -663,3 +687,115 @@ await check(
     assert.equal(attempts, 2);
   },
 );
+
+for (const repairInviter of [true, false]) {
+  await check(
+    "same device repair " + String(repairInviter),
+    async ({ invite, client, codes }) => {
+      assert.equal(invite.confirm("00000000"), "none waiting");
+      const result = await join({
+        ...client,
+        lookup: () => (repairInviter ? undefined : i.own),
+      });
+      assert.equal(result.repair, !repairInviter);
+      assert.equal((await invite.result).repair, repairInviter);
+      assert.deepEqual(result.grant, (await invite.result).grant);
+      assert.equal(codes.length, 1);
+    },
+    () => (repairInviter ? j.own : undefined),
+  );
+}
+await check(
+  "inviter assigns worker despite hub request",
+  async ({ client, invite }) => {
+    const result = await join({ ...client, own: { ...j.own, role: "hub" } });
+    assert.equal(result.requestedRole, "hub");
+    assert.equal(result.grant.role, "worker");
+    assert.deepEqual((await invite.result).peer, j.own);
+    assert.deepEqual(result.grant, (await invite.result).grant);
+  },
+);
+await check("sixteen callers and overflow", async ({ wire }) => {
+  const active = await Promise.all(Array.from({ length: 16 }, () => wire()));
+  await assert.rejects(wire());
+  for (const a of active) assert.deepEqual(await a.send(encode({})), invalid);
+});
+await check("silent caller expires at five seconds", async ({ wire }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const a = await wire();
+    const closed = once(a.raw, "close");
+    mock.timers.tick(4999);
+    assert(!a.raw.destroyed);
+    mock.timers.tick(1);
+    await closed;
+  } finally {
+    mock.timers.reset();
+  }
+});
+await check("frame limit includes exactly 8192 bytes", async ({ wire }) => {
+  assert.deepEqual(await (await wire()).send(Buffer.alloc(8192)), invalid);
+  const a = await wire();
+  await assert.rejects(
+    Promise.all([a.link.send(Buffer.alloc(8193), 8193), a.link.read(8192)]),
+  );
+});
+for (const field of [
+  "publicKeyPem",
+  "transcript",
+  "role",
+  "signature",
+  "early",
+]) {
+  await check("reject grant " + field, async ({ client, codes }) => {
+    const hook = intercept((frame, args) => {
+      const data = frame.subarray(4);
+      const early = field === "early";
+      if (
+        !data
+          .toString()
+          .startsWith(early ? '{"status":"pending"' : '{"status":"done"')
+      )
+        return;
+      const reply = readJoinReply(data);
+      const grant =
+        reply.status === "done"
+          ? { ...reply.grant }
+          : {
+              transcript: randomBytes(32).toString("base64url"),
+              ...j.own,
+              time: 0,
+              signature: Buffer.alloc(64).toString("base64url"),
+            };
+      if (field === "publicKeyPem") grant.publicKeyPem = other.own.publicKeyPem;
+      if (field === "transcript")
+        grant.transcript = randomBytes(32).toString("base64url");
+      if (field === "signature")
+        grant.signature = Buffer.alloc(64).toString("base64url");
+      if (field === "role") grant.role = "hub";
+      if (field === "publicKeyPem" || field === "transcript")
+        grant.signature = sign(
+          null,
+          encode([
+            "forge-join-grant/1",
+            grant.transcript,
+            grant.publicKeyPem,
+            grant.nodeId,
+            grant.role,
+            grant.time,
+          ]),
+          i.identity.privateKey,
+        ).toString("base64url");
+      const bytes = encode({ status: "done", peer: i.own, grant });
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(bytes.length);
+      args[0] = Buffer.concat([head, bytes]);
+    });
+    try {
+      await assert.rejects(join(client), { message: "invalid" });
+      assert.equal(codes.length, field === "early" ? 0 : 1);
+    } finally {
+      hook.mock.restore();
+    }
+  });
+}
