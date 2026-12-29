@@ -27,7 +27,7 @@ import {
   writeSync,
 } from "node:fs";
 import { lstat, open, readdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
@@ -960,9 +960,13 @@ export async function folderPage(
   folder: string,
   after: string,
   limit: number,
+  names: () => Promise<Buffer[]> = () =>
+    readdir(folder, { encoding: "buffer" }),
+  types: () => Promise<import("node:fs").Dirent[]> = () =>
+    readdir(folder, { withFileTypes: true }),
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
-  const found = (await readdir(folder, { encoding: "buffer" }))
+  const found = (await names())
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
@@ -983,7 +987,7 @@ export async function folderPage(
       const info = await lstat(join(folder, name)).catch(() => undefined);
       const entry =
         info ??
-        (await (kinds ??= readdir(folder, { withFileTypes: true }))).find(
+        (await (kinds ??= types().catch(() => []))).find(
           (e) => e.name === name,
         );
       return {
@@ -1013,12 +1017,16 @@ export function safeName(name: string, windows: boolean): boolean {
   );
 }
 
-export function windowsDevice(path: string): boolean {
-  const normalized = path.replaceAll("/", "\\");
-  return (
-    reserved.test(win32.basename(normalized)) ||
-    /^\\\\(?:\.\\|(?:\?\\UNC\\)?[^\\]+\\pipe(?:\\|$))/i.test(normalized)
+export function windowsFilePath(path: string): boolean {
+  const normalized = path.replace(/[\\/]+/g, (run, i) =>
+    !i && run.length > 1 ? "//" : "/",
   );
+  const parts = normalized.split("/").map((part) => part.replace(/[ .]+$/, ""));
+  if (parts.some((part) => reserved.test(part))) return false;
+  if (/^(?:\/\/\?\/)?[a-z]:\//i.test(normalized)) return true;
+  if (!normalized.startsWith("//")) return false;
+  const [host, share] = parts.slice(/^\/\/\?\/unc\//i.test(normalized) ? 4 : 2);
+  return !!host && host !== "?" && !!share && !/^(pipe|ipc\$)$/i.test(share);
 }
 export async function readPiece(
   path: string,
@@ -1027,7 +1035,7 @@ export async function readPiece(
 ): Promise<Buffer> {
   const name = basename(path);
   const windows = process.platform === "win32";
-  if ((windows && windowsDevice(path)) || !(await stat(path)).isFile())
+  if ((windows && !windowsFilePath(path)) || !(await stat(path)).isFile())
     return Buffer.from("file");
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = constants;
   const file = await open(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOCTTY ?? 0));
@@ -1067,6 +1075,7 @@ export function destination(
   warn: (message: string) => void,
   link: typeof linkSync = linkSync,
   remove: typeof removeDurable = removeDurable,
+  sync: typeof syncParentDirectory = syncParentDirectory,
 ): {
   select(name: string): void;
   write(data: Buffer): void;
@@ -1108,7 +1117,7 @@ export function destination(
       retry(() => link(temp, to));
     } catch (error) {
       if (
-        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EISDIR)$/.test(
+        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/.test(
           errorCode(error) ?? "",
         )
       )
@@ -1161,7 +1170,11 @@ export function destination(
         publish(path);
         dispose();
       }
-      syncParentDirectory(path);
+      try {
+        sync(path);
+      } catch {
+        warn("File saved, but a power cut could still lose it.");
+      }
       return path;
     },
     dispose,
