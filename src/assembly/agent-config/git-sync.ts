@@ -6,7 +6,11 @@ import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
 import { secretShape } from "../../blocks/agent-config/secrets.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
-import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
+import type {
+  OutputObserver,
+  ProcessPort,
+  ProcessResult,
+} from "../../ports/process.ts";
 
 const SUPERVISION = {
   cleanupTimeoutMs: 5000,
@@ -15,13 +19,14 @@ const SUPERVISION = {
   maxConcurrent: 1,
 };
 const MAX_OUTPUT_BYTES = 65_536;
-const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export const COMMIT_SHA: RegExp = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export interface GitRunner {
   run(
     step: string,
     args: readonly string[],
     stdin?: string,
+    observer?: OutputObserver,
   ): Promise<ProcessResult>;
 }
 
@@ -51,7 +56,7 @@ export function gitRunner(
     });
   const resolved = git;
   return {
-    async run(step, args, stdin) {
+    async run(step, args, stdin, observer) {
       try {
         return await port.run(resolved, [...BYTE_EXACT_CHECKOUT, ...args], {
           cwd: root,
@@ -59,6 +64,7 @@ export function gitRunner(
           timeoutMs,
           maxOutputBytes: MAX_OUTPUT_BYTES,
           ...(stdin === undefined ? {} : { stdin }),
+          ...(observer ? { observer } : {}),
           sensitive: true,
           ...(signal ? { signal } : {}),
         });
@@ -82,7 +88,8 @@ export async function readGit(
   const runner = gitRunner(root, timeoutMs, signal, true);
   options.push("--no-optional-locks", "-c", "core.fsmonitor=false");
   const git: GitRunner = {
-    run: (step, args, input) => runner.run(step, [...options, ...args], input),
+    run: (step, args, input, observer) =>
+      runner.run(step, [...options, ...args], input, observer),
   };
   const partial = await git.run("check partial clone", [
     "config",
