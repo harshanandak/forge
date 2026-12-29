@@ -22,6 +22,7 @@ import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
+import { answerTools, toolsPrefix, toolBytes } from "./mesh-tools.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
@@ -425,7 +426,10 @@ const pieceLimits = {
 export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
-  extendedRequest: { prefix: listPrefix, bytes: 256 * 1024 },
+  requests: {
+    [listPrefix]: { bytes: 256 * 1024, exchangeMs: PIECE_MS },
+    [toolsPrefix]: { bytes: toolBytes, exchangeMs: 60000 },
+  },
 };
 export const connectTrusted =
   (
@@ -516,13 +520,16 @@ export async function answerDevices(
   const { LocalState } = await import("./state.ts");
   const records = LocalState.deviceRecords(deviceRoot);
   const artifacts = openArtifactRequests(deviceRoot, records);
+  const tools = answerTools(deviceRoot);
   async function release() {
+    await tools.close();
     artifacts.close();
     await records.close();
   }
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [toolsPrefix.trimEnd()]: tools.handle,
     [listPrefix.trimEnd()]: answerList(deviceRoot),
   });
   try {

@@ -23,9 +23,13 @@ terminal outside an agent session. Check status with `forge mesh key`.
 Any agent can run `forge mesh tools off`. If settings are unreadable, off
 removes them. Add the server again before enabling it.
 
-**These commands only save settings for now.** Forge starts no program and
-sends no tool requests. Once remote use is available, enabling tools gives
-every paired device the full power of your OS account here. Forge is not a sandbox.
+**Enabling tools gives every paired device the full power of your OS account.**
+The guard helps prevent mistakes. A paired device can evade it.
+The listener starts one shared program in your home folder on first use.
+Turning tools or mesh off, changing the peer list or damaging the settings
+stops the shared program, including other devices' running commands.
+The listener checks access every 100 ms. Unknown access in `mesh key` means
+the settings could not be read and requests are refused.
 
 ## Listen
 

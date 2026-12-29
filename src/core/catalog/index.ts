@@ -366,7 +366,7 @@ function missingField({ keyword, pointer }: SchemaProblem): number {
   return Number(keyword === "required" && pointer.lastIndexOf("/") === 0);
 }
 
-const CREDENTIAL_ENV =
+export const CREDENTIAL_ENV: RegExp =
   /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|COOKIE|AUTH(?!OR(?!IZ))|PRIVATE|(?:^|_)(?:\w*KEY|PAT|PWD|DSN)(?:_|$)/i;
 const HOST_ENV = /^(?:FORGE|NODE|LD|DYLD)_/i;
 
