@@ -91,6 +91,7 @@ test("scoped CLI help includes the built-in catalog declarations", async () => {
                 { op: "catalog.describe" },
                 { op: "catalog.list" },
                 { op: "catalog.search" },
+                { op: "catalog.batch" },
                 { op: "catalog.call" },
               ]
             : [{ op: "catalog.list" }],
@@ -368,7 +369,10 @@ test("stable budget is configurable; discovery preserves human and read-only bou
   const catalog = fakeCatalog(entries);
   const handlers = createMcpHandlers(catalog);
   const coreTools = discoveryOperations
-    .filter(({ declaration }) => declaration.callers.includes("agent"))
+    .filter(
+      ({ op, declaration }) =>
+        op !== "catalog.batch" && declaration.callers.includes("agent"),
+    )
     .map(({ op }) => op.replaceAll(".", "_"));
   expect(handlers.listTools()).toHaveLength(40 + coreTools.length);
   expect(
@@ -534,6 +538,7 @@ test("catalog_search names catalog commands directly because catalog_call refuse
     (searched?.ok ? searched.result : []) as Array<{ op: string; call: string }>
   ).filter((item) => item.op.startsWith("catalog."));
   expect(found.map((item) => item.op).sort()).toEqual([
+    "catalog.batch",
     "catalog.call",
     "catalog.describe",
     "catalog.list",
