@@ -8,29 +8,13 @@ import { retryOpenFile } from "./mesh-config.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
 import { message, protect } from "./mesh-get.ts";
 import { meshPath } from "./mesh-list.ts";
-import { checkSharing } from "./mesh-put.ts";
+import { checkSharing, writePath } from "./mesh-put.ts";
 
 export const movePrefix = "forge.mesh-move/1 ";
 const unknown =
   "Outcome unknown. Check both folders with forge mesh list before retrying.";
 function fileError(code: string): never {
   throw Object.assign(new Error(), { code });
-}
-function path(value: unknown) {
-  if (
-    typeof value !== "string" ||
-    !value ||
-    value.includes("\0") ||
-    (process.platform === "win32" &&
-      (io.windowsDevice(value) || /^[a-z]:(?![\\/])/i.test(value)))
-  )
-    fileError("EINVAL");
-  if (
-    value.endsWith("/") ||
-    (process.platform === "win32" && value.endsWith("\\"))
-  )
-    fileError("EISDIR");
-  return meshPath(value);
 }
 export function answerMove(
   root: string,
@@ -47,6 +31,9 @@ export function answerMove(
   return async (request, peer, signal) => {
     const check = () => checkSharing(root, peer, signal);
     let outcome = "";
+    const warnings: string[] = [];
+    const warn = () =>
+      warnings.push("A power cut could still lose the destination.");
     try {
       check();
       const args = JSON.parse(
@@ -56,11 +43,9 @@ export function answerMove(
       ) as Record<string, unknown>;
       const move = args.move === true,
         replace = args.replace === true;
-      const from = path(args.from);
-      if (move && io.inspect(from)?.isSymbolicLink()) fileError("link");
-      const source = io.uploadTarget(from, true);
-      if (move && source !== from) fileError("link");
-      const target = io.uploadTarget(path(args.to), true);
+      const source = writePath(args.from, true);
+      if (move && source !== meshPath(String(args.from))) fileError("link");
+      const target = writePath(args.to, true);
       const file = io.openRegular(source);
       try {
         const { info } = file;
@@ -99,15 +84,15 @@ export function answerMove(
               ready();
               const entry = io.inspect(temp);
               if (!entry || !io.sameFile(entry, info)) fileError("changed");
-              outcome = "unknown";
-              if (replace) io.replaceDurable(temp, target);
-              else ops.link(temp, target);
+
+              if (replace) io.replaceDurable(temp, target, warn);
+              else ops.link(temp, target, warn);
+              outcome = "both";
               linked = true;
             } finally {
               if (!linked || !replace) io.removeSameEntry(temp, info);
             }
           } catch (error) {
-            if (io.errorCode(error) === "EEXIST") outcome = "";
             if (
               outcome ||
               !/^(EXDEV|EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK|EACCES)$/.test(
@@ -123,7 +108,7 @@ export function answerMove(
             replace,
             protect,
             retryOpenFile,
-            () => process.emitWarning("Temporary file cleanup failed."),
+            (warning) => warnings.push(warning),
           );
           try {
             output.select("");
@@ -142,11 +127,9 @@ export function answerMove(
             if (!output.verify(bytes, hash.digest("hex"), check))
               fileError("digest");
             published = output.identity();
-            output.finish(() => {
-              ready();
-              outcome = "unknown";
-            });
+            output.finish(ready);
           } finally {
+            if (output.published()) outcome = move ? "both" : "saved";
             output.dispose();
           }
         }
@@ -161,20 +144,31 @@ export function answerMove(
           )
             fileError("changed");
           unchanged();
-          ops.remove(source);
+          ops.remove(source, () =>
+            warnings.push("A power cut could restore the source."),
+          );
+          outcome = "removed";
         }
+        if (warnings.length)
+          return Buffer.from(
+            JSON.stringify({
+              bytes,
+              path: target,
+              warning: (move ? "Source removed. " : "") + warnings.join(" "),
+            }),
+          );
         return Buffer.from("ok " + bytes);
       } finally {
         file.close();
       }
     } catch (error) {
       const code = io.errorCode(error);
-      if (code === "EEXIST" && outcome === "unknown") return Buffer.from(code);
+      if (outcome) return Buffer.from([outcome, ...warnings].join(" "));
       if (error instanceof Error && error.message === io.diskProtection)
         return Buffer.from("disk");
       if (error instanceof Error && error.message === io.privateAccess)
         return Buffer.from("private");
-      return Buffer.from(outcome || code || "failed");
+      return Buffer.from(code || "failed");
     }
   };
 }
@@ -183,7 +177,7 @@ export async function moveFile(
   signal: AbortSignal,
   args: Record<string, unknown>,
   move: boolean,
-): Promise<{ bytes: number }> {
+): Promise<{ bytes: number; path?: string; warning?: string }> {
   let sent = false;
   let reply;
   try {
@@ -202,10 +196,28 @@ export async function moveFile(
   }
   if (/^ok \d+$/.test(reply)) return { bytes: Number(reply.slice(3)) };
   if (reply === "unknown" || !reply) return refuse("UNAVAILABLE", unknown);
-  if (reply === "both")
+  if (reply.startsWith("{")) {
+    const { bytes, path, warning } = JSON.parse(reply) as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof bytes === "number" &&
+      typeof path === "string" &&
+      typeof warning === "string"
+    )
+      return { bytes, path, warning };
+  }
+  if (/^(saved|removed|both)\b/.test(reply))
     return refuse(
       "UNAVAILABLE",
-      "Destination published. Could not safely remove the source. Check both files before retrying.",
+      "Destination published. " +
+        (reply.startsWith("both")
+          ? "Source removal unconfirmed. Check both files before retrying. "
+          : reply.startsWith("removed")
+            ? "Source removed. Cleanup failed. "
+            : "Cleanup failed. ") +
+        reply.slice(reply.indexOf(" ") + 1 || reply.length),
     );
   const reason =
     reply === "same"

@@ -85,9 +85,13 @@ export function createPrivateEmptyFile(path: string): void {
   closeSync(createPrivateFile(path, false));
 }
 
-export function replaceDurable(from: string, to: string): void {
+export function replaceDurable(
+  from: string,
+  to: string,
+  onSyncFailure?: () => void,
+): void {
   renameSync(from, to);
-  syncParentDirectory(to);
+  syncPublished(to, onSyncFailure);
   if (dirname(from) !== dirname(to)) syncParentDirectory(from);
 }
 
@@ -97,6 +101,9 @@ export function publishExclusive(
   onSyncFailure?: () => void,
 ): void {
   linkSync(from, to);
+  syncPublished(to, onSyncFailure);
+}
+function syncPublished(to: string, onSyncFailure?: () => void) {
   try {
     syncParentDirectory(to);
   } catch (error) {
@@ -114,9 +121,9 @@ export function removePrivateDirectory(path: string): void {
   syncParentDirectory(path);
 }
 
-export function removeDurable(path: string): void {
+export function removeDurable(path: string, onSyncFailure?: () => void): void {
   unlinkSync(path);
-  syncParentDirectory(path);
+  syncPublished(path, onSyncFailure);
 }
 
 /**

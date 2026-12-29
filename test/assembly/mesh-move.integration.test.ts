@@ -17,6 +17,16 @@ import {
 } from "./mesh-devices.ts";
 
 for (const fault of [
+  "copySync",
+  "copyReplaceSync",
+  "moveSync",
+  "linkSync",
+  "syncRemove",
+  "sourceSync",
+  "copyCleanup",
+  "moveCleanup",
+  "moveOff",
+  "linkFolder",
   "same",
   "hard",
   "race",
@@ -35,7 +45,7 @@ for (const fault of [
   "missing",
   "before",
   ...(process.platform === "win32"
-    ? ["device"]
+    ? ["device", "drive", "namespace"]
     : ["link", "follow", "alias", "pipe"]),
 ]) {
   test(
@@ -65,18 +75,27 @@ for (const fault of [
       const to = join(folder, "target");
       const data = Buffer.alloc(131073, 19);
       let writes = 0;
-      const cross = ["digest", "cross", "replaced", "targetChanged"].includes(
-        fault,
-      );
+      const cross = [
+        "moveSync",
+        "syncRemove",
+        "moveCleanup",
+        "moveOff",
+        "digest",
+        "cross",
+        "replaced",
+        "targetChanged",
+      ].includes(fault);
       const handle = answerMove(root, {
-        link(a, b) {
+        link(a, b, warn) {
           if (cross) throw Object.assign(new Error(), { code: "EXDEV" });
           io.publishExclusive(a, b);
+          if (fault === "linkSync" && b === to) warn?.();
         },
-        remove(path) {
-          if (fault === "remove")
+        remove(path, warn) {
+          if (fault === "remove" || fault === "syncRemove")
             throw Object.assign(new Error(), { code: "EACCES" });
           io.removeDurable(path);
+          if (fault === "sourceSync") warn?.();
         },
         prepare(path, replace, protect, retry, warn) {
           const out = io.destination(
@@ -89,6 +108,16 @@ for (const fault of [
               ? () => {
                   throw Object.assign(new Error(), { code: "ENOTSUP" });
                 }
+              : fault === "linkFolder"
+                ? () => {
+                    throw Object.assign(new Error(), { code: "EISDIR" });
+                  }
+                : undefined,
+            undefined,
+            fault.includes("Sync") || fault === "syncRemove"
+              ? () => {
+                  throw new Error();
+                }
               : undefined,
           );
           return {
@@ -98,7 +127,7 @@ for (const fault of [
               if (fault === "digest") chunk.fill(0);
               out.write(chunk);
               if (fault === "changed") writeFileSync(from, "changed");
-              if (fault === "off")
+              if (fault === "off" || fault === "moveOff")
                 writeMeshNodeConfig(root, { ...config, files: false });
               if (fault === "untrust")
                 writeMeshNodeConfig(root, { ...config, peers: [] });
@@ -107,6 +136,7 @@ for (const fault of [
             finish(check) {
               if (fault === "race") writeFileSync(to, "old");
               const result = out.finish(check);
+              if (fault.endsWith("Cleanup")) throw new Error();
               if (fault === "replaced") writeFileSync(from, "replacement");
               if (fault === "targetChanged") writeFileSync(to, "old");
               return result;
@@ -138,6 +168,9 @@ for (const fault of [
         if (fault === "alias") symlinkSync(from, to);
         if (["follow", "link"].includes(fault)) symlinkSync(from, alias);
         const replace = ![
+          "copySync",
+          "linkSync",
+          "linkFolder",
           "race",
           "unsupported",
           "lost",
@@ -146,7 +179,10 @@ for (const fault of [
         ].includes(fault);
         if (replace && !io.inspect(to)) writeFileSync(to, "old");
         const move =
-          cross || ["hard", "link", "remove", "lost"].includes(fault);
+          cross ||
+          ["linkSync", "sourceSync", "hard", "link", "remove", "lost"].includes(
+            fault,
+          );
         const run = () =>
           moveFile(
             connect,
@@ -159,17 +195,38 @@ for (const fault of [
                   ? alias
                   : from,
               to:
-                fault === "same"
-                  ? from
-                  : fault === "folder"
-                    ? folder
-                    : fault === "device"
-                      ? "NUL"
-                      : to,
+                fault === "drive"
+                  ? to.slice(0, 2)
+                  : fault === "namespace"
+                    ? "//?/GLOBALROOT/Device/NamedPipe/x"
+                    : fault === "same"
+                      ? from
+                      : fault === "folder"
+                        ? folder
+                        : fault === "device"
+                          ? "NUL"
+                          : to,
               replace,
             },
             move,
           );
+        if (fault.endsWith("Sync")) {
+          const result = await run();
+          expect(result.path).toBe(to);
+          expect(result.warning).toContain("power cut");
+          if (move) expect(result.warning).toContain("Source removed");
+          expect(io.inspect(from) !== undefined).toBe(!move);
+          expect(readFileSync(to)).toEqual(data);
+          return;
+        }
+        if (fault === "syncRemove") {
+          await expect(run()).rejects.toThrow(
+            /Destination published.*Source removal unconfirmed.*power cut/,
+          );
+          expect(readFileSync(from)).toEqual(data);
+          expect(readFileSync(to)).toEqual(data);
+          return;
+        }
         if (["cross", "follow"].includes(fault)) {
           expect(await run()).toEqual({ bytes: data.length });
           expect(io.inspect(from) !== undefined).toBe(!cross);
@@ -177,6 +234,12 @@ for (const fault of [
           return;
         }
         const reasons: Record<string, string> = {
+          drive: "full file name",
+          namespace: "Name not allowed",
+          copyCleanup: "Destination published",
+          moveCleanup: "Destination published",
+          moveOff: "turned off",
+          linkFolder: "full file name",
           same: "same file",
           hard: "same file",
           alias: "same file",
@@ -199,7 +262,7 @@ for (const fault of [
           before: "Not done",
         };
         await expect(run()).rejects.toThrow(reasons[fault]!);
-        if (["changed", "off", "untrust", "abort"].includes(fault))
+        if (["moveOff", "changed", "off", "untrust", "abort"].includes(fault))
           expect(writes).toBe(1);
         if (fault === "lost") {
           expect(io.inspect(from)).toBeUndefined();
@@ -209,11 +272,20 @@ for (const fault of [
             fault === "changed" ? "changed" : "replacement",
           );
         else expect(readFileSync(from)).toEqual(data);
-        if (fault === "unsupported") expect(readdirSync(folder)).toEqual([]);
+        if (fault === "unsupported" || fault === "linkFolder")
+          expect(readdirSync(folder)).toEqual([]);
         else {
           expect(readdirSync(folder)).toEqual(["target"]);
           expect(readFileSync(to)).toEqual(
-            ["alias", "hard", "remove", "replaced", "lost"].includes(fault)
+            [
+              "copyCleanup",
+              "moveCleanup",
+              "alias",
+              "hard",
+              "remove",
+              "replaced",
+              "lost",
+            ].includes(fault)
               ? data
               : Buffer.from("old"),
           );

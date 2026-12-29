@@ -95,3 +95,4 @@ file name and use `--replace` to overwrite. The same disk requirements as put ap
 Copy follows a source symlink. Move refuses one and removes the original only
 after publishing the destination. If removal fails or the reply is lost, check
 both paths with `forge mesh list desk` and `forge mesh list desk archive` before retrying.
+A folder sync warning means a power cut could undo the change. Move still reports whether it removed the source. If removal is unconfirmed, check both paths before retrying.
