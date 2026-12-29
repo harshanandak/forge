@@ -6,10 +6,6 @@
     "project": {
       "description": "Project name registered on the remote serve host. Required for the first connect."
     },
-    "prepareKey": {
-      "x-cli-switch": true,
-      "description": "Save the mesh public key to cloud/renewal.pub before a keyed mint."
-    },
     "expiresAt": {
       "description": "ISO expiry from a mint bound to this device's mesh key. Enables renewal."
     },

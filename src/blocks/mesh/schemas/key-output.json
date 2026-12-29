@@ -2,11 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "role", "key", "trustCommand"],
+  "required": [
+    "name",
+    "role",
+    "key",
+    "trustCommand",
+    "publicKey",
+    "mintCommand"
+  ],
   "properties": {
     "name": { "type": "string" },
     "role": { "enum": ["hub", "worker"] },
     "key": { "type": "string" },
+    "publicKey": { "type": "string" },
+    "mintCommand": { "type": "string" },
     "trustCommand": { "type": "string" },
     "files": { "type": "boolean" }
   }

@@ -1,6 +1,5 @@
 import { createRemote } from "../../src/assembly/remote-connect.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
-import { createPublicKey } from "node:crypto";
 
 import { expect, test, setDefaultTimeout } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
@@ -52,7 +51,10 @@ const success = () =>
     result: { items: [] },
     warnings: [],
   });
-async function fixture(change: Partial<CredentialEntry> = {}) {
+async function fixture(
+  change: Partial<CredentialEntry> = {},
+  secrets?: Map<string, string>,
+) {
   const s = sandbox();
   const files = openCloudFiles(s.home);
   const initial = entry(start, {
@@ -69,7 +71,7 @@ async function fixture(change: Partial<CredentialEntry> = {}) {
     fault: "",
     extra: undefined as CloudFetch | undefined,
   };
-  const saved = () =>
+  const legacy = () =>
     Object.values(
       (
         JSON.parse(files.read(CREDENTIAL_FILE)!) as {
@@ -77,6 +79,16 @@ async function fixture(change: Partial<CredentialEntry> = {}) {
         }
       ).entries,
     )[0]!;
+  const saved = () => ({
+    ...legacy(),
+    renewal: Object.values(
+      (
+        JSON.parse(files.read("renewals.json")!) as {
+          entries: Record<string, CredentialEntry["renewal"]>;
+        }
+      ).entries,
+    )[0],
+  });
   const fetch: CloudFetch = async (url, init) => {
     const token = init.headers.authorization!.slice(7);
     state.requests.push(url.endsWith("/command") ? "probe" : "renew");
@@ -107,6 +119,22 @@ async function fixture(change: Partial<CredentialEntry> = {}) {
   };
   const store = () =>
     credentialStore(files, {
+      ...(secrets
+        ? {
+            handles: {
+              backend: "memory" as const,
+              get: (name: string) => Promise.resolve(secrets.get(name)),
+              set: (name: string, value: string) => {
+                secrets.set(name, value);
+                return Promise.resolve(true as const);
+              },
+              delete: (name: string) => {
+                secrets.delete(name);
+                return Promise.resolve(true as const);
+              },
+            },
+          }
+        : {}),
       renewal: {
         root: s.deviceRoot,
         key: () => pair.privateKey,
@@ -120,6 +148,7 @@ async function fixture(change: Partial<CredentialEntry> = {}) {
     state,
     initial,
     saved,
+    legacy,
     resolve,
     store,
     files,
@@ -398,7 +427,7 @@ test("the real home accepts the device proof and the saved replacement", async (
     db.close();
   }
 });
-test("key preparation saves only the public coordinate and reuses the mesh identity", async () => {
+test("connect with an expiry requires a mesh key", async () => {
   const s = sandbox();
   try {
     const remote = createRemote({
@@ -406,36 +435,148 @@ test("key preparation saves only the public coordinate and reuses the mesh ident
       env: {},
       signal: new AbortController().signal,
     });
-    const prepare = () =>
-      remote.connect({ url: "https://forge.example.test", prepareKey: true });
-    await expect(prepare()).rejects.toMatchObject({
-      error: { code: "INPUT_INVALID" },
+    await expect(
+      remote.connect({
+        url: "https://forge.example.test",
+        expiresAt: "2099-01-01T00:00:00Z",
+      }),
+    ).rejects.toMatchObject({
+      error: {
+        code: "INPUT_INVALID",
+        message: "Run forge mesh key --name <device> first.",
+      },
     });
-    const key = meshIdentity(s.deviceRoot).read()!;
-    const publicKey = createPublicKey(key.privateKey).export({
-      format: "jwk",
-    }).x!;
-    expect(openCloudFiles(s.home).read("renewal.pub")).toBe(publicKey);
-    await expect(prepare()).rejects.toMatchObject({
-      error: { code: "INPUT_INVALID" },
-    });
-    expect(openCloudFiles(s.home).read("renewal.pub")).toBe(publicKey);
+    expect(meshIdentity(s.deviceRoot).read()).toBeUndefined();
   } finally {
     s.close();
   }
 });
 
-test("a legacy profile without expiry or a bound key makes no renewal request", async () => {
+test("d2e2406bf reads the old bearer before and during renewal and the new bearer after it", async () => {
+  const f = await fixture();
+  const read = () => {
+    const fields = f.legacy();
+    expect(Object.keys(fields).sort()).toEqual(
+      [
+        "origin",
+        "identity",
+        "project",
+        "localDevice",
+        ...("enrollment" in fields ? ["enrollment"] : []),
+        "device",
+        "id",
+        "token",
+        "expiresAt",
+        ...("session" in fields ? ["session"] : []),
+      ].sort(),
+    );
+    return fields.token;
+  };
+  try {
+    expect(read()).toBe(f.initial.token);
+    f.state.fault = "lost";
+    await f.resolve();
+    expect(read()).toBe(f.initial.token);
+    f.state.fault = "";
+    await f.resolve();
+    expect(hash(read())).toBe(f.state.live);
+  } finally {
+    f.close();
+  }
+});
+for (const fault of ["missing", "broken", "unreadable"])
+  test("valid bearer survives " + fault + " renewal state", async () => {
+    const f = await fixture();
+    try {
+      if (fault === "missing") f.files.remove("renewals.json");
+      if (fault === "broken") f.files.write("renewals.json", "{");
+      if (fault === "unreadable") {
+        const read = f.files.read.bind(f.files);
+        f.files.read = (name) => {
+          if (name === "renewals.json") throw Error();
+          return read(name);
+        };
+      }
+      expect((await f.resolve()).token).toBe(f.initial.token);
+      expect(f.warnings).toHaveLength(1);
+      expect(f.state.requests).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+test("a legacy profile with the unknown expiry sentinel makes no renewal request", async () => {
   const f = await fixture();
   try {
-    const { renewal: _renewal, expiresAt: _expiry, ...legacy } = f.initial;
-    const name = [legacy.origin, legacy.identity, legacy.project].join("|");
-    f.files.write(
-      CREDENTIAL_FILE,
-      JSON.stringify({ schema: 1, entries: { [name]: legacy } }),
-    );
+    const { renewal: _r, expiresAt: _e, ...legacy } = f.initial;
+    await f.store().save(legacy);
     expect((await f.resolve()).token).toBe(legacy.token);
     expect(f.state.requests).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a crash after the credential write leaves an already promoted candidate", async () => {
+  const f = await fixture();
+  try {
+    const write = f.files.write.bind(f.files);
+    let writes = 0;
+    f.files.write = (name, text) => {
+      if (name === "renewals.json" && ++writes === 2)
+        throw Error("interrupted");
+      write(name, text);
+    };
+    const next = await f.resolve();
+    expect(f.saved().renewal?.pending).toBe(next.token);
+    expect(f.legacy().token).toBe(next.token);
+    expect((await f.resolve()).token).toBe(next.token);
+    expect(f.state.requests).toEqual(["renew"]);
+  } finally {
+    f.close();
+  }
+});
+test("a reconnect by the old client invalidates a pending renewal and the next save prunes it", async () => {
+  const f = await fixture();
+  try {
+    f.state.fault = "lost";
+    await f.resolve();
+    const old = f.legacy();
+    const id = "bbbbbbbbbbbbbbbb";
+    const replacement = { ...old, id, token: old.token.replace(old.id, id) };
+    const name = [old.origin, old.identity, old.project].join("|");
+    f.files.write(
+      CREDENTIAL_FILE,
+      JSON.stringify({ schema: 1, entries: { [name]: replacement } }),
+    );
+    expect((await f.resolve()).token).toBe(replacement.token);
+    expect(f.state.requests).toEqual(["renew"]);
+    await f.store().save(replacement);
+    expect(f.saved().renewal).toBeUndefined();
+  } finally {
+    f.close();
+  }
+});
+
+test("a pending handle survives unrelated credential cleanup and becomes the active handle", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({}, secrets);
+  try {
+    f.state.fault = "lost";
+    await f.resolve();
+    const pending = f.saved().renewal!.pending!;
+    const name = pending.slice("forge-handle/1/".length);
+    expect(name).toMatch(/^cloud-token\/[a-f0-9]{16}\/[a-f0-9]{16}$/);
+    const candidate = secrets.get(name)!;
+    expect(hash(candidate)).toBe(f.state.live);
+    const other = entry(start, { identity: randomUUID(), project: "other" });
+    await f.store().save(other);
+    await f.store().save(other);
+    expect(secrets.get(name)).toBe(candidate);
+    expect(f.files.read("renewals.json")).not.toContain(candidate);
+    f.state.fault = "";
+    expect((await f.resolve()).token).toBe(candidate);
+    expect(f.files.read(CREDENTIAL_FILE)).toContain(pending);
+    expect(secrets.get(name)).toBe(candidate);
   } finally {
     f.close();
   }

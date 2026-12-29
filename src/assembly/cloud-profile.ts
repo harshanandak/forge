@@ -1,3 +1,7 @@
+import { meshIdentity } from "./mesh-identity.ts";
+import * as crypto from "node:crypto";
+import { defaultCloudFetch, readBody } from "../adapters/http/index.ts";
+import type { CloudFetch } from "../ports/cloud-http.ts";
 import { processStartTime } from "../adapters/process/index.ts";
 import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 import { isValidHostId } from "../contract/scope-binding.ts";
@@ -62,7 +66,7 @@ export interface Renewal {
   retry?: number;
 }
 export interface DeviceCredential {
-  readonly renewal?: Renewal;
+  readonly renewal?: Renewal | undefined;
   readonly id: string;
   readonly token: string;
   readonly device: string;
@@ -177,7 +181,12 @@ export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
   readonly wait?: (ms: number) => Promise<void>;
   readonly attempts?: number;
-  readonly renewal?: import("./device-renewal.ts").RenewOptions;
+  readonly renewal?: {
+    root: string;
+    fetch?: CloudFetch;
+    key?: () => crypto.KeyObject;
+    warn?: (message: string) => void;
+  };
   readonly handles?: ForgeHandleStore | Unavailable;
 }
 
@@ -555,8 +564,6 @@ function parseEntry(
   allowTrailingDot = false,
 ): CredentialEntry {
   const fields = record(value);
-  if (fields && !Object.hasOwn(fields, "expiresAt"))
-    fields.expiresAt = UNKNOWN_EXPIRY_OLDER_FORGE_READS;
   if (
     fields === undefined ||
     !exactly(fields, [
@@ -564,7 +571,6 @@ function parseEntry(
       "identity",
       "project",
       "localDevice",
-      ...(Object.hasOwn(fields, "renewal") ? ["renewal"] : []),
       ...(Object.hasOwn(fields, "enrollment") ? ["enrollment"] : []),
       "device",
       "id",
@@ -607,21 +613,6 @@ function parseEntry(
       keyOf({ origin, identity, project }) !== key
     )
       throw integrity();
-    const r = record(fields.renewal);
-    if (
-      fields.renewal !== undefined &&
-      (!r ||
-        !Number.isSafeInteger(r.since) ||
-        fields.enrollment ||
-        ![r.retry, r.sent].every(
-          (x) => x === undefined || Number.isSafeInteger(x),
-        ) ||
-        (r.pending !== undefined &&
-          (typeof r.pending !== "string" ||
-            !storedCloudToken(r.pending, id) ||
-            r.sent === undefined)))
-    )
-      throw integrity();
     const enrollment =
       fields.enrollment === undefined
         ? undefined
@@ -629,7 +620,6 @@ function parseEntry(
             throw integrity();
           });
     return {
-      ...(r ? { renewal: r as unknown as Renewal } : {}),
       ...(enrollment === undefined ? {} : { enrollment }),
       origin,
       identity,
@@ -789,6 +779,53 @@ export function credentialStore(
   };
   const load = (): Record<string, CredentialEntry> =>
     splitAside(loadAll()).entries;
+  type States = Record<string, Renewal & { id: string }>;
+  type Entries = Record<string, CredentialEntry>;
+  const side = "renewals.json",
+    warn = options.renewal?.warn ?? console.warn;
+  let warned = false;
+  function renewals(all: Entries, writing = false): States {
+    const valid: States = {};
+    try {
+      const text = files.read(side);
+      if (writing && text === undefined) return valid;
+      if (!text || Buffer.byteLength(text) > 65536) throw integrity();
+      const file = JSON.parse(text) as { schema: number; entries: States };
+      if (file.schema !== 1 || !record(file.entries)) throw integrity();
+      for (const [name, r] of Object.entries(file.entries)) {
+        const e = all[name];
+        if (!e || e.enrollment) continue;
+        if (typeof r.id !== "string") throw integrity();
+        if (e.id !== r.id) continue;
+        if (
+          !Number.isSafeInteger(r.since) ||
+          (r.retry !== undefined && !Number.isSafeInteger(r.retry)) ||
+          (r.pending !== undefined &&
+            (typeof r.pending !== "string" ||
+              !storedCloudToken(r.pending, e.id) ||
+              !Number.isSafeInteger(r.sent)))
+        )
+          throw integrity();
+        valid[name] = r.pending === e.token ? { id: e.id, since: r.sent! } : r;
+      }
+      return valid;
+    } catch {
+      if (!warned)
+        warn("Device renewal state unavailable. Reconnect with a keyed mint.");
+      warned = true;
+      return {};
+    }
+  }
+  function writeRenewal(all: Entries, name: string, r?: Renewal) {
+    if (!r && files.read(side) === undefined) return;
+    const entries = renewals(all, true);
+    if (r) entries[name] = { ...r, id: all[name]!.id };
+    else delete entries[name];
+    const text = JSON.stringify({ schema: 1, entries });
+    if (Buffer.byteLength(text) > 65536) throw integrity();
+    files.write(side, text);
+    if (files.read(side) !== text) throw integrity();
+  }
   const handleStore: ForgeHandleStore | undefined =
     options.handles === undefined || unavailableOf(options.handles)
       ? undefined
@@ -897,6 +934,11 @@ export function credentialStore(
     names: readonly string[],
     removed: readonly string[] = [],
   ): Promise<void> {
+    try {
+      if (removed.length) writeRenewal(loadAll(), removed[0]!);
+    } catch {
+      warn("Could not clear device renewal state.");
+    }
     if (handleStore === undefined) return;
     const steps = [
       () => Promise.resolve().then(() => dropPlaintextBackup(removed)),
@@ -956,53 +998,138 @@ export function credentialStore(
         : pinFor(parseHostPinFile(text), key);
     },
     async renew(key, now) {
-      const name = keyOf(key);
-      const opts = options.renewal;
-      const first = load()[name];
-      if (!first?.renewal || !opts || !first.expiresAt) return;
-      const { renewDevice } = await import("./device-renewal.ts");
-      return renewDevice(first, now, opts, async (run) => {
-        let held;
-        try {
-          held = files.lock();
-        } catch {
-          return;
+      const opts = options.renewal,
+        name = keyOf(key);
+      if (!opts) return;
+      const due = (all: Entries) => {
+        const e = all[name];
+        if (!e?.expiresAt) return;
+        const r = renewals(all)[name],
+          end = Date.parse(e.expiresAt);
+        if (!r || r.pending) return r;
+        if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
+          return r;
+      };
+      if (!due(load())) return;
+      let held, accepted: DeviceCredential | undefined;
+      try {
+        held = files.lock();
+      } catch {
+        return;
+      }
+      const failure =
+        "Could not renew device access. Check the clock. Release claims first, mint a new keyed token and reconnect with forge remote connect.";
+      try {
+        const all = loadAll(),
+          r = due(all);
+        if (!r) return;
+        const entry = all[name]!,
+          { origin, project, id, device } = entry;
+        validateStoredOrigin(origin);
+        const { resolveStoredCredential } =
+          await import("./cloud-credential.ts");
+        const handles = options.handles;
+        const save = (state: Renewal) => writeRenewal(all, name, state);
+        const digest = (t: string) => crypto.hash("sha256", t.split(".")[1]!);
+        const week = 604800000;
+        const signal = AbortSignal.timeout(5000);
+        const promote = async (ref: string, since: number, expiry: number) => {
+          const expiresAt = new Date(expiry).toISOString();
+          accepted = { id, device, token, expiresAt };
+          all[name] = { ...entry, token: ref, expiresAt };
+          persist(files.read(CREDENTIAL_FILE), all);
+          save({ since });
+          const old = credentialTokenHandle(entry.token, id);
+          if (old) await dropStaged([old]);
+          return accepted;
+        };
+        let token = `fct_${id}.${randomBytes(32).toString("base64url")}`;
+        if (r.pending) {
+          const staged = { ...entry, token: r.pending };
+          const candidate = await resolveStoredCredential(staged, handles);
+          token = candidate.token;
+          const { proveToken } = await import("./remote-connect.ts");
+          try {
+            const deps = { ...opts, signal, now: () => now };
+            await proveToken(deps, entry, candidate);
+            return await promote(r.pending, r.sent!, r.sent! + week);
+          } catch (error) {
+            if (!(
+              error instanceof ForgeFailure &&
+              error.error.code === "AUTH_INVALID"
+            ))
+              throw error;
+          }
         }
-        try {
-          const all = loadAll();
-          const entry = all[name];
-          if (!entry?.renewal || entry.token !== first.token) return;
-          const result = await run(
-            entry,
-            async (next) => {
-              const staged = await referenced({ [name]: next });
-              if (!staged && !inlineCloudToken(entry.token, entry.id))
-                throw integrity();
-              return staged?.[name]?.token ?? next.token;
-            },
-            (next) => {
-              all[name] = next;
-              persist(files.read(CREDENTIAL_FILE), all);
-            },
-            options.handles,
+        const old = await resolveStoredCredential(entry, handles);
+        if (now >= Date.parse(entry.expiresAt!)) return;
+        const newHash = digest(token);
+        const key = opts.key?.() ?? meshIdentity(opts.root).read()?.privateKey;
+        if (!key) throw Error();
+        const domain = "forge/serve/token-renew/v1";
+        const proof = [domain, project, id, digest(old.token), newHash, now];
+        const bytes = Buffer.from(JSON.stringify(proof));
+        const signature = crypto.sign(null, bytes, key).toString("base64url");
+        let pending = r.pending;
+        if (!pending) {
+          const staged = await referenced({ [name]: { ...entry, token } });
+          if (!staged && !inlineCloudToken(entry.token, id)) throw integrity();
+          pending = staged?.[name]?.token ?? token;
+        }
+        save({ since: r.since, pending, sent: now });
+        const post = opts.fetch ?? defaultCloudFetch;
+        const url = origin + "/p/" + project + "/token/renew";
+        const authorization = "Bearer " + old.token;
+        const response = await post(url, {
+          method: "POST",
+          redirect: "manual",
+          signal,
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify({ newHash, time: now, signature }),
+        });
+        const { status } = response;
+        if (status >= 500 || status === 404) await response.body?.cancel();
+        else {
+          const body = record(
+            JSON.parse(await readBody(response, 4096, signal)),
           );
-          const old = credentialTokenHandle(entry.token, entry.id);
-          if (old && all[name]?.token !== entry.token) await dropStaged([old]);
-          return result;
-        } finally {
-          held.release();
+          const value = record(body?.value),
+            end = value?.expiresAt;
+          if (
+            status === 200 &&
+            body?.ok === true &&
+            value?.id === id &&
+            typeof end === "number" &&
+            Number.isSafeInteger(end) &&
+            end > now &&
+            end <= now + week + 120000
+          )
+            return await promote(pending, now, end);
+          if (record(body?.error)?.code !== "UNKNOWN_COMMAND")
+            throw integrity();
         }
-      });
+        if (status < 500) save({ since: r.since, retry: now + 86400000 });
+        warn(failure);
+        return old;
+      } catch {
+        warn(failure);
+        return accepted;
+      } finally {
+        held.release();
+      }
     },
     lookup(key, nowMs) {
-      const found = load()[keyOf(key)];
+      const all = load();
+      const found = all[keyOf(key)];
       if (
         found === undefined ||
         (found.expiresAt !== undefined && Date.parse(found.expiresAt) <= nowMs)
       )
         return undefined;
       return {
-        ...(found.renewal ? { renewal: found.renewal } : {}),
+        ...(found.expiresAt && options.renewal
+          ? { renewal: renewals(all)[keyOf(key)] }
+          : {}),
         id: found.id,
         token: found.token,
         device: found.device,
@@ -1291,9 +1418,10 @@ export function credentialStore(
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
+      const { renewal, ...plain } = entry;
       const next = {
         ...saved,
-        [keyOf(entry)]: parseEntry(keyOf(entry), asStored(entry)),
+        [keyOf(entry)]: parseEntry(keyOf(entry), asStored(plain)),
       };
       for (const [name, other] of conflicting)
         if (replacing || ownEarlier(other.origin)) delete next[name];
@@ -1382,6 +1510,11 @@ export function credentialStore(
           exit?.();
         }
         committed = prepared !== undefined;
+        try {
+          writeRenewal(next, keyOf(entry), renewal);
+        } catch {
+          warn("Could not save device renewal state.");
+        }
         onPinCheck?.(pinCheck);
         if (prepared !== undefined)
           await bestEffortCleanup(prepared.superseded);

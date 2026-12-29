@@ -59,7 +59,12 @@ test("mesh key makes one key, keeps it and turns nothing on", async () => {
     "hub",
   );
   const { key } = first.result as { key: string };
+  const publicKey = Buffer.from(key, "base64")
+    .subarray(-32)
+    .toString("base64url");
   expect(first.result).toEqual({
+    publicKey,
+    mintCommand: `forge serve device mint --data-dir /srv/forge-serve --project my-project --device desk --session main --ttl-ms 604800000 --public-key ${publicKey}`,
     files: false,
     name: "desk",
     role: "hub",
