@@ -83,91 +83,37 @@ function* tokenize(text: string, escape: string, literal = false) {
   if (words.length) yield words;
 }
 function gitRule(words: string[]) {
-  if (words.some(disablesHooks)) return "hooks";
-  let index = 0;
-  while (/^(?:\w+=|(?:sudo|env|command|exec)$)/.test(words[index] ?? ""))
-    index++;
-  if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(words[index] ?? "")) return;
-  const args = words.slice(index + 1);
+  let i = 0;
+  while (/^(?:\w+=|(?:sudo|env|command|exec)$)/.test(words[i] ?? "")) {
+    i++;
+    while (words[i]?.startsWith("-")) i += /^-(u|g|C)$/.test(words[i]!) ? 2 : 1;
+  }
+  const cmd = executable(words[i] ?? "");
+  const assigns = /^(export|set|setx)$/.test(cmd);
+  if (words.slice(0, assigns ? undefined : i + 1).some(disablesHooks))
+    return "hooks";
+  if (cmd === "setx" && disablesHooks(words[i + 1] + "=" + words[i + 2]))
+    return "hooks";
+  if (cmd !== "git") return;
+  const args = words.slice(i + 1);
   const bypass =
-    /^(?:--no-verify|--no-hooks|(?:--config-env=)?core\.hookspath(?:=|$))/i;
+    /^(?:--no-verify|--no-hooks|(?:-c|--config-env=)?core\.hookspath(?:=|$))/i;
   if (args.some((x) => bypass.test(x))) return "hooks";
-  if (args.includes("commit") && args.includes("-n")) return "hooks";
+  const paired =
+    /^(-[Cc]|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)$/;
+  let at = 0;
+  while (args[at]?.startsWith("-")) at += paired.test(args[at]!) ? 2 : 1;
+  const sub = args[at];
+  const flags = sub ? args.slice(at + 1) : args;
+  if ((!sub || sub === "commit") && flags.some((x) => /^-[a-zA-Z]*n/.test(x)))
+    return "hooks";
   const force = /^(?:-[a-zA-Z]*f|--force(?:-with-lease)?(?:=|$)|\+.)/;
-  if (args.includes("push") && args.some((x) => force.test(x)))
+  if ((!sub || sub === "push") && flags.some((x) => force.test(x)))
     return "force-push";
 }
 const posix = "\\",
   ps = "`",
   cmdEscape = "^";
-function inspect(
-  text: string,
-  c: ToolCall,
-  shells: string[],
-  commands: string[],
-  nested = false,
-): string | undefined {
-  commands.push(text);
-  const desktop = c.server === "desktop-commander";
-  const inherited = desktop && commandRule(text);
-  if (inherited) return inherited;
-  for (const shell of shells)
-    for (const words of tokenize(text, shell)) {
-      const cmd = executable(words[0]!);
-      const args = words.slice(1);
-      const git = desktop && gitRule(words);
-      if (git) return git;
-      const inner = shellEscape(cmd);
-      if (
-        desktop &&
-        inner === ps &&
-        args.some((x) => /^[-/](?:e|ec|en|enc\w*)$/i.test(x))
-      )
-        return "encoded-command";
-      if (inner && !nested) {
-        let at = 0;
-        if (inner === ps) {
-          while (args[at]?.startsWith("-")) {
-            const flag = args[at++]!;
-            if (/^-f(ile)?$/i.test(flag)) {
-              at = args.length;
-              break;
-            }
-            if (/^-(command|c)$/i.test(flag)) break;
-            const paired =
-              /^-(executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|version)$/i;
-            if (paired.test(flag)) at++;
-          }
-        } else {
-          const option = inner === cmdEscape ? /^\/c$/i : /^-[^-]*c/;
-          at = args.findIndex((x) => option.test(x)) + 1 || args.length;
-        }
-        if (at < args.length) {
-          const body = inner === posix ? args[at]! : args.slice(at).join(" ");
-          const hit = inspect(body, c, [inner], commands, true);
-          if (hit) return hit;
-        }
-      }
-      if (!desktop) continue;
-      if (
-        /^(dir|ls|gci|get-childitem|gi|get-item)$/.test(cmd) &&
-        args.some((x) => /^env:[\\/*]*$/i.test(x))
-      )
-        return "env-dump";
-      if (
-        /^(cat|type|gc|get-content|more|head|tail|bat|less)$/.test(cmd) &&
-        args.some((x) => pathRule(normalize(x, c)))
-      )
-        return "secret-file";
-      if (/^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/.test(cmd)) {
-        for (const arg of args) {
-          const p = normalize(trimSuffix(arg, "*"), c);
-          if (/^(?:[a-z]:)?\/$/i.test(p) || p === normalize(c.homeDir, c))
-            return "rm-root";
-        }
-      }
-    }
-}
 const advice: Record<string, string> = {
   "too-deep": "Use at most eight levels of arguments.",
   "force-push": "Fetch and reconcile changes before pushing.",
@@ -261,6 +207,59 @@ export function checkCall(
   const shells = known && known !== posix ? [known] : defaults;
   const commands: string[] = [],
     files: string[] = [];
+  function inspect(text: string, nested?: string): string | undefined {
+    commands.push(text);
+    const inherited = desktop && commandRule(text);
+    if (inherited) return inherited;
+    for (const shell of nested ? [nested] : shells)
+      command: for (const words of tokenize(text, shell)) {
+        const cmd = executable(words[0]!);
+        const args = words.slice(1);
+        const git = desktop && gitRule(words);
+        if (git) return git;
+        const inner = shellEscape(cmd);
+        const encoded = /^[-/](?:e|ec|en|enc\w*)$/i;
+        if (desktop && inner === ps && args.some((x) => encoded.test(x)))
+          return "encoded-command";
+        if (inner && !nested) {
+          let at = 0;
+          if (inner === ps) {
+            while (args[at]?.startsWith("-")) {
+              const flag = args[at++]!;
+              if (/^-f(ile)?$/i.test(flag)) continue command;
+              if (/^-(command|c)$/i.test(flag)) break;
+              const paired =
+                /^-(executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|version)$/i;
+              if (paired.test(flag)) at++;
+            }
+          } else {
+            const option = inner === cmdEscape ? /^\/c$/i : /^-[^-]*c/;
+            at = args.findIndex((x) => option.test(x)) + 1 || args.length;
+          }
+          if (at < args.length) {
+            const body = inner === posix ? args[at]! : args.slice(at).join(" ");
+            const hit = inspect(body, inner);
+            if (hit) return hit;
+          }
+        }
+        if (!desktop) continue;
+        const lists = /^(dir|ls|gci|get-childitem|gi|get-item)$/;
+        if (lists.test(cmd) && args.some((x) => /^env:[\\/*]*$/i.test(x)))
+          return "env-dump";
+        const reads = /^(cat|type|gc|get-content|more|head|tail|bat|less)$/;
+        if (reads.test(cmd) && args.some((x) => pathRule(normalize(x, c))))
+          return "secret-file";
+        if (
+          /^(rm|remove-item|ri|rd|rmdir|del|erase|clear-item|cli)$/.test(cmd)
+        ) {
+          for (const arg of args) {
+            const p = normalize(trimSuffix(arg, "*"), c);
+            if (/^(?:[a-z]:)?\/$/i.test(p) || p === normalize(c.homeDir, c))
+              return "rm-root";
+          }
+        }
+      }
+  }
   const within = (p: string, dir: string) =>
     p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
   const forge = normalize(c.forgeDir, c);
@@ -271,7 +270,7 @@ export function checkCall(
       if (depth > 8) return false;
       if (typeof value === "string") {
         files.push(value);
-        inspect(value, c, shells, commands);
+        inspect(value);
       }
       if (!value || typeof value !== "object") return true;
       return Object.values(value).every((x) => visit(x, depth + 1));
@@ -281,7 +280,7 @@ export function checkCall(
   else if (tool === "start_process" || tool === "interact_with_process") {
     const text = a[tool === "start_process" ? "command" : "input"];
     if (typeof text !== "string") return block("invalid-command");
-    const hit = inspect(text, c, shells, commands);
+    const hit = inspect(text);
     if (hit) return block(hit);
   } else if (!other.has(tool)) {
     if (!Object.hasOwn(paths, tool)) return block("unknown-tool");

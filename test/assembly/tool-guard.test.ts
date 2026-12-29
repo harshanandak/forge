@@ -30,6 +30,7 @@ function call(
 }
 const command = (command: string, platform = "win32") =>
   checkCall(call("start_process", { command }, platform));
+const assignment = hookBypass.split(" ")[0]!;
 const dangerous = {
   linux: [
     "rm -rf /",
@@ -47,6 +48,21 @@ const dangerous = {
     "git -c core.hooksPath=/dev/null commit",
     "git config core.hooksPath elsewhere",
     hookBypass,
+    ...["env", "sudo", "command", "exec", "export", "set"].map(
+      (prefix) => prefix + " " + assignment,
+    ),
+    "env -i " + hookBypass,
+    "sudo -u user " + hookBypass,
+    "setx " + assignment.replace("=", " "),
+    "$env:" + assignment,
+    "env A=b 'git' -C repo -c color.ui=false commit -anm msg",
+    "git --git-dir repo --work-tree tree --namespace ns push -fu",
+    "git --config-env key=NAME --exec-path=bin commit -n",
+    "git -ccore.hooksPath=elsewhere status",
+    "sh -c 'git -C repo commit -anm msg'",
+    ...["commit", "push", "merge", "am", "rebase", "cherry-pick"].map(
+      (sub) => "git " + sub + " --no-verify",
+    ),
     "sh -c 'git push -uf origin main'",
     ["pwsh", ...powerShellArgs("'gc fixture.pem'")].join(" "),
     ["powershell", encodedCommand, "AQ=="].join(" "),
@@ -97,6 +113,12 @@ test("ordinary commands and paths run", () => {
   for (const text of [
     "git status",
     "git diff",
+    "echo " + assignment,
+    "grep " + assignment + " file",
+    "git grep -n commit",
+    "git -C commit grep -n commit",
+    "git fetch -f push",
+    "sh -c 'git grep -n commit'",
     "git log -n 3",
     "git push",
     "git push origin main",
