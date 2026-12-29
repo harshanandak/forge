@@ -1,8 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { storageOf } from "../../cloud/conformance/storage.ts";
-import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
+import {
+  checkStoredFormat,
+  stampFormat,
+} from "../../cloud/src/format-guard.ts";
 import { Project } from "../../cloud/src/project.ts";
+import { checkServeFormat } from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
   appendStreams,
@@ -75,11 +79,32 @@ test("crash on item two rolls back schema, marker, receipt and position", () => 
   });
   expect(() => write(record, log)).toThrow("crash");
   expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
-  expect(checkStoredFormat(storage, 3).ok).toBe(true);
+  expect(checkStoredFormat(storage, 4).ok).toBe(true);
   expect(write(record, log).map((r) => r.txSeq)).toEqual([1, 2]);
   expect(read().changes.map((c) => c.item)).toEqual([record, log]);
-  expect(checkStoredFormat(storage, 3).ok).toBe(false);
-  expect(checkStoredFormat(storage)).toEqual({ ok: true, requiredVersion: 4 });
+  expect(checkStoredFormat(storage, 4).ok).toBe(false);
+  expect(checkStoredFormat(storage)).toEqual({ ok: true, requiredVersion: 5 });
+});
+
+test("stream writes require reader 5 regardless of reopen order", () => {
+  for (const reopenFirst of [true, false]) {
+    const { db, storage, write } = fixture();
+    if (reopenFirst) stampFormat(db, 4);
+    expect(checkStoredFormat(storage, 4).ok).toBe(true);
+    checkServeFormat(storage, 4);
+    write(record);
+    if (!reopenFirst) stampFormat(db, 4);
+    expect(() => checkServeFormat(storage, 4)).toThrow("older");
+    checkServeFormat(storage);
+    expect(checkStoredFormat(storage, 4)).toMatchObject({
+      ok: false,
+      reason: "binary_too_old",
+    });
+    expect(checkStoredFormat(storage)).toEqual({
+      ok: true,
+      requiredVersion: 5,
+    });
+  }
 });
 
 test("competing bases return the winning opaque JSON and roll back the losing batch", () => {

@@ -44,7 +44,7 @@ function enabled(env: Switch) {
 
 function initialize(db: SqlDatabase) {
   if (present(db)) return;
-  stampFormat(db, 4);
+  stampFormat(db, 5);
   db.exec("CREATE TABLE stream_home(epoch TEXT, txSeq INTEGER, floor INTEGER)");
   db.run("INSERT INTO stream_home VALUES (?,0,0)", [crypto.randomUUID()]);
   db.exec(
