@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer" }
+    },
+    "rules": { "type": "array", "items": { "type": "string" } },
+    "flagged": { "type": "array", "items": { "type": "string" } },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "required": ["counts"],
+  "additionalProperties": false
+}
