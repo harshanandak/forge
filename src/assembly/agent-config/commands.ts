@@ -6,7 +6,7 @@ import {
 } from "./orientation.ts";
 import { secretShape } from "../../blocks/agent-config/secrets.ts";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, posix } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
   createPrivateRunDirectory,
@@ -1283,6 +1283,26 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       "Split or rewound history. Inspect git log --all and reconcile with the owner.",
     );
   const incoming = await tree(target);
+  for (const path of incoming.keys()) {
+    if (local.has(path)) continue;
+    const parts = path.split("/");
+    let blocked = false;
+    for (let i = 1; i < parts.length; i++) {
+      const parent = parts.slice(0, i).join("/");
+      const kind = entryKind(top, parent);
+      if (kind === "missing" || kind === "directory") continue;
+      if (!local.has(parent))
+        conflict(
+          `Move or remove local ${visible(posix.relative(prefix, parent))} before preview.`,
+        );
+      blocked = true;
+      break;
+    }
+    if (!blocked && entryKind(top, path) !== "missing")
+      conflict(
+        `Move or remove local ${visible(posix.relative(prefix, path))} before preview.`,
+      );
+  }
   const paths = [...new Set([...local.keys(), ...incoming.keys()])];
   await refuseFilteredPaths(git, paths, "pulling", target);
   await refuseFilteredPaths(git, paths, "pulling");
@@ -1548,7 +1568,7 @@ async function pullApply(
     )
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
-      await fastForward(tree.git, probeGit(root), before, commit, signal);
+      await fastForward(tree.git, probeGit(root), before, commit, signal, true);
     let step = "checking the pulled checkout";
     try {
       if ((await commitSha(tree.git)) !== commit)
@@ -1685,6 +1705,7 @@ async function fastForward(
   before: string,
   target: string,
   signal?: AbortSignal,
+  noOverwriteIgnore = false,
 ) {
   const settle: Settle = {
     step: "merge --ff-only",
@@ -1694,7 +1715,12 @@ async function fastForward(
   };
   const merge = await runMutation(git, probe, {
     ...settle,
-    args: ["merge", "--ff-only", target],
+    args: [
+      "merge",
+      "--ff-only",
+      ...(noOverwriteIgnore ? ["--no-overwrite-ignore"] : []),
+      target,
+    ],
     signal,
   });
   if (merge.exitCode !== 0)

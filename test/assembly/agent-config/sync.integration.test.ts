@@ -1884,11 +1884,11 @@ test("pull apply retries missing variables and interruptions after fast-forward,
       readdirSync(b.deviceRoot).some((name) =>
         name.startsWith("agent-config-upstream-"),
       );
-    for (const reached of [
+    for (const [index, reached] of [
       () => b.head() === a.head(),
       () => !!readDeviceTrust(b.deviceRoot)?.pinnedDigest,
       accepted,
-    ]) {
+    ].entries()) {
       expect(reached()).toBe(false);
       const signal = new AbortController().signal;
       Object.defineProperty(signal, "throwIfAborted", {
@@ -1896,9 +1896,17 @@ test("pull apply retries missing variables and interruptions after fast-forward,
           if (reached()) throw new Error("interrupted");
         },
       });
-      await expect(
-        b.run("setup.pull", receive, approve, signal),
-      ).rejects.toThrow("interrupted");
+      if (index === 0) {
+        const stopped = await b.run("setup.pull", receive, approve, signal);
+        expect(stopped).toMatchObject({ ok: false });
+        expect(JSON.stringify(stopped)).toContain("moved the folder");
+        expect(JSON.stringify(stopped)).toContain(w.seedSha);
+        expect(JSON.stringify(stopped)).toContain(a.head());
+      } else {
+        await expect(
+          b.run("setup.pull", receive, approve, signal),
+        ).rejects.toThrow("interrupted");
+      }
       expect(reached()).toBe(true);
       expect(readAppliedState(b.deviceRoot)).toBeUndefined();
     }
@@ -2082,4 +2090,111 @@ test("pull apply handles a mode-only change upstream on a clean LF clone", async
     "100755 ",
   );
   expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60000);
+
+for (const kind of ["file", "folder", "parent", "case"] as const) {
+  const runner =
+    kind === "case"
+      ? test.skipIf(
+          process.platform !== "win32" && process.platform !== "darwin",
+        )
+      : test;
+  runner(
+    `pull apply refuses to overwrite an ignored local ${kind} before approval`,
+    async () => {
+      using w = previewWorld("settings", true);
+      const { a, b } = w;
+      using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+      a.writeConfig("../.gitignore", "notes.md\nlocal/\nlocal\n");
+      w.publish();
+      git(b.root, w.gitHome, ["pull", "--ff-only"]);
+      expect(await b.run("setup.init", {}, approve)).toMatchObject({
+        ok: true,
+      });
+      const localPath =
+        kind === "file"
+          ? "../notes.md"
+          : kind === "folder"
+            ? "../local/keep.txt"
+            : kind === "parent"
+              ? "../local"
+              : "../Notes.md";
+      const upstreamPath =
+        kind === "file" || kind === "case"
+          ? "../notes.md"
+          : kind === "folder"
+            ? "../local"
+            : "../local/notes.md";
+      const expected =
+        kind === "file" || kind === "case" ? "../notes.md" : "../local";
+      b.writeConfig(localPath, "mine\n");
+      a.writeConfig(upstreamPath, "upstream\n");
+      w.runGit("add", "-f", "--", upstreamPath);
+      w.runGit("commit", "-m", "add ignored path");
+      w.runGit("push");
+      const beforeHead = b.head();
+      let asked = false;
+      const refused = await b.run("setup.pull", receive, () => {
+        asked = true;
+        return approve();
+      });
+      expect(asked).toBe(false);
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
+      });
+      if (refused.ok) return;
+      expect(refused.error.message).toContain(expected);
+      expect(refused.error.message).not.toContain(w.work);
+      expect(refused.error.message).not.toContain(w.work.replaceAll("\\", "/"));
+      expect(b.head()).toBe(beforeHead);
+      expect(readFileSync(join(b.root, localPath), "utf8")).toBe("mine\n");
+    },
+    60000,
+  );
+}
+
+test("pull apply keeps an ignored file created during approval and after re-preview", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  a.writeConfig(".gitignore", "notes.md\n");
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig("notes.md", "upstream\n");
+  w.runGit("add", "-f", "--", "notes.md");
+  w.runGit("commit", "-m", "add notes");
+  w.runGit("push");
+  const beforeHead = b.head();
+  const duringApprove = await b.run("setup.pull", receive, () => {
+    b.writeConfig("notes.md", "mine during approve\n");
+    return approve();
+  });
+  expect(duringApprove).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(beforeHead);
+  expect(readFileSync(join(b.root, "notes.md"), "utf8")).toBe(
+    "mine during approve\n",
+  );
+  rmSync(join(b.root, "notes.md"));
+  let previewCalls = 0;
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      previewCalls += 1;
+      if (previewCalls === 2) b.writeConfig("notes.md", "mine after preview\n");
+    },
+  });
+  const afterPreview = await b.run("setup.pull", receive, approve, signal);
+  expect(afterPreview).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+  expect(b.head()).toBe(beforeHead);
+  expect(readFileSync(join(b.root, "notes.md"), "utf8")).toBe(
+    "mine after preview\n",
+  );
 }, 60000);
