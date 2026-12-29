@@ -1256,7 +1256,8 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
     const r = await git.run(args[0]!, args);
     return r.exitCode === 0 && !r.timedOut;
   };
-  const diff = ["--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol"];
+  const exact = ["--no-ext-diff", "--no-textconv"];
+  const diff = [...exact, "--ignore-cr-at-eol"];
   if (
     !(await clean("diff", "--quiet", ...diff)) ||
     !(await clean("diff", "--quiet", ...diff, "--cached")) ||
@@ -1271,6 +1272,15 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       "Split or rewound history. Inspect git log --all and reconcile with the owner.",
     );
   const incoming = await tree(target);
+  for (const [path, { id, size, mode }] of local) {
+    const next = incoming.get(path);
+    if (size <= 65536 || (next?.id === id && next.mode === mode)) continue;
+    if (!(await clean("diff", "--quiet", ...exact, "--", path)))
+      refuse(
+        "LIMIT_EXCEEDED",
+        `Oversized ${visible(path)}. Inspect git diff ${before} ${target}.`,
+      );
+  }
   const paths = [...new Set([...local.keys(), ...incoming.keys()])];
   await refuseFilteredPaths(git, paths, "pulling", target);
   await refuseFilteredPaths(git, paths, "pulling");
@@ -1533,7 +1543,7 @@ async function pullApply(
     const checkout = nodeConfigFiles(tree.top, { strict: true });
     const rewritten: string[] = [];
     for (const [path, { size, id, mode }] of tree.local) {
-      if (size > 65536 || mode !== "100644") continue;
+      if (size > 65536 || (mode !== "100644" && mode !== "100755")) continue;
       if (!path.startsWith(tree.prefix) && tree.incoming.get(path)?.id === id)
         continue;
       const bytes = checkout.read(path, 131072);

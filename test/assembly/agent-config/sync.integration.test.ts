@@ -20,6 +20,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2013,3 +2014,74 @@ for (const dirty of [false, true]) {
     }
   });
 }
+
+test("pull apply repairs CRLF executable scripts and preserves mode", async () => {
+  using w = previewWorld("", true, "auto");
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const changed = "scripts/changed.sh";
+  const kept = "scripts/kept.sh";
+  a.writeConfig(changed, "#!/bin/sh\necho one\n");
+  a.writeConfig(kept, "#!/bin/sh\necho stay\n");
+  w.runGit("add", "--", changed, kept);
+  w.runGit("update-index", "--chmod=+x", changed, kept);
+  w.runGit("commit", "-m", "scripts");
+  w.runGit("push");
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  await Bun.sleep(1100);
+  b.writeConfig(changed, "#!/bin/sh\r\necho one\r\n");
+  b.writeConfig(kept, "#!/bin/sh\r\necho stay\r\n");
+  a.writeConfig(changed, "#!/bin/sh\necho two\n");
+  w.publish();
+  const result = await b.run("setup.pull", receive, approve);
+  expect(result).toMatchObject({ ok: true, result: { after: a.head() } });
+  expect(readFileSync(join(b.root, changed), "utf8")).toBe(
+    "#!/bin/sh\necho two\n",
+  );
+  expect(readFileSync(join(b.root, kept), "utf8")).toBe(
+    "#!/bin/sh\necho stay\n",
+  );
+  for (const script of [changed, kept]) {
+    expect(git(b.root, w.gitHome, ["ls-files", "-s", script])).toStartWith(
+      "100755 ",
+    );
+    if (process.platform !== "win32")
+      expect(statSync(join(b.root, script)).mode & 0o111).toBe(0o111);
+  }
+  expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
+  expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+}, 60000);
+
+test("pull preview refuses an oversized CRLF file changed upstream before approval", async () => {
+  using w = previewWorld("settings", true, "auto");
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  const large = "../big.txt";
+  const line = "line content\n";
+  a.writeConfig(large, line.repeat(6000));
+  w.publish();
+  git(b.root, w.gitHome, ["pull", "--ff-only"]);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  await Bun.sleep(1100);
+  b.writeConfig(large, "line content\r\n".repeat(6000));
+  a.writeConfig(behavior, "Second version.\n");
+  w.publish();
+  expect((await b.run("setup.pull", { preview: true })).ok).toBe(true);
+  const before = b.head();
+  a.writeConfig(large, line.repeat(6001));
+  w.publish();
+  let asked = false;
+  const result = await b.run("setup.pull", receive, () => {
+    asked = true;
+    return approve();
+  });
+  expect(asked).toBe(false);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "LIMIT_EXCEEDED" },
+  });
+  expect(JSON.stringify(result)).toContain("big.txt");
+  expect(b.head()).toBe(before);
+  expect(git(b.root, w.gitHome, ["diff", "--cached"])).toBe("");
+}, 60000);
