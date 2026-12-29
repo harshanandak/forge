@@ -39,7 +39,8 @@ function fixture() {
   writeFileSync(
     preload,
     `
-    import { Registry } from "${registry}";
+    const registry = "${registry}";
+    const { Registry } = await import(registry);
     const step = process.env.INTERRUPT;
     if (step) {
       const original = Registry.prototype[step];
@@ -287,7 +288,7 @@ for (const host of ["0.0.0.0", "::", "::ffff:0.0.0.0", "0"]) {
         if (!address || typeof address === "string") throw new Error();
         const result = await f.run(address.port, "proj", "", false, host)
           .closed;
-        expect(result.code).toBe(1);
+        expect(result.code).toBe(6);
         expect(result.output).toContain("one address");
         expect(requests).toBe(0);
         expect(existsSync(f.data)).toBeFalse();
@@ -300,10 +301,30 @@ for (const host of ["0.0.0.0", "::", "::ffff:0.0.0.0", "0"]) {
   );
 }
 
+for (const host of [
+  "user@127.0.0.1",
+  "127.0.0.1/x",
+  "127.0.0.1:90",
+  "127.0.0.1?q",
+])
+  test(
+    "refuses host syntax " + host,
+    async () => {
+      const f = fixture();
+      try {
+        expect((await f.run(0, "proj", "", false, host).closed).code).toBe(6);
+        expect(existsSync(f.data)).toBeFalse();
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
 test("invalid project leaves no home", async () => {
   const f = fixture();
   try {
-    expect((await f.run(0, "../bad").closed).code).toBe(1);
+    expect((await f.run(0, "../bad").closed).code).toBe(6);
     expect(existsSync(f.data)).toBeFalse();
   } finally {
     await f.cleanup();
@@ -331,7 +352,10 @@ test("only the owner can read the token and wider access prevents restart", asyn
   try {
     const native =
       process.platform === "win32" ? windowsPrivateFiles() : undefined;
-    native?.protect(f.root, `D:P(A;OICI;FA;;;${native.sid})(A;OICI;FR;;;BU)`);
+    native?.protect(
+      f.root,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`,
+    );
     const port = await freePort();
     const first = f.run(port, "proj", "", false, "localhost");
     await first.wait();
@@ -342,6 +366,12 @@ test("only the owner can read the token and wider access prevents restart", asyn
         verifyOnly: true,
       });
       guard.directory(f.data);
+      guard.file(f.file);
+      guard.file(join(f.data, "serve-meta.sqlite"));
+      guard.file(join(f.data, "serve.lock.sqlite"));
+      const second = f.run(port);
+      await second.wait();
+      await second.stop();
       guard.file(f.file);
       native.protect(f.file, `D:P(A;;FA;;;${native.sid})(A;;FR;;;BU)`);
     } else chmodSync(f.file, 0o644);

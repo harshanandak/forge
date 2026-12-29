@@ -5,7 +5,6 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
-import { writeToken } from "../private-token.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
@@ -421,6 +420,16 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
+    if (
+      op === "serve.up" &&
+      process.platform === "win32" &&
+      !pathExists(dataDir)
+    ) {
+      ensurePrivateDirectory(dataDir);
+      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
+        dataDir,
+      );
+    }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
     try {
@@ -702,6 +711,7 @@ const addressHelp =
 function exactAddress(host: string) {
   const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
   return (
+    !/[@/?#\\\s]/.test(host) &&
     URL.canParse(url) &&
     !["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(new URL(url).hostname)
   );
@@ -747,9 +757,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       meta.transaction(() => {
         if (registry.initialized || pathExists(file)) return;
         const secret = randomToken("forge_admin_");
-        if (security)
-          writeToken(dataDir, "admin.token", Buffer.from(secret)).release();
-        else writePrivateTextAtomic(file, secret);
+        writePrivateTextAtomic(file, secret);
       });
     const identity = inspect(file);
     if (!identity) {

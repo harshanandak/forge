@@ -21,7 +21,8 @@ to one address of this device. Use `forge serve start` to listen on all addresse
 Keep `admin.token` inside the home private and outside version control.
 On Windows, only your account may access the folder and file. On Unix,
 you must own both, with mode 0700 for the folder and 0600 for the file. For a home
-created with standalone `serve init`, save its original token there first.
+created with standalone `serve init`, run `serve up` once to secure the folder,
+then save the original token there as `admin.token` and retry.
 Forge cannot recover a missing token from its hash.
 
 Forge serve is a Node HTTP host for the runtime-neutral v3 engine over

@@ -1402,6 +1402,12 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.up",
+          "cli": "forge serve up",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.start",
           "cli": "forge serve start",
           "mcp": { "exposure": "human-only" }
