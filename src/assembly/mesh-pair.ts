@@ -29,6 +29,7 @@ function terminal(parent: AbortSignal) {
   const signal = AbortSignal.any([parent, stop.signal, limit]);
   const input = process.stdin;
   const raw = input.isRaw;
+  const flowing = input.readableFlowing;
   const ends = ["end", "close", "error"] as const;
   let pending: ((text: string) => void) | undefined;
   let value = "";
@@ -56,8 +57,12 @@ function terminal(parent: AbortSignal) {
       signal.throwIfAborted();
       say(prompt);
       return new Promise<string>((resolve, reject) => {
-        pending = resolve;
-        signal.addEventListener("abort", () => reject(new Error()));
+        const abort = () => reject(new Error("Pairing cancelled"));
+        signal.addEventListener("abort", abort, { once: true });
+        pending = (answer) => {
+          signal.removeEventListener("abort", abort);
+          resolve(answer);
+        };
       });
     },
     close() {
@@ -65,8 +70,8 @@ function terminal(parent: AbortSignal) {
       value = "";
       for (const event of ends) input.off(event, cancel);
       input.off("data", data);
-      input.setRawMode(raw);
-      input.pause();
+      if (!flowing) input.pause();
+      if (!input.destroyed) input.setRawMode(raw);
     },
   };
 }
@@ -100,10 +105,9 @@ async function invite(
         acceptedRole = peer.role;
         void ask(
           `${peer.nodeId} (${peer.role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
-        ).then(
-          (code) => live.confirm(code),
-          () => live.close(),
-        );
+        )
+          .then((code) => live.confirm(code))
+          .catch(() => live.close());
       },
     });
     server.on("connection", (socket) => void live.answer(socket));
@@ -122,6 +126,27 @@ async function invite(
   }
 }
 
+export function trustedPeer(
+  own: JoinPeer,
+  peers: JoinPeer[],
+  peer: JoinPeer,
+  sharing = false,
+): JoinPeer | undefined {
+  const key = fingerprint(peer.publicKeyPem);
+  let known: JoinPeer | undefined;
+  for (const p of [own, ...peers]) {
+    const name = p.nodeId === peer.nodeId;
+    const sameKey = fingerprint(p.publicKeyPem) === key;
+    if (!name && !sameKey) continue;
+    if (known || p === own || !name || !sameKey)
+      refuse("INPUT_CONFLICT", "This device name or key is already in use.");
+    known = p;
+  }
+  if (!known && sharing)
+    refuse("INPUT_CONFLICT", "Disable sharing before adding a device.");
+  return known;
+}
+
 export async function pair(
   root: string,
   inviting: boolean,
@@ -130,6 +155,9 @@ export async function pair(
 ): Promise<object> {
   const tty = terminal(parent);
   const { signal, ask } = tty;
+  let failure: unknown;
+  let confirmed: string | undefined;
+  let remotePort: number | undefined;
   try {
     const keys = meshIdentity(root);
     const key = await keys.acquire();
@@ -138,31 +166,19 @@ export async function pair(
       const cfg = readMeshNodeConfig(root);
       const nodeId = cfg.nodeId ?? "device-" + randomUUID().slice(0, 8);
       const role = cfg.role === "off" ? "worker" : cfg.role;
-      if (!cfg.nodeId) writeMeshNodeConfig(root, { ...cfg, nodeId, role });
+      if (!cfg.nodeId || cfg.role !== role)
+        writeMeshNodeConfig(root, { ...cfg, nodeId, role });
       return { nodeId, role, publicKeyPem: key.publicKeyPem() };
     });
-    function lookup(peer: JoinPeer) {
-      const cfg = readMeshNodeConfig(root);
+    function lookup(peer: JoinPeer, cfg = readMeshNodeConfig(root)) {
       if (
         cfg.nodeId !== own.nodeId ||
         cfg.role !== own.role ||
-        keys.read()?.publicKeyPem() !== own.publicKeyPem ||
-        cfg.files ||
-        readMeshTools(root, true)?.enabled
+        keys.read()?.publicKeyPem() !== own.publicKeyPem
       )
-        refuse(
-          "INPUT_CONFLICT",
-          "Check your device identity and turn off file and tool sharing before pairing.",
-        );
-      if (
-        [own, ...cfg.peers].some(
-          (p) =>
-            p.nodeId === peer.nodeId ||
-            fingerprint(p.publicKeyPem) === fingerprint(peer.publicKeyPem),
-        )
-      )
-        refuse("INPUT_CONFLICT", "This device name or key is already in use.");
-      return undefined;
+        refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
+      const sharing = cfg.files || readMeshTools(root, true)?.enabled;
+      return trustedPeer(own, cfg.peers, peer, sharing);
     }
     const device: JoinDevice = {
       own,
@@ -171,8 +187,10 @@ export async function pair(
       signal,
       lookup(peer) {
         try {
+          remotePort = peer.lan?.port;
           return lookup(peer);
         } catch (error) {
+          failure = error;
           tty.cancel();
           throw error;
         }
@@ -197,15 +215,22 @@ export async function pair(
           say("Type this code on the inviting device: " + code),
       });
     }
-    const { peer } = inviting
+    const { peer, repair } = inviting
       ? await invite(root, device, ask)
       : await accept();
+    confirmed = peer.nodeId;
     await withMeshLock(root, () => {
       signal.throwIfAborted();
-      lookup(peer);
       const cfg = readMeshNodeConfig(root);
       const { nodeId, role, publicKeyPem } = peer;
-      const lan = { host, port: Number(port ?? peer.lan?.port) };
+      const lan = { host, port: Number(port ?? remotePort) };
+      const known = lookup(peer, cfg);
+      if (!!known !== repair)
+        refuse("INPUT_CONFLICT", "Trust changed during pairing.");
+      if (known) {
+        known.lan = lan;
+        return writeMeshNodeConfig(root, cfg);
+      }
       writeMeshNodeConfig(root, {
         ...cfg,
         enabled: true,
@@ -213,12 +238,19 @@ export async function pair(
         peers: [...cfg.peers, { nodeId, role, publicKeyPem, lan }],
       });
     });
+    confirmed = undefined;
     say(`Run forge mesh listen --port ${device.own.lan?.port}`);
-    say(
-      "Both devices trust each other and files, tools and settings stay off.",
-    );
+    say("Both devices trust each other. Sharing settings are unchanged.");
     return { host, port: device.own.lan?.port };
   } catch (error) {
+    if (failure instanceof ForgeFailure) throw failure;
+    if (confirmed)
+      refuse(
+        error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT"
+          ? "INPUT_CONFLICT"
+          : "UNAVAILABLE",
+        `Pairing confirmed with ${confirmed}. Local trust could not be saved reliably. The other device may already trust you. Check local settings and retry with a new invite.`,
+      );
     if (error instanceof ForgeFailure) throw error;
     refuse("UNAVAILABLE", "Pairing stopped. Start a new invite.");
   } finally {

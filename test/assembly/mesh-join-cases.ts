@@ -1,3 +1,4 @@
+import { trustedPeer } from "../../src/assembly/mesh-pair.ts";
 import { mock } from "node:test";
 import timers from "node:timers/promises";
 import { TLSSocket, createServer as createTlsServer } from "node:tls";
@@ -723,23 +724,42 @@ for (const change of [
     () => stored,
   );
 }
-for (const repairInviter of [true, false]) {
+for (const [inviter, joiner] of [
+  [true, false],
+  [false, true],
+  [true, true],
+] as const) {
+  const stored = { ...j.own, role: "hub" as const };
   await check(
-    "same device repair " + String(repairInviter),
+    `repair inviter=${inviter} joiner=${joiner}`,
     async ({ invite, client, codes }) => {
       assert.equal(invite.confirm("00000000"), "none waiting");
       const result = await join({
         ...client,
-        lookup: () => (repairInviter ? undefined : i.own),
+        lookup: (peer) =>
+          trustedPeer(j.own, joiner ? [i.own] : [], peer, joiner),
       });
-      assert.equal(result.repair, !repairInviter);
-      assert.equal((await invite.result).repair, repairInviter);
+      assert.equal(result.repair, joiner);
+      assert.equal((await invite.result).repair, inviter);
+      assert.deepEqual((await invite.result).peer, inviter ? stored : j.own);
       assert.deepEqual(result.grant, (await invite.result).grant);
       assert.equal(codes.length, 1);
     },
-    () => (repairInviter ? j.own : undefined),
+    (peer) => trustedPeer(i.own, inviter ? [stored] : [], peer, inviter),
   );
 }
+for (const peer of [
+  { ...j.own, publicKeyPem: other.own.publicKeyPem },
+  { ...j.own, nodeId: other.own.nodeId },
+  { ...other.own, publicKeyPem: i.own.publicKeyPem },
+  { ...other.own, nodeId: i.own.nodeId },
+])
+  assert.throws(() => trustedPeer(i.own, [j.own], peer), /INPUT_CONFLICT/);
+assert.throws(() => trustedPeer(i.own, [], j.own, true), /INPUT_CONFLICT/);
+assert.throws(
+  () => trustedPeer(i.own, [j.own, j.own], j.own),
+  /INPUT_CONFLICT/,
+);
 await check(
   "inviter assigns worker despite hub request",
   async ({ client, invite }) => {

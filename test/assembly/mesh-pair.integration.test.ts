@@ -14,7 +14,10 @@ import {
   refusesConnections,
   type Device,
 } from "./mesh-devices.ts";
-import { readMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
+import {
+  readMeshNodeConfig,
+  writeMeshNodeConfig,
+} from "../../src/assembly/mesh-config.ts";
 
 setDefaultTimeout(120000);
 let fleet: ReturnType<typeof devices>;
@@ -126,9 +129,35 @@ attended(
         await listener.stop();
       }
     }
+    const saved = readMeshNodeConfig(a.root);
+    const original = {
+      ...saved.peers[0]!,
+      role: "hub" as const,
+      tailscale: { machine: "laptop", port: 4422 },
+    };
+    writeMeshNodeConfig(a.root, { ...saved, files: true, peers: [original] });
+    writeMeshNodeConfig(b.root, {
+      ...readMeshNodeConfig(b.root),
+      enabled: false,
+      role: "off",
+      peers: [],
+    });
+    const repair = await pending();
+    repair.server.send(repair.code + "\r");
+    for (const side of [repair.server, repair.client])
+      expect(await side.done).toBe(0);
+    await refusesConnections(repair.port);
+    const repaired = readMeshNodeConfig(a.root);
+    expect(repaired.files).toBe(true);
+    const listenPort = Number(
+      /listen --port (\d+)/.exec(repair.client.output())![1],
+    );
+    expect(repaired.peers).toEqual([
+      { ...original, lan: { host: "127.0.0.1", port: listenPort } },
+    ]);
   },
 );
-for (const input of ["wrong\r", "\x03"]) {
+for (const input of ["wrong\r", "\x03", "\x04"]) {
   attended("no trust on " + JSON.stringify(input), async () => {
     const { server, client, port } = await pending();
     server.send(input);
