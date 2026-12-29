@@ -18,7 +18,7 @@ npx forge artifact delete <id>
 
 ## Copy a file to another of your devices
 
-This version of Forge does not connect devices for file copies yet. `offer`, `offers` and `withdraw` work now. `fetch` answers `Device connections are off on this device, so nothing was fetched` and stores nothing. The steps below apply once your Forge version connects devices.
+The file goes straight from one device to the other, with no cloud. Until you set this up, `fetch` answers `This device trusts no other device yet` and stores nothing.
 
 Both devices need the same project (one `.forge/project.json` id) and this block. Each device must trust the other: follow [the mesh steps](https://github.com/harshanandak/forge/blob/main/docs/mesh.md). Grant the two extra effects by name. This form also works in PowerShell:
 
