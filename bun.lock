@@ -17,6 +17,7 @@
         "@types/node": "26.6.10",
         "@types/ws": "8.18.2",
         "@vercel/board": "0.64.0",
+        "board-claims": "npm:@vercel/board@0.87.1",
         "typescript": "7.0.2",
       },
     },
@@ -155,6 +156,8 @@
     "ansi-styles": ["ansi-styles@4.3.0", "", { "dependencies": { "color-convert": "^2.0.1" } }, "sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg=="],
 
     "any-promise": ["any-promise@1.3.0", "", {}, "sha512-7UvmKalWRt1wgjL1RrGxoSJW/0QZFIegpeGvZG9kjp8vrRu55XTHbwnqq2GpXm9uLbcuhxm3IqX9OB4MZR1b2A=="],
+
+    "board-claims": ["@vercel/board@0.87.1", "", { "dependencies": { "@vercel/oidc": "^6.0.3", "jose": "^6.2.12", "zod": "^4.6.5" }, "peerDependencies": { "@chat-adapter/github": "^4.41.1", "@chat-adapter/linear": "^4.41.1", "@chat-adapter/slack": "^4.41.1", "@vercel/blob": "^2.8.0", "@vercel/connect": "^2.3.4", "@vercel/queue": "*", "chat": "^4.41.1", "pg": "^8.11.0" }, "optionalPeers": ["@chat-adapter/github", "@chat-adapter/linear", "@chat-adapter/slack", "@vercel/blob", "@vercel/connect", "@vercel/queue", "chat", "pg"], "bin": { "vb": "./dist/cli.mjs", "board": "./dist/cli.mjs" } }, "sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg=="],
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
@@ -298,6 +301,8 @@
 
     "@vercel/oidc/jose": ["jose@5.10.0", "", {}, "sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg=="],
 
+    "board-claims/@vercel/oidc": ["@vercel/oidc@6.0.8", "", { "dependencies": { "@vercel/cli-config": "0.6.4", "@vercel/cli-exec": "2.0.4" } }, "sha512-bP/o0Uv2viZ8hy9sz+aRDszVC49Jr9Z1gGfpBuRLCJSmXVHuXa2GOE1R+zgHjw9NTEd0KwFm6GPK7KXEdWitCg=="],
+
     "bun-types/undici-types": ["undici-types@8.12.2", "", {}, "sha512-VoMeD2O0KdHhcn+oPqOrpivN+7aDOklVSwOLD7JNjbzV1CboAFek9IFOXnreoufTUtAsCsOK0iETiERPNR/fDA=="],
 
     "marked-terminal/chalk": ["chalk@5.6.2", "", {}, "sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA=="],
@@ -305,5 +310,11 @@
     "parse5-htmlparser2-tree-adapter/parse5": ["parse5@6.0.1", "", {}, "sha512-Ofn/CTFzRGTTxwpNEs9PP93gXShHcTq255nzRYSKe8AkVpZY7e1fpmTfOyoIvjP5HG7Z2ZM7VS9PPhQGW2pOpw=="],
 
     "strip-ansi/ansi-regex": ["ansi-regex@5.0.1", "", {}, "sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ=="],
+
+    "board-claims/@vercel/oidc/@vercel/cli-config": ["@vercel/cli-config@0.6.4", "", { "dependencies": { "xdg-app-paths": "5.1.0", "zod": "^4.6.6" } }, "sha512-uzzTXQs08K3hrLRXQyk1d2D/5vc8+X4huEpi+p1q4kOka815Cruj2cuaQYeRqTOoxGSU6Vyzl7qTgEWq160g/Q=="],
+
+    "board-claims/@vercel/oidc/@vercel/cli-exec": ["@vercel/cli-exec@2.0.4", "", { "dependencies": { "execa": "5.1.1" } }, "sha512-Fxduw9HQo3egHqXGwLKhHLFJDFpAyAqaCRVMo8X5iCqgeMvX6YUYVhXz9pelvGlnFi/izO0x8Bh8NyvBt3/qDw=="],
+
+    "board-claims/@vercel/oidc/@vercel/cli-config/xdg-app-paths": ["xdg-app-paths@5.1.0", "", { "dependencies": { "xdg-portable": "^7.0.0" } }, "sha512-RAQ3WkPf4KTU1A8RtFx3gWywzVKe00tfOPFfl2NDGqbIFENQO4kqAJp7mhQjNj/33W5x5hiWWUdyfPq/5SU3QA=="],
   }
 }
