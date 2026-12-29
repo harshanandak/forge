@@ -426,3 +426,24 @@ test.if(posix)(
     await listener.stop();
   },
 );
+
+test.if(posix)(
+  "mesh get accepts long requests",
+  async () => {
+    const port = await pickFreePort();
+    await trustBothWays(port);
+    expect((await desk.typed(["mesh", "files", "on"])).ok).toBe(true);
+    const listener = await desk.listen("--port", String(port));
+    const out = join(fleet.folder, "out");
+    mkdirSync(out);
+    const path = join(fleet.folder, "source");
+    const long = fleet.folder + "/" + "./".repeat(600) + "source";
+    const get = (name: string) =>
+      laptop.run("mesh", "get", "desk", long, join(out, name));
+    writeFileSync(path, "contents");
+    expect((await get("first")).ok).toBe(true);
+    expect(readFileSync(join(out, "first"), "utf8")).toBe("contents");
+    await listener.stop();
+  },
+  30000,
+);

@@ -20,6 +20,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
@@ -959,9 +960,13 @@ export async function folderPage(
   folder: string,
   after: string,
   limit: number,
+  names: () => Promise<Buffer[]> = () =>
+    readdir(folder, { encoding: "buffer" }),
+  types: () => Promise<import("node:fs").Dirent[]> = () =>
+    readdir(folder, { withFileTypes: true }),
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
-  const found = (await readdir(folder, { encoding: "buffer" }))
+  const found = (await names())
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
@@ -982,7 +987,7 @@ export async function folderPage(
       const info = await lstat(join(folder, name)).catch(() => undefined);
       const entry =
         info ??
-        (await (kinds ??= readdir(folder, { withFileTypes: true }))).find(
+        (await (kinds ??= types().catch(() => []))).find(
           (e) => e.name === name,
         );
       return {
@@ -995,5 +1000,210 @@ export async function folderPage(
   return {
     entries,
     ...(found.length > limit && { cursor: found[limit - 1]!.name }),
+  };
+}
+
+const reserved =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:[.:]|$)/i;
+export function safeName(name: string, windows: boolean): boolean {
+  return (
+    !["", ".", ".."].includes(name) &&
+    !name.includes("/") &&
+    !name.includes("\0") &&
+    (!windows ||
+      (!reserved.test(name) &&
+        !/[<>:"\\|?*]|[. ]$/.test(name) &&
+        ![...name].some((c) => c.charCodeAt(0) < 32)))
+  );
+}
+
+export function windowsFilePath(path: string): boolean {
+  const normalized = path.replace(/[\\/]+/g, (run, i) =>
+    !i && run.length > 1 ? "//" : "/",
+  );
+  const parts = normalized.split("/").map((part) => part.replace(/[ .]+$/, ""));
+  if (parts.some((part) => reserved.test(part))) return false;
+  if (/^(?:\/\/\?\/)?[a-z]:\//i.test(normalized)) return true;
+  if (!normalized.startsWith("//")) return false;
+  const [host, share] = parts.slice(/^\/\/\?\/unc\//i.test(normalized) ? 4 : 2);
+  return !!host && host !== "?" && !!share && !/^(pipe|ipc\$)$/i.test(share);
+}
+export type CopyEnd = {
+  bytes: number;
+  digest: string;
+  state: "same" | "changed";
+};
+export function openSource(
+  path: string,
+  inspectSize: (info: BigIntStats) => bigint = (info) => info.size,
+): {
+  name: string;
+  next(): Buffer | undefined;
+  end(): CopyEnd;
+  close(): void;
+} {
+  if (
+    (process.platform === "win32" && !windowsFilePath(path)) ||
+    !statSync(path).isFile()
+  )
+    throw Object.assign(new Error(), { code: "file" });
+  const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = constants;
+  const fd = openSync(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOCTTY ?? 0));
+  const stat = () => fstatSync(fd, { bigint: true });
+  try {
+    const before = stat();
+    if (!before.isFile()) throw Object.assign(new Error(), { code: "file" });
+    const size = inspectSize(before);
+    const hash = createHash("sha256");
+    let bytes = 0;
+    return {
+      name: basename(path),
+      next() {
+        const remaining = size - BigInt(bytes);
+        const limit = 1048575;
+        if (size && !remaining) return;
+        const data = Buffer.alloc(
+          size && remaining < BigInt(limit) ? Number(remaining) : limit,
+        );
+        const piece = data.subarray(0, readSync(fd, data));
+        if (!piece.length) return;
+        hash.update(piece);
+        bytes += piece.length;
+        return piece;
+      },
+      end() {
+        const after = stat();
+        const same =
+          inspectSize(after) === size &&
+          after.mtimeNs === before.mtimeNs &&
+          (!size || BigInt(bytes) === size);
+        const state = same ? "same" : "changed";
+        return { bytes, digest: hash.digest("hex"), state };
+      },
+      close: () => closeSync(fd),
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+export function destination(
+  local: string | undefined,
+  replace: boolean,
+  protect: (path: string) => void,
+  retry: (write: () => void) => void,
+  warn: (message: string) => void,
+  sync: typeof syncParentDirectory = syncParentDirectory,
+): {
+  select(name: string): void;
+  write(data: Buffer): void;
+  finish(bytes: number, digest: string): string;
+  dispose(): void;
+} {
+  const hash = createHash("sha256");
+  let written = 0;
+  let path = resolve(local ?? ".");
+  const folder =
+    !local || statSync(path, { throwIfNoEntry: false })?.isDirectory();
+  const temp = join(folder ? path : dirname(path), "." + randomUUID() + ".tmp");
+  const fd = createPrivateFile(temp, false);
+  let closed = false,
+    moved = false;
+  function cleanup(file: string) {
+    try {
+      retry(() => removeDurable(file));
+      return true;
+    } catch {
+      warn("Could not remove temporary file " + basename(file) + ".");
+      return false;
+    }
+  }
+  function dispose() {
+    if (!closed) {
+      closed = true;
+      try {
+        closeSync(fd);
+      } catch {
+        warn("Could not close the temporary file.");
+      }
+    }
+    if (!moved) {
+      moved = true;
+      cleanup(temp);
+    }
+  }
+  function publish(to: string) {
+    try {
+      retry(() => linkSync(temp, to));
+    } catch (error) {
+      if (
+        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/.test(
+          errorCode(error) ?? "",
+        )
+      )
+        throw error;
+      throw new Error(
+        "This disk cannot protect an existing file. Use --replace to copy anyway.",
+        { cause: error },
+      );
+    }
+  }
+  try {
+    if (process.platform === "win32") {
+      try {
+        protect(temp);
+      } catch {
+        throw new Error(
+          "Cannot make a private file. Choose a disk that supports Windows access lists.",
+        );
+      }
+    }
+    if (!replace) {
+      const probe = temp + ".link";
+      publish(probe);
+      if (!cleanup(probe))
+        throw new Error("Could not remove the disk test file.");
+    }
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    select(name: string) {
+      if (folder) {
+        if (!safeName(name, process.platform === "win32"))
+          throw new Error("Give a local name for this file.");
+        path = join(path, name);
+      }
+      if (!replace && inspect(path))
+        throw new Error("File exists. Use --replace to replace it.");
+    },
+    write(data) {
+      writeAllSync(fd, data);
+      hash.update(data);
+      written += data.length;
+    },
+    finish(bytes, digest) {
+      if (bytes !== written || hash.digest("hex") !== digest)
+        throw new Error("Copy verification failed.");
+      fsyncSync(fd);
+      closed = true;
+      closeSync(fd);
+      if (replace) {
+        retry(() => renameSync(temp, path));
+        moved = true;
+      } else {
+        publish(path);
+        dispose();
+      }
+      try {
+        sync(path);
+      } catch {
+        warn("File saved, but a power cut could still lose it.");
+      }
+      return path;
+    },
+    dispose,
   };
 }
