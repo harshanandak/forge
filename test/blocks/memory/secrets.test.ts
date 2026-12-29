@@ -238,6 +238,25 @@ function legacyMoves(values: object[]) {
 const single = { id: "device/note-1", to: "project", expectRevision: 1 };
 const scopeMove = { scope: "alpha", to: "project" };
 
+test("edits check the proposal that will remain on the note", async () => {
+  const proposal = { text: token, tags: ["rule"], links: [] };
+  const rule = legacyMoves([{ tags: ["rule"], proposal }]);
+  const edit = { id: single.id, expectRevision: 1 };
+  await expect(
+    rule.call({ ...edit, text: token }, "memory.add"),
+  ).rejects.toThrow("variable name");
+  expect(rule.read(1)?.revision).toBe(1);
+  await rule.call({ ...edit, text: "Use GITHUB_TOKEN" }, "memory.add");
+  expect(rule.read(1)?.value).toMatchObject({
+    proposal: { text: "Use GITHUB_TOKEN" },
+  });
+  const kept = legacyMoves([{ proposal }]);
+  await expect(
+    kept.call({ ...edit, text: "New note" }, "memory.add"),
+  ).rejects.toThrow("variable name");
+  expect(kept.read(1)?.revision).toBe(1);
+}, 5000);
+
 test("single moves refuse legacy fields, history and proposals before opening the destination", async () => {
   for (const value of [
     { text: token, tags: ["rule"] },

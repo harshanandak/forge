@@ -2528,20 +2528,26 @@ module.exports = {
       const old = existing && (existing.value as NoteValue);
       if (!existing || !old || old.deleted === true)
         return { status: "not_found" as const, id: editing };
-      if (
-        Object.keys(input).some(
-          (key) =>
-            !["id", "expectRevision", "validTo", "level", "approval"].includes(
-              key,
-            ),
-        )
-      ) {
-        const problem = services.levels.memoryProblem?.({
-          ...fields([], old),
-          approval: input.approval,
-        });
-        if (problem) fail("INPUT_INVALID", problem);
-      }
+      const checkEdit = (next: NoteValue) => {
+        if (
+          Object.keys(input).some(
+            (key) =>
+              ![
+                "id",
+                "expectRevision",
+                "validTo",
+                "level",
+                "approval",
+              ].includes(key),
+          )
+        ) {
+          const problem = services.levels.memoryProblem?.({
+            ...next,
+            previous: [],
+          });
+          if (problem) fail("INPUT_INVALID", problem);
+        }
+      };
       const newTags = input.tags ?? old.tags;
       const dropped = removedOwnerTags(old.tags, newTags, config);
       const removed = dropped[0];
@@ -2615,6 +2621,7 @@ module.exports = {
             at,
           },
         };
+        checkEdit(waiting);
         const record = source.state.put(key, waiting, {
           expectRevision: input.expectRevision ?? existing.revision,
         });
@@ -2670,6 +2677,7 @@ module.exports = {
         (old.status === "rejected" || old.status === "withdrawn") &&
         ownerTag(value.tags, config) !== undefined;
       if (resubmitted) Object.assign(value, { status: "proposed" });
+      checkEdit(value);
       // A pending note whose text or scope changes, or a note put back in front of the owner, never
       // becomes a second proposal of exactly what another owner note already says.
       const twins =
