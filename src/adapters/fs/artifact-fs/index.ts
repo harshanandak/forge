@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   BlobError,
@@ -153,12 +154,26 @@ function read(path: string, options: ReadOptions, guard?: ArtifactFolderGuard) {
   return readSameBytes(path, info);
 }
 
+function deviceStoreRoot(folder: string) {
+  const path = resolve(folder);
+  try {
+    return join(realpathSync.native(dirname(path)), basename(path));
+  } catch {
+    return undefined;
+  }
+}
+
 export function folderArtifactStore(
   folder: string,
   platform: NodeJS.Platform = process.platform,
   guard?: ArtifactFolderGuard,
+  parent: "strict" | "device" = "strict",
 ): ArtifactStore {
-  if (!guard && (process.platform === "win32" || platform === "win32")) {
+  const root = parent === "device" ? deviceStoreRoot(folder) : resolve(folder);
+  if (
+    !root ||
+    (!guard && (process.platform === "win32" || platform === "win32"))
+  ) {
     const refuse = () =>
       Promise.reject<never>(new BlobError("BLOB_UNAVAILABLE"));
     return {
@@ -169,12 +184,12 @@ export function folderArtifactStore(
       put: refuse,
     };
   }
-  const root = resolve(folder);
-  async function access<T>(
+
+  const access = async <T>(
     key: string,
     missing: (() => T) | undefined,
     operation: (path: string, verify: () => void) => T | Promise<T>,
-  ): Promise<T> {
+  ): Promise<T> => {
     checkKey(key);
     try {
       if (missing) {
@@ -192,7 +207,7 @@ export function folderArtifactStore(
       if (error instanceof BlobError) throw error;
       unavailable();
     }
-  }
+  };
   const stat: ArtifactStore["stat"] = (key) =>
     access(
       key,

@@ -10,6 +10,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
   utimesSync,
@@ -43,6 +44,75 @@ function temporary() {
     close: () => rmSync(parent, { recursive: true, force: true }),
   };
 }
+
+function linkedDevice() {
+  const f = temporary();
+  const link = join(f.parent, "link");
+  const device = join(f.parent, "device");
+  mkdirSync(device);
+  symlinkSync(device, link, "junction");
+  return {
+    ...f,
+    link,
+    device,
+    store: privateArtifactStore(join(link, "store")),
+  };
+}
+
+test("a linked device parent supports private puts and gets", async () => {
+  const f = linkedDevice();
+  try {
+    const key = randomUUID();
+    await f.store.put(key, data, options);
+    expect((await f.store.get(key, options)).body).toEqual(data);
+    expect(readFileSync(join(f.device, "store", key))).toEqual(
+      Buffer.from(data),
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a linked device parent never permits a linked store", async () => {
+  const f = linkedDevice();
+  try {
+    expect(await f.store.stat(randomUUID())).toBeUndefined();
+    mkdirSync(f.root, { mode: 0o700 });
+    symlinkSync(f.root, join(f.device, "store"), "junction");
+    await refusedWithoutPath(
+      f.store.put(randomUUID(), data, options),
+      f.parent,
+    );
+    const reopened = privateArtifactStore(join(f.link, "store"));
+    await refusedWithoutPath(
+      reopened.put(randomUUID(), data, options),
+      f.parent,
+    );
+    expect(f.names()).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+test("retargeting a linked device parent during upload cannot redirect later access", async () => {
+  const f = linkedDevice();
+  try {
+    const key = randomUUID();
+    mkdirSync(f.root);
+    await f.store.put(key, data, {
+      ...options,
+      beforePublish() {
+        rmSync(f.link);
+        symlinkSync(f.root, f.link, "junction");
+      },
+    });
+    expect((await f.store.get(key, options)).body).toEqual(data);
+    await f.store.put(randomUUID(), data, options);
+    expect(f.names()).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
 
 type Call = "open" | "create" | "stage" | "stored";
 function guarded() {
