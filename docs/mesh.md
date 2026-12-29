@@ -40,6 +40,11 @@ same port on the calling device. If several private interfaces appear, add
 `--address 192.168.1.20` with the LAN address you want. Forge keeps SSH
 available on loopback and checks every 15 seconds for returning addresses.
 Restart to select a different LAN address after a DHCP change.
+For Tailscale, Forge checks that the running client's own IPv4 address in
+100.64.0.0/10 belongs to a local Tailscale interface (including macOS utun).
+A renamed interface or userspace-only setup may need SSH instead.
+Start the listener yourself in a terminal. Restart it before the default
+operation limit of about 24.9 days, or sooner if your host sets a shorter limit.
 
 A firewall may block incoming connections. If needed, allow inbound TCP to
 the selected local address and port only from your devices on that network.
