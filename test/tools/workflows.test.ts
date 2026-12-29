@@ -45,13 +45,18 @@ test("preflight runs every quick check and failures take precedence", () => {
 
 test("preflight skips filtered tests after a failed build", () => {
   const ran: string[] = [];
+  const lines: string[] = [];
   const code = runSteps(
     preflightSteps(["--filter", "x"], undefined),
     (step) => (ran.push(step.name), step.name === "build" ? 1 : 0),
-    () => {},
+    (line) => lines.push(line),
   );
   expect(code).toBe(1);
   expect(ran).toEqual(["typecheck", "lint", "format", "build"]);
+  expect(lines.slice(-2)).toEqual([
+    "preflight FAIL: build; do not push",
+    "preflight INCOMPLETE: filtered tests did not run",
+  ]);
 });
 
 test("preflight excludes source scans from affected tests", () => {

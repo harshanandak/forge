@@ -11,13 +11,13 @@ bun tools/workflows/pr-preflight.ts --filter <pattern>
 bun tools/workflows/pr-preflight.ts --all
 ```
 
-By default, typecheck, lint, format check and source scans all run, even if one fails. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
+By default, typecheck, lint, format check, a build and the source scans all run, even if one fails. Some scans read the build. Lint and format run at the Bun canary in `tools/bun-lint-version.json`, fetched by `bun x` if yours differs. The typecheck covers `cloud/`, so first run `bun install --frozen-lockfile` and `bun install --cwd=cloud --frozen-lockfile`.
 
-Leave tests to GitHub CI unless jobs have queued for over 10 minutes. Then choose one flag. Test and build steps require all preceding steps to pass.
+Leave tests to GitHub CI unless jobs have queued for over 10 minutes. Then choose one flag. Test steps, and the build that `--filter` needs, run only if every step before them passed.
 
 - `--affected` adds `test:changed` for files changed since your local `origin/main`. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
-- `--filter` replaces source scans with a build, then only the test files matching the pattern.
-- `--all`: replace source scans with the whole `test` script. It is slow; CI remains the full gate.
+- `--filter` replaces the source scans with only the test files matching the pattern.
+- `--all` replaces the build and source scans with the whole `test` script. It is slow; CI remains the full gate.
 
 It checks the working tree, so commit before you push. Exit 1 means any step failed, 2 means a step was incomplete and none failed, and 0 means all passed.
 
