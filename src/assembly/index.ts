@@ -388,6 +388,7 @@ function leaseAdvisorySkip(expiry: unknown, now?: number): string | undefined {
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 function memoryUpgrade(root: string, registration: { known: boolean }) {
+  const confirmed = (stamp: string) => digest("owner-confirmed:" + stamp);
   const paths = [join(root, "memory-rules-device"), ""];
   const cached = new Map<string, Record<string, unknown> | null>();
   function capture(
@@ -425,7 +426,10 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
     if (!cached.has(file) && !existsSync(file))
       return strict ? false : "baseline";
     const rules = readRules(file);
-    return rules ? rules[key] === digest(stamp) : "damaged";
+    if (!rules) return "damaged";
+    if (local && rules[key] === confirmed(stamp)) return true;
+    if (rules[key] !== digest(stamp)) return false;
+    return local ? "baseline" : true;
   }
   function readRules(file: string) {
     if (!cached.has(file)) {
@@ -449,7 +453,7 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
   function remember(key: string, stamp: string) {
     const file = paths[1]!;
     cached.delete(file);
-    const rules = { ...readRules(file), [key]: digest(stamp) };
+    const rules = { ...readRules(file), [key]: confirmed(stamp) };
     writePrivateTextAtomic(file, JSON.stringify(rules));
     cached.set(file, rules);
   }
@@ -459,7 +463,7 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
         paths[1]!,
         JSON.stringify(
           Object.fromEntries(
-            Object.entries(kept).map(([key, stamp]) => [key, digest(stamp)]),
+            Object.entries(kept).map(([key, stamp]) => [key, confirmed(stamp)]),
           ),
         ),
       );
@@ -909,9 +913,11 @@ async function assemble(
         (failure.kind === "missing" && failure.code === "UNKNOWN_COMMAND");
       if (!eligible || failure.op.startsWith("report.") || captureClosed)
         return;
-      captureQueue = captureQueue.then(async () => {
-        (await ensureCapture()).capture(failure, harness);
-      });
+      captureQueue = captureQueue
+        .then(async () => {
+          (await ensureCapture()).capture(failure, harness);
+        })
+        .catch(() => undefined);
     },
     ingest(harness = "cli") {
       if (captureClosed) return Promise.resolve();
@@ -931,9 +937,9 @@ async function assemble(
       return run;
     },
     async drain() {
-      await captureQueue;
+      await captureQueue.catch(() => undefined);
       await Promise.allSettled([...pendingIngests]);
-      await loadedCapture?.drain();
+      await loadedCapture?.drain().catch(() => undefined);
     },
     async close() {
       captureClosed = true;

@@ -1,3 +1,4 @@
+import { recordProcessLimit } from "./resolve.ts";
 import { existsSync } from "node:fs";
 import type {
   ProcessResult,
@@ -84,11 +85,13 @@ export async function runProcess(
       : "command";
   if (
     active[slot] >= Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
-  )
+  ) {
+    recordProcessLimit();
     throw new ProcessSpawnError(
       "PROCESS_LIMIT_EXCEEDED",
       "The configured process supervisor limit is reached",
     );
+  }
   active[slot]++;
   const started = performance.now();
   let scope: Awaited<ReturnType<typeof openContainment>> | undefined;

@@ -58,7 +58,11 @@ const intentOperations = [
   "decision.supersede",
 ] as const;
 
+export const REOPEN_DISABLED =
+  "Reopening issues is switched off on this home (FORGE_HOME_REOPEN).";
+
 const reasonOperations = {
+  "claim.reopen_disabled": ["issue.claim"],
   "intent.conflict": intentOperations as readonly string[],
   "intent.expired": intentOperations as readonly string[],
   "lane.stop_unsupported": ["lane.stop"],

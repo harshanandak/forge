@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import {
   existsSync,
@@ -598,4 +599,48 @@ test("retrying a settled move records the typed confirmation after a failed rule
   expect(
     JSON.stringify(done(await h.call("memory.rules", { notes: true }))),
   ).toContain("retry this rule");
+}, 30000);
+
+test("an unmarked project digest still loads until the owner leaves it out of strict conversion", async () => {
+  const asks: string[] = [];
+  h = await openHarness(
+    ["memory"],
+    {},
+    {
+      terminal: {
+        ...terminal(true, true),
+        code: (ask, code) => {
+          asks.push(ask);
+          return Promise.resolve(code);
+        },
+      },
+    },
+  );
+  const text = "kept from before";
+  const item = await pendingItem(h, text, "project");
+  live.on = true;
+  done(await h.call("memory.accept", { items: [item] }));
+  const file = join(h.deviceRoot, "memory-rules-" + item.id.split("/")[1]);
+  const stamp = JSON.stringify([text, ["rule"], null, null]);
+  writeFileSync(
+    file,
+    JSON.stringify({
+      "note/000000001": createHash("sha256").update(stamp).digest("hex"),
+    }),
+  );
+  const rules = async () =>
+    JSON.stringify(done(await h!.call("memory.rules", { notes: true })));
+  expect(await rules()).toContain(text);
+  expect(
+    done(await h.call("memory.convert", { level: "project", preview: true })),
+  ).toMatchObject({ counts: { rules: 1 } });
+  done(
+    await h.call("memory.convert", {
+      level: "project",
+      confirmRules: true,
+      leaveOut: [item.id],
+    }),
+  );
+  expect(asks.at(-1)).toContain(text);
+  expect(await rules()).not.toContain(text);
 }, 30000);

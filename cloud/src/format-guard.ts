@@ -13,7 +13,7 @@ export type ReadableStorage = Pick<DurableStorage, "sql">;
 const stampedMarks = new WeakMap<ReadableStorage, (value: boolean) => void>();
 
 export const WORKER_FORMAT_VERSION = 2;
-export const STORAGE_READER_VERSION = 3;
+export const STORAGE_READER_VERSION = 4;
 export const MIN_FORMAT_VAR = "FORGE_CLOUD_MIN_FORMAT_VERSION";
 export const MIN_READER_RECORD = "min_reader_version";
 
