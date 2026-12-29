@@ -803,3 +803,62 @@ test("sender clears all prepared bundles when sharing turns off or expires", asy
     w.cleanup();
   }
 });
+
+test("incremental bundle strips boundary commit subject and remains fetchable", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const boundarySubject = `boundary ${FAKE_TOKEN}`;
+    git(w.deskRepo, w.gitHome, [
+      "commit",
+      "--allow-empty",
+      "-m",
+      boundarySubject,
+    ]);
+    const boundarySha = git(w.deskRepo, w.gitHome, [
+      "rev-parse",
+      "HEAD",
+    ]).trim();
+    const receiver = join(w.work, "receiver");
+    git(w.work, w.gitHome, ["clone", w.deskRepo, receiver]);
+    writeText(join(w.deskRepo, "instructions/shared/after.md"), "Clean.\n");
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "after boundary"]);
+    const afterSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    const rawBundle = git(w.deskRepo, w.gitHome, [
+      "bundle",
+      "create",
+      "-",
+      "refs/heads/main",
+      `^${boundarySha}`,
+    ]);
+    expect(rawBundle).toContain(FAKE_TOKEN);
+
+    const inc = await w.askInProcess({}, (exchange, signal) =>
+      fetchSettingsBundle(exchange, boundarySha, signal),
+    );
+    expect(inc.kind).toBe("bundle");
+    if (inc.kind !== "bundle") return;
+    expect(inc.commit).toBe(afterSha);
+    expect(inc.branch).toBe("refs/heads/main");
+    expect(inc.digest).toBe(digest(inc.body));
+    const headerEnd = inc.body.indexOf("\n\n");
+    expect(headerEnd).toBeGreaterThan(0);
+    const header = inc.body.subarray(0, headerEnd).toString("latin1");
+    expect(header).toContain(`-${boundarySha}`);
+    expect(header).not.toContain(`-${boundarySha} `);
+    expect(inc.body.toString("latin1")).not.toContain(FAKE_TOKEN);
+    expect(inc.body.toString("latin1")).not.toContain(boundarySubject);
+
+    const bundleFile = join(w.work, "incremental.bundle");
+    writeFileSync(bundleFile, inc.body);
+    git(receiver, w.gitHome, ["bundle", "verify", bundleFile]);
+    git(receiver, w.gitHome, ["fetch", bundleFile, "refs/heads/main"]);
+    expect(git(receiver, w.gitHome, ["rev-parse", "FETCH_HEAD"]).trim()).toBe(
+      afterSha,
+    );
+  } finally {
+    w.cleanup();
+  }
+});

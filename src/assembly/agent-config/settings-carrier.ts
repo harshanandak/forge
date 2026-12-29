@@ -48,6 +48,34 @@ function decodeRequest(raw: Uint8Array) {
   return ok ? { have, off, commit, sum } : undefined;
 }
 
+function stripBundleComments(body: Buffer): Buffer | undefined {
+  const end = body.indexOf("\n\n");
+  if (end < 0) return undefined;
+  const lines = body.subarray(0, end).toString("latin1").split("\n");
+  const version = lines[0];
+  if (version !== "# v2 git bundle" && version !== "# v3 git bundle")
+    return undefined;
+  const clean: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (
+      i === 0 ||
+      (version === "# v3 git bundle" && line.startsWith("@")) ||
+      !line.startsWith("-")
+    ) {
+      clean.push(line);
+      continue;
+    }
+    const oid = /^(-[0-9a-f]{40}(?:[0-9a-f]{24})?)(?: |$)/.exec(line)?.[1];
+    if (!oid) return undefined;
+    clean.push(oid);
+  }
+  return Buffer.concat([
+    Buffer.from(`${clean.join("\n")}\n\n`, "latin1"),
+    body.subarray(end + 2),
+  ]);
+}
+
 export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
   type Entry = {
     dir: string;
@@ -227,13 +255,11 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     );
     if (bundle.over || bundle.exitCode !== 0 || !bundle.body.length)
       return err(bundle.over ? "too-large" : "failed");
+    const stripped = stripBundleComments(bundle.body);
+    if (!stripped) return err("failed");
     const files = io.createPrivateRunDirectory(tmpdir());
     try {
-      nodeConfigFiles(files, { strict: true }).write(
-        "b",
-        bundle.body,
-        undefined,
-      );
+      nodeConfigFiles(files, { strict: true }).write("b", stripped, undefined);
       const file = join(files, "b");
       const h = await run(["bundle", "list-heads", file]);
       if (
@@ -250,8 +276,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const entry: Entry = {
       dir,
       ...head,
-      digest: digest(bundle.body),
-      body: bundle.body,
+      digest: digest(stripped),
+      body: stripped,
       at: Date.now(),
       readers: 0,
     };
