@@ -716,10 +716,12 @@ export function createServeServer(options: ServeOptions): ServeServer {
       options.projects.assertOpen();
       if (!admin && route.kind === "project") {
         let formatFault: Error | undefined;
-        const accepted = await hideStorageFault(
-          async () =>
-            (await options.projects.opened(route.project)) ??
-            (await options.projects.inspect(route.project, async (db, seal) => {
+        const { project } = route;
+        const accepted = await hideStorageFault(async () => {
+          const opened = options.projects.opened(project);
+          if (opened !== undefined) return opened;
+          try {
+            return await options.projects.inspect(project, async (db, seal) => {
               const identity = await checkToken(route, db, seal, presented);
               try {
                 tokens.checkFormat?.(db);
@@ -727,8 +729,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
                 formatFault = error as Error;
               }
               return identity;
-            })),
-        );
+            });
+          } catch (error) {
+            if (
+              error instanceof ForgeFailure &&
+              error.error.code.startsWith("AUTH_")
+            )
+              throw error;
+            const pending = options.projects.opened(project);
+            if (pending === undefined) throw error;
+            return pending;
+          }
+        });
         if (accepted === undefined)
           throw fail("AUTH_INVALID", "Token is not valid");
         if (formatFault !== undefined) throw formatFault;

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   request as httpRequest,
   Server,
@@ -813,6 +813,125 @@ const deferred = () => {
   });
   return { promise, resolve };
 };
+
+for (const scenario of [
+  "valid",
+  "wrong",
+  "revoked",
+  "missing handle",
+  "failed open",
+] as const) {
+  test(`read-only SQLITE_CANTOPEN during project authorization: ${scenario}`, async () => {
+    const registryDb = makeDatabase();
+    const registry = new Registry(registryDb);
+    registry.init();
+    registry.register("proj", "/data/proj.sqlite", 1);
+    const seal = registry.sealFor("proj");
+    const db = makeDatabase();
+    const issue = (device: string) =>
+      localDeviceTokenIssuer.issue(
+        db,
+        seal,
+        { device, session: "s1", ttlMs: 3_600_000 },
+        Date.now(),
+      );
+    const first = await issue("first");
+    const second = await issue("second");
+    if (scenario === "revoked")
+      localDeviceTokenIssuer.revoke(db, seal, second.id, Date.now());
+    const [id, secret] = second.token.split(".") as [string, string];
+    const wrong =
+      id + "." + (secret.startsWith("A") ? "B" : "A") + secret.slice(1);
+    const inspecting = deferred();
+    const competing = deferred();
+    const opening = deferred();
+    const release = deferred();
+    let inspections = 0;
+    const projects = new ProjectStore(
+      registry,
+      "/data",
+      async () => {
+        opening.resolve();
+        await release.promise;
+        if (scenario === "failed open") throw new Error("open failed");
+        return db;
+      },
+      () => undefined,
+      async () => {
+        inspections += 1;
+        if (scenario !== "missing handle") {
+          if (inspections === 1) {
+            inspecting.resolve();
+            await competing.promise;
+            return db;
+          }
+          competing.resolve();
+          await opening.promise;
+        }
+        throw Object.assign(new Error("cannot open"), {
+          code: "SQLITE_CANTOPEN",
+        });
+      },
+    );
+    let lookups = 0;
+    const opened = projects.opened.bind(projects);
+    projects.opened = (project) => {
+      lookups += 1;
+      const pending = opened(project);
+      if (pending !== undefined) release.resolve();
+      return pending;
+    };
+    const calls: ServeCall[] = [];
+    const server = createServeServer({
+      registry,
+      projects,
+      handler: echoHandler(calls),
+      closeRegistry: () => registryDb.close(),
+    });
+    const { port } = await server.listen(0);
+    const command = (token: string) =>
+      post("http://127.0.0.1:" + port, "/p/proj/command", { token });
+    const log = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const initial =
+        scenario === "missing handle" ? undefined : command(first.token);
+      if (initial) await inspecting.promise;
+      const response = await command(
+        scenario === "wrong" || scenario === "missing handle"
+          ? wrong
+          : second.token,
+      );
+      release.resolve();
+      const original = await initial;
+      if (scenario === "valid") {
+        expect([original?.status, response.status]).toEqual([200, 200]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain(
+          "serve.project_storage_failed",
+        );
+        expect(calls).toHaveLength(2);
+      } else {
+        expect(response.status).toBe(401);
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: scenario === "revoked" ? "AUTH_REVOKED" : "AUTH_INVALID",
+          },
+        });
+        if (scenario === "wrong" || scenario === "revoked") {
+          expect(original?.status).toBe(200);
+          expect(calls.map((call) => call.auth)).toMatchObject([
+            { device: "first" },
+          ]);
+        } else expect(calls).toHaveLength(0);
+      }
+      expect(lookups).toBe(scenario === "missing handle" ? 2 : 3);
+    } finally {
+      log.mockRestore();
+      release.resolve();
+      await server.close();
+      db.close();
+    }
+  }, 30_000);
+}
 
 const openUpload = (
   port: number,
