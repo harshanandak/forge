@@ -34,6 +34,7 @@ import {
   type ShowResult,
 } from "../core/config/index.ts";
 import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { publishMemoryRecord } from "./memory-record.ts";
 import {
   inspect as inspectPolicy,
   readPrivateText,
@@ -438,8 +439,7 @@ function memoryUpgrade(root: string) {
   }
   function seal(local: boolean) {
     const file = paths[Number(local)]! + ".strict";
-    if (!existsSync(file))
-      writePrivateTextAtomic(file, "", undefined, "exclusive");
+    if (!existsSync(file)) publishMemoryRecord(file, "");
   }
   return { capture, legacy, seal };
 }
@@ -5150,8 +5150,6 @@ async function assemble(
               };
             const leases: import("../ports/lifetime.ts").OwnedHandle<unknown>[] =
               [];
-            const traceSessions: { finish(): void }[] = [];
-            const upgrade = memoryUpgrade(deviceRoot);
             const converting = target?.declaredOp === "memory.convert";
             const preview =
               converting && record(request.input)?.preview === true;
@@ -5167,6 +5165,8 @@ async function assemble(
                   "Confirm rules at a terminal outside an agent session.",
                 );
             }
+            const traceSessions: { finish(): void }[] = [];
+            const upgrade = memoryUpgrade(deviceRoot);
             const storePaths = new Map<string, string>([
               ["device", join(deviceRoot, "records.sqlite")],
             ]);

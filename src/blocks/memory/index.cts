@@ -1965,7 +1965,7 @@ async function convert({
     else if (edit) {
       if (!edit.withdrawn && !(edit.validTo && Date.parse(edit.validTo) <= now))
         edits.push(note);
-    } else if (v.from) alreadyConverted++;
+    } else if (v.from?.startsWith(`${source.prefix}/note-`)) alreadyConverted++;
     else fresh++;
   }
   const counts = {

@@ -113,12 +113,37 @@ test("counts, snapshot failure, interrupted edits and old-reader visibility", as
   });
 }, 30000);
 
+test("a waiting note moved from another level counts as new", async () => {
+  const state = memoryState();
+  state.put(
+    key(1),
+    { ...base, status: "proposed", from: "project/0123456789abcdef/note-1" },
+    { expectRevision: 0 },
+  );
+  expect(
+    await loadEntry("memory")["memory.convert"]!({
+      input: { preview: true },
+      services: { state, levels: state },
+    }),
+  ).toMatchObject({ counts: { new: 1, alreadyConverted: 0 } });
+}, 5000);
+
 test("flagged rules appear by ID only and invalidate confirmation when changed", async () => {
   const state = memoryState();
   const token = ["gh", "p_", "A".repeat(36)].join("");
   const rule = { ...base, tags: ["rule"], validTo: "2099-01-01T00:00:00Z" };
   state.put(key(1), rule, { expectRevision: 0 });
   state.put(key(2), { ...rule, text: token }, { expectRevision: 0 });
+  state.put(
+    key(3),
+    { ...rule, text: "history-only", previous: [{ text: token, revision: 1 }] },
+    { expectRevision: 0 },
+  );
+  state.put(
+    key(4),
+    { ...rule, text: "proposal-only", proposal: { ...proposal, text: token } },
+    { expectRevision: 0 },
+  );
   const prompts: string[] = [];
   const levels = {
     ...state,
@@ -149,6 +174,10 @@ test("flagged rules appear by ID only and invalidate confirmation when changed",
     "Rules that will stop loading\n1. device/note-2 (possible secret)\n",
   );
   expect(JSON.stringify(prompts)).not.toContain(token);
+  expect(prompts[0]).toContain(
+    "2. device/note-3 (possible secret)\n3. device/note-4 (possible secret)\n",
+  );
+  expect(prompts[0]).not.toMatch(/history-only|proposal-only/);
   expect(state.get(key(1))?.revision).toBe(1);
 }, 5000);
 
