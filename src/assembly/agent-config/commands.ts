@@ -1283,6 +1283,18 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       "Split or rewound history. Inspect git log --all and reconcile with the owner.",
     );
   const incoming = await tree(target);
+  const removed = new Map<string, string[]>();
+  for (const path of local.keys()) {
+    if (incoming.has(path)) continue;
+    const key = path.toLowerCase();
+    const list = removed.get(key) ?? [];
+    list.push(path);
+    removed.set(key, list);
+  }
+  const sameRemoved = (path: string) =>
+    (removed.get(path.toLowerCase()) ?? []).some((old) =>
+      pointsToSamePath(join(top, path), join(top, old)),
+    );
   for (const path of incoming.keys()) {
     if (local.has(path)) continue;
     const parts = path.split("/");
@@ -1291,14 +1303,14 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       const parent = parts.slice(0, i).join("/");
       const kind = entryKind(top, parent);
       if (kind === "missing" || kind === "directory") continue;
-      if (!local.has(parent))
+      if (!local.has(parent) && !sameRemoved(parent))
         conflict(
           `Move or remove local ${visible(posix.relative(prefix, parent))} before preview.`,
         );
       blocked = true;
       break;
     }
-    if (!blocked && entryKind(top, path) !== "missing")
+    if (!blocked && entryKind(top, path) !== "missing" && !sameRemoved(path))
       conflict(
         `Move or remove local ${visible(posix.relative(prefix, path))} before preview.`,
       );

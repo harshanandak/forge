@@ -2198,3 +2198,31 @@ test("pull apply keeps an ignored file created during approval and after re-prev
     "mine after preview\n",
   );
 }, 60000);
+
+test.skipIf(process.platform !== "win32" && process.platform !== "darwin")(
+  "pull apply allows case-only renames of tracked files and folders",
+  async () => {
+    using w = previewWorld("", true);
+    const { a, b } = w;
+    using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+    a.writeConfig("Notes.md", "tracked\n");
+    a.writeConfig("Docs/item.md", "folder tracked\n");
+    w.publish();
+    git(b.root, w.gitHome, ["pull", "--ff-only"]);
+    expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+    w.runGit("mv", "Notes.md", "notes.md");
+    w.runGit("mv", "Docs", "docs_tmp");
+    w.runGit("mv", "docs_tmp", "docs");
+    w.runGit("commit", "-m", "case rename");
+    w.runGit("push");
+    const applied = await b.run("setup.pull", receive, approve);
+    expect(applied).toMatchObject({ ok: true, result: { after: a.head() } });
+    const tracked = git(b.root, w.gitHome, ["ls-files"]).trim().split(/\r?\n/);
+    expect(tracked).toContain("notes.md");
+    expect(tracked).toContain("docs/item.md");
+    expect(tracked).not.toContain("Notes.md");
+    expect(tracked).not.toContain("Docs/item.md");
+    expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
+  },
+  60000,
+);
