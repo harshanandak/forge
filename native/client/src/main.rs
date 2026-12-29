@@ -10,7 +10,6 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::Command;
 use std::process::exit;
 
@@ -22,9 +21,10 @@ fn main() {
         );
         exit(1);
     };
-    if use_daemon(&arguments)
-        && let Some(done) = daemon::call(&package, &arguments)
-    {
+    let reply = use_daemon(&arguments)
+        .then(|| daemon::call(&package, &arguments))
+        .flatten();
+    if let Some(daemon::Reply::Done(done)) = reply {
         let mut stdout = std::io::stdout().lock();
         if stdout.write_all(done.stdout.as_bytes()).is_err() || stdout.flush().is_err() {
             exit(1);
@@ -32,10 +32,15 @@ fn main() {
         exit(done.exit_code);
     }
     let entry = package.join("dist").join("bin").join("forge.js");
+    let mut node = Command::new("node");
+    node.arg(entry).args(arguments);
+    if matches!(reply, Some(daemon::Reply::Decline)) {
+        node.env("FORGE_DAEMON", "0");
+    }
     #[cfg(unix)]
-    let _ = Command::new("node").arg(entry).args(arguments).exec();
+    let _ = node.exec();
     #[cfg(windows)]
-    if let Some(code) = windows::run_node(entry, arguments) {
+    if let Some(code) = windows::run_node(node) {
         exit(code as i32);
     }
     eprintln!(

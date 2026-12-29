@@ -1,3 +1,5 @@
+import { shippedOperationDeclarations } from "./capture.ts";
+import { readGlobalFlags } from "../contract/command-line.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
 import type { OperationDeclaration } from "../generated/types.ts";
@@ -141,11 +143,49 @@ export function engineWorkspaceKey(
   ]);
 }
 
+function shippedOperations() {
+  const operations = new Map<string, string>();
+  const shorthand = new Map<string, string>();
+  for (const [op, declaration] of shippedOperationDeclarations()) {
+    const reason =
+      declaration.context === "leased"
+        ? "leased"
+        : servesWarm(declaration)
+          ? ""
+          : `writes:${op}`;
+    for (const name of [
+      op,
+      declaration.cli ?? op,
+      ...(declaration.formerly ?? []),
+    ])
+      operations.set(name, reason);
+    if (declaration.shorthand) shorthand.set(op.split(".")[0]!, reason);
+  }
+  return (argv: readonly string[]) => {
+    const { tokens, help } = readGlobalFlags(argv);
+    const first = tokens[0];
+    if (first === "--mcp" || first === "--hook") return "stdio";
+    if (inputStdinIndex(argv) !== undefined) return "stdin";
+    if (help || !first) return;
+    let name = first;
+    for (const token of tokens.slice(1)) {
+      if (operations.has(name)) break;
+      if (token.startsWith("-")) break;
+      name += "." + token;
+    }
+    return (
+      operations.get(name) ?? (tokens[1] ? shorthand.get(first) : undefined)
+    );
+  };
+}
+
 export function createForgeEngine(
   limit: number = ENGINE_WORKSPACE_LIMIT,
+  ready: Promise<void> = Promise.resolve(),
 ): ForgeEngine {
   const workspaces = new Map<string, Promise<Assembly>>();
-  let queue: Promise<unknown> = Promise.resolve();
+  const declineReason = shippedOperations();
+  let queue: Promise<unknown> = ready;
 
   async function workspace(
     root: string,
@@ -172,10 +212,6 @@ export function createForgeEngine(
   }
 
   async function serve(call: EngineCall): Promise<EngineReply> {
-    if (call.argv[0] === "--mcp" || call.argv[0] === "--hook")
-      return { v: 1, kind: "decline", reason: "stdio" };
-    if (inputStdinIndex(call.argv) !== undefined)
-      return { v: 1, kind: "decline", reason: "stdin" };
     const command = async (assembly: Assembly): Promise<EngineReply> => {
       let declined: string | undefined;
       const decline = (reason: string): void => {
@@ -224,6 +260,8 @@ export function createForgeEngine(
 
   return {
     run(call) {
+      const reason = declineReason(call.argv);
+      if (reason) return Promise.resolve({ v: 1, kind: "decline", reason });
       const next = queue.then(
         () => serve(call),
         () => serve(call),

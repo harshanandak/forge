@@ -1,2 +1,3 @@
 #!/bin/sh
 printf '%s\0' "$@" > "$FORGE_FAKE_NODE_ARGS"
+printf '%s' "$FORGE_DAEMON" > "$FORGE_FAKE_NODE_ARGS.mode"
