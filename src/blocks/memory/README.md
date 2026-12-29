@@ -11,3 +11,9 @@ That search reads up to 50 shared matches in server order, then the device and o
 If the server cannot answer, search returns local hits with a warning. Later pages of that search stay local; search again without a cursor after reconnecting.
 
 Use `forge memory projects` to find ids for cross-project searches. Pass the name-and-id value `next` as `--cursor` for another page of up to eight projects. Use the id when names repeat. A missing, replaced, unreadable, corrupt or busy store shows `reachable: false`. After moving a project, its next project memory write updates the registration.
+
+## Session rules
+
+Only the owner at a terminal can activate a `rule` note. This tag is always protected, even with custom owner tags. Agents can propose changes. Review them with `forge memory proposals` or inspect an older unconfirmed rule with `forge memory show <id>`. Run `forge memory accept --input '{"items":[{"id":"device/note-1","revision":1,"text":"Use the release checklist."}]}'` with the actual item and any changes shown. Check the text, tags, scope and expiry and type the code. Use individual moves for rules. Forget and undo also require a code.
+
+Session start omits unconfirmed or changed rules. Topic tags do not attach notes. A relayed quote, MCP, import, restore or cloud write cannot grant rule authority. This protects against mistaken or misled CLI and MCP agents running as the owner. It assumes a genuine terminal and does not cover malware that edits local files or simulates a terminal.

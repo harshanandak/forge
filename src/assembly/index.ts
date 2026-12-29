@@ -5319,6 +5319,37 @@ async function assemble(
                     close: () => opened.close(),
                   });
                   if (projectLevels) {
+                    if (
+                      target?.blockId === "forge/memory" &&
+                      current.blocks.get(instance)?.shipped &&
+                      request.caller === "human" &&
+                      !owned &&
+                      !request.dryRun &&
+                      write &&
+                      !scope.checking
+                    ) {
+                      Object.assign(opened.levels, {
+                        confirmRule: async (ask: string) => {
+                          const { stdin, stderr } = tty();
+                          if (!attendedTerminal(process.env, stdin, stderr))
+                            return false;
+                          const answer = await codeConfirmation(
+                            ask,
+                            (text, code, deadline) =>
+                              readCode(text, code, deadline, scope.signal),
+                          );
+                          if (answer !== "confirmed") return false;
+                          const { direct } = await openApproval(request);
+                          checkCancellation(scope.signal);
+                          directApproval({
+                            ...direct,
+                            ask,
+                            method: "attended-code",
+                          });
+                          return true;
+                        },
+                      });
+                    }
                     clients[binding.slot] = asyncLevels
                       ? createAsyncLevels(opened.levels)
                       : opened.levels;

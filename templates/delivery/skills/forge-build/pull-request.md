@@ -6,7 +6,7 @@ Optional `forge agent guard`. Completion outside code needs current-head PASS re
 
 ## Claim and workspace
 
-1. Threaded chats: `t3_thread_configuration` once (no args). All Forge calls use `FORGE_SESSION=t3:<threadId>`. Workers use own sessions. Start with `forge memory rules` unless hook-supplied. `result.text.text` is a pointer, never note text. Search/show memory before work. Separate CLI workers, before claim: POSIX `export FORGE_SESSION="<slice>-worker"`, PowerShell `$env:FORGE_SESSION="<slice>-worker"`; reuse on re-dispatch.
+1. Threaded chats: `t3_thread_configuration` once (no args). All Forge calls use `FORGE_SESSION=t3:<threadId>`. Workers use own sessions. Start with `forge memory rules` unless hook-supplied. `result.text.text` is a pointer by default. Only the owner can activate a rule with `forge memory accept --input` at a terminal. Never relay approval for rules. Search/show memory before work. Separate CLI workers, before claim: POSIX `export FORGE_SESSION="<slice>-worker"`, PowerShell `$env:FORGE_SESSION="<slice>-worker"`; reuse on re-dispatch.
 2. `forge issue claim <slice>`. If held, steer that worker. Never start a second. Renew via `forge issue renew <slice>`.
 3. `git fetch origin`. `<base-ref>`: `origin/<declared>` for the slice's declared base, else `git symbolic-ref --short refs/remotes/origin/HEAD` (if missing, first `git remote set-head origin --auto`). Set `<base>` by dropping the `origin/` prefix. Use the supplied worktree or `forge lane start <slice> --branch <branch> --brief <project-relative-brief>`, then the project's install.
 

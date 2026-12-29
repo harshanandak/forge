@@ -48,7 +48,7 @@ module.exports["memory.rules"] = (args) => {
   });
   try {
     const options = localCall(assembly);
-    const added = done(
+    done(
       (
         await runCli(
           assembly.catalog,
@@ -61,44 +61,7 @@ module.exports["memory.rules"] = (args) => {
           options,
         )
       ).envelope,
-    ) as { id: string };
-    // An owner-tagged add is only proposed: the owner's relayed accept makes it a served rule.
-    const shown = done(
-      (
-        await runCli(
-          assembly.catalog,
-          ["memory", "show", added.id, "--json"],
-          options,
-        )
-      ).envelope,
-    ) as { note: { revision: number; text: { text: string } } };
-    const items = [
-      {
-        id: added.id,
-        revision: shown.note.revision,
-        text: shown.note.text.text,
-      },
-    ];
-    const accept = async (approval: unknown) =>
-      (
-        await runCli(
-          assembly.catalog,
-          ["memory", "accept", "--input", JSON.stringify({ items, approval })],
-          options,
-        )
-      ).envelope;
-    done(
-      await accept(
-        approvalReply(
-          await accept(ownerApproval),
-          { harness: "fixture", thread: "fixture" },
-          ownerApproval.quote,
-        ),
-      ),
     );
-    // Restore writes a page of 25 notes in one transaction; 55 single adds outlast the deadline on Windows CI.
-    // Only decisions are owner-tagged here: a restored owner-tagged note would come back proposed
-    // and unserved, and this journey needs 55 served rules to overflow the packet.
     if (large)
       writeFileSync(
         join(root, ".forge/config.yaml"),
@@ -176,26 +139,22 @@ module.exports["memory.rules"] = (args) => {
       text: { text: string };
       receipt: {
         warnings: readonly { code: string; message: string }[];
+        proposed?: { count: number };
         selected: unknown[];
         omitted: unknown[];
         omittedCount: number;
       };
     };
-    expect(result.text.text).toContain("retained device rule");
-    expect(result.receipt?.selected).toEqual([
-      { id: added.id, revision: 2, scope: "general" },
-    ]);
+    expect(result.text.text).not.toContain("retained device rule");
+    expect(result.receipt.selected).toEqual([]);
     expect(result.receipt?.warnings).toEqual(cli.warnings);
     expect(result.receipt.warnings[0]?.code).toBe("PROJECT_CONFIG_UNAVAILABLE");
     expect(result.receipt.warnings[0]?.message).toContain(".forge/config.yaml");
     expect(JSON.stringify(cli.warnings)).not.toContain("forged");
     expect(JSON.stringify(result.receipt.warnings)).not.toContain("forged");
     if (large) {
-      expect(result.receipt.omitted).toHaveLength(50);
-      expect(result.receipt.omittedCount).toBe(55);
-      expect(result.text.text).toContain(
-        "55 more rule notes did not fit; search them.",
-      );
+      expect(result.receipt.omittedCount).toBe(0);
+      expect(result.receipt.proposed?.count).toBe(56);
     }
   } finally {
     await assembly.close();
@@ -217,7 +176,7 @@ test(
 );
 
 test(
-  "integration: bounded omissions return ok and the true total through CLI and MCP",
+  "integration: restored rules stay proposed with the true total through CLI and MCP",
   () => memoryTimings(() => warningReceipt(false, true)),
   30_000,
 );

@@ -1,6 +1,6 @@
 # Memory and standing rules
 
-At session start, run `forge memory rules` unless a hook supplied it: `result.text.text` is a pointer, never note text. Search memory before starting a task; use its search/show commands.
+At session start, run `forge memory rules` unless a hook supplied it: `result.text.text` is a pointer by default. Only the owner can activate a rule with `forge memory accept --input` at a terminal. Never relay approval for rules. Search memory before starting a task; use its search/show commands.
 
 ## Scope and durable facts
 

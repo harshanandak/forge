@@ -33,6 +33,8 @@ afterEach(async () => {
 const live = { on: false };
 const terminal = (stdin: boolean, answer: boolean) => ({
   tty: () => ({ stdin: live.on && stdin, stderr: true }),
+  code: (_ask: string, code: string) =>
+    Promise.resolve(answer ? code : undefined),
   confirm: () => Promise.resolve(answer),
 });
 
@@ -129,6 +131,11 @@ test("attended accept and reject receive the original note text as one quoted fr
       result: { results: [{ id, status }] },
     });
   }
+  expect(
+    (await approvalRows(h)).some(
+      (row) => record(row.value)?.method === "attended-code",
+    ),
+  ).toBe(true);
   expect(asks.map((ask) => ask.split("\n").at(-1))).toEqual([
     '    "memory.accept: Keep\\u000d\\u000athe full text. \\"\\\\u0009\\u0009\\udb40\\udc01"',
     '    "memory.reject: Keep\\u000d\\u000athe full text. \\"\\\\u0009\\u0009\\udb40\\udc01"',

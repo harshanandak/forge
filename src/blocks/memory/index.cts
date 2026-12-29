@@ -68,7 +68,9 @@ interface Services {
   /** The store of the operation's declared context: the device's, or the project's for decisions. */
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
-  readonly levels: StoreLevels;
+  readonly levels: StoreLevels & {
+    confirmRule?: (ask: string) => Promise<boolean>;
+  };
   readonly crypto: { randomUUID(): string; sha256(text: string): string };
   readonly process?: DocSyncProcess;
   readonly environment?: DocSyncEnvironment;
@@ -92,6 +94,7 @@ interface NoteValue {
   readonly createdAtApprox?: true;
   readonly changedAt?: string;
   readonly textAt?: string;
+  readonly ruleStamp?: string;
   readonly versionApproval?: Approval & { readonly at: string };
   readonly scope?: string;
   readonly validTo?: string;
@@ -309,10 +312,35 @@ function fence(text: string, source: string, receivedAt?: string): Untrusted {
   if (receivedAt !== undefined) fenced.receivedAt = receivedAt;
   return fenced;
 }
+type RuleFields = NoteValue | Proposal;
+function ruleStamp(value: RuleFields) {
+  return JSON.stringify([value.text, value.tags, value.scope, value.validTo]);
+}
+function confirmedRule(value: NoteValue) {
+  return value.ruleStamp === ruleStamp(value);
+}
+async function confirmRule(
+  services: Services,
+  action: string,
+  value: RuleFields,
+) {
+  if (!(await services.levels.confirmRule?.(action + " " + ruleStamp(value))))
+    fail(
+      "HUMAN_REQUIRED",
+      "Only the owner at a terminal can change a rule. Run the same forge memory command without approval and type the displayed code.",
+    );
+}
+function inline(text: string) {
+  return text
+    .replace(/[\s\u0085]+/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .trim();
+}
 function ownerTag(
   tags: readonly string[],
   config: MemoryConfig,
 ): string | undefined {
+  if (tags.includes("rule")) return "rule";
   return tags.find((tag) =>
     (config.approval?.ownerTags ?? ["rule", "preference", "decision"]).includes(
       tag,
@@ -591,6 +619,7 @@ function moveCopy(
   const stamps = shown(source.state, existing, value);
   return {
     text: value.text,
+    ...(value.ruleStamp ? { ruleStamp: value.ruleStamp } : {}),
     ...dates(source.state, existing, value),
     changedAt: contentTime(source.state, existing, value),
     textAt: stamps.at(-1)!.at,
@@ -1345,7 +1374,7 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
     ...(tag === undefined
       ? {}
       : {
-          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then follow the approval request.`,
+          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then ${tag === "rule" ? "run forge memory accept --input with those items at a terminal and type the code" : "follow the approval request"}.`,
         }),
   };
 }
@@ -1684,7 +1713,16 @@ async function decide(
       report(id, "not_found");
       continue;
     }
-    if (old.status !== "proposed" && old.proposal === undefined) {
+    if (
+      old.status !== "proposed" &&
+      old.proposal === undefined &&
+      !(
+        decision === "accept" &&
+        old.status === undefined &&
+        old.tags.includes("rule") &&
+        !confirmedRule(old)
+      )
+    ) {
       report(id, "not_proposed");
       continue;
     }
@@ -1742,11 +1780,23 @@ async function decide(
       `${results.map(({ id, status }) => `${id} is ${status.replace("_", " ")}`).join("; ")}; ${outcome}. Only pending proposals can be accepted or rejected. Read these items again, ask the owner about what is pending now, and retry without the others.`,
     );
   if (approval === undefined) return { results: [] };
+  if (decision === "accept") {
+    for (const { id, old } of planned) {
+      const next = old.proposal ?? old;
+      if (old.tags.includes("rule") || next.tags.includes("rule"))
+        await confirmRule(
+          services,
+          "Accept " + id + " with text, tags, scope and expiry:",
+          next,
+        );
+    }
+  }
   const at = approval.at;
   for (const { id, source, key, existing, old } of planned) {
-    const { status: _status, proposal, ...kept } = old;
+    const { status: _status, proposal, ruleStamp: priorStamp, ...kept } = old;
     const base: NoteValue = {
       ...kept,
+      ...(decision === "reject" && priorStamp ? { ruleStamp: priorStamp } : {}),
       textRevision: old.textRevision ?? existing.revision,
     };
     let value: NoteValue;
@@ -1806,6 +1856,8 @@ async function decide(
           : {}),
       };
     }
+    if (decision === "accept" && value.tags.includes("rule"))
+      value = { ...value, ruleStamp: ruleStamp(value) };
     try {
       source.state.put(key, value, { expectRevision: existing.revision });
     } catch (error) {
@@ -1882,6 +1934,8 @@ module.exports = {
     const counts = new Map<string, number>([["general", 0]]);
     counts.set(scope, 0);
     let waiting = 0;
+    let unstamped = 0;
+    let firstRule = "";
     const rules: {
       scope: string;
       text: string;
@@ -1928,27 +1982,33 @@ module.exports = {
           const count = counts.get(countScope);
           if (count !== undefined) counts.set(countScope, count + 1);
           if (
-            count !== undefined &&
-            input.notes &&
-            value.tags?.includes("rule")
+            count === undefined ||
+            !input.notes ||
+            !value.tags?.includes("rule")
           )
-            rules.push({
-              scope: noteScope,
-              text: value.text,
-              at: dates(source.state, note.record, note.value).createdAt,
-              id: note.id,
-              revision: note.record.revision,
-              updated: contentTime(source.state, note.record, note.value),
-              groupKey: JSON.stringify([
-                noteScope,
-                value.text,
-                trustOf(note.record, note.value),
-                value.kind ?? "note",
-                [...value.tags].sort(),
-              ]),
-              source: sourceIndex,
-              number: note.number,
-            });
+            continue;
+          if (!confirmedRule(note.value)) {
+            unstamped++;
+            firstRule ||= note.id;
+            continue;
+          }
+          rules.push({
+            scope: noteScope,
+            text: value.text,
+            at: dates(source.state, note.record, note.value).createdAt,
+            id: note.id,
+            revision: note.record.revision,
+            updated: contentTime(source.state, note.record, note.value),
+            groupKey: JSON.stringify([
+              noteScope,
+              value.text,
+              trustOf(note.record, note.value),
+              value.kind ?? "note",
+              [...value.tags].sort(),
+            ]),
+            source: sourceIndex,
+            number: note.number,
+          });
         }
         const last = records.at(-1);
         if (records.length < LIST_LIMIT || !last) break;
@@ -1957,10 +2017,12 @@ module.exports = {
     }
     const text = [
       "Forge memory notes: " +
-        [...counts].map(([name, count]) => name + " " + count).join(", ") +
+        [...counts]
+          .map(([name, count]) => inline(name) + " " + count)
+          .join(", ") +
         ".",
       "Before a task, search memory for its topic; prefer hits scoped " +
-        (scope === "general" ? "general" : scope + " or general") +
+        (scope === "general" ? "general" : inline(scope) + " or general") +
         ".",
       `${services.commandsFor?.("memory.search")[0] ?? "forge memory search"} "<topic>"`,
       `${showCommand(services)} <id>`,
@@ -1989,14 +2051,14 @@ module.exports = {
         revision: rule.revision,
         scope: rule.scope,
       };
-      const note = rule.text.replace(/[\s\u0085]+/gu, " ").trim();
+      const note = inline(rule.text);
       const key = rule.groupKey;
       const group = groups.get(key);
       const datesLabel = `(created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`})`;
       const source = `${rule.id}@${rule.revision} ${datesLabel}`;
       const sources = group ? `${group.sources}, ${source}` : source;
       const label = group ? sources : `${rule.id} ${datesLabel}`;
-      const line = `- [${rule.scope}] ${label} ${note}`;
+      const line = `- [${inline(rule.scope).replaceAll("]", ")")}] ${label} ${note}`;
       const size = group
         ? line.length - lines[group.index]!.length
         : line.length + (lines.length ? 1 : 0);
@@ -2014,6 +2076,13 @@ module.exports = {
     }
     if (omittedCount)
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
+    if (unstamped)
+      lines.push(
+        unstamped +
+          " unconfirmed rules omitted. Owner: forge memory show " +
+          firstRule +
+          " then forge memory accept --input with items containing the shown id, revision and text.",
+      );
     const packet = fence([...lines, text].join("\n"), "memory:rules");
     let utf8Bytes = 0;
     let characters = 0;
@@ -2101,14 +2170,6 @@ module.exports = {
       return { utf8Bytes, characters, jsonBytes };
     };
     const ids = new Map([...new Set(input.ids ?? [])].map((id, i) => [id, i]));
-    const words = new Set(
-      [
-        ...(input.labels ?? []),
-        ...(input.paths ?? []).flatMap((path) => path.split(/[\\/.]/u)),
-      ]
-        .filter(Boolean)
-        .map((word) => word.toLowerCase()),
-    );
     const seen = new Set(
       (input.seen ?? []).map((note) => `${note.id}@${note.revision}`),
     );
@@ -2118,7 +2179,7 @@ module.exports = {
       : undefined;
     if (project) sources.push(project);
     const scope = resolvedScope(config, services);
-    const nowMs = Date.now();
+
     type Selection = {
       id: string;
       movedFrom?: string;
@@ -2180,17 +2241,8 @@ module.exports = {
             noteScope !== scope
           )
             continue;
-          const reasons = [
-            ...(ids.has(note.id) ? ["asked"] : []),
-            ...(isExpired(value, nowMs)
-              ? []
-              : (value.tags ?? []).filter(
-                  (tag) =>
-                    tag.toLowerCase().startsWith("on:") &&
-                    words.has(tag.slice(3).toLowerCase()),
-                )),
-          ];
-          if (!reasons.length) continue;
+          if (!ids.has(note.id)) continue;
+          const reasons = ["asked"];
           const existing = byId.get(note.id);
           if (existing) {
             if (movedFrom !== undefined) existing.movedFrom = movedFrom;
@@ -2502,7 +2554,8 @@ module.exports = {
         input.validTo === undefined ? old.validTo : input.validTo;
       if (
         old.status === undefined &&
-        (taggedNow !== undefined ||
+        (old.tags.includes("rule") ||
+          taggedNow !== undefined ||
           removed !== undefined ||
           (ownerTag(old.tags, config) !== undefined &&
             (nextText !== old.text ||
@@ -2561,7 +2614,7 @@ module.exports = {
           status: "updated" as const,
           id: editing,
           note: present(source, editing, record, waiting, old.text),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ask the owner and follow the approval request it returns.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -2689,8 +2742,6 @@ module.exports = {
           ? resolvedScope(config, services)
           : undefined,
       );
-      // An owner tag never reaches the served rules on an agent's say-so: the note starts proposed
-      // and only the owner's relayed memory.accept activates it, whatever approval the add carries.
       let readSet: ReturnType<typeof checkNewNote>;
       try {
         readSet = checkNewNote(target, value, config, input, Date.parse(at));
@@ -3399,6 +3450,16 @@ module.exports = {
         config,
       ),
     );
+    const affected = old.deleted === true ? old.forgotten : old;
+    if (
+      affected?.tags.includes("rule") &&
+      (old.deleted === true) === (input.undo === true)
+    )
+      await confirmRule(
+        services,
+        (input.undo ? "Restore " : "Forget ") + input.id,
+        affected,
+      );
     if (input.undo === true) {
       if (old.deleted !== true)
         return { status: "not_forgotten" as const, id: qualified(input.id) };
@@ -3511,6 +3572,11 @@ module.exports = {
             (note.value.deleted === true || note.value.scope !== scope)
           ) {
             index += 1;
+            continue;
+          }
+          if (note?.value.tags.includes("rule")) {
+            skipped++;
+            index++;
             continue;
           }
           if (note && group.length === size) break;
@@ -3792,6 +3858,12 @@ module.exports = {
       fail(
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
+      );
+    if (value.tags.includes("rule"))
+      await confirmRule(
+        services,
+        "Move " + input.id + " to " + input.to,
+        value,
       );
     const note = noteOf(source, existing);
     const refuseReplaced = (id: string) => {

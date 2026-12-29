@@ -261,7 +261,7 @@ test("future note (validTo > now) stays active in search, list, rules and confli
   expect(rules.receipt.selected.map((s) => s.id)).toContain(future.id);
 
   const attached = (await call("memory.attach", {
-    labels: ["emerald"],
+    ids: [future.id],
   })) as { receipt: { selected: { id: string }[] } };
   expect(attached.receipt.selected.map((s) => s.id)).toContain(future.id);
 

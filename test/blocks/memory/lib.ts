@@ -508,6 +508,7 @@ export function memoryState(
   levels: Partial<StoreLevels> = {},
 ): ExtendedStateClient &
   StoreLevels & {
+    confirmRule(): Promise<boolean>;
     readonly counts: Counts;
     count(prefix: string): number;
     maxNumber(prefix: string): number;
@@ -549,6 +550,7 @@ export function memoryState(
     return record;
   }
   return {
+    confirmRule: () => Promise.resolve(true),
     caller: "agent",
     inProject: false,
     project: () => Promise.resolve(undefined),

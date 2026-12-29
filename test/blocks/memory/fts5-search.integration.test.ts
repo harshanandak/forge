@@ -356,7 +356,7 @@ test("integration: an indexed match on accepted text still says a pending edit i
   const added = done(
     await h.call(
       "memory.add",
-      { level: "device", text: "accepted quartz", tags: ["rule"] },
+      { level: "device", text: "accepted quartz", tags: ["preference"] },
       agent,
     ),
   ) as { id: string };
@@ -494,7 +494,7 @@ test("integration: scope changes retain the notice but exclude pending text", as
         level: "device",
         scope: "old",
         text: "accepted quartz",
-        tags: ["rule"],
+        tags: ["preference"],
       },
       agent,
     ),

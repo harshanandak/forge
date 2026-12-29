@@ -130,10 +130,9 @@ for (const route of ["cli", "mcp"] as const)
       const first = await add({
         level: "device",
         text: "dated first rule",
-        tags: ["rule"],
+        tags: ["preference"],
       });
       expect(first.note.createdAt).toBeString();
-      // An owner-tagged note is proposed until the owner's relayed accept makes it a served rule.
       const acceptance = {
         by: "owner",
         quote: "Accept this rule.",
@@ -143,7 +142,9 @@ for (const route of ["cli", "mcp"] as const)
         const removedOwnerTags =
           kept === undefined
             ? []
-            : note.tags.filter((tag) => tag === "rule" && !kept.includes(tag));
+            : note.tags.filter(
+                (tag) => tag === "preference" && !kept.includes(tag),
+              );
         return call("memory.accept", {
           items: [
             {
@@ -158,10 +159,7 @@ for (const route of ["cli", "mcp"] as const)
       };
       await accept(first.id, first.note);
       const created = first.note.createdAt;
-      const date = created.slice(0, 10);
-      expect(await packet()).toContain(
-        `- [general] ${first.id} (created ${date}) dated first rule`,
-      );
+      expect(await packet()).not.toContain("dated first rule");
       for (let n = 0; n < 8; n++) {
         const edit = await add({
           id: first.id,
@@ -175,21 +173,14 @@ for (const route of ["cli", "mcp"] as const)
       expect(await call("memory.search", { query: "dated" })).toMatchObject({
         hits: [{ createdAt: created, updatedAt: note.updatedAt }],
       });
-      expect(await packet()).toContain(
-        `- [general] ${first.id} (created ${date}, updated ${note.updatedAt.slice(0, 10)}) dated edit 7`,
-      );
+      expect(await packet()).not.toContain("dated edit 7");
       const second = await add({
         level: "device",
         text: "unchanged rule",
-        tags: ["rule"],
+        tags: ["preference"],
       });
       await accept(second.id, second.note);
-      const secondLine = (await packet())
-        .split("\n")
-        .find((line) => line.includes(second.id));
-      expect(secondLine).toBe(
-        `- [general] ${second.id} (created ${second.note.createdAt.slice(0, 10)}) unchanged rule`,
-      );
+      expect(await packet()).not.toContain("unchanged rule");
       const approval = {
         by: "owner",
         quote: "Remove the rule tag from this note.",
@@ -203,7 +194,7 @@ for (const route of ["cli", "mcp"] as const)
           approval,
         })
       ).note;
-      expect(staged.tags).toEqual(["rule"]);
+      expect(staged.tags).toEqual(["preference"]);
       expect(staged.text.text).toBe("dated edit 7");
       await accept(first.id, await show(first.id));
       const approved = await show(first.id);
