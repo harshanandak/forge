@@ -17,6 +17,8 @@ import {
   ARTIFACT_BYTES,
   writeRequest,
 } from "../../../src/assembly/artifact-transfer/format.ts";
+import { connectTrusted } from "../../../src/assembly/mesh-commands.ts";
+import { meshIdentity } from "../../../src/assembly/mesh-identity.ts";
 import { writeMeshNodeConfig } from "../../../src/assembly/mesh-config.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -199,6 +201,56 @@ for (const [name, connect, body, error] of refusals)
   test(`${name} stores nothing and is named`, async () => {
     const work = service(connect).fetch(digest(body), "hub", limits);
     expect(await failure(work)).toMatchObject(error);
+    expect(stored()).toEqual([]);
+  }, 20_000);
+
+const desk = { nodeId: "desk", role: "hub" } as const;
+for (const [name, change, device, message, repair] of [
+  [
+    "nobody is trusted",
+    { peers: [] },
+    "desk",
+    "trusts no other device",
+    "forge mesh trust",
+  ],
+  [
+    "connections are off",
+    { enabled: false },
+    "desk",
+    "connections are off",
+    "mesh-node.json",
+  ],
+  [
+    "the device is unknown",
+    {},
+    "dsk",
+    'No trusted device is named "dsk". Trusted: desk.',
+    "forge mesh trust",
+  ],
+  [
+    "the device has no route",
+    {},
+    "desk",
+    "desk has no route this device can use",
+    "--replace, --port",
+  ],
+] as const)
+  test(`when ${name}, a fetch says what to do next and stores nothing`, async () => {
+    await meshIdentity(deviceRoot).acquire();
+    const publicKeyPem = publicKey.export({ format: "pem", type: "spki" });
+    writeMeshNodeConfig(deviceRoot, {
+      v: 1,
+      enabled: true,
+      role: "worker",
+      nodeId: "laptop",
+      peers: [{ ...desk, publicKeyPem }],
+      ...change,
+    });
+    const block = service(connectTrusted(deviceRoot));
+    const error = await failure(block.fetch(of, device, limits));
+    expect(error?.message).toContain(message);
+    expect(error?.repair).toContain(repair);
+    expect(JSON.stringify(error)).not.toContain(deviceRoot);
     expect(stored()).toEqual([]);
   }, 20_000);
 

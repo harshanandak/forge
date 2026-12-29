@@ -1,8 +1,8 @@
-# Ask another device for its status
+# Connect your own devices
 
 One of your devices can ask another whether it is up, which Forge build it
-runs and how loaded it is. They talk directly, with no cloud. The commands
-work in any folder.
+runs and how loaded it is, and can copy the files you offer it. They talk
+directly, with no cloud. The commands work in any folder.
 
 ## Name this device
 
@@ -19,6 +19,16 @@ to trusted devices take effect while it runs.
 Run `forge mesh untrust laptop` and confirm in the terminal to remove the
 laptop's key and route from this device and close its incoming connections.
 The laptop's own settings stay unchanged.
+
+## Files
+
+While `forge mesh listen` runs, a trusted device can copy a file that a block
+on this device offered to it by name. Nothing else can be copied. Copying needs
+the same block and the same Forge project on both devices, and a file of at
+most 16 MiB. It ends when you withdraw the offer, run `forge mesh untrust`,
+take back the block's permission to share, or stop listening. Copies the other
+device already made stay there. The question `forge mesh trust` asks says this
+too, because trusting a device allows both status and files.
 
 ## Two devices over SSH
 

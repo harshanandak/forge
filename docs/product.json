@@ -1423,7 +1423,7 @@
     {
       "id": "forge.mesh",
       "title": "Direct device commands",
-      "summary": "Name and trust your own devices, listen, and ask one for its status, with no cloud.",
+      "summary": "Name and trust your own devices, listen, ask one for its status and copy the files it offers, with no cloud.",
       "status": "beta",
       "docs": ["docs/mesh.md"],
       "operations": [

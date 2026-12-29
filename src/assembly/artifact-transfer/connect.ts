@@ -17,6 +17,7 @@ export type DeviceConnection = <T>(
 ) => Promise<T>;
 
 function notConnected(error: unknown): never {
+  if (error instanceof ForgeFailure && error.error.repair) throw error;
   if (
     error instanceof ForgeFailure &&
     error.error.code === "PEER_IDENTITY_MISMATCH"

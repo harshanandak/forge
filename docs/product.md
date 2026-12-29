@@ -239,7 +239,7 @@ Record check results against a commit. The merge gate requires the newest verifi
 
 ### Direct device commands
 
-Name and trust your own devices, listen, and ask one for its status, with no cloud.
+Name and trust your own devices, listen, ask one for its status and copy the files it offers, with no cloud.
 
 - ID `forge.mesh`
 - Support limitation: The commands require a human caller and are outside the supported release.

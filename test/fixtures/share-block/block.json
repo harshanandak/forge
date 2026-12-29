@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "example.org/share",
+  "version": "1.0.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "docs": "docs.json",
+  "requires": [
+    {
+      "slot": "store",
+      "interface": "forge.artifact-store@1"
+    }
+  ],
+  "operations": {
+    "share.put": {
+      "input": "any.json",
+      "output": "any.json",
+      "context": "project",
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "timeoutMs": 60000,
+      "effects": ["artifact-store:write", "files:read"]
+    },
+    "share.get": {
+      "input": "any.json",
+      "output": "any.json",
+      "context": "project",
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "timeoutMs": 60000,
+      "effects": ["artifact-store:read", "files:write"]
+    },
+    "share.offer": {
+      "input": "any.json",
+      "output": "any.json",
+      "context": "project",
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "timeoutMs": 60000,
+      "effects": ["external:share-artifacts-with-devices"]
+    },
+    "share.withdraw": {
+      "input": "any.json",
+      "output": "any.json",
+      "context": "project",
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "timeoutMs": 60000,
+      "effects": ["external:share-artifacts-with-devices"]
+    },
+    "share.fetch": {
+      "input": "any.json",
+      "output": "any.json",
+      "context": "project",
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "timeoutMs": 60000,
+      "effects": [
+        "artifact-store:write",
+        "external:fetch-artifacts-from-devices"
+      ]
+    }
+  }
+}

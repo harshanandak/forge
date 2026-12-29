@@ -31,7 +31,11 @@ export interface Device {
   readonly env: Record<string, string>;
   run(...args: string[]): Promise<ResultEnvelope>;
   listen(...args: string[]): Promise<Listener>;
-  typed(args: string[], answer?: "confirm" | "refuse"): Promise<ResultEnvelope>;
+  typed(
+    args: string[],
+    answer?: "confirm" | "refuse",
+    seen?: (output: string) => void,
+  ): Promise<ResultEnvelope>;
 }
 function reply(text: string): ResultEnvelope {
   const start = text.indexOf('{"ok"');
@@ -40,12 +44,12 @@ function reply(text: string): ResultEnvelope {
 }
 export function devices(): {
   folder: string;
-  device(name: string): Device;
+  device(name: string, cwd?: string): Device;
   remove(): void;
 } {
   const folder = mkdtempSync(join(tmpdir(), "forge-mesh-devices-"));
   const listeners = new Set<ChildProcess>();
-  function device(name: string): Device {
+  function device(name: string, cwd = folder): Device {
     const root = join(folder, name);
     const env = Object.fromEntries(
       Object.entries({
@@ -65,7 +69,7 @@ export function devices(): {
       env,
       async run(...args) {
         const child = await spawnCapture(node, [forge, ...args], {
-          cwd: folder,
+          cwd,
           env,
           timeout: 20_000,
         });
@@ -73,7 +77,7 @@ export function devices(): {
       },
       async listen(...args) {
         const child = spawn(node, [forge, "mesh", "listen", ...args], {
-          cwd: folder,
+          cwd,
           env,
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -104,12 +108,12 @@ export function devices(): {
           },
         };
       },
-      async typed(args, answer = "confirm") {
+      async typed(args, answer = "confirm", seen) {
         let output = "";
         let answered = false;
         const decoder = new TextDecoder();
         const child = Bun.spawn([node, forge, ...args, "--json"], {
-          cwd: folder,
+          cwd,
           env,
           terminal: {
             cols: 4000,
@@ -127,6 +131,7 @@ export function devices(): {
         for (let tries = 0; tries < 50 && !whole.test(output); tries++)
           await Bun.sleep(20);
         child.terminal?.close();
+        seen?.(output);
         return reply(output);
       },
     };

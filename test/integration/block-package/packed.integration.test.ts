@@ -115,7 +115,7 @@ test("the packed artifacts block keeps, offers and withdraws a file, and explain
     expect(
       artifact("fetch", { digest, device: "laptop", name: "b.txt" }).error
         ?.message,
-    ).toContain("Device connections are off");
+    ).toBe("This device trusts no other device yet.");
     writeFileSync(join(project, "big.bin"), Buffer.alloc(16_777_217));
     expect(artifact("put", { path: "big.bin" }).error?.message).toBe(
       "An artifact can be at most 16 MiB",

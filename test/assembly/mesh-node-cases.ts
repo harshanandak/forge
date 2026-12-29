@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import {
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import { once } from "node:events";
 import { connect as dial, createServer, type Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  MESSAGE_BYTES,
+  readRequest,
+  writeRequest,
+} from "../../src/assembly/artifact-transfer/format.ts";
+import {
   createMeshExchange,
   type MeshExchangeChannel,
+  type MeshLimits,
 } from "../../src/assembly/mesh-exchange.ts";
 import {
   deviceShare,
@@ -15,6 +26,7 @@ import {
   withPeer,
   type MeshNodeDeps,
 } from "../../src/assembly/mesh-node.ts";
+import { listenLimits } from "../../src/assembly/mesh-commands.ts";
 import { answerByStart } from "../../src/assembly/mesh-answer.ts";
 import {
   answerMeshStatus,
@@ -24,6 +36,7 @@ import {
 import {
   decodeStatus,
   encodeStatusRequest,
+  meshStatusBytes,
   meshStatusRequest,
 } from "../../src/contract/mesh-status.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
@@ -144,6 +157,7 @@ async function listening(
     handle?: Parameters<typeof listenMesh>[1]["handle"];
     key?: KeyObject;
     timeoutMs?: number;
+    limits?: MeshLimits;
     cancel?: AbortSignal;
   } = {},
 ) {
@@ -157,7 +171,11 @@ async function listening(
         return options.handle?.(request, peer, over) ?? request;
       },
     },
-    { port: 0, timeoutMs: options.timeoutMs ?? 1500 },
+    {
+      port: 0,
+      timeoutMs: options.timeoutMs ?? 1500,
+      ...(options.limits && { limits: options.limits }),
+    },
     options.cancel ?? signal,
   );
   return { ...listener, seen };
@@ -703,6 +721,32 @@ check("each request goes to the answerer named at its start", async () => {
   await listener.close();
 });
 
+check("file replies may be large while every request stays small", async () => {
+  const longest = writeRequest(
+    {
+      namespace: "~".repeat(132),
+      project: randomUUID(),
+      digest: `sha256:${"a".repeat(64)}`,
+    },
+    99_999_999,
+  );
+  assert(readRequest(longest));
+  const listener = await listening(deskSettings(), {
+    limits: listenLimits,
+    handle: () => Buffer.alloc(MESSAGE_BYTES),
+  });
+  const { deps } = standIns();
+  const config = laptopSettings({ lan: listener.port });
+  const ask = (request: Uint8Array) =>
+    withPeer(config, "desk", self, deps, signal, (channel) =>
+      channel.exchange(request, signal),
+    );
+  for (const request of [longest, Buffer.alloc(meshStatusBytes, 32)])
+    assert.equal((await ask(request)).length, MESSAGE_BYTES);
+  await assert.rejects(ask(Buffer.alloc(meshStatusBytes + 1, 32)), failure);
+  assert.equal(listener.seen.length, 2);
+  await listener.close();
+});
 check("connections that already ended take no place from their device", () => {
   const admit = deviceShare();
   for (let ended = 0; ended < 8; ended++)
