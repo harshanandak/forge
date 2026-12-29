@@ -73,8 +73,7 @@ export async function askTools(
   const note =
     typeof value.warning === "string" && value.warning ? logWarning : "";
   const emitWarning = () =>
-    note &&
-    warn?.({ code: "TOOLS_LOG_FAILED", message: `Call ${id}: ${note}` });
+    note && warn?.({ code: "UNAVAILABLE", message: `Call ${id}: ${note}` });
   if (typeof value.error === "string") {
     const known =
       /^(INVOCATION_CANCELLED|INVOCATION_TIMEOUT|INPUT_INVALID|OUTPUT_INVALID|LIMIT_EXCEEDED|BLOCK_EXECUTION_FAILED)$/;
