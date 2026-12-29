@@ -204,6 +204,25 @@ function rootOrHome(path) {
 }
 function readerFiles(cmd, args, inputs) {
   const files = [...inputs];
+  if (/^(select-string|get-content|gc)$/.test(cmd)) {
+    const search = cmd === "select-string";
+    const values = search
+      ? /^-(pattern|encoding|context|include|exclude|culture|inputobject)$/i
+      : /^-(totalcount|tail|encoding|delimiter|include|exclude|filter|readcount|stream|credential)$/i;
+    let pattern = !search || args.some((arg) => /^-pattern(?::|$)/i.test(arg));
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      const path = arg.match(/^-(?:literal)?path:(.+)$/i);
+      if (path) files.push(path[1]);
+      else if (/^-(?:literal)?path:?$/i.test(arg)) files.push(args[++i] ?? "");
+      else if (values.test(arg.replace(/:$/, ""))) i++;
+      else if (!arg.startsWith("-")) {
+        if (pattern) files.push(arg);
+        pattern = true;
+      }
+    }
+    return files;
+  }
   const values = {
     grep: /^(?:-[efmABCdD]|--(?:regexp|file|max-count|after-context|before-context|context|group-separator|include|exclude|exclude-from|exclude-dir|label|binary-files|devices|directories))$/,
     rg: /^(?:-[efgtTmABCMjErd]|--(?:regexp|file|glob|iglob|type|type-not|type-add|type-clear|max-count|after-context|before-context|context|context-separator|max-columns|threads|encoding|max-depth|maxdepth|max-filesize|ignore-file|replace|sort|sortr|color|colors|engine|pre|pre-glob|path-separator|dfa-size-limit|regex-size-limit|field-context-separator|field-match-separator|generate|hostname-bin|hyperlink-format))$/,
@@ -356,7 +375,9 @@ function check(tokens, depth) {
     const paths = args.map((arg) => arg.replace(/^-(?:literal)?path:/i, ""));
     if (
       windowsReader.test(cmd) &&
-      readerFiles(cmd, paths, inputs).some(secretPath)
+      readerFiles(cmd, /^(type|more)$/.test(cmd) ? paths : args, inputs).some(
+        secretPath,
+      )
     )
       return "secret-file";
     if (

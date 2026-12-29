@@ -11,6 +11,11 @@ test("command and path guards agree on credential files", () => {
 
 for (const [rule, commands] of Object.entries({
   "secret-file": [
+    "Select-String -Pattern x -Path .env",
+    "Select-String x .env",
+    "Select-String -LiteralPath .env x",
+    "Select-String -Path:.env x",
+    "Get-Content -Tail 5 .env",
     "type .env",
     "Get-Content -Path .\\.env",
     'gc -LiteralPath "C:\\my files\\credentials.json"',
@@ -37,6 +42,10 @@ for (const [rule, commands] of Object.entries({
     "cmd /k pwsh -c cmd /c rd /s C:/",
   ],
   allow: [
+    "Select-String -Pattern '.env' -Path README.md",
+    "Select-String -Context 2 -Include .env '.env' README.md",
+    "Select-String -LiteralPath README.md -pAtTeRn .env",
+    "Get-Content -Delimiter .env -TotalCount 2 README.md",
     "type README.md",
     "Remove-Item -Recurse .\\dist",
     "rd /s /q build",
