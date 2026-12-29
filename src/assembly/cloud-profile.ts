@@ -63,6 +63,14 @@ export interface Renewal {
   sent?: number;
   retry?: number;
 }
+export interface CredentialSnapshotEntry {
+  readonly key: string;
+  readonly token: string;
+  readonly resolved?: string;
+  readonly pending?: string;
+  readonly sent?: number;
+}
+export type CredentialSnapshot = readonly CredentialSnapshotEntry[];
 export interface DeviceCredential {
   readonly renewal?: Renewal | undefined;
   readonly id: string;
@@ -111,6 +119,11 @@ export interface CredentialStore {
     now: number,
   ): Promise<DeviceCredential | undefined>;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
+  snapshot?(
+    key: CredentialKey,
+    device: string,
+    id: string,
+  ): Promise<CredentialSnapshot>;
   pending?(key: CredentialKey): string | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
@@ -129,7 +142,7 @@ export interface CredentialStore {
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
-    expectedToken?: string,
+    expected?: CredentialSnapshot,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -821,6 +834,17 @@ export function credentialStore(
       return {};
     }
   }
+  const matching = (
+    all: Entries,
+    target: Pick<CredentialEntry, "identity" | "project" | "device" | "id">,
+  ) =>
+    Object.entries(all).filter(
+      ([, other]) =>
+        other.identity === target.identity &&
+        other.project === target.project &&
+        other.device === target.device &&
+        other.id === target.id,
+    );
   const renewalOf = (all: Entries, name: string) => {
     const e = all[name];
     if (!e) return;
@@ -1225,6 +1249,36 @@ export function credentialStore(
         ...(found.session === undefined ? {} : { session: found.session }),
       };
     },
+    async snapshot(key, device, id) {
+      const all = load();
+      const states = renewals(all);
+      const { resolveStoredCredential } = await import("./cloud-credential.ts");
+      const entries: CredentialSnapshotEntry[] = [];
+      for (const [name, entry] of matching(all, {
+        identity: key.identity,
+        project: key.project,
+        device,
+        id,
+      })) {
+        let resolved: string | undefined;
+        try {
+          resolved = (await resolveStoredCredential(entry, options.handles))
+            .token;
+        } catch {
+          resolved = undefined;
+        }
+        const r = states[name];
+        entries.push({
+          key: name,
+          token: entry.token,
+          ...(resolved === undefined ? {} : { resolved }),
+          ...(r?.pending !== undefined && r.sent !== undefined
+            ? { pending: r.pending, sent: r.sent }
+            : {}),
+        });
+      }
+      return entries;
+    },
     pending(key) {
       return options.renewal
         ? renewalOf(load(), keyOf(key))?.pending
@@ -1456,7 +1510,7 @@ export function credentialStore(
     replacing?: boolean,
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
-    expectedToken?: string,
+    expected?: CredentialSnapshot,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
@@ -1467,23 +1521,38 @@ export function credentialStore(
     replacing = false,
     onPinCheck?: (result: PinCheckResult) => void,
     attended = false,
-    expectedToken?: string,
+    expected?: CredentialSnapshot,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
       const { entries: saved, aside: credentialsAside } = splitAside(
         previous === undefined ? {} : parseFile(previous),
       );
-      const current = saved[keyOf(entry)];
-      if (
-        expectedToken !== undefined &&
-        current?.id === entry.id &&
-        current.token !== expectedToken
-      )
-        throw conflict(
-          "The device token was renewed meanwhile. The connection still works.",
-          "No action is needed.",
-        );
+      if (expected !== undefined) {
+        const before = new Map(expected.map((item) => [item.key, item]));
+        const { resolveStoredCredential } =
+          await import("./cloud-credential.ts");
+        for (const [name, other] of matching(saved, entry)) {
+          const prior = before.get(name);
+          if (prior !== undefined && other.token === prior.token) continue;
+          let resolved: string | undefined;
+          try {
+            resolved = (await resolveStoredCredential(other, options.handles))
+              .token;
+          } catch {
+            resolved = undefined;
+          }
+          if (
+            resolved === undefined ||
+            (resolved !== entry.token &&
+              (prior === undefined || resolved !== prior.resolved))
+          )
+            throw conflict(
+              "The device token was renewed meanwhile. Nothing was changed.",
+              "Run forge remote connect again.",
+            );
+        }
+      }
       const previousPinsText = files.read(HOST_PIN_FILE);
       const pins: HostPinFile =
         previousPinsText === undefined
@@ -1614,10 +1683,29 @@ export function credentialStore(
         }
         committed = prepared !== undefined;
         try {
+          let savedRenewal = renewal;
+          if (expected !== undefined) {
+            const states = renewals(saved, true, renewal !== undefined);
+            const self = states[keyOf(entry)];
+            const kept =
+              self?.pending !== undefined && self.sent !== undefined
+                ? self
+                : matching(saved, entry)
+                    .map(([name]) => states[name])
+                    .find(
+                      (s) => s?.pending !== undefined && s.sent !== undefined,
+                    );
+            if (kept?.pending !== undefined && kept.sent !== undefined)
+              savedRenewal = {
+                ...(renewal ?? { since: kept.since }),
+                pending: kept.pending,
+                sent: kept.sent,
+              };
+          }
           writeRenewal(
             next,
             keyOf(entry),
-            renewal,
+            savedRenewal,
             undefined,
             undefined,
             renewal !== undefined,

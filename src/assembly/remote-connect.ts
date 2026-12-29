@@ -1633,7 +1633,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           expiresAt: new Date(given.expiresAt).toISOString(),
           renewal: { since: now() },
         });
-      const before = store.lookup(key, -Infinity);
+      const before = await store.snapshot?.(key, credential.device, tokenId);
       await proveToken(deps, key, credential);
       const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);
@@ -1668,7 +1668,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           false,
           undefined,
           attendedSession(deps),
-          before?.id === tokenId ? before.token : undefined,
+          before,
         );
       } finally {
         authority.close();
