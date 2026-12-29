@@ -5,6 +5,7 @@ export type RuleOrigin = "gitleaks" | "forge" | "pii";
 export interface DetectorRuleDefinition {
   readonly id: string;
   readonly source: string;
+  readonly embeddedSource?: string;
   readonly secretGroups: readonly number[];
   readonly floor: ClassificationLabel;
   readonly origin: RuleOrigin;
@@ -67,35 +68,40 @@ const JWT_SOURCE =
 const URL_PASSWORD_SOURCE =
   "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@";
 
+const EMBEDDED_START = String.raw`(?<=\w)`;
+
+function tokenRule(
+  id: string,
+  source: string,
+  secretGroups: readonly number[],
+): DetectorRuleDefinition {
+  return {
+    ...gitleaksRule(id, source, secretGroups),
+    embeddedSource: source.replace(String.raw`\b`, EMBEDDED_START),
+  };
+}
+
 export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
-  gitleaksRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
-  gitleaksRule(
+  tokenRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
+  tokenRule(
     "github-pat",
     "\\b(github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59})\\b",
     [1],
   ),
-  gitleaksRule(
+  tokenRule(
     "github-token",
     "(?i)\\b(gh[pousr]_[a-zA-Z0-9_~+=-]{36,255})\\b",
     [1],
   ),
-  gitleaksRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
-  gitleaksRule("jwt", JWT_SOURCE, [1]),
-  gitleaksRule(
-    "openai-api-key",
-    "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
-    [1],
-  ),
+  tokenRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
+  tokenRule("jwt", JWT_SOURCE, [1]),
+  tokenRule("openai-api-key", "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b", [1]),
   gitleaksRule(
     "private-key",
     "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
-  gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
-  gitleaksRule(
-    "stripe-key",
-    "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b",
-    [1],
-  ),
+  tokenRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
+  tokenRule("stripe-key", "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b", [1]),
   gitleaksRule(
     "telegram-bot-token",
     "(?:\\b|(?<=bot))[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b",
@@ -117,10 +123,16 @@ const NAMED_SOURCE =
   "\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))";
 
 export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
-  forgeRule(
-    "forge/token-prefix",
-    "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
-  ),
+  {
+    ...forgeRule(
+      "forge/token-prefix",
+      "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
+    ),
+    embeddedSource:
+      "(?i)" +
+      EMBEDDED_START +
+      "(?:fct_|gh[psour]_|github_pat_|sk-proj-|xox[abcprs]-|rk_live_|AIza)[A-Za-z0-9_~+=-]{8,}",
+  },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
     "forge/flag-secret",
@@ -178,6 +190,13 @@ export const DETECTOR_RULES: readonly DetectorRuleDefinition[] = [
   ...FORGE_RULES,
   ...PII_RULES,
 ];
+
+export const SCAN_RULES: readonly DetectorRuleDefinition[] =
+  DETECTOR_RULES.flatMap((rule) =>
+    rule.embeddedSource
+      ? [rule, { ...rule, source: rule.embeddedSource }]
+      : [rule],
+  );
 
 const POSIX_CLASSES: Readonly<Record<string, string>> = {
   alpha: "A-Za-z",
@@ -306,6 +325,10 @@ const patterns = new Map<
 >();
 patterns.set(EMAIL_SOURCE, EmailPattern);
 patterns.set(JWT_SOURCE, candidatePattern(String.raw`\beyJ[\w-]*`));
+patterns.set(
+  JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
+  candidatePattern(EMBEDDED_START + String.raw`eyJ[\w-]*`),
+);
 patterns.set(
   URL_PASSWORD_SOURCE,
   candidatePattern("://", { char: /[A-Za-z0-9+.-]/, start: /\b[A-Za-z]/ }),

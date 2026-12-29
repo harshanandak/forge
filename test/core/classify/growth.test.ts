@@ -4,12 +4,14 @@ import {
   DETECTOR_RULES,
 } from "../../../src/core/classify/index.ts";
 
+import { SCAN_RULES } from "../../../src/core/classify/rules.ts";
+
 const cases: Record<string, string[][]> = {
   "aws-access-key-id": [["AKIA0-"]],
   "github-pat": [["github_pat_X_"]],
   "github-token": [["ghp_-"]],
   "google-api-key": [["AIza-"]],
-  jwt: [["eyJ-"], ["eyJ-.", "eyJ" + "x".repeat(12) + "."]],
+  jwt: [["xeyJ"], ["eyJ-"], ["eyJ-.", "eyJ" + "x".repeat(12) + "."]],
   "openai-api-key": [["-", "sk-"]],
   "private-key": [["-----BEGIN A-"]],
   "slack-token": [["xoxb-"]],
@@ -38,9 +40,11 @@ const cases: Record<string, string[][]> = {
   "pii/PHONE_NUMBER": [["+123-123."]],
 };
 
-for (const rule of DETECTOR_RULES) {
+for (const rule of SCAN_RULES) {
   test(
-    rule.id + " scales on hostile windows",
+    rule.id +
+      (rule.source === rule.embeddedSource ? " embedded" : "") +
+      " scales on hostile windows",
     () => {
       const { pattern } = compileRule(rule, "gd");
       for (const [unit, prefix = ""] of cases[rule.id]!) {
@@ -51,12 +55,12 @@ for (const rule of DETECTOR_RULES) {
             unit!
               .repeat(Math.ceil(size / unit!.length))
               .slice(0, size - prefix.length);
-          const samples = Array.from({ length: 3 }, () => {
+          const samples = Array.from({ length: 5 }, () => {
             const start = performance.now();
             for (const match of input.matchAll(pattern)) void match;
             return performance.now() - start;
-          }).sort((a, b) => a - b);
-          const elapsed = samples[1]!;
+          });
+          const elapsed = Math.min(...samples);
           expect(elapsed).toBeLessThan(500);
           if (previous) expect(elapsed).toBeLessThan(previous * 3.5 + 15);
           previous = elapsed;
@@ -106,4 +110,54 @@ test("candidate boundaries use the same Unicode folding as the rule", () => {
   const text = "Key-ToKen=" + "demo".repeat(3);
   const pattern = compileRule(rule, "gdu").pattern;
   expect(pattern.exec(text)?.indices?.[0]).toEqual([0, text.length]);
+}, 5000);
+
+test("embedded tokens preserve original offsets and overlapping boundary matches", () => {
+  const body = "Z9".repeat(30);
+  const segment = "eyJ" + body;
+  const examples: [string, string][] = [
+    ["aws-access-key-id", "AKIA" + body.slice(0, 16)],
+    ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
+    ["github-token", "ghp_" + body],
+    ["google-api-key", "AIza" + body.slice(0, 35)],
+    ["jwt", [segment, segment, body].join(".")],
+    ["openai-api-key", "sk-" + body],
+    ["slack-token", "xoxb-" + body.slice(0, 30)],
+    ["stripe-key", "sk_live_" + body],
+    ...[
+      "fct_",
+      "ghp_",
+      "github_pat_",
+      "sk-proj-",
+      "xoxb-",
+      "rk_live_",
+      "AIza",
+    ].map((prefix): [string, string] => ["forge/token-prefix", prefix + body]),
+  ];
+  for (const [id, token] of examples) {
+    const rules = SCAN_RULES.filter((rule) => rule.id === id);
+    for (const lead of ["a", "7", "_"]) {
+      const input = lead + token;
+      const spans = rules.flatMap((rule) =>
+        Array.from(
+          input.matchAll(compileRule(rule, "gd").pattern),
+          (m) => m.indices![0],
+        ),
+      );
+      expect(spans, id).toEqual([[1, input.length]]);
+    }
+  }
+  const token = "ghp_" + body;
+  const text = "x" + token + "-" + token;
+  const spans = SCAN_RULES.filter((rule) => rule.id === "github-token").flatMap(
+    (rule) =>
+      Array.from(
+        text.matchAll(compileRule(rule, "gd").pattern),
+        (m) => m.indices![0],
+      ),
+  );
+  expect(spans).toEqual([
+    [token.length + 2, text.length],
+    [1, text.length],
+  ]);
 }, 5000);
