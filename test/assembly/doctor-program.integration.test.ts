@@ -100,7 +100,7 @@ test.skipIf(process.platform === "win32")(
     expect(found.kind).toBe("missing");
     expect(found).toEqual({
       kind: "missing",
-      probe: true,
+      ...(process.platform === "linux" && { probe: true }),
       detail:
         "No program there could be used: forge is not @southbrick/forge or is too old to say so. Install @southbrick/forge on that machine.",
     });
