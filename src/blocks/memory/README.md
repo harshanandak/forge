@@ -1,5 +1,7 @@
 # Connected memory
 
+For a new local fact, send subject and predicate together. The same pair in the same scope replaces the earlier fact. Rules and shared notes cannot use these fields. Editing or moving a fact drops the pair and exports omit it.
+
 Only an explicit project add publishes a note. Device notes and older project notes remain local.
 Use `forge memory show <id> --source shared` for the server copy. Omit `--source shared` to read a local copy with the same id, including offline.
 Use `forge memory propose-forget <id> --source shared` to mark the shared note and add `--withdraw true` to clear the mark. Neither action deletes the note. Shared notes have no revisions.
