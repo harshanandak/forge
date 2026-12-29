@@ -98,3 +98,35 @@ test("lstat supplies an unknown directory entry kind", () => {
   expect(folderEntryKind(unknown, file)).toBe("file");
   expect(folderEntryKind(file)).toBe("file");
 }, 5000);
+
+test.if(process.platform === "linux")(
+  "invalid bytes stay distinct across pages alongside a literal escape",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "forge-list-"));
+    const paths = [128, 129].map((byte) =>
+      Buffer.concat([Buffer.from(join(folder, "file-")), Buffer.from([byte])]),
+    );
+    try {
+      for (const path of paths) writeFileSync(path, "odd");
+      writeFileSync(join(folder, "file-\\x80"), "real");
+      const first = await folderPage(folder, "", 2);
+      expect(first.cursor).toBe(
+        "file-\\x80 [invalid UTF-8 / Forge cannot open]",
+      );
+      const next = await folderPage(folder, first.cursor!, 2);
+      expect([...first.entries, ...next.entries]).toEqual([
+        expect.objectContaining({ name: "file-\\x80", kind: "file", size: 4 }),
+        { name: first.cursor, kind: "other" },
+        {
+          name: "file-\\x81 [invalid UTF-8 / Forge cannot open]",
+          kind: "other",
+        },
+      ]);
+      expect(next.cursor).toBeUndefined();
+    } finally {
+      for (const path of paths) rmSync(path, { force: true });
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+  5000,
+);
