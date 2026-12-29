@@ -75,6 +75,7 @@ const CACHED_READS: ReadonlySet<string> = new Set(CLOUD_REPLY_CACHED_READS);
 const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
   "issue.create",
   "issue.comment",
+  "issue.checkpoint",
   "issue.update",
   "issue.dep",
   "issue.link",
@@ -166,6 +167,7 @@ const CLOUD_SERVED: ReadonlySet<string> = new Set([
   "issue.links",
   "issue.list",
   "issue.tree",
+  "issue.resume",
   "issue.lint",
   "issue.preflight",
   "issue.ready",
@@ -173,6 +175,7 @@ const CLOUD_SERVED: ReadonlySet<string> = new Set([
   "issue.stale",
   "issue.create",
   "issue.comment",
+  "issue.checkpoint",
   "issue.update",
   "issue.dep",
   "issue.link",
@@ -404,6 +407,14 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  const checkpoint = declared === "issue.checkpoint";
+  const resume = declared === "issue.resume";
+  if ((checkpoint || resume) && !block.shipped) throw notServed(declared);
+  if (resume && !(request.input as { id?: string }).id)
+    throw fail("INPUT_INVALID", "Use forge issue resume <id> on the home.");
+  const comment = checkpoint
+    ? (await import("./home-checkpoint.ts")).checkpointComment(request.input)
+    : undefined;
   const isPreflight = declared === "issue.preflight";
   if (isPreflight)
     (await loadProjectPreflight()).requirePreflightProject(
@@ -601,7 +612,7 @@ export async function selectCloud(
     });
     const key = { origin, identity, project };
     const issueWrite =
-      declared === "issue.create" || declared === "issue.comment";
+      checkpoint || declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
@@ -666,13 +677,50 @@ export async function selectCloud(
           command: (...args) => {
             signal.throwIfAborted();
             budget.remaining();
-            sent = true;
+            if (!checkpoint || args[1].op === "issue.comment") sent = true;
             return http.command(...args);
           },
         },
         signal,
       });
-      if (declared === "issue.tree" || declared === "issue.lint") {
+      const validate = (schema: string, value: unknown) =>
+        block.validate("schemas/" + schema, value);
+      const read = (
+        op: string,
+        input: Record<string, unknown>,
+        schema: string,
+      ) =>
+        client.command(
+          {
+            op,
+            input,
+            requestId: request.requestId,
+            context: { ...withoutGeneration, device: { id: device } },
+          },
+          (value) => validate(schema, value),
+        );
+      if (checkpoint && !pending?.recovered) {
+        const { requireClaim } = await import("./home-checkpoint.ts");
+        await Promise.race([
+          requireClaim(read, request, device, clockNow),
+          expired,
+        ]);
+      }
+      if (resume) {
+        const { homeResume } = await import("./home-checkpoint.ts");
+        result = await Promise.race([
+          homeResume(
+            read,
+            (request.input as { id: string }).id,
+            validate,
+            clockNow,
+            cacheWarnings,
+          ),
+          expired,
+        ]);
+        if (!valid(result))
+          throw fail("OUTPUT_INVALID", "Invalid issue resume result.");
+      } else if (declared === "issue.tree" || declared === "issue.lint") {
         if (!block.shipped) throw notServed(declared);
         const { homeIssues } = await import("./home-issues.ts");
         result = await Promise.race([
@@ -714,12 +762,14 @@ export async function selectCloud(
                 ? { replayOnly: true as const }
                 : {}),
               requestId: pending?.requestId ?? request.requestId,
-              op: declared,
+              op: checkpoint ? "issue.comment" : declared,
               ...(ranked ? { labelOrder } : {}),
-              input: memory ? memory.input : isPreflight ? {} : request.input,
+              input:
+                comment ??
+                (memory ? memory.input : isPreflight ? {} : request.input),
               ...(request.dryRun === true ? { dryRun: true } : {}),
               context: {
-                ...(isMemory || isDispatch(blockId, declared)
+                ...(checkpoint || isMemory || isDispatch(blockId, declared)
                   ? withoutGeneration
                   : request.context),
                 device: { id: device },

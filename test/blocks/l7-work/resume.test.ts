@@ -473,3 +473,32 @@ test("checkpoint schema enforces required next, enums, hash, URL, bounds and ext
     [],
   );
 });
+
+test("the same checkpoint resumes identically from local state and a served comment", async () => {
+  const { checkpointComment, homeResume } =
+    await import("../../../src/assembly/home-checkpoint.ts");
+  const p = project();
+  const id = "work-1";
+  const { commentId } = p.checkpoint(id, { worktree: ".worktrees/slice" });
+  const record = p.records.get(commentId)!;
+  const comment = checkpointComment({
+    id,
+    ...(record.value.checkpoint as object),
+  });
+  const result = await homeResume(
+    (op) =>
+      Promise.resolve(
+        op === "issue.show"
+          ? p.records.get("issue:" + id)!.value
+          : {
+              records:
+                op === "issue.comments" ? [{ ...record, value: comment }] : [],
+            },
+      ),
+    id,
+    () => true,
+    () => start,
+    [],
+  );
+  expect(result).toEqual(p.run("resume", { id }));
+});
