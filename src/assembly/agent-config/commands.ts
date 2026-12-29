@@ -1317,7 +1317,7 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       seen += listed.names.length;
       if (listed.truncated)
         conflict(
-          `Folder ${shown(start)} is too large to check (more than 1024 entries). Check it for ignored files with git status --ignored, move any you want to keep, then run git pull --ff-only or reduce it to 1024 entries or fewer.`,
+          `Folder ${shown(start)} is too large to check (more than 1024 entries). Check it for ignored files with git status --ignored, move any you want to keep, then run forge setup pull without --apply, or reduce it to 1024 entries or fewer.`,
         );
       if (listed.error) return current;
       for (const name of listed.names) stack.push(`${current}/${name}`);
